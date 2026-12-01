@@ -88,3 +88,23 @@ test("page labels react to locale changes and resolve metadata by view name", ()
     "Default description",
   );
 });
+
+test("built-in plugin labels use HaulBot while retaining their technical identities", () => {
+  const labels = usePluginI18n();
+  for (const language of ["zh-CN", "en-US", "ja-JP"]) {
+    locale.value = language;
+    for (const name of ["astrbot", "builtin_commands"]) {
+      const pluginRoot = "../../astrbot/builtin_stars/" + name + "/";
+      const i18n = JSON.parse(readFileSync(
+        new URL(pluginRoot + ".astrbot-plugin/i18n/" + language + ".json", import.meta.url),
+        "utf8",
+      ));
+      const metadata = readFileSync(new URL(pluginRoot + "metadata.yaml", import.meta.url), "utf8");
+      const plugin = { name, i18n: { [language]: i18n } };
+      assert.match(metadata, new RegExp("^name: " + name + "$", "m"));
+      assert.match(labels.pluginDesc(plugin), /HaulBot/);
+      assert.doesNotMatch(labels.pluginName(plugin), /AstrBot/);
+      if (name === "astrbot") assert.equal(labels.pluginName(plugin), "HaulBot");
+    }
+  }
+});

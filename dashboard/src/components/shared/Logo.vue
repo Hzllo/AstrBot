@@ -2,7 +2,7 @@
   <div class="logo-container">
     <div class="logo-content">
       <div class="logo-image">
-        <img width="80" src="/haulbot-mark.png" alt="HaulBot">
+        <img width="80" height="80" src="/haulbot-mark.png" alt="HaulBot">
       </div>
       <div class="logo-text">
         <h2 
@@ -61,6 +61,7 @@ const formatTitle = (title: string) => {
 }
 
 .logo-image img {
+  object-fit: contain;
   transition: transform 0.3s ease;
 }
 
@@ -114,6 +115,7 @@ const formatTitle = (title: string) => {
   
   .logo-image img {
     width: 64px;
+    height: 64px;
   }
 }
 </style>

@@ -75,6 +75,8 @@ const handleOpen = () => {
           :src="plugin?.logo || defaultPluginIcon"
           :alt="plugin.name"
           class="plugin-cover__image"
+          width="76"
+          height="76"
         />
       </div>
 
@@ -281,7 +283,7 @@ const handleOpen = () => {
   width: 76px;
   height: 76px;
   border-radius: 8px;
-  object-fit: cover;
+  object-fit: contain;
 }
 
 .plugin-info {

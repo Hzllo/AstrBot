@@ -215,6 +215,8 @@ const openView = () => {
             :src="logoSrc"
             :alt="extension.name"
             class="extension-logo"
+            width="64"
+            height="64"
             @error="logoLoadFailed = true"
           />
         </div>
@@ -530,15 +532,21 @@ const openView = () => {
 
 .extension-image-container {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
+  width: 64px;
+  height: 64px;
 }
 
 .extension-logo {
   width: 64px;
   height: 64px;
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
   border-radius: 10px;
-  object-fit: cover;
+  object-fit: contain;
 }
 
 .extension-content-row {
@@ -621,7 +629,7 @@ const openView = () => {
     gap: 10px;
   }
 
-  .extension-logo {
+  .extension-image-container, .extension-logo {
     width: 52px;
     height: 52px;
   }

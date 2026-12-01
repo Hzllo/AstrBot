@@ -1,4 +1,4 @@
 name: builtin_commands
-desc: AstrBot's internal plugin, providing all built-in commands such as /reset.
+desc: HaulBot's built-in plugin, providing all built-in commands such as /reset.
 author: Soulter
 version: 0.0.1

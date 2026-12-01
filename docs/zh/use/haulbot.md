@@ -23,7 +23,7 @@ HaulBot 由 HAULGO LOGISTICS 基于 AstrBot 与 AstrBot Desktop 维护。首次�
 | --- | --- |
 | 更新 AstrBot、在线切换内核版本 | 更新 HaulBot → 下载完整安装包 |
 | 单独更新管理面板 | 随完整 HaulBot 安装包一起更新 |
-| 欢迎页公告和赞助链接 | HaulBot 源码、下载、上游文档 |
+| 总览相关资源、官方文档与 GitHub 入口 | 已移除；总览保留快速配置与运行状态 |
 | 首次账户设置后进入总览 | 首次引导；可从系统设置 → 维护重新进入 |
 
 HaulBot 不下载官方 AstrBot 内核、WebUI 或桌面更新。若提示 WebUI/内核版本不匹配，请安装匹配的完整 HaulBot 包；源码运行时从同一提交构建 `dashboard/`。
@@ -32,6 +32,8 @@ HaulBot 不下载官方 AstrBot 内核、WebUI 或桌面更新。若提示 WebUI
 
 ## 来源和反馈
 
-在「关于」中可查看 Build 编号、自有核心与桌面源码、AstrBot 上游项目及 AGPL 许可证。技术命名空间和插件版本声明仍沿用 AstrBot 契约。官方文档用于共享功能参考，不代表 HaulBot 的独立发行渠道。
+「关于」只显示 HaulBot 品牌、维护者、版本与 Build 编号。总览相关资源卡片，以及设置中的官方文档、FAQ、GitHub 和源码按钮均已移除。分发包仍附带对应源码、原始版权与许可证文件。技术命名空间和插件版本声明继续沿用现有契约。
+
+品牌图标使用提供的方形 ICO，插件卡片和详情页按固定方形尺寸等比例完整显示，不裁切或拉伸标识。ICO 最大为 64×64，不能视为高清母版。
 
 问题反馈使用 [HaulBot 核心仓库 Issues](https://github.com/Hzllo/AstrBot/issues)。导出诊断前检查内容，避免分享模型密钥、Token 和敏感会话。

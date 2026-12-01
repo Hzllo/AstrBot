@@ -42,15 +42,6 @@
     "progress": "{count} / 3 完了",
     "learnMore": "権限について"
   },
-  "resources": {
-    "downloadTitle": "HaulBot ダウンロード",
-    "downloadDesc": "公開済みのデスクトップインストーラー。",
-    "title": "関連リソース",
-    "githubDesc": "HaulBot のソースコードと問題報告。",
-    "docsTitle": "上流ドキュメント",
-    "docsDesc": "共通機能は AstrBot ドキュメントをご覧ください。",
-    "subtitle": "HaulBot のソース、ダウンロード、上流の参考資料。"
-  },
   "metrics": {
     "title": "今日の稼働状況",
     "tokens": "今日のトークン使用量",

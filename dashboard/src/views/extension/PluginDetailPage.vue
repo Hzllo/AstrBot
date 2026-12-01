@@ -906,6 +906,8 @@ onBeforeUnmount(() => {
           :src="logoSrc"
           :alt="displayName"
           class="plugin-summary-card__icon"
+          width="72"
+          height="72"
           @error="logoLoadFailed = true"
         />
         <h1 class="plugin-summary-card__title">{{ displayName }}</h1>
@@ -1236,7 +1238,7 @@ onBeforeUnmount(() => {
 .plugin-summary-card__icon {
   border-radius: 16px;
   height: 72px;
-  object-fit: cover;
+  object-fit: contain;
   width: 72px;
 }
 

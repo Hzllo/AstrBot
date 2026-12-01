@@ -1,6 +1,6 @@
 <template>
   <div class="guide-welcome">
-    <img src="/haulbot-mark.png" alt="" width="126" height="74" class="welcome-logo" />
+    <img src="/haulbot-mark.png" alt="" width="80" height="80" class="welcome-logo" />
     <h2 ref="heading" tabindex="-1">{{ tm('guide.welcomeTitle') }}</h2>
     <p class="text-body-1 text-medium-emphasis">{{ tm('guide.welcomeHint') }}</p>
     <canvas ref="canvas" class="welcome-confetti" aria-hidden="true" />
@@ -37,7 +37,7 @@ onBeforeUnmount(() => celebrate?.reset());
 .guide-welcome h2 { font-size: 28px; line-height: 1.4; font-weight: 600; letter-spacing: 0; }
 .guide-welcome h2:focus-visible { outline: 2px solid rgb(var(--v-theme-primary)); outline-offset: 6px; }
 .guide-welcome h2, .guide-welcome p { animation: welcome-copy-in .35s ease-out .65s both; }
-.welcome-logo { flex-shrink: 0; width: 126px; height: 74px; object-fit: contain; padding: 8px; background: #fff; border-radius: 12px; }
+.welcome-logo { flex-shrink: 0; width: 80px; height: 80px; object-fit: contain; }
 @keyframes welcome-copy-in {
   from { opacity: 0; }
   to { opacity: 1; }

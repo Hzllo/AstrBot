@@ -2,6 +2,8 @@
 
 The HaulBot admin panel features plugin management, log viewing, visual configuration, statistics viewing, and more. See the [HaulBot guide](./haulbot.md) for preview installation, manual updates, and source access.
 
+Overview no longer displays resource cards. **System Settings → About** retains the brand, version and changelog without official documentation, FAQ, GitHub or source links. Plugin logos fit their square containers without cropping.
+
 ## Navigation and Previous Entry Points
 
 These paths use the current default sidebar with a fixed menu order. Extension items still support collapsing, pinning, and grouping by plugin.

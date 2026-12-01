@@ -57,25 +57,6 @@
           </li>
         </ol>
       </section>
-
-      <section class="overview-panel resources-panel">
-        <div class="panel-header">
-          <div class="panel-icon"><v-icon size="22">mdi-book-open-outline</v-icon></div>
-          <div class="panel-heading">
-            <h2>{{ tm('resources.title') }}</h2>
-            <p>{{ tm('resources.subtitle') }}</p>
-          </div>
-        </div>
-        <div class="resources-grid">
-          <a v-for="resource in resources" :key="resource.key" :href="resource.href" target="_blank" rel="noopener noreferrer"
-            class="resource-card" :class="`resource-card--${resource.key}`">
-            <v-icon class="resource-external" size="18">mdi-open-in-new</v-icon>
-            <v-icon class="resource-icon" size="26">{{ resource.icon }}</v-icon>
-            <h3>{{ resource.key === 'github' ? 'GitHub' : tm(`resources.${resource.key}Title`) }}</h3>
-            <p>{{ tm(`resources.${resource.key}Desc`) }}</p>
-          </a>
-        </div>
-      </section>
     </div>
 
     <v-dialog v-model="showComputerAccessDialog" max-width="540">
@@ -166,11 +147,6 @@ const metrics = computed(() => [
       : delta > 0 ? tm('metrics.newActivity') : '0%',
   };
 }));
-const resources = [
-  { key: 'github', icon: 'mdi-github', href: 'https://github.com/Hzllo/AstrBot' },
-  { key: 'docs', icon: 'mdi-file-document-outline', href: 'https://docs.astrbot.app' },
-  { key: 'download', icon: 'mdi-download-outline', href: 'https://github.com/Hzllo/HaulBot-desktop/releases' },
-];
 const onboardingSteps = computed(() => [
   { key: 'step1', completed: providerStepState.value === 'completed', action: openProviderDialog },
   { key: 'step2', completed: platformStepState.value === 'completed', action: openPlatformDialog },
@@ -511,12 +487,12 @@ watch(computerAccessRuntime, async (value, oldValue) => {
 .metric-label { font-size: 14px; font-weight: 600; line-height: 1.5; }
 .metric-value { font-size: clamp(26px, 2.4vw, 30px); line-height: 1.25; font-weight: 700; margin: 6px 0; letter-spacing: -1px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .metric-comparison { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
-.overview-panels { display: grid; grid-template-columns: 1.08fr 1fr; gap: 20px; }
+.overview-panels { display: grid; grid-template-columns: 1fr; gap: 20px; }
 .overview-panel { min-width: 0; padding: 20px; border: 1px solid rgba(var(--v-theme-primary), .08); border-radius: 18px; background: rgb(var(--v-theme-surface)); box-shadow: 0 3px 16px rgba(var(--v-theme-primary), .025); }
 .panel-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .panel-heading { flex: 1; min-width: 0; }
 .panel-heading h2 { font-size: 18px; line-height: 1.4; font-weight: 700; }
-.panel-heading p, .step-copy p, .resource-card p { color: rgba(var(--v-theme-on-surface), .62); font-size: 13px; line-height: 1.6; margin: 4px 0 0; }
+.panel-heading p, .step-copy p { color: rgba(var(--v-theme-on-surface), .62); font-size: 13px; line-height: 1.6; margin: 4px 0 0; }
 .panel-icon { width: 40px; height: 40px; }
 .onboarding-steps { list-style: none; padding: 0; margin: 0; }
 .onboarding-step { position: relative; display: flex; align-items: center; gap: 12px; padding: 10px 0; min-height: 66px; }
@@ -526,23 +502,12 @@ watch(computerAccessRuntime, async (value, oldValue) => {
 .step-copy { flex: 1; min-width: 0; }
 .step-copy h3 { font-size: 14px; line-height: 1.5; font-weight: 600; }
 .onboarding-step .v-btn { flex-shrink: 0; font-size: 12px; letter-spacing: 0; }
-.resources-panel { display: flex; flex-direction: column; }
-.resources-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: auto 0; }
-.resource-card { position: relative; display: flex; flex-direction: column; align-items: flex-start; padding: 18px 14px; border-radius: 16px; background: rgba(var(--v-theme-primary), .06); color: rgb(var(--v-theme-on-surface)); text-decoration: none; transition: background .2s; }
-.resource-card:hover, .resource-card:focus-visible { background: rgba(var(--v-theme-primary), .13); }
-.resource-card:focus-visible { outline: 2px solid rgb(var(--v-theme-primary)); outline-offset: 3px; }
-.resource-card--github { background: rgba(var(--v-theme-info), .06); }
-.resource-external { position: absolute; top: 12px; right: 12px; opacity: .65; }
-.resource-icon { margin: 6px 0 14px; color: rgb(var(--v-theme-primary)); }
-.resource-card--github .resource-icon { color: rgb(var(--v-theme-on-surface)); }
-.resource-card h3 { font-size: 15px; font-weight: 600; }
 .computer-access-help-list { margin: 0; padding-left: 1.25rem; }
 @media (max-width: 1200px) {
   .welcome-page { padding: 24px 16px; }
   .metric-card { padding: 18px; gap: 12px; }
   .metric-icon { width: 40px; height: 40px; }
   .overview-panels { grid-template-columns: 1fr; }
-  .resources-grid { margin: 0; }
 }
 @media (max-width: 700px) {
   .welcome-page { padding: 20px 4px; }
@@ -556,8 +521,5 @@ watch(computerAccessRuntime, async (value, oldValue) => {
   .onboarding-step { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 8px 12px; padding-block: 12px; }
   .onboarding-step .v-btn { grid-column: 2; justify-self: start; }
   .onboarding-step:not(:last-child)::after { top: 40px; bottom: -12px; }
-  .resources-grid { grid-template-columns: 1fr; }
-  .resource-card { padding: 16px; }
-  .resource-icon { margin: 0 0 12px; }
 }
 </style>

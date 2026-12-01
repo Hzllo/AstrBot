@@ -1,15 +1,6 @@
 {
   "hero": {
     "title": "HaulBot",
-    "subtitle": "由 HAULGO LOGISTICS 维护",
-    "sourceButton": "核心源码",
-    "desktopSourceButton": "桌面端源码",
-    "issueButton": "反馈问题"
-  },
-  "upstream": {
-    "description": "基于 AstrBot 与 AstrBot Desktop 开发，感谢原作者及开源贡献者。",
-    "core": "AstrBot 上游项目",
-    "desktop": "AstrBot Desktop 上游项目",
-    "license": "HaulBot 遵循上游 AGPL 许可证分发，保留原作者版权声明。每个分发的安装包均提供对应源码与构建说明。"
+    "subtitle": "由 HAULGO LOGISTICS 维护"
   }
 }

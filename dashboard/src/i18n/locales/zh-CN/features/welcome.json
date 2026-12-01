@@ -42,15 +42,6 @@
     "progress": "{count} / 3 已完成",
     "learnMore": "了解权限范围"
   },
-  "resources": {
-    "downloadTitle": "HaulBot 下载",
-    "downloadDesc": "下载我们发布的桌面安装包。",
-    "title": "相关资源",
-    "githubDesc": "HaulBot 源码与问题反馈。",
-    "docsTitle": "上游文档",
-    "docsDesc": "查看 AstrBot 共享功能的使用文档。",
-    "subtitle": "HaulBot 源码、下载和上游参考文档。"
-  },
   "metrics": {
     "title": "今日运行情况",
     "tokens": "今日 Token 使用量",

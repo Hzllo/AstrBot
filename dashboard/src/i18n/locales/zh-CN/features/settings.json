@@ -32,15 +32,6 @@
   "resources": {
     "changelog": {
       "subtitle": "查看当前版本和历史版本的更新内容。"
-    },
-    "documentation": {
-      "subtitle": "打开 AstrBot 官方文档。"
-    },
-    "faq": {
-      "subtitle": "查看常见问题与排障说明。"
-    },
-    "github": {
-      "subtitle": "访问 HaulBot GitHub 仓库。"
     }
   },
   "systemConfig": {
@@ -307,7 +298,6 @@
     "revoke": "吊销",
     "delete": "删除",
     "copy": "复制",
-    "docsLink": "查看文档",
     "plaintextHint": "请立即保存该 Key，关闭后将无法再次查看明文。",
     "empty": "暂无 API Key",
     "status": {

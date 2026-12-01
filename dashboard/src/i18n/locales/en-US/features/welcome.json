@@ -42,15 +42,6 @@
     "progress": "{count} / 3 complete",
     "learnMore": "About these permissions"
   },
-  "resources": {
-    "downloadTitle": "HaulBot downloads",
-    "downloadDesc": "Download our published desktop installers.",
-    "title": "Resources",
-    "githubDesc": "HaulBot source code and issue tracker.",
-    "docsTitle": "Upstream documentation",
-    "docsDesc": "Read the AstrBot documentation for shared features.",
-    "subtitle": "HaulBot source, downloads, and upstream reference documentation."
-  },
   "metrics": {
     "title": "Today's activity",
     "tokens": "Tokens today",

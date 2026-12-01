@@ -1,15 +1,6 @@
 {
   "hero": {
     "title": "HaulBot",
-    "subtitle": "HAULGO LOGISTICS が保守",
-    "sourceButton": "コアのソース",
-    "desktopSourceButton": "デスクトップのソース",
-    "issueButton": "問題を報告"
-  },
-  "upstream": {
-    "description": "AstrBot と AstrBot Desktop を基に開発しています。原作者とオープンソース貢献者に感謝します。",
-    "core": "AstrBot 上流プロジェクト",
-    "desktop": "AstrBot Desktop 上流プロジェクト",
-    "license": "HaulBot は上流の AGPL 条件で配布され、元の著作権表示を保持します。配布する各インストーラーに対応するソースとビルド手順を提供します。"
+    "subtitle": "HAULGO LOGISTICS が保守"
   }
 }

@@ -1,4 +1,5 @@
 name: astrbot
-desc: AstrBot's internal plugin, providing some basic capabilities.
+display_name: HaulBot
+desc: HaulBot's built-in plugin, providing some basic capabilities.
 author: AstrBot Team
 version: 4.4.0

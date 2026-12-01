@@ -1,15 +1,6 @@
 {
   "hero": {
     "title": "HaulBot",
-    "subtitle": "Maintained by HAULGO LOGISTICS",
-    "sourceButton": "Core source",
-    "desktopSourceButton": "Desktop source",
-    "issueButton": "Report an issue"
-  },
-  "upstream": {
-    "description": "Based on AstrBot and AstrBot Desktop. Thanks to the original authors and open-source contributors.",
-    "core": "AstrBot upstream",
-    "desktop": "AstrBot Desktop upstream",
-    "license": "HaulBot is distributed under the upstream AGPL terms. Original copyright notices are retained. Corresponding source and build instructions accompany each distributed installer."
+    "subtitle": "Maintained by HAULGO LOGISTICS"
   }
 }

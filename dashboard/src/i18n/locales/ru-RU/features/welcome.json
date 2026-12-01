@@ -42,15 +42,6 @@
     "progress": "{count} / 3 завершено",
     "learnMore": "Об этих разрешениях"
   },
-  "resources": {
-    "downloadTitle": "Загрузки HaulBot",
-    "downloadDesc": "Опубликованные установщики приложения.",
-    "title": "Ресурсы",
-    "githubDesc": "Исходный код HaulBot и сообщения об ошибках.",
-    "docsTitle": "Документация AstrBot",
-    "docsDesc": "Описание общих функций в документации AstrBot.",
-    "subtitle": "Код HaulBot, загрузки и справочная документация AstrBot."
-  },
   "metrics": {
     "title": "Активность за сегодня",
     "tokens": "Токены за сегодня",

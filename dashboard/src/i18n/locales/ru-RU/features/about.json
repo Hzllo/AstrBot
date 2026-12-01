@@ -1,15 +1,6 @@
 {
   "hero": {
     "title": "HaulBot",
-    "subtitle": "Поддерживается HAULGO LOGISTICS",
-    "sourceButton": "Исходный код ядра",
-    "desktopSourceButton": "Код приложения",
-    "issueButton": "Сообщить о проблеме"
-  },
-  "upstream": {
-    "description": "Основан на AstrBot и AstrBot Desktop. Благодарим авторов и участников проектов с открытым исходным кодом.",
-    "core": "Проект AstrBot",
-    "desktop": "Проект AstrBot Desktop",
-    "license": "HaulBot распространяется на условиях AGPL исходных проектов с сохранением уведомлений об авторских правах. Для каждого установщика предоставляются соответствующий исходный код и инструкции сборки."
+    "subtitle": "Поддерживается HAULGO LOGISTICS"
   }
 }

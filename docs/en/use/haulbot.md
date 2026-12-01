@@ -21,7 +21,7 @@ The top-right menu's **Update HaulBot** action explains manual installation and 
 | --- | --- |
 | Update AstrBot / switch core version online | Update HaulBot → download the complete installer |
 | Update the dashboard separately | Update together with the complete HaulBot installer |
-| Welcome announcements and sponsorship links | HaulBot source, downloads, and upstream documentation |
+| Overview resource cards, official documentation and GitHub entries | Removed; Overview retains setup and runtime status |
 | Overview after first account setup | First-use guide; reopen through System Settings → Maintenance |
 
 HaulBot does not download official AstrBot core, WebUI, or desktop updates. Reinstall the matching complete HaulBot package if the core and WebUI versions differ. For source deployments, build `dashboard/` from the same core commit.
@@ -30,6 +30,8 @@ HaulBot does not download official AstrBot core, WebUI, or desktop updates. Rein
 
 ## Attribution and support
 
-About lists the build, our core and desktop source repositories, the upstream projects, and the AGPL license. Technical namespaces and plugin version declarations retain AstrBot's contract. Upstream documentation describes shared features; it is not HaulBot's release channel.
+About displays only the HaulBot brand, maintainer, version and build. Overview resource cards and the documentation, FAQ, GitHub and source buttons have been removed. Distributed packages still include corresponding source, original copyright and license files. Technical namespaces and plugin version declarations keep their existing contracts.
+
+Brand icons use the supplied square ICO. Plugin cards and detail pages contain each image within fixed square dimensions without stretching or cropping it. The ICO has a maximum size of 64×64; it is not a high-resolution master.
 
 Report issues in [our core repository](https://github.com/Hzllo/AstrBot/issues). Review exported diagnostics before sharing them; do not include model keys, tokens, or sensitive conversations.

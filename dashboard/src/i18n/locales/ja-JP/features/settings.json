@@ -32,15 +32,6 @@
   "resources": {
     "changelog": {
       "subtitle": "現在および過去のバージョンの変更内容を確認します。"
-    },
-    "documentation": {
-      "subtitle": "AstrBot の公式ドキュメントを開きます。"
-    },
-    "faq": {
-      "subtitle": "よくある質問とトラブルシューティングを確認します。"
-    },
-    "github": {
-      "subtitle": "HaulBot の GitHub リポジトリを開きます。"
     }
   },
   "systemConfig": {
@@ -307,7 +298,6 @@
     "revoke": "無効化",
     "delete": "削除",
     "copy": "コピー",
-    "docsLink": "ドキュメントを開く",
     "plaintextHint": "このキーを今すぐ保存してください。平文は二度と表示されません。",
     "empty": "API キーがありません",
     "status": {
