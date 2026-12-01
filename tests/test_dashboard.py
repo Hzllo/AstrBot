@@ -379,6 +379,11 @@ def test_dashboard_falls_back_to_mismatched_data_dist_without_bundled(
         lambda: bundled_dist,
     )
 
+    monkeypatch.setattr(
+        "astrbot.core.dashboard_assets.get_astrbot_path",
+        lambda: str(tmp_path / "source"),
+    )
+
     shutdown_event = asyncio.Event()
     server = AstrBotDashboard(core_lifecycle_td, core_lifecycle_td.db, shutdown_event)
 
@@ -403,6 +408,11 @@ def test_dashboard_ignores_incomplete_mismatched_data_dist_without_bundled(
     monkeypatch.setattr(
         "astrbot.core.dashboard_assets._get_bundled_dist_path",
         lambda: bundled_dist,
+    )
+
+    monkeypatch.setattr(
+        "astrbot.core.dashboard_assets.get_astrbot_path",
+        lambda: str(tmp_path / "source"),
     )
 
     shutdown_event = asyncio.Event()
