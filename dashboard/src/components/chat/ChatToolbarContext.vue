@@ -107,7 +107,7 @@ function onTitleMousemove(event: MouseEvent) {
   >
     <div v-if="isOnboardingWorkspace" class="chat-onboarding-brand Outfit">
       <ChatUILogo class="chat-onboarding-brand-logo" />
-      <span class="chat-onboarding-brand-name">AstrBot</span>
+      <span class="chat-onboarding-brand-name">HaulBot</span>
     </div>
     <StyledMenu v-else-if="isProviderWorkspace" location="bottom start" :offset="8">
       <template #activator="{ props }">

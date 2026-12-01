@@ -18,7 +18,7 @@
   "manualUpdate": {
     "title": "HaulBot を更新",
     "description": "ダウンロードページから完全な HaulBot インストーラーを取得してください。HaulBot を終了し、アプリを置き換えて再起動します。データは ~/.haulbot に保持されます。",
-    "internalBuild": "社内プレビュー版です。インストーラーは未公開のため、HAULGO LOGISTICS が提供した DMG を使用してください。公式 AstrBot 更新はダウンロードしません。",
+    "internalBuild": "社内プレビュー版です。HAULGO LOGISTICS が提供した HaulBot の完全なインストーラーを使用してください。",
     "download": "HaulBot ダウンロードを開く"
   },
   "accountDialog": {

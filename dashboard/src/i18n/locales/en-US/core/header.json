@@ -18,7 +18,7 @@
   "manualUpdate": {
     "title": "Update HaulBot",
     "description": "Download a complete HaulBot installer from our release page. Quit HaulBot, replace the application, then open it again. Your data stays in ~/.haulbot.",
-    "internalBuild": "This is an internal preview. No installer is published yet; use the DMG supplied by HAULGO LOGISTICS. HaulBot does not download official AstrBot updates.",
+    "internalBuild": "This is an internal preview. Use the complete HaulBot installer supplied by HAULGO LOGISTICS.",
     "download": "Open HaulBot downloads"
   },
   "accountDialog": {

@@ -11,6 +11,7 @@ HaulBot is HAULGO LOGISTICS' branded AstrBot distribution. Core compatibility re
 - Integrated upstream first-use setup and the macOS toolbar inset. The guide uses HaulBot branding; existing accounts can reopen it through Settings → Maintenance → Reopen setup. Core official-source synchronization uses main and product changes use master.
 
 - Removed upstream sponsorship grouping and promotional explanations from the model source selector; provider choices and API configuration remain available.
+- Replaced the shared first-use notice in all four languages with HaulBot setup instructions.
 
 | Previous entry | Current entry |
 | --- | --- |

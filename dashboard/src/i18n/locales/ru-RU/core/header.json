@@ -18,7 +18,7 @@
   "manualUpdate": {
     "title": "Обновить HaulBot",
     "description": "Загрузите полный установщик HaulBot со страницы выпусков. Завершите HaulBot, замените приложение и откройте его снова. Данные сохраняются в ~/.haulbot.",
-    "internalBuild": "Это внутренняя предварительная версия. Установщик ещё не опубликован; используйте DMG от HAULGO LOGISTICS. HaulBot не загружает официальные обновления AstrBot.",
+    "internalBuild": "Это внутренняя предварительная версия. Используйте полный установщик HaulBot от HAULGO LOGISTICS.",
     "download": "Открыть загрузки HaulBot"
   },
   "accountDialog": {

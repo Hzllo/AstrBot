@@ -18,7 +18,7 @@
   "manualUpdate": {
     "title": "更新 HaulBot",
     "description": "从我们的下载页获取完整 HaulBot 安装包。完全退出 HaulBot，覆盖安装后重新打开；用户数据保留在 ~/.haulbot。",
-    "internalBuild": "当前为内部试用版，尚未公开发布安装包，请使用 HAULGO LOGISTICS 提供的 DMG。HaulBot 不会下载官方 AstrBot 更新。",
+    "internalBuild": "当前为内部试用版，请使用 HAULGO LOGISTICS 提供的完整 HaulBot 安装包。",
     "download": "打开 HaulBot 下载页"
   },
   "accountDialog": {
