@@ -2,11 +2,11 @@
   "title": "Extension Management",
   "subtitle": "Manage and configure system extensions",
   "tabs": {
-    "installedPlugins": "AstrBot Plugins",
+    "installedPlugins": "HaulBot Plugins",
     "installedMcpServers": "MCP",
     "skills": "Skills",
     "handlersOperation": "Manage Handlers",
-    "market": "AstrBot Plugin Market"
+    "market": "HaulBot Plugin Market"
   },
   "titles": {
     "installedAstrBotPlugins": "Installed"
@@ -132,7 +132,7 @@
       "stars": "Stars",
       "updatedAt": "Updated At",
       "tags": "Tags",
-      "astrbotVersion": "AstrBot Version Requirement",
+      "astrbotVersion": "HaulBot Version Requirement",
       "supportPlatforms": "Supported Platforms",
       "authorWebsite": "Author Website",
       "repository": "Repository"
@@ -213,7 +213,7 @@
       "dataHint": "Deletes data in data/plugin_data and data/plugins_data, as well as KV preference data in the database"
     },
     "install": {
-      "sourceRequired": "Add this plugin source to continue to the installation confirmation. AstrBot will access this URL when you continue. Only add sources you trust.",
+      "sourceRequired": "Add this plugin source to continue to the installation confirmation. HaulBot will access this URL when you continue. Only add sources you trust.",
       "addSourceAndContinue": "Add and continue",
       "validatingSource": "Checking the plugin source…",
       "savingSource": "Adding the plugin source…",
@@ -229,7 +229,7 @@
       "supportPlatformsCount": "Supports {count} Platforms",
       "sectionTitle": "Install",
       "downloadSource": "The plugin package will be installed from:",
-      "repositorySecurityWarning": "AstrBot cannot guarantee the safety of plugins downloaded from a code repository. Install only if you trust the plugin source."
+      "repositorySecurityWarning": "HaulBot cannot guarantee the safety of plugins downloaded from a code repository. Install only if you trust the plugin source."
     },
     "update": {
       "title": "Update Extension",
@@ -247,7 +247,7 @@
     },
     "versionSupport": {
       "title": "Version Support Warning",
-      "message": "This plugin declares an AstrBot version range that does not match your current version. You can ignore this warning and continue installation, but it may not work correctly.",
+      "message": "This plugin declares an HaulBot version range that does not match your current version. You can ignore this warning and continue installation, but it may not work correctly.",
       "confirm": "Ignore Warning and Install",
       "cancel": "Cancel Installation"
     },
@@ -425,7 +425,7 @@
     "neoPayloadTitle": "Neo Payload",
     "neoPayloadFailed": "Failed to load payload",
     "runtimeNoneWarning": "Computer Use runtime is set to None; Skills may not run correctly because no runtime is enabled.",
-    "runtimeHint": "Set the Computer Use runtime to Local or Sandbox in settings so AstrBot can use your Skills. Workspace Skills are not shown on this page yet.",
+    "runtimeHint": "Set the Computer Use runtime to Local or Sandbox in settings so HaulBot can use your Skills. Workspace Skills are not shown on this page yet.",
     "neoRuntimeRequired": "Neo Skills are available only when runtime is sandbox and sandbox booter is shipyard_neo.",
     "sourceLocalOnly": "Local Skill",
     "sourceSandboxOnly": "Sandbox Preset Skill",
@@ -463,7 +463,7 @@
       "handlersCount": " handlers",
       "supportPlatform": "Supported Platform",
       "supportPlatformsCount": "Supports {count} Platforms",
-      "astrbotVersion": "AstrBot Version Requirement"
+      "astrbotVersion": "HaulBot Version Requirement"
     },
     "alt": {
       "logo": "logo",

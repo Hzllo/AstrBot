@@ -1,17 +1,12 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from "vue";
+import { ref, computed, watch, onMounted } from "vue";
 import { useChatHeaderStore } from "@/stores/chatHeader";
 import { useHeaderContextStore } from "@/stores/headerContext";
 import { useMobileDrawerStore } from "@/stores/mobileDrawer";
 import { chatSidebarWidthFor, useCustomizerStore } from "@/stores/customizer";
-import axios from "axios";
 import Logo from "@/components/shared/Logo.vue";
 import { useAuthStore } from "@/stores/auth";
 import { useCommonStore } from "@/stores/common";
-import { MarkdownRender, enableKatex, enableMermaid } from "markstream-vue";
-import "markstream-vue/index.css";
-import "katex/dist/katex.min.css";
-import "highlight.js/styles/github.css";
 import { useI18n, useModuleI18n } from "@/i18n/composables";
 import { router } from "@/router";
 import { useRoute } from "vue-router";
@@ -19,15 +14,11 @@ import { useDisplay, useTheme } from "vuetify";
 import StyledMenu from "@/components/shared/StyledMenu.vue";
 import { Menu } from "@lucide/vue";
 import { Minus, Square, X } from "@lucide/vue";
-import DesktopUpdateProgress from "@/components/shared/DesktopUpdateProgress.vue";
 import { useLanguageSwitcher } from "@/i18n/composables";
 import type { Locale } from "@/i18n/types";
 import AboutPage from "@/views/AboutPage.vue";
-import { authApi, isLegacyFallbackError, statsApi, updatesApi } from "@/api/v1";
+import { authApi, statsApi } from "@/api/v1";
 import { getDesktopRuntimeInfo } from "@/utils/desktopRuntime";
-
-enableKatex();
-enableMermaid();
 
 const customizer = useCustomizerStore();
 const commonStore = useCommonStore();
@@ -46,12 +37,10 @@ const { tm } = useModuleI18n("features/chat");
 const route = useRoute();
 const LAST_BOT_ROUTE_KEY = "astrbot:last_bot_route";
 const LAST_CHAT_ROUTE_KEY = "astrbot:last_chat_route";
-const SHOW_PRE_RELEASES_KEY = "astrbot:updateDialog:showPreReleases";
 let dialog = ref(false);
 let accountWarning = ref(false);
 let accountWarningMd5 = ref(false);
 let accountWarningUpgrade = ref(false);
-let updateStatusDialog = ref(false);
 let aboutDialog = ref(false);
 const username = localStorage.getItem("user");
 let password = ref("");
@@ -59,90 +48,10 @@ let newPassword = ref("");
 let confirmPassword = ref("");
 let newUsername = ref("");
 let status = ref("");
-let updateStatus = ref("");
-let releaseMessage = ref("");
-let hasNewVersion = ref(false);
-let botCurrVersion = ref("");
-let dashboardHasNewVersion = ref(false);
-let dashboardCurrentVersion = ref("");
-let releases = ref<any[]>([]);
-let releasesLoading = ref(false);
-const showPreReleases = ref(
-  typeof window === "undefined"
-    ? false
-    : localStorage.getItem(SHOW_PRE_RELEASES_KEY) === "true",
-);
-let updatingDashboardLoading = ref(false);
-let installLoading = ref(false);
-let showAdvancedUpdateSettings = ref(false);
-let restartWaiting = ref(false);
-let restartStartTime = ref<number | string | null>(null);
-let restartPollTimer: ReturnType<typeof setInterval> | null = null;
-let restartCompleted = ref(false);
-let restartReloadCountdown = ref(3);
-let restartReloadTimer: ReturnType<typeof setInterval> | null = null;
-const RESTART_FEEDBACK_DELAY_SECONDS = 3;
-const RESTART_START_TIME_POLL_INTERVAL_MS = 2000;
-type DownloadStageStatus = "pending" | "running" | "done" | "error";
-type DownloadStage = {
-  status: DownloadStageStatus;
-  downloaded: number;
-  total: number;
-  percent: number;
-  speed: number;
-};
-type UpdateProgress = {
-  id: string;
-  status: "idle" | "running" | "success" | "error";
-  stage: string;
-  version: string;
-  message: string;
-  overall_percent: number;
-  stages: Record<string, DownloadStage>;
-};
-const createEmptyDownloadStage = (
-  status: DownloadStageStatus = "pending",
-): DownloadStage => ({
-  status,
-  downloaded: 0,
-  total: 0,
-  percent: 0,
-  speed: 0,
-});
-const createEmptyUpdateProgress = (): UpdateProgress => ({
-  id: "",
-  status: "idle",
-  stage: "preparing",
-  version: "",
-  message: "",
-  overall_percent: 0,
-  stages: {
-    dashboard: createEmptyDownloadStage(),
-    core: createEmptyDownloadStage(),
-  },
-});
-let updateProgress = ref<UpdateProgress>(createEmptyUpdateProgress());
-let updateProgressTimer: ReturnType<typeof setInterval> | null = null;
+const manualUpdateDialog = ref(false);
+const botCurrVersion = ref("");
 const isDesktopReleaseMode = ref(
   typeof window !== "undefined" && !!window.astrbotDesktop?.isDesktop,
-);
-const desktopUpdateDialog = ref(false);
-const desktopUpdateChecking = ref(false);
-const desktopUpdateInstalling = ref(false);
-const desktopUpdateHasNewVersion = ref(false);
-const desktopUpdateCurrentVersion = ref("-");
-const desktopUpdateLatestVersion = ref("-");
-const desktopUpdateStatus = ref("");
-const desktopDownloadProgress = ref<AstrBotDesktopAppUpdateProgress | null>(null);
-const appHasNewVersion = computed(() =>
-  isDesktopReleaseMode.value
-    ? desktopUpdateHasNewVersion.value
-    : hasNewVersion.value,
-);
-const hasAvailableUpdate = computed(
-  () =>
-    appHasNewVersion.value ||
-    (!isDesktopReleaseMode.value && dashboardHasNewVersion.value),
 );
 const isChatPath = computed(
   () => route.path === "/chat" || route.path.startsWith("/chat/"),
@@ -171,88 +80,6 @@ const chatHeaderStyle = computed(() => {
     "--astrbot-chat-sidebar-width": `${sidebarWidth + (!smAndDown.value && customizer.chatNavigationInSidebar ? 56 : 0)}px`,
     "--astrbot-workbench-preferred-width": chatHeader.workbenchWidth ? `${chatHeader.workbenchWidth}px` : undefined,
   };
-});
-const getAppUpdaterBridge = (): AstrBotAppUpdaterBridge | null => {
-  if (typeof window === "undefined") {
-    return null;
-  }
-  const bridge = window.astrbotAppUpdater;
-  if (
-    bridge &&
-    typeof bridge.checkForAppUpdate === "function" &&
-    typeof bridge.installAppUpdate === "function"
-  ) {
-    return bridge;
-  }
-  return null;
-};
-
-const getSelectedGitHubProxy = () => {
-  if (typeof window === "undefined" || !window.localStorage) return "";
-  return localStorage.getItem("githubProxyRadioValue") === "1"
-    ? localStorage.getItem("selectedGitHubProxy") || ""
-    : "";
-};
-
-// Release Notes Modal
-let releaseNotesDialog = ref(false);
-let selectedReleaseNotes = ref("");
-let selectedReleaseTag = ref("");
-
-const releasesHeader = computed(() => [
-  { title: t("core.header.updateDialog.table.tag"), key: "tag_name" },
-  {
-    title: t("core.header.updateDialog.table.publishDate"),
-    key: "published_at",
-  },
-  { title: t("core.header.updateDialog.table.content"), key: "body" },
-  { title: t("core.header.updateDialog.table.actions"), key: "switch" },
-]);
-const visibleReleases = computed(() =>
-  showPreReleases.value
-    ? releases.value
-    : releases.value.filter((item: any) => !isPreRelease(item.tag_name)),
-);
-const firstReleasePageItems = computed(() => visibleReleases.value.slice(0, 6));
-const firstReleasePageHasPreRelease = computed(() =>
-  firstReleasePageItems.value.some((item: any) => isPreRelease(item.tag_name)),
-);
-const updateStageItems = computed(() => [
-  {
-    key: "dashboard",
-    title: t("core.header.updateDialog.progress.dashboard"),
-    progress:
-      updateProgress.value.stages.dashboard || createEmptyDownloadStage(),
-  },
-  {
-    key: "core",
-    title: t("core.header.updateDialog.progress.core"),
-    progress: updateProgress.value.stages.core || createEmptyDownloadStage(),
-  },
-]);
-const updateProgressMessage = computed(() => {
-  if (updateProgress.value.status === "error") {
-    return (
-      updateProgress.value.message ||
-      t("core.header.updateDialog.progress.failed")
-    );
-  }
-  if (updateProgress.value.status === "success") {
-    return (
-      updateProgress.value.message ||
-      t("core.header.updateDialog.progress.completed")
-    );
-  }
-  if (updateProgress.value.stage === "dependencies") {
-    return t("core.header.updateDialog.progress.dependencies");
-  }
-  if (updateProgress.value.stage === "restart") {
-    return t("core.header.updateDialog.progress.restart");
-  }
-  return (
-    updateProgress.value.message ||
-    t("core.header.updateDialog.progress.preparing")
-  );
 });
 // Form validation
 const formValid = ref(true);
@@ -305,136 +132,9 @@ const accountEditStatus = ref({
   message: "",
 });
 
-function cancelDesktopUpdate() {
-  if (desktopUpdateInstalling.value) {
-    return;
-  }
-  desktopUpdateDialog.value = false;
-}
-
-async function checkDesktopUpdate(showDialog = false) {
-  if (desktopUpdateInstalling.value) return;
-  if (showDialog) desktopUpdateDialog.value = true;
-  if (desktopUpdateChecking.value) return;
-  desktopDownloadProgress.value = null;
-  desktopUpdateChecking.value = true;
-  desktopUpdateInstalling.value = false;
-  desktopUpdateHasNewVersion.value = false;
-  desktopUpdateCurrentVersion.value = "-";
-  desktopUpdateLatestVersion.value = "-";
-  desktopUpdateStatus.value = t("core.header.updateDialog.desktopApp.checking");
-
-  const bridge = getAppUpdaterBridge();
-  if (!bridge) {
-    console.warn("[desktop-update] App updater bridge is unavailable.");
-    desktopUpdateChecking.value = false;
-    desktopUpdateStatus.value = t(
-      "core.header.updateDialog.desktopApp.checkFailed",
-    );
-    return;
-  }
-
-  let checkTimeout: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const result = await Promise.race([
-      bridge.checkForAppUpdate(),
-      new Promise<never>((_, reject) => {
-        checkTimeout = setTimeout(() => {
-          reject(new Error("Desktop app update check timed out."));
-        }, 30_000);
-      }),
-    ]);
-    if (!result?.ok) {
-      console.warn(
-        "[desktop-update] Failed to check for app updates.",
-        result?.reason || "Unknown error",
-      );
-      desktopUpdateCurrentVersion.value = result?.currentVersion || "-";
-      desktopUpdateLatestVersion.value =
-        result?.latestVersion || result?.currentVersion || "-";
-      desktopUpdateStatus.value =
-        result?.reason || t("core.header.updateDialog.desktopApp.checkFailed");
-      return;
-    }
-
-    desktopUpdateCurrentVersion.value = result.currentVersion || "-";
-    desktopUpdateLatestVersion.value =
-      result.latestVersion || result.currentVersion || "-";
-    desktopUpdateHasNewVersion.value = !!result.hasUpdate;
-    desktopUpdateStatus.value = result.hasUpdate
-      ? t("core.header.updateDialog.desktopApp.hasNewVersion")
-      : t("core.header.updateDialog.desktopApp.isLatest");
-  } catch (error) {
-    console.error("[desktop-update] Failed to check for app updates.", error);
-    desktopUpdateStatus.value = t(
-      "core.header.updateDialog.desktopApp.checkFailed",
-    );
-  } finally {
-    if (checkTimeout !== undefined) clearTimeout(checkTimeout);
-    desktopUpdateChecking.value = false;
-  }
-}
-
-async function confirmDesktopUpdate() {
-  if (!desktopUpdateHasNewVersion.value || desktopUpdateInstalling.value) {
-    return;
-  }
-
-  const bridge = getAppUpdaterBridge();
-  if (!bridge) {
-    desktopUpdateStatus.value = t(
-      "core.header.updateDialog.desktopApp.installFailed",
-    );
-    return;
-  }
-
-  desktopUpdateInstalling.value = true;
-  desktopDownloadProgress.value = null;
-  desktopUpdateStatus.value = t(
-    "core.header.updateDialog.desktopApp.installing",
-  );
-
-  try {
-    const result = await bridge.installAppUpdate((progress) => {
-      if (
-        desktopUpdateInstalling.value &&
-        ["downloading", "verifying", "installing"].includes(progress?.phase)
-      ) {
-        desktopDownloadProgress.value = progress;
-      }
-    });
-    if (result?.ok) {
-      desktopUpdateDialog.value = false;
-      return;
-    }
-    desktopUpdateStatus.value =
-      result?.reason || t("core.header.updateDialog.desktopApp.installFailed");
-  } catch (error) {
-    console.error(error);
-    desktopUpdateStatus.value = t(
-      "core.header.updateDialog.desktopApp.installFailed",
-    );
-  } finally {
-    desktopUpdateInstalling.value = false;
-  }
-}
-
 function handleUpdateClick() {
-  if (isDesktopReleaseMode.value) {
-    void checkDesktopUpdate(true);
-    return;
-  }
-  checkUpdate();
-  getReleases();
-  updateStatusDialog.value = true;
+  manualUpdateDialog.value = true;
 }
-
-// 检测是否为预发布版本
-const isPreRelease = (version: string) => {
-  const preReleaseKeywords = ["alpha", "beta", "rc", "pre", "preview", "dev"];
-  const lowerVersion = version.toLowerCase();
-  return preReleaseKeywords.some((keyword) => lowerVersion.includes(keyword));
-};
 
 // 账户修改
 function accountEdit() {
@@ -492,7 +192,6 @@ function getVersion() {
     .version()
     .then((res) => {
       botCurrVersion.value = "v" + (res.data.data.version || "");
-      dashboardCurrentVersion.value = res.data.data?.dashboard_version || "";
       commonStore.setAstrBotVersion(
         res.data.data.version || "",
         res.data.data?.dashboard_version || undefined,
@@ -553,371 +252,6 @@ function initPasswordWarningFromStorage() {
   }
 }
 
-function checkUpdate() {
-  updateStatus.value = t("core.header.updateDialog.status.checking");
-  updatesApi
-    .check()
-    .then((res) => {
-      const backendHasNewVersion = !isDesktopReleaseMode.value && res.data.data.has_new_version;
-      hasNewVersion.value = backendHasNewVersion;
-
-      if (backendHasNewVersion) {
-        releaseMessage.value = res.data.message || "";
-        updateStatus.value = t("core.header.version.hasNewVersion");
-      } else {
-        updateStatus.value = res.data.message || "";
-      }
-      dashboardHasNewVersion.value = isDesktopReleaseMode.value
-        ? false
-        : res.data.data.dashboard_has_new_version;
-    })
-    .catch((err) => {
-      if (isLegacyFallbackError(err)) {
-        console.log(err);
-        return;
-      }
-      if (err.response && err.response.status == 401) {
-        console.log("401");
-        authStore.logout();
-        return;
-      }
-      console.log(err);
-      updateStatus.value = err;
-    });
-}
-
-function getReleases() {
-  releasesLoading.value = true;
-  return updatesApi
-    .releases()
-    .then((res) => {
-      releases.value = res.data.data.map((item: any) => {
-        item.published_at = new Date(item.published_at).toLocaleString();
-        return item;
-      });
-    })
-    .catch((err) => {
-      console.log(err);
-    })
-    .finally(() => {
-      releasesLoading.value = false;
-    });
-}
-
-function formatDownloadSize(value: number) {
-  if (!value || value <= 0) {
-    return "-";
-  }
-  if (value < 1024 * 1024) {
-    return `${(value / 1024).toFixed(1)} KB`;
-  }
-  return `${(value / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function formatDownloadSpeed(value: number) {
-  if (!value || value <= 0) {
-    return "-";
-  }
-  if (value < 1024) {
-    return `${value.toFixed(1)} KB/s`;
-  }
-  return `${(value / 1024).toFixed(1)} MB/s`;
-}
-
-function getStageStatusColor(status: DownloadStageStatus) {
-  if (status === "done") {
-    return "success";
-  }
-  if (status === "running") {
-    return "primary";
-  }
-  if (status === "error") {
-    return "error";
-  }
-  return "grey";
-}
-
-function getStageStatusIcon(status: DownloadStageStatus) {
-  if (status === "done") {
-    return "mdi-check-circle";
-  }
-  if (status === "running") {
-    return "mdi-progress-download";
-  }
-  if (status === "error") {
-    return "mdi-alert-circle";
-  }
-  return "mdi-circle-outline";
-}
-
-function stopUpdateProgressPolling() {
-  if (updateProgressTimer) {
-    clearInterval(updateProgressTimer);
-    updateProgressTimer = null;
-  }
-}
-
-function stopRestartPolling() {
-  if (restartPollTimer) {
-    clearInterval(restartPollTimer);
-    restartPollTimer = null;
-  }
-}
-
-function stopRestartReloadTimer() {
-  if (restartReloadTimer) {
-    clearInterval(restartReloadTimer);
-    restartReloadTimer = null;
-  }
-}
-
-function resetRestartFeedbackState() {
-  stopRestartReloadTimer();
-  stopRestartPolling();
-  restartCompleted.value = false;
-  restartReloadCountdown.value = RESTART_FEEDBACK_DELAY_SECONDS;
-  restartWaiting.value = false;
-}
-
-async function fetchAstrBotStartTime() {
-  const res = await statsApi.startTime();
-  const rawStartTime = res.data?.data?.start_time;
-  const parsedStartTime =
-    typeof rawStartTime === "number" ? rawStartTime : Number(rawStartTime || 0);
-  const startTime = Number.isFinite(parsedStartTime) ? parsedStartTime : 0;
-  commonStore.startTime = startTime;
-  return startTime;
-}
-
-function reloadAfterUpdate() {
-  stopRestartReloadTimer();
-  reloadWithCacheBuster();
-}
-
-function reloadWithCacheBuster() {
-  const url = new URL(window.location.href);
-  url.searchParams.set("_r", Date.now().toString());
-  window.location.replace(url.toString());
-}
-
-function showRestartCompleted() {
-  if (restartCompleted.value) {
-    return;
-  }
-  stopUpdateProgressPolling();
-  stopRestartReloadTimer();
-  restartWaiting.value = false;
-  restartCompleted.value = true;
-  restartReloadCountdown.value = RESTART_FEEDBACK_DELAY_SECONDS;
-  updateProgress.value = {
-    ...updateProgress.value,
-    status: "success",
-    stage: "done",
-    message: t("core.header.updateDialog.progress.successReady"),
-    overall_percent: 100,
-  };
-  restartReloadTimer = setInterval(() => {
-    if (restartReloadCountdown.value <= 1) {
-      reloadAfterUpdate();
-      return;
-    }
-    restartReloadCountdown.value -= 1;
-  }, 1000);
-}
-
-function waitForAstrBotRestart(
-  initialStartTime: number | string | null,
-  showWaiting = true,
-) {
-  if (restartCompleted.value) {
-    return;
-  }
-  if (showWaiting && !restartWaiting.value) {
-    restartWaiting.value = true;
-    restartStartTime.value = initialStartTime;
-    updateProgress.value = {
-      ...updateProgress.value,
-      stage: "restart",
-      status: "success",
-      message: t("core.header.updateDialog.progress.restarting"),
-      overall_percent: 100,
-    };
-  }
-  if (restartPollTimer) {
-    return;
-  }
-
-  restartStartTime.value = initialStartTime;
-
-  const poll = async () => {
-    try {
-      const currentStartTime = await fetchAstrBotStartTime();
-      if (
-        initialStartTime !== null &&
-        currentStartTime !== null &&
-        currentStartTime !== initialStartTime
-      ) {
-        stopRestartPolling();
-        showRestartCompleted();
-      }
-    } catch (_error) {
-      // Backend may be unavailable while the process is restarting.
-    }
-  };
-
-  void poll();
-  restartPollTimer = setInterval(() => {
-    void poll();
-  }, RESTART_START_TIME_POLL_INTERVAL_MS);
-}
-
-function applyUpdateProgress(payload: UpdateProgress) {
-  if (
-    payload.status === "idle" &&
-    payload.id === updateProgress.value.id &&
-    updateProgress.value.status !== "idle"
-  ) {
-    return;
-  }
-  updateProgress.value = {
-    ...createEmptyUpdateProgress(),
-    ...payload,
-    stages: {
-      ...createEmptyUpdateProgress().stages,
-      ...(payload.stages || {}),
-    },
-  };
-  if (payload.stage === "restart") {
-    stopUpdateProgressPolling();
-    waitForAstrBotRestart(restartStartTime.value);
-    return;
-  }
-  if (payload.status === "success" || payload.status === "error") {
-    stopUpdateProgressPolling();
-  }
-  if (payload.status === "error") {
-    stopRestartPolling();
-  }
-  if (payload.status === "success") {
-    waitForAstrBotRestart(restartStartTime.value);
-  }
-}
-
-function startUpdateProgressPolling(progressId: string) {
-  stopUpdateProgressPolling();
-  const poll = () => {
-    updatesApi
-      .progress(progressId)
-      .then((res) => {
-        if (res.data?.data) {
-          applyUpdateProgress(res.data.data);
-        }
-      })
-      .catch((err) => {
-        console.log(err);
-      });
-  };
-  poll();
-  updateProgressTimer = setInterval(poll, 800);
-}
-
-async function switchVersion(targetVersion: string) {
-  const progressId =
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID()
-      : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  let initialStartTime: number | string | null = commonStore.getStartTime();
-  if (initialStartTime === -1) {
-    initialStartTime = null;
-  }
-  updateProgress.value = {
-    ...createEmptyUpdateProgress(),
-    id: progressId,
-    status: "running",
-    version: targetVersion,
-    message: t("core.header.updateDialog.progress.preparing"),
-  } as UpdateProgress;
-  resetRestartFeedbackState();
-  updateStatus.value = t("core.header.updateDialog.status.switching");
-  installLoading.value = true;
-
-  if (initialStartTime === null) {
-    try {
-      initialStartTime = await fetchAstrBotStartTime();
-    } catch (_error) {
-      initialStartTime = null;
-    }
-  }
-  restartStartTime.value = initialStartTime;
-  waitForAstrBotRestart(initialStartTime, false);
-  startUpdateProgressPolling(progressId);
-
-  updatesApi
-    .core({
-      version: targetVersion,
-      proxy: getSelectedGitHubProxy(),
-      progress_id: progressId,
-    })
-    .then((res) => {
-      updateStatus.value = res.data.message || "";
-      if (res.data.status === "error") {
-        stopUpdateProgressPolling();
-        stopRestartPolling();
-        updateProgress.value = {
-          ...updateProgress.value,
-          status: "error",
-          message:
-            res.data.message ||
-            t("core.header.updateDialog.progress.failed"),
-        };
-      }
-    })
-    .catch((err) => {
-      console.log(err);
-      stopUpdateProgressPolling();
-      if (!err?.response && restartPollTimer) {
-        waitForAstrBotRestart(restartStartTime.value);
-        updateStatus.value = t("core.header.updateDialog.progress.restarting");
-        return;
-      }
-      stopRestartPolling();
-      updateStatus.value = err;
-      updateProgress.value = {
-        ...updateProgress.value,
-        status: "error",
-        message:
-          err?.response?.data?.message ||
-          err?.message ||
-          t("core.header.updateDialog.progress.failed"),
-      };
-    })
-    .finally(() => {
-      installLoading.value = false;
-    });
-}
-
-function updateDashboard() {
-  updatingDashboardLoading.value = true;
-  updateStatus.value = t("core.header.updateDialog.status.updating");
-  updatesApi
-    .dashboard()
-    .then((res) => {
-      updateStatus.value = res.data.message || "";
-      if (res.data.status == "ok") {
-        setTimeout(() => {
-          reloadWithCacheBuster();
-        }, 1000);
-      }
-    })
-    .catch((err) => {
-      console.log(err);
-      updateStatus.value = err;
-    })
-    .finally(() => {
-      updatingDashboardLoading.value = false;
-    });
-}
-
 // 主题选项配置
 const themeOptions = [
   { mode: 'light' as const,  icon: 'mdi-white-balance-sunny', labelKey: 'core.header.buttons.theme.light'  },
@@ -930,23 +264,10 @@ function setThemeMode(mode: 'light' | 'dark' | 'system') {
   theme.global.name.value = customizer.uiTheme;
 }
 
-function openReleaseNotesDialog(body: string, tag: string) {
-  selectedReleaseNotes.value = body;
-  selectedReleaseTag.value = tag;
-  releaseNotesDialog.value = true;
-}
-
 getVersion();
-checkUpdate();
 initPasswordWarningFromStorage();
 
 commonStore.getStartTime();
-
-onUnmounted(() => {
-  stopUpdateProgressPolling();
-  stopRestartPolling();
-  stopRestartReloadTimer();
-});
 
 // 视图模式切换
 onMounted(() => {
@@ -973,11 +294,6 @@ onMounted(() => {
 // 监听 viewMode 变化，切换到 bot 模式时跳转到首页
 // 保存 bot 模式的最後路由
 // 監聽 route 變化，保存最後一次 bot 路由
-watch(showPreReleases, (value) => {
-  if (typeof window === "undefined") return;
-  localStorage.setItem(SHOW_PRE_RELEASES_KEY, value ? "true" : "false");
-});
-
 watch(
   () => route.fullPath,
   (newPath) => {
@@ -1071,10 +387,6 @@ const changeLanguage = async (langCode: string) => {
 onMounted(async () => {
   const runtimeInfo = await getDesktopRuntimeInfo();
   isDesktopReleaseMode.value = runtimeInfo.isDesktopRuntime;
-  if (isDesktopReleaseMode.value) {
-    dashboardHasNewVersion.value = false;
-    void checkDesktopUpdate();
-  }
 
   // The toolbar band doubles as the window drag region on desktop (no native title bar).
   // Interactive children stay clickable because the handler only fires when the hit
@@ -1120,21 +432,6 @@ onMounted(async () => {
     </div>
 
     <v-spacer />
-
-    <!-- Desktop keeps the update notice visible in both Bot and Chat modes. -->
-    <button
-      v-if="hasAvailableUpdate && (!isChatPath || isDesktopReleaseMode)"
-      type="button"
-      class="update-notice mr-4 hidden-xs text-no-wrap"
-      @click="handleUpdateClick"
-    >
-      <small v-if="appHasNewVersion">
-        {{ t("core.header.version.hasNewVersion") }}
-      </small>
-      <small v-else-if="dashboardHasNewVersion && !isDesktopReleaseMode">
-        {{ t("core.header.version.dashboardHasNewVersion") }}
-      </small>
-    </button>
 
     <div class="header-actions" :class="{ 'chat-header-actions': isChatPath }">
       <v-btn
@@ -1192,9 +489,7 @@ onMounted(async () => {
             icon
             :ripple="false"
           >
-            <v-badge :model-value="hasAvailableUpdate" color="primary" dot floating>
-              <v-icon>mdi-dots-vertical</v-icon>
-            </v-badge>
+            <v-icon>mdi-dots-vertical</v-icon>
             <span class="header-toolbar-label">{{ t("core.navigation.options") }}</span>
           </v-btn>
         </template>
@@ -1361,16 +656,8 @@ onMounted(async () => {
           <v-icon>mdi-arrow-up-circle</v-icon>
         </template>
         <v-list-item-title>{{
-          t("core.header.updateDialog.title")
+          t("core.header.manualUpdate.title")
         }}</v-list-item-title>
-        <template
-          v-slot:append
-          v-if="hasAvailableUpdate"
-        >
-          <v-chip size="x-small" color="primary" variant="tonal" class="ml-2"
-            >!</v-chip
-          >
-        </template>
       </v-list-item>
 
       <!-- 账户按钮 -->
@@ -1430,457 +717,25 @@ onMounted(async () => {
       </div>
     </div>
 
-    <!-- 更新对话框 -->
-    <v-dialog
-      v-model="updateStatusDialog"
-      :width="$vuetify.display.smAndDown ? '100%' : '920'"
-      :fullscreen="$vuetify.display.xs"
-    >
-      <v-card>
-        <v-card-title class="text-h3 pa-4 pb-0 pl-6 mobile-card-title">
-          <span>{{
-            t("core.header.updateDialog.title")
-          }}</span>
-          <v-btn
-            v-if="$vuetify.display.xs"
-            icon
-            variant="text"
-            @click="updateStatusDialog = false"
-          >
-            <v-icon>mdi-close</v-icon>
-          </v-btn>
-        </v-card-title>
-        <v-card-text>
-          <v-container>
-            <div class="update-summary">
-              <div>
-                <div class="text-caption text-medium-emphasis">
-                  {{ t("core.header.updateDialog.currentVersion") }}
-                </div>
-                <div class="text-h2 font-weight-bold">{{ botCurrVersion }}</div>
-              </div>
-              <v-chip
-                :color="hasNewVersion ? 'primary' : 'success'"
-                variant="tonal"
-                size="small"
-              >
-                {{
-                  hasNewVersion
-                    ? t("core.header.version.hasNewVersion")
-                    : updateStatus
-                }}
-              </v-chip>
-            </div>
-
-            <div
-              v-if="installLoading || updateProgress.status !== 'idle'"
-              class="update-progress-panel mt-5"
-              :class="{ 'update-progress-panel--success': restartCompleted }"
-            >
-              <div
-                v-if="restartCompleted"
-                class="update-feedback-panel update-feedback-panel--success"
-              >
-                <v-icon
-                  icon="mdi-check-circle"
-                  color="success"
-                  size="46"
-                ></v-icon>
-                <div class="text-subtitle-1 font-weight-medium">
-                  {{ t("core.header.updateDialog.progress.successReady") }}
-                </div>
-                <div class="text-caption text-medium-emphasis">
-                  {{
-                    t("core.header.updateDialog.progress.autoReloadIn", {
-                      seconds: restartReloadCountdown,
-                    })
-                  }}
-                </div>
-                <v-btn
-                  color="success"
-                  variant="tonal"
-                  size="small"
-                  @click="reloadAfterUpdate"
-                >
-                  <v-icon class="mr-1" size="18">mdi-refresh</v-icon>
-                  {{ t("core.header.updateDialog.progress.reloadNow") }}
-                </v-btn>
-              </div>
-
-              <div v-else-if="restartWaiting" class="update-feedback-panel">
-                <v-progress-circular
-                  indeterminate
-                  color="primary"
-                  size="42"
-                  width="4"
-                ></v-progress-circular>
-                <div class="text-subtitle-1 font-weight-medium">
-                  {{ t("core.header.updateDialog.progress.restarting") }}
-                </div>
-              </div>
-
-              <template v-else>
-                <div class="d-flex align-center justify-space-between mb-2">
-                  <div>
-                    <div class="text-subtitle-1 font-weight-medium">
-                      {{ updateProgressMessage }}
-                    </div>
-                    <div class="text-caption text-medium-emphasis">
-                      {{ t("core.header.updateDialog.progress.target") }}
-                      {{ updateProgress.version || "latest" }}
-                    </div>
-                  </div>
-                  <div class="text-h6 font-weight-bold">
-                    {{ updateProgress.overall_percent }}%
-                  </div>
-                </div>
-                <v-progress-linear
-                  :model-value="updateProgress.overall_percent"
-                  height="8"
-                  rounded
-                  color="primary"
-                ></v-progress-linear>
-
-                <div class="update-stage-list mt-4">
-                  <div
-                    v-for="stage in updateStageItems"
-                    :key="stage.key"
-                    class="update-stage-row"
-                  >
-                    <v-icon
-                      :icon="getStageStatusIcon(stage.progress.status)"
-                      :color="getStageStatusColor(stage.progress.status)"
-                      size="22"
-                    ></v-icon>
-                    <div class="update-stage-content">
-                      <div class="d-flex align-center justify-space-between">
-                        <span class="font-weight-medium">{{
-                          stage.title
-                        }}</span>
-                        <span class="text-caption">
-                          {{ stage.progress.percent }}%
-                        </span>
-                      </div>
-                      <v-progress-linear
-                        :model-value="stage.progress.percent"
-                        height="5"
-                        rounded
-                        :color="getStageStatusColor(stage.progress.status)"
-                        class="mt-2"
-                      ></v-progress-linear>
-                      <div class="update-stage-meta">
-                        <span>
-                          {{ formatDownloadSize(stage.progress.downloaded) }} /
-                          {{ formatDownloadSize(stage.progress.total) }}
-                        </span>
-                        <span>{{
-                          formatDownloadSpeed(stage.progress.speed)
-                        }}</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </template>
-            </div>
-
-            <div v-if="releaseMessage && !installLoading" class="mt-5">
-              <div class="d-flex align-center justify-space-between mb-2">
-                <h3 class="text-subtitle-1 font-weight-medium">
-                  {{ t("core.header.updateDialog.releaseNotes.title") }}
-                </h3>
-                <v-btn
-                  variant="text"
-                  size="small"
-                  @click="
-                    openReleaseNotesDialog(
-                      releaseMessage,
-                      t('core.header.updateDialog.releaseNotes.latestLabel'),
-                    )
-                  "
-                >
-                  {{ t("core.header.updateDialog.table.view") }}
-                </v-btn>
-              </div>
-              <div class="release-message-preview">
-                <MarkdownRender
-                  :content="releaseMessage"
-                  :is-dark="isDarkTheme"
-                  :typewriter="false"
-                  class="markdown-content"
-                />
-              </div>
-            </div>
-
-            <!-- 发行版 -->
-            <div class="mt-5">
-              <div class="release-table-toolbar mb-3">
-                <div class="text-subtitle-1 font-weight-medium">
-                  {{ t("core.header.updateDialog.releases") }}
-                </div>
-                <v-switch
-                  v-model="showPreReleases"
-                  class="release-prerelease-switch"
-                  color="warning"
-                  density="compact"
-                  hide-details
-                  inset
-                  :label="t('core.header.updateDialog.showPreReleases')"
-                ></v-switch>
-              </div>
-
-              <v-alert
-                v-if="!installLoading && firstReleasePageHasPreRelease"
-                type="warning"
-                variant="tonal"
-                border="start"
-                density="compact"
-                class="mb-4"
-              >
-                <template v-slot:prepend>
-                  <v-icon>mdi-alert-circle-outline</v-icon>
-                </template>
-                <div class="text-body-2">
-                  <strong>{{
-                    t("core.header.updateDialog.preReleaseWarning.title")
-                  }}</strong>
-                  <br />
-                  {{
-                    t("core.header.updateDialog.preReleaseWarning.description")
-                  }}
-                  <a
-                    href="https://github.com/AstrBotDevs/AstrBot/issues"
-                    target="_blank"
-                    class="text-decoration-none"
-                  >
-                    {{
-                      t("core.header.updateDialog.preReleaseWarning.issueLink")
-                    }}
-                  </a>
-                </div>
-              </v-alert>
-
-              <v-data-table
-                :headers="releasesHeader"
-                :items="visibleReleases"
-                item-key="name"
-                :items-per-page="6"
-                density="comfortable"
-                :loading="releasesLoading"
-              >
-                <template v-slot:item.tag_name="{ item }: { item: any }">
-                  <div class="d-flex align-center">
-                    <span>{{ item.tag_name }}</span>
-                    <v-chip
-                      v-if="isPreRelease(item.tag_name)"
-                      size="x-small"
-                      color="warning"
-                      variant="tonal"
-                      class="ml-2"
-                    >
-                      {{ t("core.header.updateDialog.preRelease") }}
-                    </v-chip>
-                  </div>
-                </template>
-                <template
-                  v-slot:item.body="{
-                    item,
-                  }: {
-                    item: { body: string; tag_name: string };
-                  }"
-                >
-                  <v-btn
-                    @click="openReleaseNotesDialog(item.body, item.tag_name)"
-                    rounded="xl"
-                    variant="tonal"
-                    color="primary"
-                    size="x-small"
-                    >{{ t("core.header.updateDialog.table.view") }}</v-btn
-                  >
-                </template>
-                <template
-                  v-slot:item.switch="{ item }: { item: { tag_name: string } }"
-                >
-                  <v-btn
-                    @click="switchVersion(item.tag_name)"
-                    variant="tonal"
-                    color="primary"
-                    size="small"
-                    :disabled="installLoading"
-                  >
-                    {{ t("core.header.updateDialog.table.switch") }}
-                  </v-btn>
-                </template>
-              </v-data-table>
-            </div>
-
-            <div v-if="!installLoading" class="advanced-update-settings mt-5">
-              <button
-                class="advanced-settings-toggle"
-                type="button"
-                @click="
-                  showAdvancedUpdateSettings = !showAdvancedUpdateSettings
-                "
-              >
-                <span>{{
-                  t("core.header.updateDialog.advancedSettings")
-                }}</span>
-                <v-icon
-                  :icon="
-                    showAdvancedUpdateSettings
-                      ? 'mdi-chevron-down'
-                      : 'mdi-chevron-right'
-                  "
-                  size="20"
-                ></v-icon>
-              </button>
-
-              <div
-                v-if="showAdvancedUpdateSettings"
-                class="dashboard-update-banner mt-3"
-              >
-                <div>
-                  <div class="font-weight-medium">
-                    {{ t("core.header.updateDialog.dashboardUpdate.title") }}
-                  </div>
-                  <div class="text-caption text-medium-emphasis">
-                    {{
-                      t(
-                        "core.header.updateDialog.dashboardUpdate.currentVersion",
-                      )
-                    }}
-                    {{ dashboardCurrentVersion }}
-                  </div>
-                  <div class="text-caption text-medium-emphasis">
-                    {{
-                      dashboardHasNewVersion
-                        ? t(
-                            "core.header.updateDialog.dashboardUpdate.hasNewVersion",
-                          )
-                        : t("core.header.updateDialog.dashboardUpdate.fallback")
-                    }}
-                  </div>
-                </div>
-                <v-btn
-                  color="primary"
-                  variant="tonal"
-                  @click="updateDashboard()"
-                  :loading="updatingDashboardLoading"
-                >
-                  {{
-                    t(
-                      "core.header.updateDialog.dashboardUpdate.downloadAndUpdate",
-                    )
-                  }}
-                </v-btn>
-              </div>
-            </div>
-          </v-container>
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer></v-spacer>
-          <v-btn
-            color="blue-darken-1"
-            variant="text"
-            @click="updateStatusDialog = false"
-          >
-            {{ t("core.common.close") }}
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
-
-    <!-- Release Notes Modal -->
-    <v-dialog v-model="releaseNotesDialog" max-width="800">
+    <v-dialog v-model="manualUpdateDialog" max-width="540">
       <v-card>
         <v-card-title class="text-h3 pa-4 pb-0 pl-6">
-          {{ t("core.header.updateDialog.releaseNotes.title") }}:
-          {{ selectedReleaseTag }}
+          {{ t("core.header.manualUpdate.title") }}
         </v-card-title>
-        <v-card-text
-          style="font-size: 14px; max-height: 400px; overflow-y: auto"
-        >
-          <MarkdownRender
-            :content="selectedReleaseNotes"
-            :is-dark="isDarkTheme"
-            :typewriter="false"
-            class="markdown-content"
-          />
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer></v-spacer>
-          <v-btn
-            color="blue-darken-1"
-            variant="text"
-            @click="releaseNotesDialog = false"
-          >
-            {{ t("core.common.close") }}
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
-
-    <v-dialog
-      v-model="desktopUpdateDialog"
-      :persistent="desktopUpdateInstalling"
-      max-width="460"
-    >
-      <v-card>
-        <v-card-title class="text-h3 pa-4 pb-0 pl-6">
-          {{ t("core.header.updateDialog.desktopApp.title") }}
-        </v-card-title>
-        <v-card-text>
-          <div class="mb-3">
-            {{ t("core.header.updateDialog.desktopApp.message") }}
-          </div>
-          <v-alert type="info" variant="tonal" density="compact">
-            <div>
-              {{ t("core.header.updateDialog.desktopApp.currentVersion") }}
-              <strong>{{ desktopUpdateCurrentVersion }}</strong>
-            </div>
-            <div>
-              {{ t("core.header.updateDialog.desktopApp.latestVersion") }}
-              <strong v-if="!desktopUpdateChecking">{{
-                desktopUpdateLatestVersion
-              }}</strong>
-              <v-progress-circular
-                v-else
-                indeterminate
-                size="16"
-                width="2"
-                class="ml-1"
-              />
-            </div>
+        <v-card-text class="pt-5">
+          <p class="mb-3">HaulBot {{ botCurrVersion }} · Build 1</p>
+          <p>{{ t("core.header.manualUpdate.description") }}</p>
+          <v-alert type="info" variant="tonal" class="mt-4">
+            {{ t("core.header.manualUpdate.internalBuild") }}
           </v-alert>
-          <DesktopUpdateProgress
-            v-if="desktopUpdateInstalling"
-            :progress="desktopDownloadProgress"
-          />
-          <div v-else class="text-caption mt-3" role="status">
-            {{ desktopUpdateStatus }}
-          </div>
         </v-card-text>
-        <v-card-actions>
-          <v-spacer></v-spacer>
-          <v-btn
-            color="grey"
-            variant="text"
-            @click="cancelDesktopUpdate"
-            :disabled="desktopUpdateInstalling"
-          >
-            {{ t("core.common.dialog.cancelButton") }}
+        <v-card-actions class="px-6 pb-4">
+          <v-spacer />
+          <v-btn variant="text" @click="manualUpdateDialog = false">
+            {{ t("core.common.close") }}
           </v-btn>
-          <v-btn
-            color="primary"
-            variant="tonal"
-            @click="confirmDesktopUpdate"
-            :loading="desktopUpdateInstalling"
-            :disabled="
-              desktopUpdateChecking ||
-              desktopUpdateInstalling ||
-              !desktopUpdateHasNewVersion
-            "
-          >
-            {{ t("core.common.dialog.confirmButton") }}
+          <v-btn color="primary" variant="tonal" href="https://github.com/Hzllo/HaulBot-desktop/releases" target="_blank" rel="noopener noreferrer">
+            {{ t("core.header.manualUpdate.download") }}
           </v-btn>
         </v-card-actions>
       </v-card>
@@ -2105,18 +960,6 @@ onMounted(async () => {
   margin-left: 0;
 }
 
-.release-table-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.release-prerelease-switch {
-  flex: 0 1 auto;
-}
-
 .top-header.chat-mode-header {
   background: var(--astrbot-chrome-bg, #fdfcfc) !important;
   border-bottom: 0;
@@ -2310,175 +1153,6 @@ onMounted(async () => {
   opacity: 0 !important;
 }
 
-/* 移动端对话框标题样式 */
-.mobile-card-title {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.update-summary {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 16px;
-}
-
-.update-progress-panel,
-.dashboard-update-banner,
-.release-message-preview {
-  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
-  border-radius: 8px;
-  padding: 16px;
-}
-
-.update-progress-panel {
-  overflow: hidden;
-  position: relative;
-  transition:
-    border-color 0.9s ease,
-    box-shadow 0.9s ease;
-}
-
-.update-progress-panel::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(
-    135deg,
-    rgba(var(--v-theme-success), 0.16),
-    rgba(var(--v-theme-success), 0.07)
-  );
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 1.1s ease;
-}
-
-.update-progress-panel > * {
-  position: relative;
-  z-index: 1;
-}
-
-.release-message-preview {
-  max-height: 220px;
-  overflow: hidden;
-  position: relative;
-}
-
-.release-message-preview::after {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  height: 56px;
-  background: linear-gradient(
-    to bottom,
-    rgba(var(--v-theme-surface), 0),
-    rgb(var(--v-theme-surface))
-  );
-  pointer-events: none;
-}
-
-.dashboard-update-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.update-progress-panel--success {
-  border-color: rgba(var(--v-theme-success), 0.48);
-  box-shadow: inset 0 0 0 1px rgba(var(--v-theme-success), 0.08);
-}
-
-.update-progress-panel--success::before {
-  animation: update-success-green-in 1.2s ease-out;
-  opacity: 1;
-}
-
-.update-feedback-panel {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  min-height: 150px;
-  padding: 18px 0 22px;
-  text-align: center;
-}
-
-.update-feedback-panel--success {
-  animation: update-success-content-in 0.45s ease-out both;
-}
-
-@keyframes update-success-green-in {
-  from {
-    opacity: 0;
-    transform: scale(1.04);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-@keyframes update-success-content-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.advanced-settings-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: rgb(var(--v-theme-on-surface));
-  cursor: pointer;
-  font: inherit;
-  font-weight: 500;
-  padding: 8px 0;
-  text-align: left;
-}
-
-.advanced-settings-toggle:hover {
-  color: rgb(var(--v-theme-primary));
-}
-
-.update-stage-list {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.update-stage-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-.update-stage-content {
-  flex: 1;
-  min-width: 0;
-}
-
-.update-stage-meta {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 6px;
-  color: rgba(var(--v-theme-on-surface), 0.62);
-  font-size: 12px;
-}
-
 /* 移动端样式优化 */
 @media (max-width: 600px) {
   .action-btn {
@@ -2528,11 +1202,6 @@ onMounted(async () => {
     padding-right: 8px;
   }
 
-  .update-summary,
-  .dashboard-update-banner {
-    align-items: stretch;
-    flex-direction: column;
-  }
 }
 
 /* The header doubles as a slim toolbar, so its actions follow the provider tab
@@ -2542,13 +1211,7 @@ onMounted(async () => {
   user-select: none;
 }
 
-.top-header .update-notice {
-  cursor: pointer;
-}
 
-.top-header .update-notice:hover {
-  text-decoration: underline;
-}
 
 /* Mount point for page-contextual toolbar content (see the template note). */
 .app-header-context {

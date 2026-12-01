@@ -13,7 +13,7 @@ import mattermostIcon from '@/assets/images/platform_logos/mattermost.svg?no-inl
  */
 export function getPlatformIcon(name) {
   if (name === 'webchat') {
-    return '/favicon.svg'
+    return '/haulbot-mark.png'
   } else if (name === 'aiocqhttp') {
     return new URL('@/assets/images/platform_logos/onebot.png', import.meta.url).href
   } else if (name === 'qq_official' || name === 'qq_official_webhook') {

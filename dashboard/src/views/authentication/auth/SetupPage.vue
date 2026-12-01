@@ -59,7 +59,7 @@ onMounted(async () => {
       <v-card-title>
         <div class="setup-header">
           <div class="setup-brand">
-            <img width="80" src="/favicon.svg" alt="AstrBot Logo">
+            <img width="156" src="/haulgo-logo.png" alt="HAULGO LOGISTICS" class="haulbot-login-logo">
           </div>
           <div class="d-flex align-center gap-1">
             <LanguageSwitcher />
@@ -127,6 +127,14 @@ onMounted(async () => {
 </template>
 
 <style lang="scss">
+.haulbot-login-logo {
+  background: #fff;
+  border-radius: 8px;
+  height: auto;
+  max-width: 48%;
+  padding: 8px;
+}
+
 .setup-page-container {
   background-color: rgb(var(--v-theme-containerBg));
   position: relative;

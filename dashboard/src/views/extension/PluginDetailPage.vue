@@ -10,7 +10,7 @@ import {
 import axios from "axios";
 import DOMPurify from "dompurify";
 import MarkdownIt from "markdown-it-ts";
-import defaultPluginIcon from "/favicon.svg";
+import defaultPluginIcon from "/haulbot-mark.png";
 import { pluginApi } from "@/api/v1";
 import { useI18n } from "@/i18n/composables";
 import { usePluginI18n } from "@/utils/pluginI18n";

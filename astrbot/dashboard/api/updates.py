@@ -4,7 +4,6 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 
 from astrbot.core import logger
-from astrbot.core.desktop_runtime import DESKTOP_MANAGED_RESTART_MESSAGE
 from astrbot.dashboard.async_utils import run_maybe_async
 from astrbot.dashboard.schemas import PipInstallRequest, UpdateRequest
 from astrbot.dashboard.services.update_service import (
@@ -59,11 +58,11 @@ def _service_response(result: UpdateServiceResult) -> JSONResponse:
 
 def _service_error(exc: UpdateServiceError) -> JSONResponse:
     logger.error(f"Dashboard update operation failed: {exc}", exc_info=True)
-    if exc.code == "desktop_managed":
+    if exc.code in {"desktop_managed", "manual_update"}:
         return JSONResponse(
             {
                 "status": "error",
-                "message": DESKTOP_MANAGED_RESTART_MESSAGE,
+                "message": str(exc),
                 "data": None,
             },
             status_code=200,

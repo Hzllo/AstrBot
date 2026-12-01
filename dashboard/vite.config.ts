@@ -62,6 +62,15 @@ export default defineConfig(({ command }) => ({
     ...(command === 'build' ? [mdiSubset()] : []),
     t2iShikiRuntimeAsset(),
     {
+      name: 'haulbot-core-version',
+      generateBundle() {
+        const source = readFileSync(new URL('../astrbot/__init__.py', import.meta.url), 'utf8');
+        const version = source.match(/^__version__ = "([^"]+)"/m)?.[1];
+        if (!version) throw new Error('Cannot read Core version for the WebUI bundle.');
+        this.emitFile({ type: 'asset', fileName: 'assets/version', source: `v${version}` });
+      },
+    },
+    {
       name: 'katex-woff2-only',
       enforce: 'pre',
       transform(source, id) {

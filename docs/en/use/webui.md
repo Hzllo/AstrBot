@@ -1,6 +1,6 @@
 # WebUI
 
-The AstrBot admin panel features plugin management, log viewing, visual configuration, statistics viewing, and more.
+The HaulBot admin panel features plugin management, log viewing, visual configuration, statistics viewing, and more. See the [HaulBot guide](./haulbot.md) for preview installation, manual updates, and source access.
 
 ## Navigation and Previous Entry Points
 
@@ -8,6 +8,7 @@ These paths use the current default sidebar with a fixed menu order. Extension i
 
 | Previous entry point or name | Current entry point |
 | --- | --- |
+| Update AstrBot / update WebUI separately | Top-right menu → Update HaulBot → download the complete installer |
 | Welcome / Welcome page | Overview (the `/welcome` URL remains available) |
 | Providers → Add Provider → Agent Runner | Config → Select a profile → AI → `…` beside the AI heading → Change execution mode |
 | Providers → Decision (after Chat Completion) | Providers → Decision (balance-scale icon, between Text to Speech and Embedding) |

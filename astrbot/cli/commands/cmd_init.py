@@ -29,7 +29,7 @@ async def initialize_astrbot(astrbot_root: Path, yes: bool = False) -> None:
 
     if not dot_astrbot.exists():
         if yes or click.confirm(
-            f"Install AstrBot to this directory? {astrbot_root}",
+            f"Install HaulBot to this directory? {astrbot_root}",
             default=True,
             abort=True,
         ):
@@ -60,7 +60,7 @@ def init(yes: bool) -> None:
     """
     from ..utils import get_astrbot_root
 
-    click.echo("Initializing AstrBot...")
+    click.echo("Initializing HaulBot...")
 
     astrbot_root = get_astrbot_root()
     lock_file = astrbot_root / "astrbot.lock"
@@ -69,7 +69,7 @@ def init(yes: bool) -> None:
     try:
         with lock.acquire():
             asyncio.run(initialize_astrbot(astrbot_root, yes=yes))
-            click.echo("Done! You can now run 'astrbot run' to start AstrBot")
+            click.echo("Done! You can now run 'astrbot run' to start HaulBot")
     except Timeout:
         raise click.ClickException(
             "Cannot acquire lock file. Please check if another instance is running"

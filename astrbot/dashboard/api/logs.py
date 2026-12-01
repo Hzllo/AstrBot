@@ -104,7 +104,7 @@ async def export_logs(
     return FileResponse(
         archive_path,
         media_type="application/zip",
-        filename=f"astrbot-diagnostics-{'raw-' if not redact else ''}{time.strftime('%Y%m%d-%H%M%S')}.zip",
+        filename=f"haulbot-diagnostics-{'raw-' if not redact else ''}{time.strftime('%Y%m%d-%H%M%S')}.zip",
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
         background=BackgroundTask(archive_path.unlink, missing_ok=True),
     )

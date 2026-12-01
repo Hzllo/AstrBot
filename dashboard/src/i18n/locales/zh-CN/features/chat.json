@@ -313,7 +313,7 @@
     },
     "ffmpegNotFound": {
       "title": "未找到 FFmpeg",
-      "description": "请在 AstrBot 运行环境中安装 FFmpeg 并确保其位于 PATH 中，然后重试。"
+      "description": "请在 HaulBot 运行环境中安装 FFmpeg 并确保其位于 PATH 中，然后重试。"
     },
     "generic": {
       "title": "这次回复未能完成",

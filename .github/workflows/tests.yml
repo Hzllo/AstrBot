@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - master
+      - feat/haulbot-branding
     paths-ignore:
       - README*.md
       - changelogs/**

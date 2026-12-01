@@ -1,4 +1,4 @@
-﻿{
+{
     "title": "Провайдеры моделей",
     "subtitle": "Настройка AI моделей для диалогов. Также поддерживает Dify, Coze, а также внешние Agent-сервисы.",
     "providers": {
@@ -30,7 +30,7 @@
         "decisionHints": {
             "apiBase": "Адрес System One. К базовому URL автоматически добавляется /systemone; завершите URL символом /, чтобы использовать его без изменений.",
             "model": "ID модели System One, например jev-latest, jev-preview или имя модели, указанное провайдером.",
-            "customHeaders": "HTTP-заголовки, добавляемые AstrBot к запросам принятия решений."
+            "customHeaders": "HTTP-заголовки, добавляемые HaulBot к запросам принятия решений."
         },
         "openaiDecisionHints": {
             "apiBase": "Базовый URL OpenAI API, по умолчанию https://api.openai.com/v1. Если URL не оканчивается на /decisions, этот путь добавляется автоматически.",
@@ -44,7 +44,7 @@
         },
         "stepfunTtsHints": {
             "model": "ID модели StepFun TTS. По умолчанию используется stepaudio-3-tts.",
-            "apiBase": "Для API в Китае используется https://api.stepfun.com/v1 (по умолчанию), за пределами Китая — https://api.stepfun.ai/v1. Для Step Plan используйте https://api.stepfun.com/step_plan/v1 в Китае или https://api.stepfun.ai/step_plan/v1 за его пределами. AstrBot автоматически добавляет /audio/speech."
+            "apiBase": "Для API в Китае используется https://api.stepfun.com/v1 (по умолчанию), за пределами Китая — https://api.stepfun.ai/v1. Для Step Plan используйте https://api.stepfun.com/step_plan/v1 в Китае или https://api.stepfun.ai/step_plan/v1 за его пределами. HaulBot автоматически добавляет /audio/speech."
         }
     },
     "availability": {
@@ -120,7 +120,7 @@
           "title": "Новый провайдер моделей",
           "sponsors": "Спонсоры",
           "sponsorInfoTitle": "Спонсоры AstrBot",
-          "sponsorInfoBody": "AstrBot — бесплатный проект с открытым исходным кодом, работа которого поддерживается спонсорами. Когда вы подключаете модели через сервисы наших спонсоров, мы можем получать небольшой доход. Используя эти сервисы, вы можете поддержать нас.",
+          "sponsorInfoBody": "Эти сервисы поддерживают исходный проект AstrBot. Возможный доход от рекомендаций поступает его сопровождающим, а не HaulBot.",
           "providers": "Провайдеры",
           "search": "Поиск",
           "clearSearch": "Очистить поиск",

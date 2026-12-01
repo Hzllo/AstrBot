@@ -1,7 +1,7 @@
 <script setup>
 import MarketPluginCard from "@/components/extension/MarketPluginCard.vue";
 import PluginSortControl from "@/components/extension/PluginSortControl.vue";
-import defaultPluginIcon from "/favicon.svg";
+import defaultPluginIcon from "/haulbot-mark.png";
 import { computed, ref, watch } from "vue";
 import { normalizeTextInput } from "@/utils/inputValue";
 

@@ -27,7 +27,7 @@ import { EventSourcePolyfill } from "event-source-polyfill";
 import { logApi, traceApi, pluginApi, sessionApi } from "@/api/v1";
 import { useModuleI18n } from "@/i18n/composables";
 import { getPlatformIcon } from "@/utils/platformUtils";
-import defaultPluginIcon from "/favicon.svg";
+import defaultPluginIcon from "/haulbot-mark.png";
 import TraceMessagePreview from "./TraceMessagePreview.vue";
 
 const { tm } = useModuleI18n("features/trace");

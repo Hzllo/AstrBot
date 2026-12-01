@@ -313,7 +313,7 @@
     },
     "ffmpegNotFound": {
       "title": "FFmpeg が見つかりません",
-      "description": "AstrBot の実行環境に FFmpeg をインストールし、PATH に追加してから再試行してください。"
+      "description": "HaulBot の実行環境に FFmpeg をインストールし、PATH に追加してから再試行してください。"
     },
     "generic": {
       "title": "返信を完了できませんでした",

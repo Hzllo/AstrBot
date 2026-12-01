@@ -1,7 +1,7 @@
 {
-  "logoTitle": "AstrBot WebUI",
+  "logoTitle": "HaulBot WebUI",
   "version": {
-    "hasNewVersion": "AstrBot 有新版本！",
+    "hasNewVersion": "HaulBot 有新版本！",
     "dashboardHasNewVersion": "WebUI 有新版本！"
   },
   "buttons": {
@@ -15,98 +15,16 @@
       "system": "跟随系统"
     }
   },
-  "updateDialog": {
-    "title": "更新 AstrBot",
-    "currentVersion": "当前版本",
-    "status": {
-      "checking": "正在检查更新...",
-      "switching": "正在切换版本...",
-      "updating": "正在更新..."
-    },
-    "tabs": {
-      "release": "😊 正式版"
-    },
-    "advancedSettings": "高级设置",
-    "releases": "版本列表",
-    "updateToLatest": "更新到最新版本",
-    "showPreReleases": "显示预发布版本",
-    "preRelease": "预发布",
-    "preReleaseWarning": {
-      "title": "预发布版本提醒",
-      "description": "标有预发布标签的版本可能存在未知问题或 Bug，不建议在生产环境使用。如发现问题，请提交至 ",
-      "issueLink": "GitHub Issues"
-    },
-    "tip": "💡 TIP: ",
-    "tipContinue": "默认在切换版本时会下载对应版本的 WebUI 文件。WebUI 代码位于项目的 dashboard 目录，您可使用 npm 自行构建。",
-    "dockerTip": "切换版本时，会同时尝试更新机器人主程序和管理面板。如果您正在使用 Docker 部署，也可以重新拉取镜像或者使用",
-    "dockerTipLink": "watchtower",
-    "dockerTipContinue": "来自动监控拉取。",
-    "table": {
-      "tag": "标签",
-      "publishDate": "发布时间",
-      "content": "内容",
-      "sourceUrl": "源码地址",
-      "actions": "操作",
-      "view": "查看",
-      "switch": "切换"
-    },
-    "releaseNotes": {
-      "title": "更新日志",
-      "latestLabel": "最新版本"
-    },
-    "progress": {
-      "target": "目标版本：",
-      "preparing": "正在准备更新...",
-      "dashboard": "下载 WebUI",
-      "core": "下载项目代码",
-      "dependencies": "正在更新依赖...",
-      "restart": "正在准备重启...",
-      "restarting": "正在重启 AstrBot",
-      "completed": "更新完成",
-      "successReady": "更新成功",
-      "autoReloadIn": "{seconds} 秒后自动刷新",
-      "reloadNow": "立即刷新",
-      "failed": "更新失败"
-    },
-    "redirectConfirm": {
-      "title": "即将跳转",
-      "message": "将跳转到 GitHub Releases 页面，是否继续？",
-      "latestLabel": "最新版本",
-      "targetVersion": "目标版本：",
-      "currentVersion": "当前版本：",
-      "guideTitle": "跳转后建议：",
-      "guideStep1": "根据你的系统架构下载对应安装包。",
-      "guideStep2": "完成安装后重启 AstrBot。",
-      "guideStep3": "如果你使用 Docker，请优先使用镜像更新方式。"
-    },
-    "desktopApp": {
-      "title": "更新桌面应用",
-      "message": "将检查并升级 AstrBot 桌面端程序。",
-      "currentVersion": "当前版本：",
-      "latestVersion": "最新版本：",
-      "checking": "正在检查桌面应用更新...",
-      "hasNewVersion": "发现新版本，可点击确认升级。",
-      "isLatest": "已经是最新版本",
-      "installing": "正在下载并安装更新，完成后将自动重启应用...",
-      "downloading": "正在下载更新…",
-      "verifying": "下载完成，正在校验更新包…",
-      "applying": "正在安装更新，完成后将自动重启应用…",
-      "checkFailed": "检查更新失败，请稍后重试。",
-      "installFailed": "升级失败，请稍后重试。"
-    },
-    "dashboardUpdate": {
-      "title": "单独更新管理面板到最新版本",
-      "currentVersion": "当前版本",
-      "hasNewVersion": "有新版本！",
-      "isLatest": "已经是最新版本了。",
-      "fallback": "完整更新异常时，可仅重新下载 WebUI 作为兜底。",
-      "downloadAndUpdate": "下载并更新"
-    }
+  "manualUpdate": {
+    "title": "更新 HaulBot",
+    "description": "从我们的下载页获取完整 HaulBot 安装包。完全退出 HaulBot，覆盖安装后重新打开；用户数据保留在 ~/.haulbot。",
+    "internalBuild": "当前为内部试用版，尚未公开发布安装包，请使用 HAULGO LOGISTICS 提供的 DMG。HaulBot 不会下载官方 AstrBot 更新。",
+    "download": "打开 HaulBot 下载页"
   },
   "accountDialog": {
     "title": "修改账户",
     "securityWarning": "安全提醒: 请修改密码以确保账户安全",
-    "securityWarningMd5": "新的 AstrBot 版本强化了安全策略，请重新修改密码",
+    "securityWarningMd5": "新的 HaulBot 版本强化了安全策略，请重新修改密码",
     "securityWarningUpgrade": "检测到旧版本密码存储方式，请修改密码以完成安全升级",
     "form": {
       "currentPassword": "当前密码",

@@ -1,0 +1,30 @@
+# HaulBot internal preview
+
+HAULGO LOGISTICS maintains HaulBot based on AstrBot and AstrBot Desktop. The first installer targets Apple Silicon Macs and bundles the Python core and WebUI. Configure a model service inside the app before chatting. This internal build has not been publicly released and uses the supplied bitmap branding assets.
+
+## Installation and first use
+
+1. Open the HaulBot arm64 DMG supplied by your team and drag `HaulBot.app` into Applications.
+2. Start HaulBot, wait for the local backend, and follow the account setup prompts.
+3. Configure an AI model in Overview's onboarding section. Connect a platform bot if needed.
+4. Switch to Chat, select your model, and send a message. Plugins and the knowledge base retain their existing entry points.
+
+Data lives in `~/.haulbot`: `data/` holds configuration, plugins, conversations, and knowledge bases; `logs/` holds logs. Installation does not migrate `~/.astrbot`. The WebUI listens on `127.0.0.1:6185` by default; avoid running another app on that port at the same time.
+
+## Updates
+
+The top-right menu's **Update HaulBot** action explains manual installation and links to [our downloads](https://github.com/Hzllo/HaulBot-desktop/releases). Until an installer is published, use the complete DMG supplied by your team. Fully quit HaulBot, replace the app in Applications, then reopen it. Back up data through **Settings → Backup & Restore** before upgrading.
+
+| Previous entry | HaulBot entry |
+| --- | --- |
+| Update AstrBot / switch core version online | Update HaulBot → download the complete installer |
+| Update the dashboard separately | Update together with the complete HaulBot installer |
+| Welcome announcements and sponsorship links | HaulBot source, downloads, and upstream documentation |
+
+HaulBot does not download official AstrBot core, WebUI, or desktop updates. Reinstall the matching complete HaulBot package if the core and WebUI versions differ. For source deployments, build `dashboard/` from the same core commit.
+
+## Attribution and support
+
+About lists the build, our core and desktop source repositories, the upstream projects, and the AGPL license. Technical namespaces and plugin version declarations retain AstrBot's contract. Upstream documentation describes shared features; it is not HaulBot's release channel.
+
+Report issues in [our core repository](https://github.com/Hzllo/AstrBot/issues). Review exported diagnostics before sharing them; do not include model keys, tokens, or sensitive conversations.

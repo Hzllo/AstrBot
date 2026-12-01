@@ -96,7 +96,7 @@ class HelpCommand:
         )
 
         msg_parts = [
-            f"AstrBot v{VERSION}(WebUI: {dashboard_version})",
+            f"HaulBot v{VERSION}(WebUI: {dashboard_version})",
             commands_section,
         ]
         if notice:

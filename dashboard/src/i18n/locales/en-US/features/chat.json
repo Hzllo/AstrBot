@@ -313,7 +313,7 @@
     },
     "ffmpegNotFound": {
       "title": "FFmpeg is not available",
-      "description": "Install FFmpeg in the AstrBot runtime environment and ensure it is in PATH, then try again."
+      "description": "Install FFmpeg in the HaulBot runtime environment and ensure it is in PATH, then try again."
     },
     "generic": {
       "title": "This reply could not be completed",

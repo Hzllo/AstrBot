@@ -77,7 +77,7 @@ class Main(star.Star):
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("dashboard_update")
     async def update_dashboard(self, event: AstrMessageEvent) -> None:
-        """Update AstrBot WebUI"""
+        """Check HaulBot local WebUI assets."""
         await self.admin_c.update_dashboard(event)
 
     @filter.command("set")

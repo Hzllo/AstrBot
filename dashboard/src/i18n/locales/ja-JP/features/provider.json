@@ -30,7 +30,7 @@
     "decisionHints": {
       "apiBase": "System One のエンドポイントです。ベース URL には /systemone が自動追加されます。末尾を / にするとそのまま使用します。",
       "model": "System One のモデル ID（例: jev-latest、jev-preview、またはサービス指定のモデル名）。",
-      "customHeaders": "AstrBot の判定リクエストに追加する HTTP ヘッダーです。"
+      "customHeaders": "HaulBot の判定リクエストに追加する HTTP ヘッダーです。"
     },
     "openaiDecisionHints": {
       "apiBase": "OpenAI API のベース URL（既定は https://api.openai.com/v1）。/decisions で終わらない場合は自動で追加されます。",
@@ -120,7 +120,7 @@
       "title": "モデルプロバイダーを追加",
       "sponsors": "スポンサー",
       "sponsorInfoTitle": "AstrBot のスポンサー",
-      "sponsorInfoBody": "AstrBot は無料のオープンソースプロジェクトで、スポンサーの支援によって運営を維持しています。スポンサーが提供するサービスを通じてモデルを利用すると、私たちが少額の収益を得る場合があります。これらのサービスの利用を通じて、私たちの活動を応援していただけると幸いです。",
+      "sponsorInfoBody": "これらのサービスは上流の AstrBot プロジェクトを支援しています。紹介収益が発生する場合は上流の保守者に帰属し、HaulBot の収益ではありません。",
       "providers": "プロバイダー",
       "search": "検索",
       "clearSearch": "検索をクリア",

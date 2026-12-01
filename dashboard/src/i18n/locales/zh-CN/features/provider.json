@@ -30,7 +30,7 @@
     "decisionHints": {
       "apiBase": "System One 接口地址。填写基础地址时自动补全 /systemone；以 / 结尾则按完整地址请求。",
       "model": "System One 模型 ID，如 jev-latest、jev-preview，或服务商指定的模型名。",
-      "customHeaders": "附加到 AstrBot 判断请求的 HTTP 请求头。"
+      "customHeaders": "附加到 HaulBot 判断请求的 HTTP 请求头。"
     },
     "openaiDecisionHints": {
       "apiBase": "OpenAI API 基础地址，默认 https://api.openai.com/v1；自动补全 /decisions，已以 /decisions 结尾则按原样请求。",
@@ -44,7 +44,7 @@
     },
     "stepfunTtsHints": {
       "model": "阶跃星辰TTS模型ID，默认为stepaudio-3-tts。",
-      "apiBase": "中国站默认使用 https://api.stepfun.com/v1 ，海外用户请使用 https://api.stepfun.ai/v1 。Step Plan的中国站地址为https://api.stepfun.com/step_plan/v1 ，海外站地址为 https://api.stepfun.ai/step_plan/v1 。AstrBot会自动补全 /audio/speech。"
+      "apiBase": "中国站默认使用 https://api.stepfun.com/v1 ，海外用户请使用 https://api.stepfun.ai/v1 。Step Plan的中国站地址为https://api.stepfun.com/step_plan/v1 ，海外站地址为 https://api.stepfun.ai/step_plan/v1 。HaulBot会自动补全 /audio/speech。"
     }
   },
   "availability": {
@@ -120,7 +120,7 @@
       "title": "新建模型提供商",
       "sponsors": "赞助商",
       "sponsorInfoTitle": "AstrBot 赞助商",
-      "sponsorInfoBody": "AstrBot 是免费开源项目，我们通过赞助支持维持项目运转。使用赞助商渠道接入模型资源时，我们可能获得少量收益。欢迎通过这些渠道支持我们。",
+      "sponsorInfoBody": "这些服务赞助 AstrBot 上游项目；如产生推荐收益，由上游维护者获得，不代表 HaulBot 的赞助或收益。",
       "providers": "提供商",
       "search": "搜索",
       "clearSearch": "清除搜索",

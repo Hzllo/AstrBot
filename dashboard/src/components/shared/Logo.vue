@@ -2,7 +2,7 @@
   <div class="logo-container">
     <div class="logo-content">
       <div class="logo-image">
-        <img width="80" src="/favicon.svg" alt="AstrBot Logo">
+        <img width="80" src="/haulbot-mark.png" alt="HaulBot">
       </div>
       <div class="logo-text">
         <h2 
@@ -19,20 +19,18 @@ import { useI18n } from '@/i18n/composables';
 
 const { t } = useI18n();
 
-const props = withDefaults(defineProps<{
+withDefaults(defineProps<{
   title?: string;
   subtitle?: string;
 }>(), {
-  title: '',  // 默认为空，组件会使用翻译值
+  title: '',
   subtitle: ''
 })
 
-// 智能格式化标题，在小屏幕上允许在合适位置换行
+// Allow the product name and dashboard label to wrap separately.
 const formatTitle = (title: string) => {
-  // 如果标题包含 "AstrBot" 和其他文字，在它们之间添加换行机会
-  if (title.includes('AstrBot ') || title.includes('AstrBot')) {
-    // 处理 "AstrBot 仪表盘" 或 "AstrBot Dashboard" 等格式
-    return title.replace(/(AstrBot)\s+(.+)/, '$1<wbr> $2');
+  if (title.includes('HaulBot ') || title.includes('HaulBot')) {
+    return title.replace(/(HaulBot)\s+(.+)/, '$1<wbr> $2');
   }
   return title;
 }

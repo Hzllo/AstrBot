@@ -1,17 +1,15 @@
 {
   "hero": {
-    "title": "AstrBot",
-    "subtitle": "AstrBot は、複数のプラットフォームと大規模言語モデルに対応したオープンソースのチャットボット開発フレームワークです。",
-    "starButton": "このプロジェクトに Star を付ける 🌟",
-    "issueButton": "Issue を送信"
+    "title": "HaulBot",
+    "subtitle": "HAULGO LOGISTICS が保守",
+    "sourceButton": "コアのソース",
+    "desktopSourceButton": "デスクトップのソース",
+    "issueButton": "問題を報告"
   },
-  "contributors": {
-    "title": "コントリビューター",
-    "description": "本プロジェクトは、多くのオープンソースコミュニティメンバーによって共同でメンテナンスされています。すべてのコントリビューターの貢献に感謝します。",
-    "viewLink": "AstrBot のコントリビューターを見る"
-  },
-  "stats": {
-    "title": "グローバルデプロイ",
-    "license": "AstrBot は AGPL v3 ライセンスの下でオープンソースとして公開されています"
+  "upstream": {
+    "description": "AstrBot と AstrBot Desktop を基に開発しています。原作者とオープンソース貢献者に感謝します。",
+    "core": "AstrBot 上流プロジェクト",
+    "desktop": "AstrBot Desktop 上流プロジェクト",
+    "license": "HaulBot は上流の AGPL 条件で配布され、元の著作権表示を保持します。配布する各インストーラーに対応するソースとビルド手順を提供します。"
   }
 }

@@ -1,17 +1,15 @@
 {
   "hero": {
-    "title": "AstrBot",
-    "subtitle": "A project out of interests and loves ❤️",
-    "starButton": "Star 这个项目! 🌟",
-    "issueButton": "提交 Issue"
+    "title": "HaulBot",
+    "subtitle": "由 HAULGO LOGISTICS 维护",
+    "sourceButton": "核心源码",
+    "desktopSourceButton": "桌面端源码",
+    "issueButton": "反馈问题"
   },
-  "contributors": {
-    "title": "贡献者",
-    "description": "本项目由众多开源社区成员共同维护。感谢每一位贡献者的付出！",
-    "viewLink": "查看 AstrBot 贡献者"
-  },
-  "stats": {
-    "title": "全球部署",
-    "license": "AstrBot 采用 AGPL v3 协议开源"
+  "upstream": {
+    "description": "基于 AstrBot 与 AstrBot Desktop 开发，感谢原作者及开源贡献者。",
+    "core": "AstrBot 上游项目",
+    "desktop": "AstrBot Desktop 上游项目",
+    "license": "HaulBot 遵循上游 AGPL 许可证分发，保留原作者版权声明。每个分发的安装包均提供对应源码与构建说明。"
   }
-} 
+}

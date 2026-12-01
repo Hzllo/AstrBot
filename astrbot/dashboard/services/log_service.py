@@ -153,7 +153,7 @@ class LogService:
             ):
                 raise LogServiceError("Unsafe diagnostic export directory")
             export_dir.chmod(0o700)
-            archive_path = export_dir / f"astrbot-diagnostics-{uuid.uuid4().hex}.zip"
+            archive_path = export_dir / f"haulbot-diagnostics-{uuid.uuid4().hex}.zip"
             for stale in export_dir.glob("astrbot-*.zip"):
                 with contextlib.suppress(OSError):
                     if time.time() - stale.lstat().st_mtime > 3600:

@@ -1,0 +1,16 @@
+# HaulBot Build 1 — 2026-12-01
+
+HaulBot is HAULGO LOGISTICS' branded AstrBot distribution. Core compatibility remains 4.30.0-beta.2.
+
+- Replaced application branding in login, navigation, ChatUI and About, and retained upstream attribution and AGPL notices.
+- Changed product updates to full, manually installed HaulBot packages. Removed online Core/WebUI replacement and official announcement/sponsorship UI.
+- Packaged data defaults to ~/.haulbot. Upstream usage metrics are disabled for new installations and managed Desktop backends.
+- Locally built Dashboard assets include the matching Core version marker. Technical plugin APIs, authentication and bundle integrity checks remain in place.
+
+| Previous entry | Current entry |
+| --- | --- |
+| AstrBot update / switch versions | HaulBot update → manual installer instructions |
+| Update WebUI separately | Update together with the complete HaulBot app |
+| Welcome announcements and sponsors | HaulBot source, downloads and upstream documentation |
+
+This is an internal macOS arm64 trial. It is not an Apple-notarized public release. See docs/en/use/haulbot.md and docs/zh/use/haulbot.md for installation and data handling.

@@ -1172,12 +1172,12 @@ async def test_dashboard_static_dist_files_are_served(
     assert "/assets/index-demo.js" in page_response.text
     assert missing_response.status_code == 404
     assert missing_response.headers["content-type"].startswith("text/html")
-    assert "请先尝试重启 AstrBot" in missing_response.text
-    assert "<h2>手动安装</h2>" in missing_response.text
+    assert "HaulBot WebUI 文件缺失" in missing_response.text
+    assert "https://github.com/Hzllo/HaulBot-desktop/releases" in missing_response.text
     assert "WebUI files are missing" in missing_response.text
-    assert "Manual installation" in missing_response.text
-    assert "AstrBot-vx.x.x-dashboard.zip" in missing_response.text
-    assert "index.html" in missing_response.text
+    assert "Reinstall the matching full HaulBot installer" in missing_response.text
+    assert "pnpm build" in missing_response.text
+    assert "AstrBotDevs/AstrBot/releases" not in missing_response.text
     assert traversal_response.status_code == 404
     assert api_response.status_code == 404
 
@@ -4525,7 +4525,7 @@ async def test_v1_log_export_packs_log_files_and_memory_logs(
 
     assert response.status_code == 200
     assert response.headers["content-type"] == "application/zip"
-    assert "astrbot-diagnostics-" in response.headers["content-disposition"]
+    assert "haulbot-diagnostics-" in response.headers["content-disposition"]
     with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
         assert sorted(archive.namelist()) == [
             "config.json",

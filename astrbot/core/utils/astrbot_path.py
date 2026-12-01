@@ -32,7 +32,7 @@ def get_astrbot_root() -> str:
     if path := os.environ.get("ASTRBOT_ROOT"):
         return os.path.realpath(path)
     if is_packaged_desktop_runtime():
-        return os.path.realpath(os.path.join(os.path.expanduser("~"), ".astrbot"))
+        return os.path.realpath(os.path.join(os.path.expanduser("~"), ".haulbot"))
     return os.path.realpath(os.getcwd())
 
 

@@ -6,7 +6,7 @@ import UninstallConfirmDialog from "@/components/shared/UninstallConfirmDialog.v
 import PluginUpdateChangelog from "./extension/PluginUpdateChangelog.vue";
 import { useExtensionPage } from "./extension/useExtensionPage";
 import { computed, defineAsyncComponent, ref, watch } from "vue";
-import defaultPluginIcon from "/favicon.svg";
+import defaultPluginIcon from "/haulbot-mark.png";
 import { usePluginI18n } from "@/utils/pluginI18n";
 
 const props = defineProps({

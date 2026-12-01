@@ -52,15 +52,7 @@ from astrbot.core.utils.runtime_env import is_packaged_desktop_runtime  # noqa: 
 # 将父目录添加到 sys.path
 sys.path.append(Path(__file__).parent.as_posix())
 
-logo_tmpl = r"""
-     ___           _______.___________..______      .______     ______   .___________.
-    /   \         /       |           ||   _  \     |   _  \   /  __  \  |           |
-   /  ^  \       |   (----`---|  |----`|  |_)  |    |  |_)  | |  |  |  | `---|  |----`
-  /  /_\  \       \   \       |  |     |      /     |   _  <  |  |  |  |     |  |
- /  _____  \  .----)   |      |  |     |  |\  \----.|  |_)  | |  `--'  |     |  |
-/__/     \__\ |_______/       |__|     | _| `._____||______/   \______/      |__|
-
-"""
+logo_tmpl = "HaulBot · HAULGO LOGISTICS"
 
 
 def check_env() -> None:
@@ -112,7 +104,7 @@ async def check_dashboard_files(webui_dir: str | None = None):
     try:
         prepared_dist = await AstrBotUpdater().ensure_dashboard()
     except Exception as e:
-        logger.critical(f"Failed to download dashboard files: {e}.")
+        logger.critical(f"Failed to resolve HaulBot WebUI assets: {e}.")
         return None
 
     # The updater only prepares managed or bundled assets. Resolve without an
@@ -135,7 +127,7 @@ async def main_async(webui_dir_arg: str | None) -> None:
     if webui_dir is None:
         logger.warning(
             "Dashboard file validation failed, so WebUI features will be unavailable. "
-            "Check the network connection or specify the --webui-dir argument manually."
+            "Rebuild dashboard/dist or reinstall the matching HaulBot app."
         )
 
     db = db_helper
@@ -149,7 +141,7 @@ async def main_async(webui_dir_arg: str | None) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="AstrBot")
+    parser = argparse.ArgumentParser(description="HaulBot")
     parser.add_argument(
         "--webui-dir",
         type=str,

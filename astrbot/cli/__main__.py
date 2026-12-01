@@ -7,23 +7,16 @@ import click
 from . import __version__
 from .commands import conf, init, password, plug, run
 
-logo_tmpl = r"""
-     ___           _______.___________..______      .______     ______   .___________.
-    /   \         /       |           ||   _  \     |   _  \   /  __  \  |           |
-   /  ^  \       |   (----`---|  |----`|  |_)  |    |  |_)  | |  |  |  | `---|  |----`
-  /  /_\  \       \   \       |  |     |      /     |   _  <  |  |  |  |     |  |
- /  _____  \  .----)   |      |  |     |  |\  \----.|  |_)  | |  `--'  |     |  |
-/__/     \__\ |_______/       |__|     | _| `._____||______/   \______/      |__|
-"""
+logo_tmpl = "HaulBot · HAULGO LOGISTICS"
 
 
 @click.group()
-@click.version_option(__version__, prog_name="AstrBot")
+@click.version_option(__version__, prog_name="HaulBot")
 def cli() -> None:
-    """The AstrBot CLI"""
+    """Manage HaulBot using the upstream-compatible astrbot command."""
     click.echo(logo_tmpl)
-    click.echo("Welcome to AstrBot CLI!")
-    click.echo(f"AstrBot CLI version: {__version__}")
+    click.echo("Welcome to HaulBot CLI!")
+    click.echo(f"HaulBot CLI version: {__version__}")
 
 
 @click.command()

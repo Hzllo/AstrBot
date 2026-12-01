@@ -153,33 +153,6 @@ def _assert_cookie_samesite_strict(cookie_header: str) -> None:
     assert "samesite=strict" in cookie_header.lower()
 
 
-async def _wait_for_update_progress(
-    test_client,
-    authenticated_header: dict,
-    progress_id: str,
-) -> dict:
-    """Wait until a dashboard update task reaches a terminal status.
-
-    Args:
-        test_client: Quart/FastAPI adapter test client.
-        authenticated_header: Headers for authenticated dashboard requests.
-        progress_id: Update progress id to poll.
-
-    Returns:
-        The progress response payload.
-    """
-    for _ in range(100):
-        response = await test_client.get(
-            f"/api/update/progress?id={progress_id}",
-            headers=authenticated_header,
-        )
-        data = await response.get_json()
-        if data["data"].get("status") in {"success", "error"}:
-            return data
-        await asyncio.sleep(0.01)
-    pytest.fail(f"Update task did not finish: {progress_id}")
-
-
 @pytest.fixture
 def registered_plugin_page(core_lifecycle_td: AstrBotCoreLifecycle, monkeypatch):
     plugin_root = (
@@ -2406,22 +2379,33 @@ async def test_dashboard_ssl_missing_cert_and_key_falls_back_to_http(
 
 @pytest.mark.asyncio
 async def test_agent_config_accepts_default_persona(
-    app: FastAPIAppAdapter, authenticated_header: dict,
+    app: FastAPIAppAdapter,
+    authenticated_header: dict,
 ):
     test_client = app.test_client()
     response = await test_client.post(
         "/api/v1/agent-configs",
-        json={"name": "planner", "runtime": "astrbot", "config": {"persona": {"persona_id": "default"}}},
+        json={
+            "name": "planner",
+            "runtime": "astrbot",
+            "config": {"persona": {"persona_id": "default"}},
+        },
         headers=authenticated_header,
     )
     assert response.status_code == 200
     saved = (await response.get_json())["data"]
     try:
-        response = await test_client.get(f"/api/v1/agent-configs/{saved['config_id']}", headers=authenticated_header)
+        response = await test_client.get(
+            f"/api/v1/agent-configs/{saved['config_id']}", headers=authenticated_header
+        )
         assert response.status_code == 200
-        assert (await response.get_json())["data"]["config"]["persona"]["persona_id"] == "default"
+        assert (await response.get_json())["data"]["config"]["persona"][
+            "persona_id"
+        ] == "default"
     finally:
-        await test_client.delete(f"/api/v1/agent-configs/{saved['config_id']}", headers=authenticated_header)
+        await test_client.delete(
+            f"/api/v1/agent-configs/{saved['config_id']}", headers=authenticated_header
+        )
 
 
 @pytest.mark.asyncio
@@ -3103,109 +3087,37 @@ async def test_restart_core_rejects_desktop_managed_backend(
 
 
 @pytest.mark.asyncio
-async def test_do_update(
+@pytest.mark.parametrize("endpoint", ["/api/update/do", "/api/update/dashboard"])
+async def test_product_updates_require_haulbot_installer(
     app: FastAPIAppAdapter,
     authenticated_header: dict,
     core_lifecycle_td: AstrBotCoreLifecycle,
     monkeypatch,
+    endpoint: str,
 ):
-    test_client = app.test_client()
-    calls = []
-
-    async def mock_update(*args, **kwargs):
-        from astrbot.core.updater import UpdateProgress
-
-        calls.append((args, kwargs))
-        callback = kwargs.get("progress_callback")
-        if callback:
-            await callback(
-                UpdateProgress(
-                    stage="core",
-                    status="done",
-                    message="prepared",
-                    overall_percent=92,
-                    downloaded_bytes=10,
-                    total_bytes=10,
-                    speed_kib_per_second=1,
-                )
-            )
-
-    async def mock_pip_install(*args, **kwargs):
-        """Mocks pip install to prevent actual installation."""
-        return
-
+    monkeypatch.delenv("ASTRBOT_DESKTOP_MANAGED", raising=False)
+    update = AsyncMock()
+    ensure_dashboard = AsyncMock()
+    restart = AsyncMock()
+    monkeypatch.setattr(core_lifecycle_td.astrbot_updater, "update", update)
     monkeypatch.setattr(
-        core_lifecycle_td.astrbot_updater,
-        "update",
-        mock_update,
+        core_lifecycle_td.astrbot_updater, "ensure_dashboard", ensure_dashboard
     )
-    monkeypatch.setattr(
-        "astrbot.dashboard.services.update_service.pip_installer.install",
-        mock_pip_install,
-    )
+    monkeypatch.setattr(core_lifecycle_td, "restart", restart)
 
-    response = await test_client.post(
-        "/api/update/do",
+    response = await app.test_client().post(
+        endpoint,
         headers=authenticated_header,
-        json={"version": "v3.4.0", "reboot": False, "progress_id": "test-progress"},
+        json={"version": "v99.0.0", "reboot": True},
     )
+
     assert response.status_code == 200
     data = await response.get_json()
-    assert data["status"] == "ok"
-    assert data["data"]["id"] == "test-progress"
-
-    progress_data = await _wait_for_update_progress(
-        test_client,
-        authenticated_header,
-        "test-progress",
-    )
-    assert len(calls) == 1
-    assert calls[0][0] == ()
-    assert calls[0][1]["version"] == "v3.4.0"
-    assert callable(calls[0][1]["progress_callback"])
-
-    assert progress_data["status"] == "ok"
-    assert progress_data["data"]["status"] == "success"
-    assert progress_data["data"]["overall_percent"] == 100
-
-
-@pytest.mark.asyncio
-async def test_do_update_reports_updater_failure(
-    app: FastAPIAppAdapter,
-    authenticated_header: dict,
-    core_lifecycle_td: AstrBotCoreLifecycle,
-    monkeypatch,
-):
-    test_client = app.test_client()
-    calls = []
-
-    async def mock_update(*args, **kwargs):
-        del args, kwargs
-        calls.append("update")
-        raise RuntimeError("update failed")
-
-    monkeypatch.setattr(
-        core_lifecycle_td.astrbot_updater,
-        "update",
-        mock_update,
-    )
-
-    response = await test_client.post(
-        "/api/update/do",
-        headers=authenticated_header,
-        json={"version": "v3.4.0", "reboot": False, "progress_id": "atomic-fail"},
-    )
-    data = await response.get_json()
-
-    assert response.status_code == 200
-    assert data["status"] == "ok"
-    progress_data = await _wait_for_update_progress(
-        test_client,
-        authenticated_header,
-        "atomic-fail",
-    )
-    assert progress_data["data"]["status"] == "error"
-    assert calls == ["update"]
+    assert data["status"] == "error"
+    assert "https://github.com/Hzllo/HaulBot-desktop/releases" in data["message"]
+    update.assert_not_awaited()
+    ensure_dashboard.assert_not_awaited()
+    restart.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -3244,239 +3156,6 @@ async def test_do_update_rejects_desktop_managed_backend(
     assert data["status"] == "error"
     assert data["message"] == DESKTOP_MANAGED_RESTART_MESSAGE
     assert calls == []
-
-
-def test_extract_dashboard_rejects_zip_path_traversal(tmp_path: Path):
-    from astrbot.core.dashboard_assets import _extract_package
-
-    archive_path = tmp_path / "dashboard.zip"
-    extract_path = tmp_path / "data"
-    with zipfile.ZipFile(archive_path, "w") as zf:
-        zf.writestr("../evil.txt", "unsafe")
-
-    with pytest.raises(ValueError, match="Unsafe dashboard archive path"):
-        _extract_package(archive_path, extract_path)
-
-    assert not (tmp_path / "evil.txt").exists()
-
-
-def test_extract_dashboard_replaces_dist_only_after_validation(tmp_path: Path):
-    from astrbot.core.dashboard_assets import _extract_package
-
-    archive_path = tmp_path / "dashboard.zip"
-    extract_path = tmp_path / "data"
-    old_dist = extract_path / "dist"
-    (old_dist / "assets").mkdir(parents=True)
-    (old_dist / "index.html").write_text("old", encoding="utf-8")
-    (old_dist / "assets" / "old.js").write_text("old", encoding="utf-8")
-    with zipfile.ZipFile(archive_path, "w") as archive:
-        archive.writestr(
-            "dist/index.html",
-            '<script type="module" src="/assets/new.js"></script>',
-        )
-        archive.writestr("dist/assets/new.js", "export {};")
-        archive.writestr("dist/assets/version", "v9.9.9")
-
-    _extract_package(archive_path, extract_path, expected_version="v9.9.9")
-
-    assert "new.js" in (old_dist / "index.html").read_text(encoding="utf-8")
-    assert (old_dist / "assets" / "new.js").is_file()
-    assert not (old_dist / "assets" / "old.js").exists()
-
-
-@pytest.mark.parametrize(
-    ("index_html", "version", "error"),
-    [
-        (
-            '<script type="module" src="/assets/missing.js"></script>',
-            "v9.9.9",
-            "incomplete",
-        ),
-        (
-            '<script type="module" src="/assets/new.js"></script>',
-            "v9.9.8",
-            "does not match",
-        ),
-    ],
-)
-def test_extract_dashboard_keeps_existing_dist_when_validation_fails(
-    tmp_path: Path,
-    index_html: str,
-    version: str,
-    error: str,
-):
-    from astrbot.core.dashboard_assets import _extract_package
-
-    archive_path = tmp_path / "dashboard.zip"
-    extract_path = tmp_path / "data"
-    old_dist = extract_path / "dist"
-    old_dist.mkdir(parents=True)
-    (old_dist / "index.html").write_text("old", encoding="utf-8")
-    with zipfile.ZipFile(archive_path, "w") as archive:
-        archive.writestr("dist/index.html", index_html)
-        if "new.js" in index_html:
-            archive.writestr("dist/assets/new.js", "export {};")
-        archive.writestr("dist/assets/version", version)
-
-    with pytest.raises(RuntimeError, match=error):
-        _extract_package(archive_path, extract_path, expected_version="v9.9.9")
-
-    assert (old_dist / "index.html").read_text(encoding="utf-8") == "old"
-
-
-def test_extract_dashboard_rolls_back_when_replacement_fails(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-):
-    from astrbot.core.dashboard_assets import _extract_package
-
-    archive_path = tmp_path / "dashboard.zip"
-    extract_path = tmp_path / "data"
-    old_dist = extract_path / "dist"
-    old_dist.mkdir(parents=True)
-    (old_dist / "index.html").write_text("old", encoding="utf-8")
-    with zipfile.ZipFile(archive_path, "w") as archive:
-        archive.writestr(
-            "dist/index.html",
-            '<script type="module" src="/assets/new.js"></script>',
-        )
-        archive.writestr("dist/assets/new.js", "export {};")
-        archive.writestr("dist/assets/version", "v9.9.9")
-
-    original_replace = Path.replace
-
-    def fail_staged_replace(path: Path, target: Path):
-        if path.name == "dist" and path.parent.name.startswith(".dashboard-stage-"):
-            raise OSError("simulated replacement failure")
-        return original_replace(path, target)
-
-    monkeypatch.setattr(Path, "replace", fail_staged_replace)
-
-    with pytest.raises(OSError, match="simulated replacement failure"):
-        _extract_package(archive_path, extract_path, expected_version="v9.9.9")
-
-    assert (old_dist / "index.html").read_text(encoding="utf-8") == "old"
-
-
-def test_extract_dashboard_preserves_backup_when_rollback_fails(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-):
-    from astrbot.core.dashboard_assets import _extract_package
-
-    archive_path = tmp_path / "dashboard.zip"
-    extract_path = tmp_path / "data"
-    old_dist = extract_path / "dist"
-    old_dist.mkdir(parents=True)
-    (old_dist / "index.html").write_text("old", encoding="utf-8")
-    with zipfile.ZipFile(archive_path, "w") as archive:
-        archive.writestr(
-            "dist/index.html",
-            '<script type="module" src="/assets/new.js"></script>',
-        )
-        archive.writestr("dist/assets/new.js", "export {};")
-        archive.writestr("dist/assets/version", "v9.9.9")
-
-    original_replace = Path.replace
-
-    def fail_replacement_and_rollback(path: Path, target: Path):
-        if path.name == "dist" and path.parent.name.startswith(".dashboard-stage-"):
-            raise OSError("simulated replacement failure")
-        if path.name == "previous-dist":
-            raise OSError("simulated rollback failure")
-        return original_replace(path, target)
-
-    monkeypatch.setattr(Path, "replace", fail_replacement_and_rollback)
-
-    with pytest.raises(RuntimeError, match="must be restored from"):
-        _extract_package(archive_path, extract_path, expected_version="v9.9.9")
-
-    staging_dirs = list(extract_path.glob(".dashboard-stage-*"))
-    assert len(staging_dirs) == 1
-    preserved_backup = staging_dirs[0] / "previous-dist" / "index.html"
-    assert preserved_backup.read_text(encoding="utf-8") == "old"
-
-
-def test_extract_dashboard_preserves_backup_when_target_reappears(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-):
-    from astrbot.core.dashboard_assets import _extract_package
-
-    archive_path = tmp_path / "dashboard.zip"
-    extract_path = tmp_path / "data"
-    target_dist = extract_path / "dist"
-    target_dist.mkdir(parents=True)
-    (target_dist / "index.html").write_text("old", encoding="utf-8")
-    with zipfile.ZipFile(archive_path, "w") as archive:
-        archive.writestr(
-            "dist/index.html",
-            '<script type="module" src="/assets/new.js"></script>',
-        )
-        archive.writestr("dist/assets/new.js", "export {};")
-        archive.writestr("dist/assets/version", "v9.9.9")
-
-    original_replace = Path.replace
-
-    def recreate_target_before_failure(path: Path, target: Path):
-        if path.name == "dist" and path.parent.name.startswith(".dashboard-stage-"):
-            target.mkdir(parents=True)
-            (target / "index.html").write_text("concurrent", encoding="utf-8")
-            raise OSError("simulated replacement failure")
-        return original_replace(path, target)
-
-    monkeypatch.setattr(Path, "replace", recreate_target_before_failure)
-
-    with pytest.raises(RuntimeError, match="must be restored from"):
-        _extract_package(archive_path, extract_path, expected_version="v9.9.9")
-
-    staging_dirs = list(extract_path.glob(".dashboard-stage-*"))
-    assert len(staging_dirs) == 1
-    preserved_backup = staging_dirs[0] / "previous-dist" / "index.html"
-    assert preserved_backup.read_text(encoding="utf-8") == "old"
-    assert (target_dist / "index.html").read_text(encoding="utf-8") == "concurrent"
-
-
-@pytest.mark.asyncio
-async def test_do_update_hides_internal_error_message_in_response_and_progress(
-    app: FastAPIAppAdapter,
-    authenticated_header: dict,
-    core_lifecycle_td: AstrBotCoreLifecycle,
-    monkeypatch,
-):
-    test_client = app.test_client()
-
-    async def mock_update(*args, **kwargs):
-        del args, kwargs
-        raise RuntimeError("secret stack trace")
-
-    monkeypatch.setattr(
-        core_lifecycle_td.astrbot_updater,
-        "update",
-        mock_update,
-    )
-
-    response = await test_client.post(
-        "/api/update/do",
-        headers=authenticated_header,
-        json={"version": "v3.4.0", "reboot": False, "progress_id": "failed-progress"},
-    )
-    data = await response.get_json()
-
-    assert response.status_code == 200
-    assert data["status"] == "ok"
-    assert "secret stack trace" not in str(data)
-
-    progress_data = await _wait_for_update_progress(
-        test_client,
-        authenticated_header,
-        "failed-progress",
-    )
-
-    assert progress_data["status"] == "ok"
-    assert progress_data["data"]["status"] == "error"
-    assert progress_data["data"]["message"] == "更新失败，请查看服务端日志。"
-    assert "secret stack trace" not in str(progress_data)
 
 
 @pytest.mark.asyncio
