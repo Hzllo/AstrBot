@@ -5,11 +5,13 @@ HaulBot 由 HAULGO LOGISTICS 基于 AstrBot 与 AstrBot Desktop 维护。首次�
 ## 安装和首次使用
 
 1. 打开团队提供的 HaulBot arm64 DMG，将 `HaulBot.app` 拖入 Applications。
-2. 启动 HaulBot，等待本机内核就绪，再按页面提示完成账户设置。
+2. 启动 HaulBot，等待本机内核就绪。桌面端沿用本机可信会话；独立浏览器访问时按提示登录并设置账户。
 3. 在「概览」的快速开始中配置 AI 模型；需要消息平台时，再配置机器人。
 4. 切换到聊天模式，选择已配置的模型并发送消息。插件与知识库继续使用现有对应入口。
 
 默认数据在 `~/.haulbot`，其中 `data/` 保存配置、插件、聊天和知识库，`logs/` 保存日志。安装和更新不会迁移 `~/.astrbot`。默认 WebUI 仅监听本机 `127.0.0.1:6185`；请避免与使用相同端口的其他应用同时启动。
+
+![HaulBot 中文总览](./images/haulbot-overview-zh.jpg)
 
 ## 更新
 
@@ -24,6 +26,8 @@ HaulBot 由 HAULGO LOGISTICS 基于 AstrBot 与 AstrBot Desktop 维护。首次�
 | 欢迎页公告和赞助链接 | HaulBot 源码、下载、上游文档 |
 
 HaulBot 不下载官方 AstrBot 内核、WebUI 或桌面更新。若提示 WebUI/内核版本不匹配，请安装匹配的完整 HaulBot 包；源码运行时从同一提交构建 `dashboard/`。
+
+![HaulBot 手动更新说明](./images/haulbot-manual-update-zh.jpg)
 
 ## 来源和反馈
 

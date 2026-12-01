@@ -476,6 +476,7 @@
                         <div class="settings-section__title">{{ tm('sections.resources.title') }}</div>
                     </div>
                     <div class="settings-section__content">
+                        <AboutPage />
                         <div class="settings-list-card">
                             <div
                                 v-for="item in resourceItems"
@@ -525,6 +526,7 @@ import StorageCleanupPanel from '@/components/shared/StorageCleanupPanel.vue';
 import LogExportButton from '@/components/shared/LogExportButton.vue';
 import DashboardTwoFactorDialog from '@/components/shared/DashboardTwoFactorDialog.vue';
 import ChangelogDialog from '@/components/shared/ChangelogDialog.vue';
+import AboutPage from '@/views/AboutPage.vue';
 import { restartAstrBot as restartAstrBotRuntime } from '@/utils/restartAstrBot';
 import { copyToClipboard } from '@/utils/clipboard';
 import { useI18n, useModuleI18n } from '@/i18n/composables';

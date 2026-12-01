@@ -16,7 +16,6 @@ import { Menu } from "@lucide/vue";
 import { Minus, Square, X } from "@lucide/vue";
 import { useLanguageSwitcher } from "@/i18n/composables";
 import type { Locale } from "@/i18n/types";
-import AboutPage from "@/views/AboutPage.vue";
 import { authApi, statsApi } from "@/api/v1";
 import { getDesktopRuntimeInfo } from "@/utils/desktopRuntime";
 
@@ -41,7 +40,6 @@ let dialog = ref(false);
 let accountWarning = ref(false);
 let accountWarningMd5 = ref(false);
 let accountWarningUpgrade = ref(false);
-let aboutDialog = ref(false);
 const username = localStorage.getItem("user");
 let password = ref("");
 let newPassword = ref("");
@@ -893,14 +891,6 @@ onMounted(async () => {
       </v-card>
     </v-dialog>
 
-    <!-- About 对话框 - 仅在 chat mode 下使用 -->
-    <v-dialog v-model="aboutDialog" width="600">
-      <v-card>
-        <v-card-text style="overflow-y: auto">
-          <AboutPage />
-        </v-card-text>
-      </v-card>
-    </v-dialog>
   </v-app-bar>
 </template>
 

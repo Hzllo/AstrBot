@@ -5,11 +5,13 @@ HAULGO LOGISTICS maintains HaulBot based on AstrBot and AstrBot Desktop. The fir
 ## Installation and first use
 
 1. Open the HaulBot arm64 DMG supplied by your team and drag `HaulBot.app` into Applications.
-2. Start HaulBot, wait for the local backend, and follow the account setup prompts.
+2. Start HaulBot and wait for the local backend. Desktop uses its existing trusted local session. When accessing from a separate browser, follow the login and account setup prompts.
 3. Configure an AI model in Overview's onboarding section. Connect a platform bot if needed.
 4. Switch to Chat, select your model, and send a message. Plugins and the knowledge base retain their existing entry points.
 
 Data lives in `~/.haulbot`: `data/` holds configuration, plugins, conversations, and knowledge bases; `logs/` holds logs. Installation does not migrate `~/.astrbot`. The WebUI listens on `127.0.0.1:6185` by default; avoid running another app on that port at the same time.
+
+![HaulBot overview](./images/haulbot-overview-en.jpg)
 
 ## Updates
 
@@ -22,6 +24,8 @@ The top-right menu's **Update HaulBot** action explains manual installation and 
 | Welcome announcements and sponsorship links | HaulBot source, downloads, and upstream documentation |
 
 HaulBot does not download official AstrBot core, WebUI, or desktop updates. Reinstall the matching complete HaulBot package if the core and WebUI versions differ. For source deployments, build `dashboard/` from the same core commit.
+
+![HaulBot manual update instructions](./images/haulbot-manual-update-en.jpg)
 
 ## Attribution and support
 

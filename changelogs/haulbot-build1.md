@@ -6,6 +6,7 @@ HaulBot is HAULGO LOGISTICS' branded AstrBot distribution. Core compatibility re
 - Changed product updates to full, manually installed HaulBot packages. Removed online Core/WebUI replacement and official announcement/sponsorship UI.
 - Packaged data defaults to ~/.haulbot. Upstream usage metrics are disabled for new installations and managed Desktop backends.
 - Locally built Dashboard assets include the matching Core version marker. Technical plugin APIs, authentication and bundle integrity checks remain in place.
+- Settings → About now shows the HaulBot identity, build, corresponding source links and upstream license attribution.
 
 | Previous entry | Current entry |
 | --- | --- |
