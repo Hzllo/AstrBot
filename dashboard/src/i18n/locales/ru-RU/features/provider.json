@@ -118,9 +118,6 @@
         "selector": {
           "ssycloud": "SSYCloud",
           "title": "Новый провайдер моделей",
-          "sponsors": "Спонсоры",
-          "sponsorInfoTitle": "Спонсоры AstrBot",
-          "sponsorInfoBody": "Эти сервисы поддерживают исходный проект AstrBot. Возможный доход от рекомендаций поступает его сопровождающим, а не HaulBot.",
           "providers": "Провайдеры",
           "search": "Поиск",
           "clearSearch": "Очистить поиск",

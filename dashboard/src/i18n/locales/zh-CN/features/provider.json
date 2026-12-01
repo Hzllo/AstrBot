@@ -118,9 +118,6 @@
     "selector": {
       "ssycloud": "SSYCloud 胜算云",
       "title": "新建模型提供商",
-      "sponsors": "赞助商",
-      "sponsorInfoTitle": "AstrBot 赞助商",
-      "sponsorInfoBody": "这些服务赞助 AstrBot 上游项目；如产生推荐收益，由上游维护者获得，不代表 HaulBot 的赞助或收益。",
       "providers": "提供商",
       "search": "搜索",
       "clearSearch": "清除搜索",

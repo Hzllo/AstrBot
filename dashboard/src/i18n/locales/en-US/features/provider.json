@@ -118,9 +118,6 @@
     "selector": {
       "ssycloud": "SSYCloud",
       "title": "New model provider",
-      "sponsors": "Sponsors",
-      "sponsorInfoTitle": "AstrBot sponsors",
-      "sponsorInfoBody": "These services sponsor the upstream AstrBot project. Referral revenue, if any, supports the upstream maintainers; it does not fund HaulBot.",
       "providers": "Providers",
       "search": "Search",
       "clearSearch": "Clear search",

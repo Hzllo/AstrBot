@@ -68,30 +68,6 @@
           <div class="source-group__heading">
             <div class="source-group__label">
               <h3>{{ tm(`providerSources.selector.${group.id}`) }}</h3>
-              <v-tooltip
-                v-if="group.id === 'sponsors'"
-                location="top"
-                max-width="320"
-                content-class="sponsor-info-tooltip"
-              >
-                <template #activator="{ props: tooltipProps }">
-                  <v-btn
-                    v-bind="tooltipProps"
-                    icon="mdi-help-circle-outline"
-                    variant="text"
-                    size="22"
-                    class="source-group__help"
-                    :aria-label="tm('providerSources.selector.sponsorInfoTitle')"
-                  />
-                </template>
-                <div class="sponsor-tooltip">
-                  <div class="sponsor-tooltip__title">
-                    <Heart :size="16" class="sponsor-tooltip__heart" aria-hidden="true" />
-                    {{ tm('providerSources.selector.sponsorInfoTitle') }}
-                  </div>
-                  <div>{{ tm('providerSources.selector.sponsorInfoBody') }}</div>
-                </div>
-              </v-tooltip>
             </div>
             <span class="source-group__count">{{ group.items.length }}</span>
           </div>
@@ -145,7 +121,6 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue'
-import { Heart } from '@lucide/vue'
 import { loadSponsorCatalog } from '@/utils/sponsorCatalog'
 
 const props = defineProps({
@@ -197,8 +172,7 @@ const groups = computed(() => {
   })).filter(source => `${source.value} ${source.label} ${source.subtitle}`.toLowerCase().includes(query))
 
   return [
-    { id: 'sponsors', items: sources.filter(source => source.isSponsor) },
-    { id: 'providers', items: sources.filter(source => !source.isSponsor) }
+    { id: 'providers', items: sources }
   ].filter(group => group.items.length > 0)
 })
 
@@ -296,40 +270,6 @@ function selectSource(value) {
   gap: 5px;
 }
 
-.source-group__help {
-  color: rgba(var(--v-theme-on-surface), 0.5);
-}
-
-.source-group__help :deep(.v-icon) {
-  font-size: 16px;
-}
-
-:global(.v-tooltip > .v-overlay__content.sponsor-info-tooltip) {
-  padding: 14px 16px;
-  border: 1px solid rgba(var(--v-theme-on-surface), 0.16);
-  border-radius: 12px;
-  background: rgb(var(--v-theme-surface));
-  color: rgb(var(--v-theme-on-surface));
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.18);
-}
-
-.sponsor-tooltip {
-  font-size: 13px;
-  line-height: 1.7;
-}
-
-.sponsor-tooltip__title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 6px;
-  font-weight: 600;
-}
-
-.sponsor-tooltip__heart {
-  flex-shrink: 0;
-}
-
 .source-group__count {
   color: rgba(var(--v-theme-on-surface), 0.42);
   font-size: 12px;
@@ -341,11 +281,6 @@ function selectSource(value) {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   align-content: start;
   gap: 6px 10px;
-}
-
-.source-group--sponsors .source-grid {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
 }
 
 .source-card {
@@ -447,16 +382,6 @@ function selectSource(value) {
   font-size: 11px;
   line-height: 16px;
   overflow-wrap: anywhere;
-}
-
-.source-card--sponsors {
-  min-height: 62px;
-  border-color: rgba(var(--v-theme-on-surface), 0.09);
-  border-radius: 14px;
-}
-
-.source-card--sponsors .source-card__name {
-  font-weight: 600;
 }
 
 .source-dialog__empty {

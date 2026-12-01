@@ -118,9 +118,6 @@
     "selector": {
       "ssycloud": "SSYCloud",
       "title": "モデルプロバイダーを追加",
-      "sponsors": "スポンサー",
-      "sponsorInfoTitle": "AstrBot のスポンサー",
-      "sponsorInfoBody": "これらのサービスは上流の AstrBot プロジェクトを支援しています。紹介収益が発生する場合は上流の保守者に帰属し、HaulBot の収益ではありません。",
       "providers": "プロバイダー",
       "search": "検索",
       "clearSearch": "検索をクリア",
