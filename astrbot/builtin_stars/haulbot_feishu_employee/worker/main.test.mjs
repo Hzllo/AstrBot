@@ -545,10 +545,19 @@ test("all generated parts finish delivery before the next message in that conver
     s.events.filter((e) => e.event === "inbound").map((e) => e.data.message_id),
     ["om_parts", "om_after_parts"],
   );
+  const delivered = s.events.findIndex(
+    (e) => e.event === "delivery" && e.data.idempotency_key === "part-two",
+  );
+  const nextInbound = s.events.findIndex(
+    (e) => e.event === "inbound" && e.data.message_id === "om_after_parts",
+  );
   assert.ok(
-    s.events.some(
-      (e) => e.event === "delivery" && e.data.idempotency_key === "part-two",
-    ),
+    delivered >= 0,
+    "All reply parts must be confirmed before the next inbound",
+  );
+  assert.ok(
+    delivered < nextInbound,
+    "Delivery confirmation must precede the next inbound",
   );
 });
 

@@ -856,13 +856,13 @@ export class FeishuWorker {
               "Feishu did not confirm a sent message ID",
             );
           this.state.sent(key, id);
-          this.drain();
           const confirmation = { message_id: id, identity: "user" };
           this.notify("delivery", {
             ...confirmation,
             inbound_id: payload.inbound_id,
             idempotency_key: key,
           });
+          this.drain();
           return confirmation;
         } catch (error) {
           this.state.sendFailed(key);
