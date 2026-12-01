@@ -47,7 +47,7 @@ pnpm typecheck
 pnpm build
 ```
 
-核心仓库基线为 `master`，桌面仓库基线为 `main`。需求开发使用独立分支；同步上游时在短期同步分支合并指定上游提交，完成品牌、资源、更新隔离及插件检查后再进入自有产品分支。不要用官方安装包或在线更新覆盖自有定制。研发约束见 [AGENTS.md](AGENTS.md) 和 [CONTRIBUTING.md](CONTRIBUTING.md)。
+两仓都以 `main` 保存官方同步源码、以 `master` 保存 HaulBot 产品代码。需求从各自产品 `master` 创建；核心 `main` 跟踪官方 `master`，桌面 `main` 跟踪官方 `main`。桌面构建默认获取本仓库 `master`，开始时固定提交 SHA，再内置同一份 Core/WebUI。分支、验证和上游升级步骤见 [开发指南](docs/development.md)，渐进加载入口见 [AGENTS.md](AGENTS.md)。
 
 ## 来源与许可证
 
