@@ -3820,6 +3820,7 @@ async def test_v1_platform_logo_refreshes_stale_tokens_and_supports_repeated_rea
     PILImage.new("RGB", (1, 1), "red").save(logo_file)
     platform = SimpleNamespace(
         name="logo-test",
+        adapter_display_name="Test platform",
         logo_path=logo_file.name,
         default_config_tmpl={"type": "logo-test"},
         config_metadata=None,
@@ -3851,6 +3852,7 @@ async def test_v1_platform_logo_refreshes_stale_tokens_and_supports_repeated_rea
     platform_metadata = config_response.json()["data"]["metadata"]["platform_group"][
         "metadata"
     ]["platform"]
+    assert platform_metadata["display_names"][platform.name] == "Test platform"
     token = platform_metadata["config_template"][platform.name]["logo_token"]
     if cached_token is not None:
         assert token != cached_token

@@ -2,6 +2,7 @@ import asyncio
 import traceback
 from asyncio import Queue
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from astrbot.core import logger
 from astrbot.core.config.astrbot_config import AstrBotConfig
@@ -12,6 +13,9 @@ from astrbot.core.utils.webhook_utils import ensure_platform_webhook_config
 from .platform import Platform, PlatformStatus
 from .register import platform_cls_map
 from .sources.webchat.webchat_adapter import WebChatAdapter
+
+if TYPE_CHECKING:
+    from astrbot.core.event_bus import EventBus
 
 
 @dataclass
@@ -27,6 +31,7 @@ class PlatformManager:
 
         self._inst_map: dict[str, dict] = {}
         self._platform_tasks: dict[str, PlatformTasks] = {}
+        self._initialized = False
 
         self.astrbot_config = config
         self.platforms_config = config["platform"]
@@ -37,6 +42,12 @@ class PlatformManager:
         unique_session in the project must use the default configuration.
         """
         self.event_queue = event_queue
+        self.event_bus: EventBus | None = None
+
+    @property
+    def initialized(self) -> bool:
+        """Whether initial platform loading has finished."""
+        return self._initialized
 
     def _is_valid_platform_id(self, platform_id: str | None) -> bool:
         if not platform_id:
@@ -115,6 +126,7 @@ class PlatformManager:
         webchat_inst = WebChatAdapter({}, self.settings, self.event_queue)
         self.platform_insts.append(webchat_inst)
         self._start_platform_task("webchat", webchat_inst)
+        self._initialized = True
 
     async def load_platform(self, platform_config: dict) -> None:
         """实例化一个平台"""
@@ -318,7 +330,31 @@ class PlatformManager:
 
             await self._terminate_inst_and_tasks(inst)
 
+    async def suspend_platform(self, platform_id: str) -> None:
+        """Pause an adapter and its executions without changing saved settings.
+
+        Args:
+            platform_id: Exact instance owned by the calling platform plugin.
+        """
+        if self.event_bus is not None:
+            await self.event_bus.stop_platform(platform_id)
+        await self.terminate_platform(platform_id)
+
+    async def resume_platform(self, platform_config: dict) -> None:
+        """Restore a plugin-owned adapter from its saved enabled settings.
+
+        Args:
+            platform_config: Existing instance configuration, retained on pause.
+        """
+        platform_id = platform_config["id"]
+        await self.terminate_platform(platform_id)
+        if platform_config["enable"]:
+            if self.event_bus is not None:
+                self.event_bus.stopped_platforms.discard(platform_id)
+            await self.load_platform(platform_config)
+
     async def terminate(self) -> None:
+        self._initialized = False
         terminated_client_ids: set[str] = set()
         for platform_id in list(self._inst_map.keys()):
             info = self._inst_map.get(platform_id)

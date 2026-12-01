@@ -130,6 +130,7 @@ class TestEventBusDispatch:
 
         # Create a mock event
         mock_event = MagicMock()
+        mock_event._processing_receipt = None
         mock_event.unified_msg_origin = "test-platform:group:123"
         mock_event.get_platform_id.return_value = "test-platform"
         mock_event.get_platform_name.return_value = "Test Platform"
@@ -176,6 +177,7 @@ class TestEventBusDispatch:
         }
 
         mock_event = MagicMock()
+        mock_event._processing_receipt = None
         mock_event.unified_msg_origin = "test-platform:group:123"
         mock_event.get_platform_id.return_value = "test-platform"
         mock_event.get_platform_name.return_value = "Test Platform"
@@ -219,6 +221,7 @@ class TestEventBusDispatch:
         events = []
         for i in range(3):
             mock_event = MagicMock()
+            mock_event._processing_receipt = None
             mock_event.unified_msg_origin = f"test-platform:group:{i}"
             mock_event.get_platform_id.return_value = "test-platform"
             mock_event.get_platform_name.return_value = "Test Platform"
@@ -258,6 +261,7 @@ class TestEventBusDispatch:
         mock_pipeline_scheduler.execute.side_effect = execute_and_signal
 
         mock_event = MagicMock()
+        mock_event._processing_receipt = None
         mock_event.unified_msg_origin = "test-platform:group:123"
         mock_event.get_platform_id.return_value = "test-platform"
         mock_event.get_platform_name.return_value = "Test Platform"
@@ -442,6 +446,7 @@ class TestPrintEvent:
     def test_print_event_with_sender_name(self, event_bus):
         """Test printing event with sender name."""
         mock_event = MagicMock()
+        mock_event._processing_receipt = None
         mock_event.get_platform_id.return_value = "test-platform"
         mock_event.get_platform_name.return_value = "Test Platform"
         mock_event.get_sender_name.return_value = "TestUser"
@@ -461,6 +466,7 @@ class TestPrintEvent:
     def test_print_event_without_sender_name(self, event_bus):
         """Test printing event without sender name."""
         mock_event = MagicMock()
+        mock_event._processing_receipt = None
         mock_event.get_platform_id.return_value = "test-platform"
         mock_event.get_platform_name.return_value = "Test Platform"
         mock_event.get_sender_name.return_value = None
@@ -548,6 +554,7 @@ class TestEventSubscription:
         )
 
         mock_event = MagicMock()
+        mock_event._processing_receipt = None
         mock_event.unified_msg_origin = "platform:group:123"
         mock_event.get_platform_id.return_value = "platform"
         mock_event.get_platform_name.return_value = "Platform"
@@ -634,6 +641,7 @@ class TestEventSubscription:
 
         # First event will cause exception
         mock_event1 = MagicMock()
+        mock_event1._processing_receipt = None
         mock_event1.unified_msg_origin = "platform:group:1"
         mock_event1.get_platform_id.return_value = "platform"
         mock_event1.get_platform_name.return_value = "Platform"
@@ -691,6 +699,7 @@ class TestEventFiltering:
 
         # Create Telegram event
         mock_event = MagicMock()
+        mock_event._processing_receipt = None
         mock_event.unified_msg_origin = "telegram:private:123"
         mock_event.get_platform_id.return_value = "telegram"
         mock_event.get_platform_name.return_value = "Telegram"
@@ -729,6 +738,7 @@ class TestEventFiltering:
 
         # Create event with group message origin
         mock_event = MagicMock()
+        mock_event._processing_receipt = None
         mock_event.unified_msg_origin = "platform:group:456"
         mock_event.get_platform_id.return_value = "platform"
         mock_event.get_platform_name.return_value = "Platform"
@@ -790,6 +800,7 @@ class TestEventFiltering:
 
         # Create Telegram group event
         mock_event = MagicMock()
+        mock_event._processing_receipt = None
         mock_event.unified_msg_origin = "telegram:group:789"
         mock_event.get_platform_id.return_value = "telegram"
         mock_event.get_platform_name.return_value = "Telegram"
@@ -835,6 +846,7 @@ class TestEventFiltering:
         )
 
         mock_event = MagicMock()
+        mock_event._processing_receipt = None
         mock_event.unified_msg_origin = "unknown:platform:123"
         mock_event.get_platform_id.return_value = "unknown"
         mock_event.get_platform_name.return_value = "Unknown"
@@ -880,6 +892,7 @@ class TestEventFiltering:
         )
 
         mock_event = MagicMock()
+        mock_event._processing_receipt = None
         mock_event.unified_msg_origin = "platform:group:123"
         mock_event.get_platform_id.return_value = "platform"
         mock_event.get_platform_name.return_value = "Platform"

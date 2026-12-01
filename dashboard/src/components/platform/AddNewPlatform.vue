@@ -36,9 +36,9 @@
               <div v-if="!updatingMode">
                 <v-select
                   v-model="selectedPlatformType"
-                  :items="Object.keys(platformTemplates)"
-                  item-title="name"
-                  item-value="name"
+                  :items="platformTypeItems"
+                  item-title="title"
+                  item-value="value"
                   :label="tm('createDialog.platformTypeLabel')"
                   variant="outlined"
                   density="compact"
@@ -51,7 +51,9 @@
                       <template v-slot:prepend>
                         <img
                           :src="
-                            getPlatformIcon(platformTemplates[item.raw].type)
+                            getPlatformIcon(
+                              platformTemplates[item.raw.value].type,
+                            )
                           "
                           style="
                             width: 32px;
@@ -59,6 +61,7 @@
                             object-fit: contain;
                             margin-right: 16px;
                           "
+                          alt=""
                         />
                       </template>
                       <v-tooltip
@@ -68,12 +71,14 @@
                             'qq_official_webhook',
                             'aiocqhttp',
                             'weixin_oc',
-                          ].includes(platformTemplates[item.raw].type)
+                          ].includes(platformTemplates[item.raw.value].type)
                         "
                         activator="parent"
                         :text="
                           tm(
-                            `createDialog.platformTooltips.${platformTemplates[item.raw].type}`,
+                            `createDialog.platformTooltips.${
+                              platformTemplates[item.raw.value].type
+                            }`,
                           )
                         "
                         location="end"
@@ -338,7 +343,15 @@
                 ></v-text-field>
                 <div class="mt-3">
                   <div class="mt-2">
+                    <v-alert
+                      v-if="!updatingPlatformAvailable"
+                      type="warning"
+                      variant="tonal"
+                    >
+                      {{ tm("workspace.platformUnavailable") }}
+                    </v-alert>
                     <AstrBotConfig
+                      v-else
                       :iterable="updatingPlatformConfig"
                       :metadata="metadata['platform_group']?.metadata"
                       metadataKey="platform"
@@ -779,6 +792,10 @@
 </template>
 
 <script>
+import {
+  hasPlatformTemplate,
+  platformTypeOptions,
+} from "@/utils/platformTemplates.mjs";
 import { botApi, configProfileApi, configRouteApi, fileApi } from "@/api/v1";
 import { useModuleI18n } from "@/i18n/composables";
 import {
@@ -887,6 +904,18 @@ export default {
     return { tm };
   },
   computed: {
+    updatingPlatformAvailable() {
+      return hasPlatformTemplate(
+        this.updatingPlatformConfig,
+        this.platformTemplates,
+      );
+    },
+    platformTypeItems() {
+      return platformTypeOptions(
+        this.platformTemplates,
+        this.metadata["platform_group"]?.metadata?.platform?.display_names,
+      );
+    },
     showDialog: {
       get() {
         return this.show;
@@ -1861,7 +1890,6 @@ export default {
   text-decoration: underline;
 }
 
-
 .registration-inline {
   display: flex;
   flex-direction: column;
@@ -1892,5 +1920,4 @@ export default {
 .platform-embedded .registration-platform-id-field {
   width: 100%;
 }
-
 </style>

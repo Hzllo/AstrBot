@@ -1,0 +1,26 @@
+{
+  "url": "https://github.com/James19890801/feishu-codex-digital-employee",
+  "commit": "3d5ca801e71aee2226c7bde9845e5a8520fdd514",
+  "author": "Achong (James Feng)",
+  "authorization": "The HaulBot project owner confirmed internal permission to copy, port and modify the colleague's source.",
+  "files": {
+    "process-runner.mjs": "src/process-runner.mjs: full bounded subprocess runner, including timeout, cancellation and output limits",
+    "polling.mjs": "src/polling.mjs: messageTime, comparePollingItems, toLarkSearchIso, pollFailureDelayMs",
+    "human-takeover.mjs": "src/human-takeover.mjs: takeover commands, status, activation and evaluation; other-channel helpers omitted",
+    "reliability.mjs": "src/reliability.mjs: planPollWindow",
+    "serial-key-queue.mjs": "src/serial-key-queue.mjs: full per-key queue",
+    "transport-state.mjs": "src/state.mjs: transport-only SQLite settings, inbox uniqueness/claim/completion and outbound echo; adapted for durable delivery payloads and uncertain recovery without Agent replay",
+    "transport.mjs": "src/index.mjs:551-576 CLI user identity checking, 1035-1047 user sending, 4147-4361 inbox filtering/dispatch, 4374-4466 polling/baseline/cursor; src/multimodal-content.mjs:102-123 download arguments; src/artifact-channel-delivery.mjs:17-49 user media send arguments. Extracted and adapted to HaulBot's NDJSON protocol, explicit employee/tenant binding, real body/quote/thread metadata, deny-by-default chat scope and host processing receipts. No old AI runtime, Dashboard, other channels or bot fallback."
+  },
+  "cli": {
+    "url": "https://github.com/larksuite/cli",
+    "version": "1.0.100",
+    "commit": "ac22a60a23d66c37d43a7ec6d9e99b99a4320356",
+    "license": "MIT",
+    "storage_boundary": "Profile/config-directory separation does not isolate official CLI credentials, which remain keyed by App ID and employee identity in the platform secure store."
+  },
+  "runtime": {
+    "node": "24.13.0",
+    "npm_dependencies": []
+  }
+}

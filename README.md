@@ -1,6 +1,6 @@
 # HaulBot
 
-HAULGO LOGISTICS 的本地 AI 助手，基于 AstrBot 定制。**HaulBot Build 1 · macOS Apple Silicon 内部试用版**。
+HAULGO LOGISTICS 的本地 AI 助手，基于 AstrBot 定制。**HaulBot Build 2 · macOS Apple Silicon / Windows x64 内部试用版**。
 
 HaulBot 保留 AstrBot 的聊天、模型接入、插件、知识库、MCP 和消息平台能力，使用自己的产品品牌、应用数据目录和完整安装包发行流程。
 

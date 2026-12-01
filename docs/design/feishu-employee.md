@@ -1,0 +1,178 @@
+# HaulBot 第二期：飞书员工账号数字员工
+
+日期：2026-12-02。方案已获准按本文路线实施；实施、测试、复审与安装包产出以实际结果为准。
+
+## 1. 已确认的需求与实施边界
+
+- 将同事项目的飞书员工账号收发能力复制移植后进行二开。用户已确认内部授权，保留来源与作者信息，不再以公开仓库许可证缺失阻止移植。
+- 新增默认内置的“飞书数字员工”插件，并在“创建机器人”里提供“飞书数字员工（员工账号）”。
+- 发送身份为实际授权的飞书员工账号；授权或权限失败时明确报错，不改用机器人身份。
+- 原项目的本地 Codex/其他 AI Runtime 接入 HaulBot 内部聊天 Agent，共用既有模型、人格、知识库、技能、MCP 和工具权限机制。
+- 两仓需求分支均从最新产品 `master` 创建。用户已纠正此前门禁中的 `main` 为笔误；`main` 继续作为官方源码同步线。
+- 用户已授权方案完成后直接实施，按编码、单元测试、独立复审、修复的流程推进，最后用 `gh` 命令行远程构建并取得 macOS arm64 DMG、Windows x64 EXE。无需浏览器或桌面界面操作。
+- 二期安装包使用 `build2` 文件名和构建编号，Core 插件兼容版本保持一致，避免与一期交付混淆。
+
+调研基线：Core `0e54b7e45d98f4421c6a458735b0406ce6bbe2ce`；Desktop `3f515333ce4dceca42f7d4d0d93c3e6c5bd4225e`。正式实施前重新同步各仓 `master`。
+
+## 2. 源码调研结论
+
+参考仓库固定为 [3d5ca801](https://github.com/James19890801/feishu-codex-digital-employee/tree/3d5ca801e71aee2226c7bde9845e5a8520fdd514)。当前源码是完整的多渠道数字员工应用，发行主路径已偏向钉钉；飞书代码仍在，但不是可直接导入的插件库。入口 `src/index.mjs` 有六千余行，并带整应用启动副作用，因此应抽出飞书链路后移植。
+
+已核实的飞书链路：
+
+1. 使用 `lark-cli ... --as user` 搜索员工可见的新消息，默认约每 30 秒检查一次。
+2. 通过重叠时间窗、首次历史基线、持久化入站队列与消息 ID 去重防止反复回复。
+3. 文本发送本身已有用户身份检查和幂等键；原代码另有 bot 识别和发送回退，按本期明确的员工身份契约删除这些分支。
+4. 本地 AI 是一个子进程调用边界，可以由 HaulBot 的事件处理与 Agent 执行接管。
+5. 原入口同时包含人格、记忆、其他渠道、独立 Dashboard 等职责；本期移植飞书连接与必要可靠性逻辑，其余职责由 HaulBot 现有模块承接。
+
+源码证据：[轮询与游标](https://github.com/James19890801/feishu-codex-digital-employee/blob/3d5ca801e71aee2226c7bde9845e5a8520fdd514/src/index.mjs#L4374-L4466)、[入队与消费](https://github.com/James19890801/feishu-codex-digital-employee/blob/3d5ca801e71aee2226c7bde9845e5a8520fdd514/src/index.mjs#L4147-L4361)、[用户身份发送](https://github.com/James19890801/feishu-codex-digital-employee/blob/3d5ca801e71aee2226c7bde9845e5a8520fdd514/src/index.mjs#L1035-L1075)、[本地 AI 调用](https://github.com/James19890801/feishu-codex-digital-employee/blob/3d5ca801e71aee2226c7bde9845e5a8520fdd514/src/ai-runtime.mjs#L190-L280)。
+
+## 3. 推荐架构：原 Node 代码作为插件私有进程
+
+```mermaid
+flowchart LR
+  F[飞书员工账号] --> L[内置飞书 CLI]
+  L --> W[移植的 Node 飞书模块]
+  W -->|标准输入输出 JSON| P[Python 平台适配器]
+  P --> Q[HaulBot 正常消息流水线]
+  Q --> A[内部 Agent 与配置档案]
+  A --> P
+  P --> W
+  W --> L
+  L --> F
+```
+
+Python 插件属于 Core 的 `astrbot/builtin_stars/haulbot_feishu_employee/`，注册独立平台类型 `feishu_employee`。Node 进程只负责飞书授权、消息收发与传输状态；人格、模型调用、知识库、Agent 工具与会话历史统一由 HaulBot 管理。
+
+插件每个机器人实例管理一个私有 Node 进程，通过标准输入输出交换 JSON 行；日志走 stderr。不增加 HTTP 服务、额外监听端口或另一套管理界面。所有入站消息保持真实发送者身份，经 `Platform.commit_event()` 进入既有白名单、唤醒、限流、内容处理、Agent 和发送流程。
+
+此路线保留原 JavaScript 业务算法，避免将轮询、持久化与 CLI 进程逻辑整体翻译为 Python。Node 和官方飞书 CLI 随安装包内置，用户无需另装 Node、npm、CLI 或 Codex。
+
+### 源码移植清单
+
+| 原代码 | 移植和二改内容 |
+| --- | --- |
+| `polling.mjs` | 保留时间窗、筛选、排序、归一化、退避；补齐真实话题字段和分页完整性处理 |
+| `human-takeover.mjs` | 保留员工手动回复后的接管判断，防止数字员工继续抢答 |
+| `reliability.mjs` | 保留输入校验、窗口规划和必要重试逻辑 |
+| `process-runner.mjs`、必要延迟辅助 | 保留 CLI 安全启动、超时和输出限制；补齐宿主取消、stdin EOF 和子进程退出 |
+| `index.mjs` 的飞书相关函数 | 抽出 CLI 调用、员工发送、轮询、入队与消费；不直接导入整应用入口 |
+| `state.mjs` 的传输子集 | 保留游标、入站去重、处理状态、发送回声与必要审计；每实例独立数据库 |
+| 媒体相关函数 | 保留飞书下载和发送部分；图片理解、文件提取、转写复用 HaulBot |
+| `AiRuntimeClient` 调用点 | 改为等待 HaulBot 内部 Agent 的消息处理结果及实际发送确认 |
+
+移植文件记录原仓库、固定提交及来源路径。只带入本功能实际使用的依赖。
+
+## 4. 插件、机器人、配置档案各自负责什么
+
+| 入口 | 用户操作与配置归属 |
+| --- | --- |
+| 插件 → 已安装 | 默认出现“飞书数字员工”系统插件，提供全局启停；随 HaulBot 安装包升级 |
+| 机器人 → 创建机器人 | 选择“飞书数字员工（员工账号）”，填写 App ID/Secret，完成员工授权并设置允许处理的聊天范围 |
+| 机器人 → 接入设置 | 展示实际员工、租户、授权状态、连接状态、最近错误及重新授权入口 |
+| 配置文件 | 继续选择模型、人格、知识库、技能、MCP 和业务工具插件；沿用当前机器人绑定配置档案的方式 |
+
+同一套 App 凭证不再同时保存在插件全局配置与机器人配置中。插件总开关控制该能力的全部实例；机器人开关只控制对应员工实例。配置档案中的工具插件勾选维持既有作用范围。
+
+HaulBot 已支持插件动态注册平台模板、显示名与字段 schema。需让创建机器人下拉统一消费动态显示名，并在平台插件停用后为已有实例显示“平台插件不可用”，禁止缺失 schema 时把 Secret 回退成普通文本字段。
+
+证据：[平台注册接口](https://github.com/Hzllo/AstrBot/blob/0e54b7e45d98f4421c6a458735b0406ce6bbe2ce/astrbot/core/platform/register.py#L11)、[平台类型元数据](https://github.com/Hzllo/AstrBot/blob/0e54b7e45d98f4421c6a458735b0406ce6bbe2ce/astrbot/dashboard/services/config_service.py#L1394)、[插件加载先于平台启动](https://github.com/Hzllo/AstrBot/blob/0e54b7e45d98f4421c6a458735b0406ce6bbe2ce/astrbot/core/core_lifecycle.py#L259)。
+
+## 5. 员工授权与权限
+
+使用固定版官方 [lark-cli v1.0.100](https://github.com/larksuite/cli/releases/tag/v1.0.100)，其发行包已有 `darwin-arm64`、`windows-amd64` 和校验和。
+
+授权由 CLI 统一管理：
+
+1. HaulBot 以实例专属的配置目录和显式 profile 初始化应用，App Secret 经 stdin 传入。
+2. 调用 CLI 的非等待授权接口取得验证 URL 和授权期限，界面引导员工在浏览器完成同意。
+3. 后台使用 device-code 流程等待授权结束，读取实际员工身份与权限，绑定该机器人实例。
+4. CLI 负责访问凭据刷新；本期不再维护第二套 OAuth 回调或刷新实现。
+
+最小候选权限为 `offline_access`、`search:message`、`im:message`、`im:message.send_as_user`，以及按接入场景申请的 `im:message.p2p_msg:get_as_user`、`im:message.group_msg:get_as_user`。必须同时满足应用权限开通和员工实际授权；以实际授权结果为准。
+
+业务命令固定用户身份，且核对实际登录员工、租户和实例绑定。授权失效、账号变化、权限不足时暂停收发并展示原因。默认不会借用系统当前 profile，也不静默切换 bot 身份。
+
+**凭据存储的实际边界：**CLI 配置可放在 HaulBot 私有目录，但官方 CLI 的安全存储按 App ID + 员工身份命名，Mac 使用系统安全存储与加密文件，Windows 使用 DPAPI；profile 不提供独立的凭据命名空间。建议配置 HaulBot 专用飞书应用。若复用另一套程序正在使用的相同 App ID + 员工，授权刷新和退出可能共享影响；不能宣称全部 token 都在 HaulBot 插件目录中。解除实例时不擅自删除其他程序共享的凭据。
+
+来源：[CLI 非交互授权](https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/cmd/auth/login.go#L340-L370)、[CLI 凭据键](https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/internal/auth/token_store.go#L47-L69)、[飞书搜索消息](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/search.md)、[用户身份发送权限](https://open.feishu.cn/document/server-docs/im-v1/message/create.md)。
+
+## 6. 会话与可靠性契约
+
+- 首次启用建立历史基线，不自动回复旧消息；保留原项目重叠轮询和持久化去重。
+- 允许回复的聊天范围必须由实例配置明确指定；支持指定会话列表和用户显式开启的全部有权会话。默认不开启无范围约束的自动代回复。
+- 本期默认触发为允许范围内的自然私聊，以及群内真实 `@员工`。员工手动回复触发原有人工接管机制；本工具自己的回声不应被误判成人工接管。
+- 原始消息 ID、实际发送者、chat_id、thread_id、root/parent 关联保持完整。会话按实例、员工/租户、聊天和话题隔离。
+- 内部 Agent 复用现有模型、人格、知识库、技能和工具配置；飞书会话拥有独立上下文。历史进入现有跨平台会话管理，不自动共用某个 ChatUI 网页会话。
+- 搜索返回的是发现结果，不能把高亮片段当完整正文；按需要读取真实正文和附件。分页与结果不完整提示应处理完后再推进游标。
+- 30 秒是轮询检查间隔。飞书搜索索引、网络、排队和模型生成另有耗时，官方未承诺 30 秒必达。
+- 默认采用普通员工消息发送；流式模型输出可在适配器中收集成最终回复，不依赖 bot 流式卡片能力。
+
+### 必须补齐的处理完成回执
+
+原代码等待消息处理结束后才标记入站完成；HaulBot 当前 `commit_event()` 只入队。直接移植时不能把“已入队”当作“已处理并发送”。需补一个小型的可选宿主回执，覆盖正常完成、被过滤、失败、取消和无可用调度器；不改变未请求回执的平台行为。
+
+发送成功确认与 Agent 处理完成分别关联到原始消息。已有生成结果但发送失败时，只重试该结果，不重新执行 Agent/工具。保留稳定发送幂等键；飞书相同 uuid 的去重窗口为一小时，不宣称跨重启和所有崩溃窗口的严格 exactly-once。
+
+来源：[现有事件总线](https://github.com/Hzllo/AstrBot/blob/0e54b7e45d98f4421c6a458735b0406ce6bbe2ce/astrbot/core/event_bus.py#L60)、[内部 Agent 入口](https://github.com/Hzllo/AstrBot/blob/0e54b7e45d98f4421c6a458735b0406ce6bbe2ce/astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py#L133)、[发送 uuid](https://open.feishu.cn/document/server-docs/im-v1/message/create.md)。
+
+### 启停契约
+
+系统插件默认内置，但未授权、未配置允许范围时不开始代回复。停用插件须停止全部自有实例的轮询、在途任务、worker 和 CLI 子进程，保留机器人配置和历史。重新启用或重载只恢复用户原先启用的实例一次，防止启动阶段与热加载重复连接。
+
+复用现有 `terminate_platform` 和 `EventBus.stop_platform` 等原语，补最小宿主暂停/恢复接点及平台初始化状态；不调用删除机器人来模拟暂停。
+
+## 7. 改动范围
+
+| 仓库/模块 | 本期改动 |
+| --- | --- |
+| Core / `builtin_stars` | Python 插件、平台适配器、消息事件、原源码移植的 worker 与来源说明 |
+| Core / 平台和事件生命周期 | 可选处理回执；插件启停时的自有实例暂停、恢复、注销与取消 |
+| Core / WebUI 与 API | 动态类型显示名、员工授权引导/状态、缺失平台插件提示；复用当前机器人与配置档案入口 |
+| Desktop / 资源准备 | 在复制后的资源目录准备固定版本 Node 与飞书 CLI；避免修改固定 Core checkout |
+| Desktop / 资源校验与签名 | 将新增可执行文件、worker 源码与实际依赖纳入同资源根校验；Mac 嵌套签名后生成最终二进制摘要，再编入壳 |
+| Desktop / 构建记录与退出 | 记录随包 Node/CLI 的版本、架构、来源、摘要；覆盖 Windows 安装清理及 Mac 子进程退出 |
+
+现有桌面打包会复制整个 `astrbot` 目录，插件源码可随 Core 打包；但原安装包只有 CPython，Node 和 CLI 必须新增。生成的运行时二进制留在构建资源中，不提交进业务 Git 历史。
+
+Node 建议固定为当前桌面构建使用的兼容版本 `24.13.0`；CLI 固定 `1.0.100`。原项目所需 Node 最低版本为 22.13.0。只准备移植模块实际需要的依赖，纯用户轮询不带入原有多渠道 SDK 集合。
+
+本期保持两个产品仓库，不增加第三个产品仓库。后续同事源码更新通过明确选择提交、在需求分支更新移植模块并复审；不在安装时自动拉取原仓库代码。
+
+## 8. 实施顺序与验收
+
+1. 同步两仓最新 `master`，创建二期需求分支并保存本方案和移植来源。
+2. 编写必要行为测试，抽取并复制原飞书模块，完成 CLI 授权与用户身份收发 worker。
+3. 完成 Python 适配器、内部 Agent 链路、处理回执、会话隔离、发送确认和启停收尾。
+4. 完成插件默认展示、机器人新类型与授权状态界面。
+5. 运行相关单元与构建检查，安排独立需求/规范复审，修复后重新验证失败项。
+6. 提交并推送需求分支；通过 `gh workflow run` 指定同一个固定 Core SHA 远程构建 Mac 与 Windows。
+7. 用 `gh run watch/view` 等待结果，失败读取日志并回到需求分支修复；成功后 `gh run download` 取回安装包及对应构建记录、源码。
+8. 直接交付 DMG 和 EXE，不进行界面操作、真实员工账号授权或业务消息代发。目标租户和真实收发由用户验收。
+
+验收重点：默认插件与新类型可见；授权身份真实且固定；私聊和群 @员工进入同一内部 Agent；同会话有连续上下文、不同账号/话题隔离；重启不回复历史基线；重复消息和回声不重复触发；发送失败不重新执行工具；授权失效提示重新授权；停用后不再回复；重新启用不重复连接；无系统 Node/CLI 的 Mac、Windows 均可通过安装包使用。
+
+## 9. 已知限制与后续确认项
+
+- 飞书应用后台权限、企业管理员策略和外部/跨租户会话限制仍约束实际收发。公开 API 支持用户身份并不等于任意好友、外部群均可直接操作；限制透明显示，不切换身份。
+- 搜索不是有严格实时保证的增量事件流；轮询与恢复范围会在界面和说明中如实描述。
+- 建议使用 HaulBot 专用应用，避免与系统 CLI 复用相同 App ID + 员工凭据。接入真实账号时再确认实际应用和允许聊天范围；本轮实现不需要真实 Secret 或员工 Token。
+- 本期先验收文本、富文本/引用及图片、文件的员工消息闭环。语音/视频等能力按 HaulBot 配置与跨平台可用组件提供，不把原项目的 Mac 专属命令作为 Windows 默认依赖。
+- 用户已授权源码移植和实施；上述限制不是重复索取源码授权或暂停工作的理由。
+
+本次调研仅静态读取源码、官方文档和工作流状态，未运行同事项目、登录飞书或发送消息。后续实施的实际完成情况另据提交、检查与安装包产物记录。
+
+## 10. 实施集成协议
+
+插件名 `haulbot_feishu_employee`，平台类型 `feishu_employee`。私有 worker 入口为插件目录内的 `worker/main.mjs`；生成的可执行文件位于同插件的 `runtime/`，不提交二进制。
+
+- 请求为 `{id, method, params}`；响应为 `{id, ok, result}` 或 `{id, ok:false, error:{code,message}}`；通知为 `{event, data}`。一行一个 JSON；stdout 只承载协议，stderr 为日志。
+- 方法为 `configure`、`auth.start`、`auth.status`、`start`、`stop`、`send`、`complete`、`shutdown`。`auth.start` 返回验证 URL/用户码/期限，device-code 保持在 worker 内；后台继续授权，`auth.status` 查询进展。
+- `configure` 接收受宿主控制的 `cli_path`、`data_dir`、`app_id`、`app_secret`、`profile`、`allowed_chat_ids`、`allow_all_chats` 和内部检查间隔 `poll_interval_ms`。凭据不经 argv。默认间隔 30000 毫秒。
+- 状态结果包含 `status`、`account`、`scope`、`last_error`。状态采用 `unauthorized`、`authorizing`、`authorized`、`running`、`stopped`、`error`；`account` 包含实际 `open_id`、`tenant_key` 和可用的 `name`。
+- `inbound` 通知的 data 包含原始 `message_id`、`chat_id`、`chat_type`、`message_type`、`content`、`sender_id`、`sender_name`、`create_time`、`self_id`、`tenant_key`、`thread_id`、`parent_id`、`root_id`、`mentions:[{id,name}]`、`attachments:[{type,path,name}]`；缺失的可选字段为空。`content` 保留飞书消息正文 JSON 字符串。引用消息可读取时附带 `reply:{message_id,sender_id,sender_name,content,message_type}`，映射成真实 `Reply` 组件；无权限或已撤回时不伪造引用正文。
+- `send` 接收 `kind`（text/image/file）、`chat_id`、可选的 `thread_id`、`reply_to`、`inbound_id`、`idempotency_key` 以及 `text` 或 `path`。响应返回实际飞书 `message_id` 与 `identity:user`。发送目标必须属于该实例允许范围。
+- `complete` 接收 `message_id`、`outcome`（completed/failed/cancelled）和可选错误摘要。只有宿主实际处理结束才确认；已有发送结果失败时重试发送，不重新运行 Agent。
+- Python 消息事件入队前调用 `event.request_processing_receipt()` 获得 `Future[None]`，再使用现有 `commit_event()`；宿主在成功/过滤时完成 future，失败时设异常，取消时取消 future。不请求回执的原有平台保持现有行为。
+- 宿主平台管理器提供只读 `initialized` 状态及 `suspend_platform(platform_id)`、`resume_platform(platform_config)`，供本插件调用已有停止/恢复原语；不改变既有 `terminate_platform` 的业务语义。

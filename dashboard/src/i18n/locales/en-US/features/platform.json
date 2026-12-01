@@ -50,7 +50,8 @@
       "followRouting": "Follow configuration routing",
       "overrideCount": "{count} overrides",
       "deleteMapping": "Delete mapping (including overrides)"
-    }
+    },
+    "platformUnavailable": "The platform plugin is unavailable. Enable or restore it to edit this bot; credential fields are hidden."
   },
   "viewWebhook": "View Webhook URL",
   "webhookCopied": "Webhook URL copied to clipboard",
@@ -288,5 +289,26 @@
     "history": "History · kept by default",
     "selectAll": "Select all",
     "deselectAll": "Deselect all"
+  },
+  "employee": {
+    "title": "Feishu employee authorization",
+    "description": "Send and receive as the authorized employee. Save and enable the bot first; only explicitly allowed chats are handled.",
+    "saveFirst": "Save the configuration and enable the bot before authorizing.",
+    "authorize": "Authorize / reauthorize employee",
+    "refresh": "Refresh status",
+    "openAuthorization": "Open Feishu authorization",
+    "userCode": "Authorization code",
+    "expires": "Authorization link expires in {seconds} seconds",
+    "tenant": "Tenant",
+    "scope": "Granted permissions",
+    "failed": "Unable to read employee authorization status",
+    "status": {
+      "unauthorized": "Not authorized",
+      "authorizing": "Waiting for employee authorization",
+      "authorized": "Employee authorized",
+      "running": "Checking for new messages",
+      "stopped": "Stopped",
+      "error": "Connection error"
+    }
   }
 }

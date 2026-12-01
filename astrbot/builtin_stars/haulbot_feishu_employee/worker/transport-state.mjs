@@ -1,0 +1,183 @@
+// Transport-only extraction of James/AIPRO src/state.mjs; see source.json.
+import { DatabaseSync } from "node:sqlite";
+
+export class TransportState {
+  constructor(path) {
+    this.db = new DatabaseSync(path);
+    this.db
+      .exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
+      CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,payload TEXT NOT NULL,status TEXT NOT NULL,error TEXT NOT NULL DEFAULT '');
+      CREATE TABLE IF NOT EXISTS outbound(key TEXT PRIMARY KEY,payload TEXT NOT NULL,status TEXT NOT NULL,message_id TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0);
+      UPDATE inbox SET status='uncertain',error='Worker stopped before host completion; Agent was not replayed' WHERE status='dispatched';`);
+  }
+  get(key, fallback = null) {
+    const row = this.db
+      .prepare("SELECT value FROM settings WHERE key=?")
+      .get(key);
+    return row ? JSON.parse(row.value) : fallback;
+  }
+  set(key, value) {
+    this.db
+      .prepare(
+        "INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+      )
+      .run(key, JSON.stringify(value));
+  }
+  add(message, status = "pending") {
+    return (
+      this.db
+        .prepare("INSERT OR IGNORE INTO inbox(id,payload,status) VALUES(?,?,?)")
+        .run(message.message_id, JSON.stringify(message), status).changes === 1
+    );
+  }
+  has(id) {
+    return Boolean(this.db.prepare("SELECT 1 FROM inbox WHERE id=?").get(id));
+  }
+  mark(id, status, error = "") {
+    this.db
+      .prepare("UPDATE inbox SET status=?,error=? WHERE id=?")
+      .run(status, error, id);
+  }
+  pending() {
+    return this.db
+      .prepare(
+        "SELECT id,payload FROM inbox WHERE status='pending' ORDER BY rowid",
+      )
+      .all()
+      .map((row) => JSON.parse(row.payload));
+  }
+  uncertain() {
+    return Number(
+      this.db
+        .prepare(
+          "SELECT (SELECT count(*) FROM inbox WHERE status='uncertain')+(SELECT count(*) FROM outbound WHERE status='uncertain') AS count",
+        )
+        .get().count,
+    );
+  }
+  complete(id, outcome, error) {
+    if (outcome === "cancelled")
+      this.db
+        .prepare(
+          "UPDATE outbound SET status='cancelled' WHERE json_extract(payload,'$.inbound_id')=? AND status='pending'",
+        )
+        .run(id);
+    const waiting = this.db
+      .prepare(
+        "SELECT 1 FROM outbound WHERE json_extract(payload,'$.inbound_id')=? AND status='pending'",
+      )
+      .get(id);
+    this.mark(id, waiting ? "awaiting_delivery" : outcome, error);
+  }
+  inbound(id) {
+    const row = this.db.prepare("SELECT payload FROM inbox WHERE id=?").get(id);
+    return row ? JSON.parse(row.payload) : null;
+  }
+  inboundStatus(id) {
+    return this.db.prepare("SELECT status FROM inbox WHERE id=?").get(id)
+      ?.status;
+  }
+  threadSource(chatId, threadId) {
+    return (
+      this.db
+        .prepare(
+          "SELECT id FROM inbox WHERE json_extract(payload,'$.chat_id')=? AND json_extract(payload,'$.thread_id')=? ORDER BY rowid DESC LIMIT 1",
+        )
+        .get(chatId, threadId)?.id || ""
+    );
+  }
+  outbound(key) {
+    return this.db.prepare("SELECT * FROM outbound WHERE key=?").get(key);
+  }
+  queueSend(key, payload) {
+    this.db
+      .prepare(
+        "INSERT INTO outbound(key,payload,status,created) VALUES(?,?,'pending',?)",
+      )
+      .run(key, JSON.stringify(payload), Date.now());
+  }
+  dueSends() {
+    return this.db
+      .prepare(
+        "SELECT * FROM outbound WHERE status='pending' AND next_at<=? ORDER BY created",
+      )
+      .all(Date.now());
+  }
+  sent(key, id) {
+    this.db
+      .prepare(
+        "UPDATE outbound SET status='confirmed',message_id=? WHERE key=?",
+      )
+      .run(id, key);
+    const inboundId = JSON.parse(this.outbound(key).payload).inbound_id;
+    if (
+      inboundId &&
+      !this.db
+        .prepare(
+          "SELECT 1 FROM outbound WHERE json_extract(payload,'$.inbound_id')=? AND status='pending'",
+        )
+        .get(inboundId)
+    )
+      this.db
+        .prepare(
+          "UPDATE inbox SET status='completed' WHERE id=? AND status='awaiting_delivery'",
+        )
+        .run(inboundId);
+  }
+  hasPendingDelivery(chatId, threadId) {
+    return Boolean(
+      this.db
+        .prepare(
+          "SELECT 1 FROM outbound WHERE status='pending' AND json_extract(payload,'$.chat_id')=? AND json_extract(payload,'$.thread_id')=?",
+        )
+        .get(chatId, threadId),
+    );
+  }
+  sendFailed(key) {
+    const row = this.outbound(key);
+    this.db
+      .prepare("UPDATE outbound SET attempts=attempts+1,next_at=? WHERE key=?")
+      .run(
+        Date.now() + Math.min(60000, 1000 * 2 ** Math.min(row.attempts, 6)),
+        key,
+      );
+  }
+  uncertainSend(key) {
+    this.db
+      .prepare("UPDATE outbound SET status='uncertain' WHERE key=?")
+      .run(key);
+  }
+  cancelSend(key) {
+    this.db
+      .prepare("UPDATE outbound SET status='cancelled' WHERE key=?")
+      .run(key);
+  }
+  isEcho(message) {
+    if (
+      this.db
+        .prepare(
+          "SELECT 1 FROM outbound WHERE message_id=? AND status='confirmed'",
+        )
+        .get(message.message_id)
+    )
+      return true;
+    let text = "";
+    try {
+      text = JSON.parse(message.content).text || "";
+    } catch {
+      return false;
+    }
+    return Boolean(
+      text &&
+        this.db
+          .prepare(
+            "SELECT 1 FROM outbound WHERE created>? AND json_extract(payload,'$.chat_id')=? AND json_extract(payload,'$.text')=?",
+          )
+          .get(Date.now() - 600000, message.chat_id, text),
+    );
+  }
+  close() {
+    this.db.close();
+  }
+}

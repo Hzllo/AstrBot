@@ -84,13 +84,23 @@
           </v-btn>
         </div>
 
+        <v-alert v-if="!platformAvailable" type="warning" variant="tonal">
+          {{ tm("workspace.platformUnavailable") }}
+        </v-alert>
         <AstrBotConfig
+          v-else
           :iterable="draft"
           :metadata="metadata['platform_group']?.metadata"
           metadata-key="platform"
           :is-editing="true"
         />
       </section>
+
+      <FeishuEmployeeAuthorization
+        v-if="draft.type === 'feishu_employee' && platformAvailable"
+        :bot-id="originalPlatformId"
+        :disabled="!props.platform.enable || isModified || saving"
+      />
 
       <v-divider />
 
@@ -409,6 +419,8 @@ import UmoDisplay from "@/components/shared/UmoDisplay.vue";
 import { ArrowUpRight } from "@lucide/vue";
 import { useModuleI18n } from "@/i18n/composables";
 import { getPlatformIcon, getTutorialLink } from "@/utils/platformUtils";
+import { hasPlatformTemplate } from "@/utils/platformTemplates.mjs";
+import FeishuEmployeeAuthorization from "./FeishuEmployeeAuthorization.vue";
 
 const SYSTEM_DEFAULT_CONFIG = "__astrbot_system_default__";
 
@@ -477,6 +489,9 @@ const platformTemplates = computed(
   () =>
     props.metadata["platform_group"]?.metadata?.platform?.config_template || {},
 );
+const platformAvailable = computed(() =>
+  hasPlatformTemplate(draft.value, platformTemplates.value),
+);
 
 const platformIcon = computed(() => {
   const template = findPlatformTemplate(draft.value);
@@ -531,6 +546,7 @@ const canSave = computed(
     isModified.value &&
     !loading.value &&
     !saving.value &&
+    platformAvailable.value &&
     !hasInvalidAdvancedRoute.value,
 );
 

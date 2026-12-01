@@ -1,0 +1,849 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, writeFile, readFile, rm, chmod } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { test } from "node:test";
+
+const main = fileURLToPath(new URL("./main.mjs", import.meta.url));
+const scopes =
+  "offline_access search:message im:message im:message.send_as_user im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user";
+
+async function session(t, initial = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "haulbot-feishu-worker-"));
+  const cli = join(dir, "fake-cli");
+  const fixture = join(dir, "fixture.json");
+  const log = join(dir, "calls.ndjson");
+  const bootstrap = join(dir, "worker-test.mjs");
+  await writeFile(
+    bootstrap,
+    `import {serve} from ${JSON.stringify(pathToFileURL(main).href)};
+import {FeishuWorker} from ${JSON.stringify(new URL("./transport.mjs", import.meta.url).href)};
+import {runBufferedProcess} from ${JSON.stringify(new URL("./process-runner.mjs", import.meta.url).href)};
+serve(new FeishuWorker((event,data)=>process.stdout.write(JSON.stringify({event,data})+'\\n'),(command,args,options)=>runBufferedProcess(process.execPath,[command,...args],options)));
+`,
+  );
+  await writeFile(fixture, JSON.stringify({ messages: [], ...initial }));
+  await writeFile(
+    cli,
+    `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const state = JSON.parse(fs.readFileSync(${JSON.stringify(fixture)}, 'utf8'));
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args)+'\\n');
+const value = flag => args[args.indexOf(flag)+1];
+const ok = data => console.log(JSON.stringify({ok:true,identity:'user',data}));
+if (args.includes('config')) console.log('{}');
+else if (args.includes('status')) { if(state.hang_status){fs.writeFileSync(${JSON.stringify(join(dir, "cli-pid"))},String(process.pid));setInterval(()=>{},1000);} else console.log(JSON.stringify({appId:'cli_1234567890abcdef',identity:state.unauthorized?'none':'user',identities:{user:{available:!state.unauthorized,openId:'ou_owner',scope:state.scopes??${JSON.stringify(scopes)}}}})); }
+else if (args.includes('login')) { const finish=()=>{if(!args.includes('--no-wait')) {state.unauthorized=false;fs.writeFileSync(${JSON.stringify(fixture)},JSON.stringify(state));} console.log(JSON.stringify(args.includes('--no-wait')?{verification_url:'https://accounts.feishu.cn/verify',device_code:'fake-device',expires_in:600}:{ok:true}));};if(state.delay_auth_ms&&!args.includes('--no-wait'))setTimeout(finish,state.delay_auth_ms);else finish(); }
+else if (args.includes('/open-apis/authen/v1/user_info')) {const finish=()=>ok({open_id:state.owner||'ou_owner',tenant_key:state.tenant||'tenant_one',name:'Employee'});if(state.delay_user_info_ms)setTimeout(finish,state.delay_user_info_ms);else finish();}
+else if (args.includes('+messages-search')) ok(state.pages?.[args.includes('--page-token')?value('--page-token'):'']||{messages:state.messages,has_more:!!state.has_more,notice:state.notice||''});
+else if (args.includes('+messages-resources-download')) {const path=require('node:path');const output=value('--output')+(!path.extname(value('--output'))?(state.download_extension||''):'');fs.writeFileSync(output,Buffer.from('fake-media'));ok({saved_path:state.saved_path||path.resolve(output),size_bytes:10});}
+else if (args.some(v=>v.startsWith('/open-apis/im/v1/messages/'))) {
+ const id = args.find(v=>v.startsWith('/open-apis/im/v1/messages/')).split('/').pop();
+ const row = state.messages.find(v=>v.message_id===id);
+ ok({items:[{...row,body:{content:row.body?.content||JSON.stringify({text:row.content})}}]});
+} else if (args.includes('+messages-send')||args.includes('+messages-reply')) {
+ if (state.fail_send || (state.fail_keys||[]).includes(value('--idempotency-key'))) {console.error(state.error_text||'temporary network error');process.exit(1);}
+ if(state.delay_send_ms) setTimeout(()=>ok({message_id:'om_sent'}),state.delay_send_ms); else ok({message_id:'om_sent'});
+} else { console.error('Unexpected fake CLI command');process.exit(2); }
+`,
+  );
+  await chmod(cli, 0o700);
+  let child;
+  const responses = new Map();
+  const events = [];
+  let counter = 0;
+  let stderr = "";
+  const launch = () => {
+    child = spawn(process.execPath, [bootstrap], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    child.stderr.on("data", (data) => {
+      stderr += data;
+    });
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      const item = JSON.parse(line);
+      if (item.event) events.push(item);
+      else {
+        const waiter = responses.get(item.id);
+        responses.delete(item.id);
+        waiter?.(item);
+      }
+    });
+  };
+  launch();
+  const request = (method, params = {}) =>
+    new Promise((resolve, reject) => {
+      const id = String(++counter);
+      const timer = setTimeout(() => {
+        responses.delete(id);
+        reject(new Error(`${method} timed out: ${stderr}`));
+      }, 10000);
+      responses.set(id, (result) => {
+        clearTimeout(timer);
+        resolve(result);
+      });
+      child.stdin.write(JSON.stringify({ id, method, params }) + "\n");
+    });
+  const update = async (values) => {
+    const state = JSON.parse(await readFile(fixture, "utf8"));
+    await writeFile(fixture, JSON.stringify({ ...state, ...values }));
+  };
+  const until = async (predicate) => {
+    const limit = Date.now() + 10000;
+    while (!predicate()) {
+      if (Date.now() > limit) assert.fail(`Condition timed out: ${stderr}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+  t.after(async () => {
+    child.stdin.end();
+    await new Promise((resolve) => {
+      if (child.exitCode !== null) resolve();
+      else {
+        child.once("exit", resolve);
+        setTimeout(() => child.kill("SIGKILL"), 1000).unref();
+      }
+    });
+    await rm(dir, { recursive: true, force: true });
+  });
+  const configure = (overrides) =>
+    request("configure", {
+      cli_path: cli,
+      data_dir: join(dir, "private data"),
+      app_id: "cli_1234567890abcdef",
+      app_secret: "fake-secret",
+      profile: "employee-test",
+      allowed_chat_ids: ["oc_allowed"],
+      allow_all_chats: false,
+      poll_interval_ms: 60,
+      ...overrides,
+    });
+  const restart = async () => {
+    child.kill("SIGKILL");
+    await new Promise((resolve) => child.once("exit", resolve));
+    launch();
+  };
+  return {
+    request,
+    configure,
+    events,
+    update,
+    until,
+    get child() {
+      return child;
+    },
+    dir,
+    log,
+    restart,
+  };
+}
+
+test("worker binds the actual employee and denies an unapproved chat", async (t) => {
+  const s = await session(t);
+  assert.equal((await s.configure()).ok, true);
+  const status = await s.request("auth.status");
+  assert.deepEqual(status.result.account, {
+    open_id: "ou_owner",
+    tenant_key: "tenant_one",
+    name: "Employee",
+  });
+  assert.equal(status.result.status, "authorized");
+  const denied = await s.request("send", {
+    kind: "text",
+    chat_id: "oc_other",
+    text: "no",
+    idempotency_key: "denied",
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.error.code, "CHAT_NOT_ALLOWED");
+  const calls = await readFile(s.log, "utf8");
+  assert.equal(calls.includes("fake-secret"), false);
+  assert.equal(calls.includes("messages-send"), false);
+});
+
+test("worker seeds history, emits a real group mention with reply metadata once, and pauses for employee replies", async (t) => {
+  const old = {
+    message_id: "om_old",
+    chat_id: "oc_allowed",
+    chat_type: "p2p",
+    msg_type: "text",
+    content: "old",
+    create_time: new Date(Date.now() - 10000).toISOString(),
+    sender: { id: "ou_friend", sender_type: "user" },
+  };
+  const s = await session(t, { messages: [old] });
+  await s.configure();
+  assert.equal((await s.request("start")).ok, true);
+  assert.equal(s.events.filter((e) => e.event === "inbound").length, 0);
+  const fresh = {
+    ...old,
+    message_id: "om_new",
+    chat_type: "group",
+    content: "new",
+    thread_id: "omt_topic",
+    parent_id: "om_parent",
+    root_id: "om_root",
+    create_time: new Date().toISOString(),
+    mentions: [{ id: "ou_owner", name: "Employee" }],
+  };
+  await s.update({ messages: [old, fresh] });
+  await s.until(() => s.events.some((e) => e.event === "inbound"));
+  const inbound = s.events.find((e) => e.event === "inbound").data;
+  assert.equal(inbound.content, '{"text":"new"}');
+  assert.equal(inbound.thread_id, "omt_topic");
+  assert.equal(inbound.parent_id, "om_parent");
+  assert.equal(inbound.self_id, "ou_owner");
+  await s.request("complete", { message_id: "om_new", outcome: "completed" });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(s.events.filter((e) => e.event === "inbound").length, 1);
+  const owner = {
+    ...old,
+    message_id: "om_human",
+    content: "I will reply",
+    sender: { id: "ou_owner", sender_type: "user" },
+    create_time: new Date().toISOString(),
+  };
+  await s.update({ messages: [old, fresh, owner] });
+  await new Promise((r) => setTimeout(r, 150));
+  await s.update({
+    messages: [
+      old,
+      fresh,
+      owner,
+      {
+        ...fresh,
+        message_id: "om_after_human",
+        create_time: new Date().toISOString(),
+      },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(s.events.filter((e) => e.event === "inbound").length, 1);
+  const calls = (await readFile(s.log, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map(JSON.parse);
+  assert.ok(
+    calls.some(
+      (args) =>
+        args.includes("--page-size") &&
+        args[args.indexOf("--page-size") + 1] === "30",
+    ),
+  );
+  assert.equal(
+    calls.some((args) => args.includes("bot")),
+    false,
+  );
+});
+
+test("a generated reply is retried as delivery only and is confirmed without another inbound event", async (t) => {
+  const s = await session(t);
+  await s.configure();
+  await s.request("start");
+  const message = {
+    message_id: "om_question",
+    chat_id: "oc_allowed",
+    chat_type: "p2p",
+    msg_type: "text",
+    content: "question",
+    create_time: new Date().toISOString(),
+    sender: { id: "ou_friend", sender_type: "user" },
+  };
+  await s.update({ messages: [message], fail_send: true });
+  await s.until(() => s.events.some((e) => e.event === "inbound"));
+  const params = {
+    kind: "text",
+    chat_id: "oc_allowed",
+    inbound_id: "om_question",
+    text: "generated once",
+    idempotency_key: "reply-one",
+  };
+  const first = await s.request("send", params);
+  assert.equal(first.ok, false);
+  await s.request("complete", { message_id: "om_question", outcome: "failed" });
+  await s.restart();
+  await s.configure();
+  await s.update({ fail_send: false });
+  await s.request("start");
+  await s.until(() => s.events.some((e) => e.event === "delivery"));
+  const confirmed = await s.request("send", params);
+  assert.deepEqual(confirmed.result, {
+    message_id: "om_sent",
+    identity: "user",
+  });
+  assert.equal(s.events.filter((e) => e.event === "inbound").length, 1);
+  const conflicting = await s.request("send", { ...params, text: "different" });
+  assert.equal(conflicting.error.code, "IDEMPOTENCY_CONFLICT");
+  const calls = (await readFile(s.log, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map(JSON.parse);
+  const sendCalls = calls.filter((args) => args.includes("+messages-send"));
+  assert.ok(sendCalls.length >= 2);
+  assert.ok(
+    sendCalls.every(
+      (args) =>
+        args.includes("user") &&
+        args[args.indexOf("--idempotency-key") + 1] === "reply-one",
+    ),
+  );
+});
+
+test("authorization exposes only the verification fields and refuses employee rebinding", async (t) => {
+  const s = await session(t, { unauthorized: true, delay_auth_ms: 250 });
+  await s.configure();
+  const authorization = await s.request("auth.start");
+  assert.equal(authorization.ok, true);
+  assert.equal(
+    authorization.result.verification_url,
+    "https://accounts.feishu.cn/verify",
+  );
+  assert.equal(JSON.stringify(authorization).includes("fake-device"), false);
+  assert.equal((await s.request("auth.status")).result.status, "authorizing");
+  await s.update({ unauthorized: false });
+  await s.until(() =>
+    s.events.some(
+      (e) => e.event === "status" && e.data.status === "authorized",
+    ),
+  );
+  await s.update({ tenant: "tenant_changed" });
+  const changed = await s.request("auth.status");
+  assert.equal(changed.ok, false);
+  assert.equal(changed.error.code, "ACCOUNT_CHANGED");
+  const send = await s.request("send", {
+    kind: "text",
+    chat_id: "oc_allowed",
+    text: "must not send",
+    idempotency_key: "bound",
+  });
+  assert.equal(send.ok, false);
+});
+
+test("image attachments and file replies use private staged paths and employee identity", async (t) => {
+  const s = await session(t);
+  await s.configure();
+  await s.request("start");
+  const message = {
+    message_id: "om_image",
+    chat_id: "oc_allowed",
+    chat_type: "p2p",
+    msg_type: "image",
+    content: "",
+    body: { content: '{"image_key":"img_test"}' },
+    create_time: new Date().toISOString(),
+    sender: { id: "ou_friend", sender_type: "user" },
+  };
+  await s.update({ messages: [message] });
+  await s.until(() => s.events.some((e) => e.event === "inbound"));
+  const inbound = s.events.find((e) => e.event === "inbound").data;
+  assert.equal(inbound.attachments[0].type, "image");
+  assert.equal(
+    await readFile(inbound.attachments[0].path, "utf8"),
+    "fake-media",
+  );
+  const file = join(s.dir, "a user file.txt");
+  await writeFile(file, "outbound attachment");
+  const sent = await s.request("send", {
+    kind: "file",
+    chat_id: "oc_allowed",
+    inbound_id: "om_image",
+    path: file,
+    idempotency_key: "file-one",
+  });
+  assert.equal(sent.ok, true);
+  const calls = (await readFile(s.log, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map(JSON.parse);
+  const send = calls.find((args) => args.includes("+messages-send"));
+  assert.ok(send.includes("--file"));
+  assert.equal(send[send.indexOf("--file") + 1].startsWith("/"), false);
+  assert.equal(
+    (
+      await s.request("send", {
+        kind: "file",
+        chat_id: "oc_allowed",
+        inbound_id: "om_image",
+        path: file,
+        idempotency_key: "file-one",
+      })
+    ).ok,
+    true,
+  );
+});
+
+test("worker restart does not rerun a dispatched Agent and exposes uncertainty", async (t) => {
+  const s = await session(t);
+  await s.configure();
+  await s.request("start");
+  await s.update({
+    messages: [
+      {
+        message_id: "om_uncertain",
+        chat_id: "oc_allowed",
+        chat_type: "p2p",
+        msg_type: "text",
+        content: "do work",
+        create_time: new Date().toISOString(),
+        sender: { id: "ou_friend", sender_type: "user" },
+      },
+    ],
+  });
+  await s.until(() => s.events.some((e) => e.event === "inbound"));
+  await s.restart();
+  await s.configure();
+  const started = await s.request("start");
+  assert.match(started.result.last_error, /uncertain/i);
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(s.events.filter((e) => e.event === "inbound").length, 1);
+});
+
+test("incomplete pagination never establishes a baseline or emits inbound", async (t) => {
+  const s = await session(t, { has_more: true });
+  await s.configure();
+  const start = await s.request("start");
+  assert.equal(start.ok, false);
+  assert.equal(start.error.code, "INCOMPLETE_SEARCH");
+  assert.equal(s.events.filter((e) => e.event === "inbound").length, 0);
+  await s.update({ has_more: false });
+  assert.equal((await s.request("start")).ok, true);
+});
+
+test("stdin EOF terminates an in-flight CLI child and exits the private worker", async (t) => {
+  const s = await session(t, { hang_status: true });
+  await s.configure();
+  const pending = s.request("auth.status");
+  let pid;
+  const limit = Date.now() + 3000;
+  while (!pid) {
+    try {
+      pid = Number(await readFile(join(s.dir, "cli-pid"), "utf8"));
+    } catch {
+      if (Date.now() > limit) assert.fail("CLI did not start");
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+  const exited = new Promise((resolve) => s.child.once("exit", resolve));
+  s.child.stdin.end();
+  await exited;
+  await pending;
+  assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("a quoted message contains the actual readable parent and a proactive thread reply uses its durable route", async (t) => {
+  const parent = {
+    message_id: "om_quote",
+    chat_id: "oc_allowed",
+    chat_type: "p2p",
+    msg_type: "text",
+    content: "Quoted fact",
+    create_time: new Date(Date.now() - 10000).toISOString(),
+    sender: { id: "ou_other", sender_type: "user", name: "Quoted sender" },
+  };
+  const s = await session(t, { messages: [parent] });
+  await s.configure();
+  await s.request("start");
+  const question = {
+    ...parent,
+    message_id: "om_followup",
+    content: "What does this mean?",
+    sender: { id: "ou_friend", sender_type: "user" },
+    parent_id: "om_quote",
+    root_id: "om_quote",
+    thread_id: "omt_thread",
+    create_time: new Date().toISOString(),
+  };
+  await s.update({ messages: [parent, question] });
+  await s.until(() => s.events.some((e) => e.event === "inbound"));
+  const reply = s.events.find((e) => e.event === "inbound").data.reply;
+  assert.deepEqual(reply, {
+    message_id: "om_quote",
+    sender_id: "ou_other",
+    sender_name: "Quoted sender",
+    content: '{"text":"Quoted fact"}',
+    message_type: "text",
+  });
+  const result = await s.request("send", {
+    kind: "text",
+    chat_id: "oc_allowed",
+    thread_id: "omt_thread",
+    text: "follow-up",
+    idempotency_key: "thread-send",
+  });
+  assert.equal(result.ok, true);
+  const calls = (await readFile(s.log, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map(JSON.parse);
+  const send = calls.find((args) => args.includes("+messages-reply"));
+  assert.equal(send[send.indexOf("--message-id") + 1], "om_followup");
+  assert.ok(send.includes("--reply-in-thread"));
+});
+
+test("all generated parts finish delivery before the next message in that conversation is dispatched", async (t) => {
+  const s = await session(t);
+  await s.configure();
+  await s.request("start");
+  const first = {
+    message_id: "om_parts",
+    chat_id: "oc_allowed",
+    chat_type: "p2p",
+    msg_type: "text",
+    content: "question",
+    create_time: new Date().toISOString(),
+    sender: { id: "ou_friend", sender_type: "user" },
+  };
+  await s.update({ messages: [first], fail_keys: ["part-two"] });
+  await s.until(() => s.events.some((e) => e.event === "inbound"));
+  assert.equal(
+    (
+      await s.request("send", {
+        kind: "text",
+        chat_id: "oc_allowed",
+        inbound_id: "om_parts",
+        text: "part one",
+        idempotency_key: "part-one",
+      })
+    ).ok,
+    true,
+  );
+  assert.equal(
+    (
+      await s.request("send", {
+        kind: "text",
+        chat_id: "oc_allowed",
+        inbound_id: "om_parts",
+        text: "part two",
+        idempotency_key: "part-two",
+      })
+    ).ok,
+    false,
+  );
+  await s.request("complete", { message_id: "om_parts", outcome: "failed" });
+  await s.update({
+    messages: [
+      first,
+      {
+        ...first,
+        message_id: "om_after_parts",
+        content: "next question",
+        create_time: new Date().toISOString(),
+      },
+    ],
+  });
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(s.events.filter((e) => e.event === "inbound").length, 1);
+  await s.update({ fail_keys: [] });
+  await s.until(
+    () => s.events.filter((e) => e.event === "inbound").length === 2,
+  );
+  assert.deepEqual(
+    s.events.filter((e) => e.event === "inbound").map((e) => e.data.message_id),
+    ["om_parts", "om_after_parts"],
+  );
+  assert.ok(
+    s.events.some(
+      (e) => e.event === "delivery" && e.data.idempotency_key === "part-two",
+    ),
+  );
+});
+
+test("all search pages establish the baseline and later emit only the new page item", async (t) => {
+  const old = {
+    message_id: "om_page_old",
+    chat_id: "oc_allowed",
+    chat_type: "p2p",
+    msg_type: "text",
+    content: "old",
+    create_time: new Date(Date.now() - 10000).toISOString(),
+    sender: { id: "ou_friend", sender_type: "user" },
+  };
+  const pages = {
+    "": { messages: [], has_more: true, page_token: "next" },
+    next: { messages: [old], has_more: false },
+  };
+  const s = await session(t, { messages: [old], pages });
+  await s.configure();
+  assert.equal((await s.request("start")).ok, true);
+  assert.equal(s.events.filter((e) => e.event === "inbound").length, 0);
+  const fresh = {
+    ...old,
+    message_id: "om_page_new",
+    content: "new",
+    create_time: new Date().toISOString(),
+  };
+  await s.update({
+    messages: [old, fresh],
+    pages: { ...pages, next: { messages: [old, fresh], has_more: false } },
+  });
+  await s.until(() => s.events.some((e) => e.event === "inbound"));
+  assert.deepEqual(
+    s.events.filter((e) => e.event === "inbound").map((e) => e.data.message_id),
+    ["om_page_new"],
+  );
+});
+
+test("CLI errors never expose raw credentials through responses or status notifications", async (t) => {
+  const s = await session(t);
+  await s.configure();
+  await s.request("start");
+  await s.update({
+    fail_send: true,
+    error_text:
+      '{"access_token":"NEVER_DISPLAY_TOKEN","message":"permission denied"}',
+  });
+  const result = await s.request("send", {
+    kind: "text",
+    chat_id: "oc_allowed",
+    text: "test",
+    idempotency_key: "safe-error",
+  });
+  assert.equal(result.error.code, "AUTH_REQUIRED");
+  assert.equal(
+    JSON.stringify([result, ...s.events]).includes("NEVER_DISPLAY_TOKEN"),
+    false,
+  );
+});
+
+test("cancelling an inbound prevents queued and new output from sending after the current CLI call", async (t) => {
+  const s = await session(t);
+  await s.configure();
+  await s.request("start");
+  const message = {
+    message_id: "om_cancel",
+    chat_id: "oc_allowed",
+    chat_type: "p2p",
+    msg_type: "text",
+    content: "question",
+    create_time: new Date().toISOString(),
+    sender: { id: "ou_friend", sender_type: "user" },
+  };
+  await s.update({ messages: [message], delay_send_ms: 500 });
+  await s.until(() => s.events.some((e) => e.event === "inbound"));
+  const first = s.request("send", {
+    kind: "text",
+    chat_id: "oc_allowed",
+    inbound_id: "om_cancel",
+    text: "in flight",
+    idempotency_key: "cancel-one",
+  });
+  let calls = [];
+  const limit = Date.now() + 3000;
+  while (!calls.some((args) => args.includes("+messages-send"))) {
+    calls = (await readFile(s.log, "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map(JSON.parse);
+    if (Date.now() > limit) assert.fail("First send did not start");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const queued = s.request("send", {
+    kind: "text",
+    chat_id: "oc_allowed",
+    inbound_id: "om_cancel",
+    text: "queued",
+    idempotency_key: "cancel-two",
+  });
+  await s.request("complete", {
+    message_id: "om_cancel",
+    outcome: "cancelled",
+  });
+  const [, second] = await Promise.all([first, queued]);
+  assert.equal(second.ok, false);
+  assert.equal(second.error.code, "DELIVERY_CANCELLED");
+  const fresh = await s.request("send", {
+    kind: "text",
+    chat_id: "oc_allowed",
+    inbound_id: "om_cancel",
+    text: "late result",
+    idempotency_key: "cancel-three",
+  });
+  assert.equal(fresh.error.code, "INBOUND_NOT_ACTIVE");
+  calls = (await readFile(s.log, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map(JSON.parse);
+  assert.equal(
+    calls.filter((args) => args.includes("+messages-send")).length,
+    1,
+  );
+});
+
+test("changing an already-bound App ID is rejected before CLI initialization touches shared credentials", async (t) => {
+  const s = await session(t);
+  await s.configure();
+  await s.request("auth.status");
+  const before = (await readFile(s.log, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map(JSON.parse)
+    .filter((args) => args.includes("init")).length;
+  const changed = await s.configure({
+    app_id: "cli_0000000000000000",
+    app_secret: "replacement-secret",
+  });
+  assert.equal(changed.ok, false);
+  assert.equal(changed.error.code, "ACCOUNT_CHANGED");
+  const after = (await readFile(s.log, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map(JSON.parse)
+    .filter((args) => args.includes("init")).length;
+  assert.equal(after, before);
+});
+
+test("partial authorization without required scopes still pins App ID before any later CLI initialization", async (t) => {
+  const s = await session(t, { scopes: "search:message" });
+  assert.equal((await s.configure()).result.account, null);
+  const partial = await s.request("auth.status");
+  assert.equal(partial.error.code, "MISSING_SCOPE");
+  const initCount = async () =>
+    (await readFile(s.log, "utf8"))
+      .split("\n")
+      .filter(Boolean)
+      .map(JSON.parse)
+      .filter((args) => args.includes("init")).length;
+  const before = await initCount();
+  await s.restart();
+  const changed = await s.configure({
+    app_id: "cli_0000000000000000",
+    app_secret: "replacement-secret",
+  });
+  assert.equal(changed.ok, false);
+  assert.equal(changed.error.code, "ACCOUNT_CHANGED");
+  assert.equal(await initCount(), before);
+});
+
+test("missing search chat metadata pauses the window instead of permanently completing the message", async (t) => {
+  const s = await session(t);
+  await s.configure();
+  await s.request("start");
+  const unknown = {
+    message_id: "om_unknown_chat",
+    chat_id: "oc_allowed",
+    msg_type: "text",
+    content: "do not lose me",
+    create_time: new Date().toISOString(),
+    sender: { id: "ou_friend", sender_type: "user" },
+  };
+  await s.update({ messages: [unknown] });
+  await s.until(() =>
+    s.events.some(
+      (e) => e.event === "status" && /metadata/i.test(e.data.last_error || ""),
+    ),
+  );
+  assert.equal(s.events.filter((e) => e.event === "inbound").length, 0);
+  await s.update({ messages: [{ ...unknown, chat_type: "p2p" }] });
+  await s.until(() => s.events.some((e) => e.event === "inbound"));
+  assert.equal(
+    s.events.find((e) => e.event === "inbound").data.message_id,
+    "om_unknown_chat",
+  );
+});
+
+test("an extensionless file uses the actual confined CLI saved path", async (t) => {
+  const s = await session(t);
+  await s.configure();
+  await s.request("start");
+  const file = {
+    message_id: "om_readme",
+    chat_id: "oc_allowed",
+    chat_type: "p2p",
+    msg_type: "file",
+    content: "",
+    body: { content: '{"file_key":"file_readme","file_name":"README"}' },
+    create_time: new Date().toISOString(),
+    sender: { id: "ou_friend", sender_type: "user" },
+  };
+  await s.update({ messages: [file], download_extension: ".txt" });
+  await s.until(() => s.events.some((e) => e.event === "inbound"));
+  const attachment = s.events.find((e) => e.event === "inbound").data
+    .attachments[0];
+  assert.ok(attachment.path.endsWith(".txt"));
+  assert.equal(await readFile(attachment.path, "utf8"), "fake-media");
+});
+
+test("a CLI saved path outside the private media directory is rejected without emitting an attachment", async (t) => {
+  const s = await session(t);
+  await s.configure();
+  await s.request("start");
+  const outside = join(s.dir, "outside.txt");
+  await writeFile(outside, "must not import");
+  const file = {
+    message_id: "om_outside",
+    chat_id: "oc_allowed",
+    chat_type: "p2p",
+    msg_type: "file",
+    content: "",
+    body: { content: '{"file_key":"file_test","file_name":"file.txt"}' },
+    create_time: new Date().toISOString(),
+    sender: { id: "ou_friend", sender_type: "user" },
+  };
+  await s.update({ messages: [file], saved_path: outside });
+  await s.until(() =>
+    s.events.some(
+      (e) =>
+        e.event === "status" &&
+        /outside the private/i.test(e.data.last_error || ""),
+    ),
+  );
+  assert.equal(s.events.filter((e) => e.event === "inbound").length, 0);
+  assert.equal(await readFile(outside, "utf8"), "must not import");
+});
+
+test("cancellation during employee identity validation prevents the subsequent message launch", async (t) => {
+  const s = await session(t);
+  await s.configure({ poll_interval_ms: 500 });
+  await s.request("start");
+  const message = {
+    message_id: "om_cancel_auth",
+    chat_id: "oc_allowed",
+    chat_type: "p2p",
+    msg_type: "text",
+    content: "question",
+    create_time: new Date().toISOString(),
+    sender: { id: "ou_friend", sender_type: "user" },
+  };
+  await s.update({ messages: [message] });
+  await s.until(() => s.events.some((e) => e.event === "inbound"));
+  const calls = async () =>
+    (await readFile(s.log, "utf8")).split("\n").filter(Boolean).map(JSON.parse);
+  const before = (await calls()).filter((args) =>
+    args.includes("/open-apis/authen/v1/user_info"),
+  ).length;
+  await s.update({ delay_user_info_ms: 500 });
+  const sending = s.request("send", {
+    kind: "text",
+    chat_id: "oc_allowed",
+    inbound_id: "om_cancel_auth",
+    text: "must be cancelled",
+    idempotency_key: "cancel-during-auth",
+  });
+  const limit = Date.now() + 5000;
+  while (
+    (await calls()).filter((args) =>
+      args.includes("/open-apis/authen/v1/user_info"),
+    ).length === before
+  ) {
+    if (Date.now() > limit) assert.fail("Identity verification did not start");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  await s.request("complete", {
+    message_id: "om_cancel_auth",
+    outcome: "cancelled",
+  });
+  const result = await sending;
+  assert.equal(result.ok, false);
+  assert.equal(result.error.code, "DELIVERY_CANCELLED");
+  assert.equal(
+    (await calls()).some(
+      (args) =>
+        args.includes("+messages-send") || args.includes("+messages-reply"),
+    ),
+    false,
+  );
+});

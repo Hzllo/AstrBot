@@ -24,7 +24,7 @@ export function getPlatformIcon(name) {
     return new URL('@/assets/images/platform_logos/wecom.png', import.meta.url).href
   } else if (name === 'weixin_official_account') {
     return new URL('@/assets/images/platform_logos/wechat.png', import.meta.url).href
-  } else if (name === 'lark') {
+  } else if (name === 'lark' || name === 'feishu_employee') {
     return new URL('@/assets/images/platform_logos/lark.png', import.meta.url).href
   } else if (name === 'dingtalk') {
     return new URL('@/assets/images/platform_logos/dingtalk.svg', import.meta.url).href
@@ -108,6 +108,7 @@ export function getPlatformDisplayName(platformId) {
     wecom: 'wecom (企业微信应用)',
     wecom_ai_bot: 'wecom_ai_bot (企业微信智能机器人)',
     lark: 'lark (飞书)',
+    feishu_employee: '飞书数字员工（员工账号）',
     dingtalk: 'dingtalk (钉钉)',
     telegram: 'telegram (Telegram)',
     discord: 'discord (Discord)',

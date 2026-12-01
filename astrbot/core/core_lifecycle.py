@@ -286,6 +286,7 @@ class AstrBotCoreLifecycle:
             self.pipeline_scheduler_mapping,
             self.astrbot_config_mgr,
         )
+        self.platform_manager.event_bus = self.event_bus
 
         # 记录启动时间
         self.start_time = int(time.time())

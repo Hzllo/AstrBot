@@ -952,6 +952,10 @@ class ConfigDisplayService:
             "config_template"
         ]
         platform_i18n_translations = {}
+        metadata["platform_group"]["metadata"]["platform"]["display_names"] = {
+            platform.name: platform.adapter_display_name or platform.name
+            for platform in platform_registry
+        }
         logo_registration_tasks = []
 
         for platform in platform_registry:

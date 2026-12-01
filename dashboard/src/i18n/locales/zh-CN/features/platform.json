@@ -50,7 +50,8 @@
       "followRouting": "跟随配置路由",
       "overrideCount": "{count} 项覆盖",
       "deleteMapping": "删除映射（包含覆盖项）"
-    }
+    },
+    "platformUnavailable": "平台插件不可用。启用或恢复对应插件后才能编辑；密钥字段已隐藏。"
   },
   "viewWebhook": "查看 Webhook 链接",
   "webhookCopied": "Webhook URL 已复制到剪贴板",
@@ -288,5 +289,26 @@
     "history": "历史数据 · 默认保留",
     "selectAll": "全选",
     "deselectAll": "取消全选"
+  },
+  "employee": {
+    "title": "飞书员工授权",
+    "description": "使用此应用授权的员工身份收发。先保存并启用机器人；仅处理明确允许的聊天。",
+    "saveFirst": "保存配置并启用机器人后可授权。",
+    "authorize": "授权 / 重新授权员工",
+    "refresh": "刷新状态",
+    "openAuthorization": "打开飞书授权页面",
+    "userCode": "授权码",
+    "expires": "授权链接在 {seconds} 秒后到期",
+    "tenant": "租户",
+    "scope": "已授权权限",
+    "failed": "无法读取员工授权状态",
+    "status": {
+      "unauthorized": "尚未授权",
+      "authorizing": "等待员工授权",
+      "authorized": "员工已授权",
+      "running": "正在检查新消息",
+      "stopped": "已停止",
+      "error": "连接异常"
+    }
   }
 }

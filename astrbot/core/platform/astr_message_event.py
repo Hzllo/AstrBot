@@ -171,6 +171,30 @@ class AstrMessageEvent(abc.ABC):
         # back_compability
         self.platform = platform_meta
         self._execution_active = False
+        self._processing_receipt: asyncio.Future[None] | None = None
+
+    def request_processing_receipt(self) -> asyncio.Future[None]:
+        """Request completion notification before submitting this event.
+
+        Returns:
+            A future completed after the message pipeline has finished.
+        """
+        if self._processing_receipt is None:
+            self._processing_receipt = asyncio.get_running_loop().create_future()
+        return self._processing_receipt
+
+    def resolve_processing_receipt(
+        self, error: BaseException | None = None, *, cancelled: bool = False
+    ) -> None:
+        """Finish an adapter-requested receipt without changing normal events."""
+        receipt = self._processing_receipt
+        if receipt is not None and not receipt.done():
+            if cancelled:
+                receipt.cancel()
+            elif error is not None:
+                receipt.set_exception(error)
+            else:
+                receipt.set_result(None)
 
     @property
     def unified_msg_origin(self) -> str:

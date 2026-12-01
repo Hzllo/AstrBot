@@ -60,8 +60,17 @@ class EventBus:
     async def dispatch(self) -> None:
         while not self._closed:
             event: AstrMessageEvent = await self.event_queue.get()
-            if self._closed or event.get_platform_id() in self.stopped_platforms:
+            if (
+                self._closed
+                or event.get_platform_id() in self.stopped_platforms
+                or (
+                    event._processing_receipt is not None
+                    and event._processing_receipt.cancelled()
+                )
+            ):
                 event.trace.record("pipeline_end", status="cancelled")
+                event.cleanup_temporary_local_files()
+                event.resolve_processing_receipt(cancelled=True)
                 continue
             original_umo = event.unified_msg_origin
             conf_info = self.astrbot_config_mgr.get_conf_info(original_umo)
@@ -86,16 +95,33 @@ class EventBus:
                 event.trace.record(
                     "pipeline_end", status="error", error=_MISSING_SCHEDULER_TRACE_ERROR
                 )
+                event.cleanup_temporary_local_files()
+                event.resolve_processing_receipt(
+                    error=RuntimeError(_MISSING_SCHEDULER_TRACE_ERROR)
+                )
                 continue
             with event.trace.context():
                 self._print_event(event, conf_name)
             task = asyncio.create_task(scheduler.execute(event))
             self._pending_tasks[task] = event
             task.add_done_callback(self._on_task_done)
+            if receipt := event._processing_receipt:
+                receipt.add_done_callback(
+                    lambda done, execution=task: (
+                        execution.cancel()
+                        if done.cancelled() and not execution.done()
+                        else None
+                    )
+                )
 
     async def close(self) -> None:
         """Stop dispatching and let active message pipelines finish cancellation."""
         self._closed = True
+        while not self.event_queue.empty():
+            event = self.event_queue.get_nowait()
+            event.trace.record("pipeline_end", status="cancelled")
+            event.cleanup_temporary_local_files()
+            event.resolve_processing_receipt(cancelled=True)
         tasks = list(self._pending_tasks)
         for task in tasks:
             task.cancel()
@@ -113,6 +139,8 @@ class EventBus:
             event = self.event_queue.get_nowait()
             if event.get_platform_id() == platform_id:
                 event.trace.record("pipeline_end", status="cancelled")
+                event.cleanup_temporary_local_files()
+                event.resolve_processing_receipt(cancelled=True)
             else:
                 retained.append(event)
         for event in retained:
@@ -154,12 +182,16 @@ class EventBus:
 
     def _on_task_done(self, task: asyncio.Task) -> None:
         """pipeline 任务结束回调: 移除强引用并暴露未捕获的异常"""
-        self._pending_tasks.pop(task, None)
+        event = self._pending_tasks.pop(task, None)
         if task.cancelled():
+            if event is not None:
+                event.resolve_processing_receipt(cancelled=True)
             return
         exc = task.exception()
         if exc is not None:
             logger.error("Pipeline task failed.", exc_info=exc)
+        if event is not None:
+            event.resolve_processing_receipt(error=exc)
 
     def _print_event(self, event: AstrMessageEvent, conf_name: str) -> None:
         """用于记录事件信息

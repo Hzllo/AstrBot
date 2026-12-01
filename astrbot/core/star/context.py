@@ -130,7 +130,15 @@ def _resolve_tool_handler_module_path(tool: FunctionTool) -> str:
 
 class PlatformManagerProtocol(Protocol):
     platform_insts: list[Platform]
+    platforms_config: list[dict]
     get_insts: Callable[[], list[Platform]]
+
+    @property
+    def initialized(self) -> bool: ...
+
+    async def suspend_platform(self, platform_id: str) -> None: ...
+
+    async def resume_platform(self, platform_config: dict) -> None: ...
 
 
 class Context:

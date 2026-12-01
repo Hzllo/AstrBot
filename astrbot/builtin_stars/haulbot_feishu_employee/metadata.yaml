@@ -1,0 +1,7 @@
+name: haulbot_feishu_employee
+display_name: 飞书数字员工
+desc: 通过授权的飞书员工账号收发消息，使用 HaulBot 内部 Agent。
+author: HAULGO LOGISTICS; Feishu transport adapted from 阿充 (James Feng)
+version: 1.0.0
+category: platform_adapter
+astrbot_version: ">=4.30.0-beta.2"
