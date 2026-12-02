@@ -14,6 +14,9 @@ from mcp.types import CallToolResult, TextContent
 from astrbot.core.memory.agent import apply_memory
 from astrbot.core.memory.capture import event_messages, redact, source_session_id
 from astrbot.core.memory.manager import MemoryManager, MemoryOperationError
+from astrbot.core.provider.sources.openai_responses_source import (
+    ProviderOpenAIResponses,
+)
 from astrbot.core.provider.sources.openai_source import ProviderOpenAIOfficial
 
 
@@ -252,12 +255,26 @@ def test_native_dedup_rejects_changed_content_and_preserves_distinct_parts():
     assert module.select_new_messages([a], [a, b]) == [b]
 
 
-def test_model_projection_follows_selected_profile_without_mutating_provider(tmp_path):
+@pytest.mark.parametrize(
+    ("provider_class", "provider_type", "protocol", "backend"),
+    [
+        (
+            ProviderOpenAIOfficial,
+            "openai_chat_completion",
+            "chat_completions",
+            "openai",
+        ),
+        (ProviderOpenAIResponses, "openai_responses", "responses", "openai-responses"),
+    ],
+)
+def test_model_projection_follows_selected_profile_without_mutating_provider(
+    tmp_path, provider_class, provider_type, protocol, backend
+):
     memory = manager(tmp_path)
-    provider = object.__new__(ProviderOpenAIOfficial)
+    provider = object.__new__(provider_class)
     provider.provider_config = {
         "id": "chat",
-        "type": "openai_chat_completion",
+        "type": provider_type,
         "model": "test-model",
         "api_base": "http://127.0.0.1:7777/v1",
         "key": ["not-a-real-key"],
@@ -270,7 +287,43 @@ def test_model_projection_follows_selected_profile_without_mutating_provider(tmp
     memory.provider_manager.inst_map["chat"] = provider
     vlm, model = memory._project_model()
     assert vlm["model"] == "test-model" and model["provider_id"] == "chat"
+    assert vlm["provider"] == backend
+    assert model["protocol"] == protocol
     assert provider.provider_config["key"] == ["not-a-real-key"]
+
+
+@pytest.mark.asyncio
+async def test_configured_model_is_visible_when_runtime_start_fails(tmp_path):
+    from unittest.mock import patch
+
+    memory = manager(tmp_path)
+    model = {"provider_id": "chat", "model": "test-model", "protocol": "responses"}
+    memory._project_model = lambda: ({"model": "test-model"}, model)
+    memory._stop = AsyncMock()
+
+    async def fail_start(vlm):
+        memory._closed = True
+        raise RuntimeError("runtime unavailable")
+
+    memory._start = AsyncMock(side_effect=fail_start)
+    with patch("astrbot.core.memory.manager.asyncio.sleep", new=AsyncMock()):
+        await memory._run()
+    assert memory.status()["state"] == "error"
+    assert memory.status()["model"] == model
+
+
+@pytest.mark.asyncio
+async def test_model_configuration_clears_the_previous_error(tmp_path):
+    class SavedConfig(dict):
+        async def save_config_async(self):
+            return None
+
+    memory = manager(tmp_path)
+    memory.config_manager.default_conf = SavedConfig(memory.config_manager.default_conf)
+    memory._error = "previous configuration error"
+    status = await memory.configure(True, "default")
+    assert status["state"] == "starting"
+    assert status["last_error"] is None
 
 
 @pytest.mark.asyncio

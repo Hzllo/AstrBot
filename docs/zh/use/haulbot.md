@@ -13,6 +13,10 @@ HaulBot 由 HAULGO LOGISTICS 基于 AstrBot 与 AstrBot Desktop 维护。首次�
 
 ![HaulBot 中文总览](./images/haulbot-overview-zh.jpg)
 
+## 长期记忆的模型
+
+长期记忆的提炼模型跟随所选配置文件的默认模型，支持 OpenAI 兼容的 Chat Completions 和 Responses 协议。默认使用「默认配置文件」，也可以在长期记忆页面选择其他配置文件。共享本地向量模型由安装包提供，提炼模型仍使用你已有的模型服务配置。
+
 ## 主题与插件版本提示
 
 右上角「选项 → 主题」可选择浅色、深色或跟随系统。「跟随系统」会解除桌面窗口的固定外观，并随系统外观变化更新页面；浅色和深色则保持所选外观。

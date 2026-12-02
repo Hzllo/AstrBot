@@ -114,16 +114,19 @@ class MemoryManager:
             raise ValueError("The selected memory model is not a chat provider")
         config = provider.provider_config
         provider_type = str(config.get("type", ""))
-        protocol = "chat_completions"
+        protocol = (
+            "responses" if provider_type == "openai_responses" else "chat_completions"
+        )
         if provider_type not in {
             "openai_chat_completion",
+            "openai_responses",
             "openai",
             "openrouter",
             "oai_aihubmix",
             "mirarouter",
         } or config.get("api_version"):
             raise ValueError(
-                "Memory currently requires an OpenAI-compatible Chat Completions provider"
+                "Memory requires an OpenAI-compatible Chat Completions or Responses provider"
             )
         base = str(config.get("api_base") or "https://api.openai.com/v1").rstrip("/")
         if urlsplit(base).scheme not in {"http", "https"}:
@@ -131,7 +134,7 @@ class MemoryManager:
         key = provider.get_current_key()
         key = key or "local-no-key"
         vlm = {
-            "provider": "openai",
+            "provider": "openai-responses" if protocol == "responses" else "openai",
             "api_base": base,
             "api_key": key,
             "model": provider.get_model(),
@@ -153,6 +156,7 @@ class MemoryManager:
             config["long_term_memory"] = dict(self._config)
             await config.save_config_async()
             self._state = "starting" if enabled else "disabled"
+            self._error = ""
             for tool in getattr(self, "_tools", []):
                 tool.active = enabled
             if not enabled:
@@ -296,6 +300,7 @@ class MemoryManager:
                                 await self._stop()
                             await asyncio.sleep(3)
                             continue
+                        self._model = model
                         fingerprint = hashlib.sha256(
                             json.dumps(vlm, sort_keys=True).encode()
                         ).hexdigest()
@@ -309,7 +314,6 @@ class MemoryManager:
                             await self._stop()
                             await self._start(vlm)
                             self._fingerprint = fingerprint
-                            self._model = model
                         for tool in getattr(self, "_tools", []):
                             tool.active = True
                         self._state = "ready" if model else "pending_configuration"

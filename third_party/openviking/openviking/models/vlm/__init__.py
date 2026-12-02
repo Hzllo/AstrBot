@@ -6,6 +6,7 @@ from .backends.codex_vlm import CodexVLM
 from .backends.glm_vlm import GLMVLM
 from .backends.kimi_vlm import KimiVLM
 from .backends.litellm_vlm import LiteLLMVLMProvider
+from .backends.openai_responses_vlm import OpenAIResponsesVLM
 from .backends.openai_vlm import OpenAIVLM
 from .backends.volcengine_vlm import VolcEngineVLM
 from .base import (
@@ -24,6 +25,7 @@ __all__ = [
     "MultiCredentialVLM",
     "AllCredentialsFailedError",
     "OpenAIVLM",
+    "OpenAIResponsesVLM",
     "CodexVLM",
     "KimiVLM",
     "GLMVLM",

@@ -13,6 +13,10 @@ Data lives in `~/.haulbot`: `data/` holds configuration, plugins, conversations,
 
 ![HaulBot overview](./images/haulbot-overview-en.jpg)
 
+## Long-term memory models
+
+Memory extraction follows the selected configuration profile's default model and supports OpenAI-compatible Chat Completions and Responses. It starts with **Default configuration**; select another profile on the Long-term Memory page when needed. The installer supplies the shared local embedding model, while extraction uses your existing model service configuration.
+
 ## Theme and plugin version requirements
 
 Use **Options → Theme** in the top-right menu to choose Light, Dark, or System. System clears the desktop window's appearance override and updates the page when the system appearance changes. Light and Dark keep the selected appearance.

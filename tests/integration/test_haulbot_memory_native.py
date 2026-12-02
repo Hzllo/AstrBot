@@ -17,6 +17,101 @@ def native_runtime(monkeypatch):
     if not runtime:
         pytest.skip("Requires the source-built desktop memory runtime")
     monkeypatch.syspath_prepend(str(Path(runtime) / "site-packages"))
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).parents[2] / "third_party/openviking")
+    )
+
+
+@pytest.mark.asyncio
+async def test_selected_responses_model_reaches_native_memory_vlm(
+    native_runtime, monkeypatch
+):
+    import httpx
+    import openai
+    from openviking_cli.utils.config.vlm_config import VLMConfig
+
+    from astrbot.core.memory.manager import MemoryManager
+    from astrbot.core.provider.sources.openai_responses_source import (
+        ProviderOpenAIResponses,
+    )
+
+    provider = object.__new__(ProviderOpenAIResponses)
+    provider.provider_config = {
+        "id": "selected-responses-model",
+        "type": "openai_responses",
+        "api_base": "http://memory-model.invalid/v1",
+    }
+    provider.model_name = "fixture-model"
+    provider.request_headers = {"x-memory-fixture": "selected-profile"}
+    provider.client = SimpleNamespace(api_key="fixture-key")
+    profile = {
+        "long_term_memory": {"enabled": True, "profile_id": "default"},
+        "agent": {
+            "runtime": "astrbot",
+            "config": {"model": {"provider_id": "selected-responses-model"}},
+        },
+    }
+    manager = MemoryManager(
+        MagicMock(),
+        SimpleNamespace(default_conf=profile, confs={"default": profile}),
+        SimpleNamespace(
+            inst_map={"selected-responses-model": provider}, provider_insts=[provider]
+        ),
+        MagicMock(),
+    )
+    calls = []
+
+    def respond(request):
+        assert request.url.path == "/v1/responses"
+        assert request.headers["x-memory-fixture"] == "selected-profile"
+        body = json.loads(request.content)
+        assert body["model"] == "fixture-model"
+        assert body["store"] is False
+        calls.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp_fixture",
+                "object": "response",
+                "created_at": 1,
+                "status": "completed",
+                "model": "fixture-model",
+                "output": [
+                    {
+                        "type": "message",
+                        "id": "msg_fixture",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [
+                            {
+                                "type": "output_text",
+                                "text": '{"facts":["fixture fact"]}',
+                                "annotations": [],
+                            }
+                        ],
+                    }
+                ],
+                "usage": {"input_tokens": 3, "output_tokens": 4, "total_tokens": 7},
+            },
+        )
+
+    class FixtureClient(openai.AsyncOpenAI):
+        def __init__(self, **kwargs):
+            kwargs["http_client"] = httpx.AsyncClient(
+                transport=httpx.MockTransport(respond)
+            )
+            super().__init__(**kwargs)
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", FixtureClient)
+    vlm, metadata = manager._project_model()
+    assert metadata["protocol"] == "responses"
+    config = VLMConfig(**vlm)
+    try:
+        result = await config.get_completion_async("Extract a JSON facts array.")
+        assert json.loads(str(result)) == {"facts": ["fixture fact"]}
+        assert len(calls) == 1
+    finally:
+        config.close()
 
 
 @pytest.mark.asyncio

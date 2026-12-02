@@ -9,6 +9,7 @@ from __future__ import annotations
 VALID_PROVIDERS: tuple[str, ...] = (
     "volcengine",
     "openai",
+    "openai-responses",
     "azure",
     "kimi",
     "glm",

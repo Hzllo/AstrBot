@@ -423,6 +423,11 @@ class VLMFactory:
 
             return VolcEngineVLM(config)
 
+        elif provider == "openai-responses":
+            from .backends.openai_responses_vlm import OpenAIResponsesVLM
+
+            return OpenAIResponsesVLM(config)
+
         elif provider in ("openai", "azure"):
             from .backends.openai_vlm import OpenAIVLM
 
