@@ -31,13 +31,13 @@
       {{ tm("employee.repliesPaused") }}
     </v-alert>
     <v-alert
-      v-if="error || state.last_error"
+      v-if="authorizationError"
       type="error"
       variant="tonal"
       class="mb-3"
       role="alert"
     >
-      {{ error || state.last_error }}
+      {{ authorizationError }}
     </v-alert>
     <div v-if="!disabled && authorizationUrl" class="mb-4">
       <QrCodeViewer
@@ -105,6 +105,23 @@ const state = ref({ status: "unauthorized" });
 const authorization = computed(() => state.value.authorization);
 const busy = ref(false);
 const error = ref("");
+const authorizationError = computed(() => {
+  if (error.value) return error.value;
+  if (state.value.status === "authorizing") return "";
+  const missingScopes = state.value.missing_scopes || [];
+  if (missingScopes.length)
+    return tm("employee.missingScopes", {
+      scopes: missingScopes
+        .map((scope) =>
+          scope === "im:message.send_as_user"
+            ? `${tm("employee.sendAsEmployeePermission")} (${scope})`
+            : scope,
+        )
+        .join(", "),
+      action: tm("employee.authorize"),
+    });
+  return state.value.last_error;
+});
 const authorizationUrl = computed(() =>
   safeAuthorizationUrl(authorization.value?.verification_url),
 );

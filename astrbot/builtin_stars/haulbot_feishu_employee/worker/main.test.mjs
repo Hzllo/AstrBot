@@ -16,7 +16,7 @@ import { test } from "node:test";
 
 const main = fileURLToPath(new URL("./main.mjs", import.meta.url));
 const scopes =
-  "offline_access search:message im:message im:message.send_as_user im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user";
+  "offline_access search:message im:message im:message.send_as_user im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:resource";
 
 async function session(t, initial = {}) {
   const dir = await mkdtemp(join(tmpdir(), "haulbot-feishu-worker-"));
@@ -59,9 +59,25 @@ if (args.includes('config')) {
     )},String(process.pid));setInterval(()=>{},1000);} else {const config=JSON.parse(fs.readFileSync(require('node:path').join(process.env.LARKSUITE_CLI_CONFIG_DIR,'config.json'),'utf8'));const app=config.apps.find(app=>app.name===value('--profile'));console.log(JSON.stringify({appId:app?.appId,identity:state.unauthorized?'none':'user',identities:{user:{available:!state.unauthorized,openId:'ou_owner',scope:state.scopes??${JSON.stringify(
       scopes,
     )}}}}));} }
-else if (args.includes('login')) { const finish=()=>{if(!args.includes('--no-wait')) {state.unauthorized=false;fs.writeFileSync(${JSON.stringify(
-      fixture,
-    )},JSON.stringify(state));} console.log(JSON.stringify(args.includes('--no-wait')?{verification_url:'https://accounts.feishu.cn/verify',device_code:'fake-device',expires_in:600}:{ok:true}));};if(state.delay_auth_ms&&!args.includes('--no-wait'))setTimeout(finish,state.delay_auth_ms);else finish(); }
+else if (args.includes('login')) {
+ const finish=()=>{
+  if(args.includes('--no-wait')) {
+   state.requestedScopes=value('--scope');
+   fs.writeFileSync(${JSON.stringify(fixture)},JSON.stringify(state));
+   console.log(JSON.stringify({verification_url:'https://accounts.feishu.cn/verify',device_code:'fake-device',expires_in:600}));
+   return;
+  }
+  state.unauthorized=false;
+  fs.writeFileSync(${JSON.stringify(fixture)},JSON.stringify(state));
+  const grantedScope=state.scopes??${JSON.stringify(scopes)};
+  const requested=(state.requestedScopes||'').split(' ').filter(Boolean);
+  const granted=grantedScope.split(' ').filter(Boolean);
+  const missing=requested.filter(scope=>!granted.includes(scope));
+  console.log(JSON.stringify({event:'authorization_complete',user_open_id:'ou_owner',user_name:'Employee',scope:grantedScope,requested,granted,missing,...(missing.length?{warning:{type:'missing_scope',hint:'Some permissions were not granted'}}:{})}));
+  if(missing.length)process.exitCode=1;
+ };
+ if(state.delay_auth_ms&&!args.includes('--no-wait'))setTimeout(finish,state.delay_auth_ms);else finish();
+}
 else if (args.includes('/open-apis/authen/v1/user_info')) {const finish=()=>ok({open_id:state.owner||'ou_owner',tenant_key:state.tenant||'tenant_one',name:'Employee'});if(state.delay_user_info_ms)setTimeout(finish,state.delay_user_info_ms);else finish();}
 else if (args.includes('+messages-search')) ok(state.pages?.[args.includes('--page-token')?value('--page-token'):'']||{messages:state.messages,has_more:!!state.has_more,notice:state.notice||''});
 else if (args.includes('+messages-resources-download')) {const path=require('node:path');const output=value('--output')+(!path.extname(value('--output'))?(state.download_extension||''):'');fs.writeFileSync(output,Buffer.from('fake-media'));ok({saved_path:state.saved_path||path.resolve(output),size_bytes:10});}
@@ -185,6 +201,7 @@ test("a fresh employee instance waits for application QR setup without using ext
     app_ready: false,
     account: null,
     scope: [],
+    missing_scopes: [],
     last_error: null,
   });
   const status = await s.request("auth.status");
@@ -860,7 +877,17 @@ test("partial employee authorization keeps the configured application immutable 
   const s = await session(t, { scopes: "search:message" });
   assert.equal((await s.ready()).result.account, null);
   const partial = await s.request("auth.status");
-  assert.equal(partial.error.code, "MISSING_SCOPE");
+  assert.equal(partial.ok, true);
+  assert.equal(partial.result.status, "unauthorized");
+  assert.equal(partial.result.app_ready, true);
+  assert.deepEqual(partial.result.missing_scopes, [
+    "offline_access",
+    "im:message",
+    "im:message.send_as_user",
+    "im:message.p2p_msg:get_as_user",
+    "im:message.group_msg:get_as_user",
+    "im:resource",
+  ]);
   const initCount = async () =>
     (await readFile(s.log, "utf8"))
       .split("\n")
@@ -869,7 +896,13 @@ test("partial employee authorization keeps the configured application immutable 
       .filter((args) => args.includes("init")).length;
   const before = await initCount();
   await s.restart();
-  await s.configure();
+  const configured = await s.configure();
+  assert.equal(configured.result.app_ready, true);
+  assert.deepEqual(configured.result.missing_scopes, []);
+  assert.deepEqual(
+    (await s.request("auth.status")).result.missing_scopes,
+    partial.result.missing_scopes,
+  );
   const changed = await s.configureApp({
     app_id: "cli_0000000000000000",
     app_secret: "replacement-secret",
@@ -877,6 +910,121 @@ test("partial employee authorization keeps the configured application immutable 
   assert.equal(changed.ok, false);
   assert.equal(changed.error.code, "ACCOUNT_CHANGED");
   assert.equal(await initCount(), before);
+});
+
+test("partial employee permissions remain readable and retryable without enabling operations", async (t) => {
+  const partialScopes =
+    "offline_access search:message im:message im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:resource";
+  const s = await session(t, { scopes: partialScopes, delay_auth_ms: 250 });
+  await s.ready();
+  const partial = await s.request("auth.status");
+  assert.equal(partial.ok, true);
+  assert.equal(partial.result.status, "unauthorized");
+  assert.equal(partial.result.app_ready, true);
+  assert.deepEqual(partial.result.scope, partialScopes.split(" "));
+  assert.deepEqual(partial.result.missing_scopes, ["im:message.send_as_user"]);
+  assert.match(partial.result.last_error, /im:message\.send_as_user/);
+  const start = await s.request("start");
+  assert.equal(start.error.code, "MISSING_SCOPE");
+  const send = await s.request("send", {
+    kind: "text",
+    chat_id: "oc_allowed",
+    text: "must not send",
+    idempotency_key: "partial-grant",
+  });
+  assert.equal(send.error.code, "NOT_RUNNING");
+
+  const authorization = await s.request("auth.start");
+  assert.equal(authorization.ok, true);
+  assert.equal(
+    authorization.result.verification_url,
+    "https://accounts.feishu.cn/verify",
+  );
+  const authorizing = await s.request("auth.status");
+  assert.equal(authorizing.result.status, "authorizing");
+  assert.equal(authorizing.result.last_error, null);
+  await s.until(() =>
+    s.events.some(
+      (e) =>
+        e.event === "status" &&
+        e.data.status === "unauthorized" &&
+        e.data.missing_scopes?.includes("im:message.send_as_user"),
+    ),
+  );
+  assert.equal(s.events.some((e) => e.data?.status === "authorized"), false);
+  const stillPartial = await s.request("auth.status");
+  assert.equal(stillPartial.result.status, "unauthorized");
+  assert.deepEqual(stillPartial.result.missing_scopes, [
+    "im:message.send_as_user",
+  ]);
+
+  await s.update({ scopes });
+  assert.equal((await s.request("auth.start")).ok, true);
+  await s.until(() =>
+    s.events.some(
+      (e) => e.event === "status" && e.data.status === "authorized",
+    ),
+  );
+  const authorized = await s.request("auth.status");
+  assert.equal(authorized.result.status, "authorized");
+  assert.deepEqual(authorized.result.missing_scopes, []);
+  assert.equal(authorized.result.last_error, null);
+  assert.equal(authorized.result.account.open_id, "ou_owner");
+
+  await s.restart();
+  const configured = await s.configure();
+  assert.equal(configured.result.app_ready, true);
+  assert.deepEqual(configured.result.missing_scopes, []);
+  assert.equal((await s.request("auth.status")).result.status, "authorized");
+  const calls = (await readFile(s.log, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map(JSON.parse);
+  assert.equal(calls.filter((args) => args.includes("init")).length, 1);
+  for (const args of calls.filter((args) => args.includes("--no-wait"))) {
+    assert.deepEqual(
+      new Set(args[args.indexOf("--scope") + 1].split(" ")),
+      new Set(scopes.split(" ")),
+    );
+  }
+  assert.equal(
+    calls.some((args) =>
+      args.some((arg) =>
+        ["+messages-search", "+messages-send", "+messages-reply"].includes(arg),
+      ),
+    ),
+    false,
+  );
+  assert.equal(s.events.some((e) => e.event === "inbound"), false);
+});
+
+test("losing employee send permission blocks an already running delivery", async (t) => {
+  const s = await session(t);
+  await s.ready({ poll_interval_ms: 60000 });
+  assert.equal((await s.request("start")).ok, true);
+  await s.update({
+    scopes:
+      "offline_access search:message im:message im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:resource",
+  });
+  const send = await s.request("send", {
+    kind: "text",
+    chat_id: "oc_allowed",
+    text: "must not send",
+    idempotency_key: "revoked-send-permission",
+  });
+  assert.equal(send.error.code, "MISSING_SCOPE");
+  const status = await s.request("auth.status");
+  assert.equal(status.result.status, "unauthorized");
+  assert.deepEqual(status.result.missing_scopes, ["im:message.send_as_user"]);
+  const calls = (await readFile(s.log, "utf8"))
+    .split("\n")
+    .filter(Boolean)
+    .map(JSON.parse);
+  assert.equal(
+    calls.some((args) => args.includes("+messages-send")),
+    false,
+  );
+  assert.equal(s.events.some((e) => e.event === "inbound"), false);
 });
 
 test("missing search chat metadata pauses the window instead of permanently completing the message", async (t) => {

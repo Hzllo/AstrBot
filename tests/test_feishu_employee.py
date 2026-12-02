@@ -157,12 +157,17 @@ def test_status_never_exposes_credentials():
             "status": "authorized",
             "account": {"open_id": "u", "tenant_key": "t", "access_token": "secret"},
             "scope": ["im:message"],
+            "missing_scopes": [
+                "im:message.send_as_user",
+                {"access_token": "secret"},
+            ],
             "device_code": "secret",
             "app_secret": "secret",
         }
     )
     assert "secret" not in json.dumps(result)
     assert result["account"] == {"open_id": "u", "tenant_key": "t", "name": ""}
+    assert result["missing_scopes"] == ["im:message.send_as_user"]
 
 
 @pytest.mark.asyncio
@@ -578,6 +583,32 @@ async def test_status_before_scan_does_not_register_an_application(qr_adapter):
     assert result["authorization"] is None
     s.begin.assert_not_awaited()
     s.poll.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_partial_employee_grant_remains_readable_and_can_be_reauthorized(qr_adapter):
+    s = qr_adapter
+    s.state.update(
+        status="unauthorized",
+        app_ready=True,
+        scope=["offline_access", "search:message", "im:message", "im:resource"],
+        missing_scopes=["im:message.send_as_user"],
+        last_error="Missing required employee permissions: im:message.send_as_user",
+    )
+    status = await s.adapter.auth_status()
+    assert status["status"] == "unauthorized"
+    assert status["app_ready"] is True
+    assert status["missing_scopes"] == ["im:message.send_as_user"]
+    assert not any(method == "start" for method, _ in s.calls)
+
+    authorization = await s.adapter.auth_start()
+    assert authorization["status"] == "authorizing"
+    assert authorization["app_ready"] is True
+    assert authorization["authorization"]["stage"] == "employee"
+    assert sum(method == "auth.start" for method, _ in s.calls) == 1
+    s.begin.assert_not_awaited()
+    s.poll.assert_not_awaited()
+    assert not any(method == "app.configure" for method, _ in s.calls)
 
 
 @pytest.mark.asyncio

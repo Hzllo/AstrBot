@@ -3,16 +3,20 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
-import { computed, ref } from "vue";
+import { computed, createSSRApp, ref } from "vue";
+import { renderToString } from "vue/server-renderer";
+import { createI18n } from "vue-i18n";
 import { safeAuthorizationUrl } from "../src/utils/platformTemplates.mjs";
 
-const source = readFileSync(
+const componentSource = readFileSync(
   new URL(
     "../src/components/platform/FeishuEmployeeAuthorization.vue",
     import.meta.url,
   ),
   "utf8",
-).match(/<script setup>([\s\S]*?)<\/script>/)[1];
+);
+const source = componentSource.match(/<script setup>([\s\S]*?)<\/script>/)[1];
+const template = componentSource.match(/<template>([\s\S]*)<\/template>/)[1];
 const program = ts.createSourceFile(
   "authorization.js",
   source,
@@ -38,7 +42,12 @@ const qr = (stage) => ({
   },
 });
 
-async function session({ get, post, disabled = false } = {}) {
+async function session({
+  get,
+  post,
+  disabled = false,
+  tm = (key) => key,
+} = {}) {
   const requests = [];
   const timers = new Map();
   const props = { botId: "my employee", disabled };
@@ -50,7 +59,7 @@ async function session({ get, post, disabled = false } = {}) {
     computed,
     safeAuthorizationUrl,
     defineProps: () => props,
-    useModuleI18n: () => ({ tm: (key) => key }),
+    useModuleI18n: () => ({ tm }),
     pluginExtensionApi: {
       get: async (path) => {
         requests.push(["get", path]);
@@ -77,7 +86,7 @@ async function session({ get, post, disabled = false } = {}) {
     },
   });
   vm.runInContext(
-    `${script}\nglobalThis.binding = { state, error, busy, authorizationUrl, connect };`,
+    `${script}\nglobalThis.binding = { state, error, busy, authorization, authorizationError, authorizationUrl, connect };`,
     context,
   );
   await settle();
@@ -99,6 +108,16 @@ async function session({ get, post, disabled = false } = {}) {
       await settle();
     },
   };
+}
+
+async function render(app, tm) {
+  const view = createSSRApp({
+    template,
+    setup: () => ({ ...app, ...app.props, repliesEnabled: false, tm }),
+  });
+  view.config.compilerOptions.isCustomElement = (tag) =>
+    tag.startsWith("v-") || tag === "QrCodeViewer";
+  return renderToString(view);
 }
 
 test("first connection automatically shows both QR stages, then removes the QR after authorization", async () => {
@@ -161,6 +180,113 @@ test("an initialized app never starts employee authorization until the user requ
     app.authorizationUrl.value,
     "https://accounts.feishu.cn/employee",
   );
+});
+
+for (const [locale, permission] of [
+  ["zh-CN", "以员工身份发送消息"],
+  ["en-US", "Send messages as the employee"],
+  ["ja-JP", "従業員としてメッセージを送信"],
+  ["ru-RU", "Отправка сообщений от имени сотрудника"],
+]) {
+  test(`partial authorization explains missing permissions and requires explicit employee reauthorization (${locale})`, async () => {
+    const messages = JSON.parse(
+      readFileSync(
+        new URL(
+          `../src/i18n/locales/${locale}/features/platform.json`,
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    );
+    const tm = createI18n({
+      legacy: false,
+      locale,
+      messages: { [locale]: messages },
+    }).global.t;
+    const missing = {
+      status: "unauthorized",
+      app_ready: true,
+      missing_scopes: ["im:message.send_as_user", "im:resource"],
+      last_error:
+        "Required employee permissions have not been granted: im:message.send_as_user",
+    };
+    const states = [
+      missing,
+      { status: "authorized", app_ready: true, missing_scopes: [] },
+    ];
+    const app = await session({
+      tm,
+      get: () => response(states.shift()),
+      post: () => response({ ...missing, ...qr("employee") }),
+    });
+    const html = await render(app, tm);
+    assert.ok(html.includes(permission));
+    assert.ok(html.includes("im:message.send_as_user"));
+    assert.ok(html.includes("im:resource"));
+    const action = html.match(/<v-btn[^>]*>([\s\S]*?)<\/v-btn>/)[1].trim();
+    assert.equal(action, tm("employee.authorize"));
+    assert.ok(!html.includes("Required employee permissions"));
+    assert.equal(app.requests.length, 1);
+    assert.equal(app.timers.size, 0);
+
+    await Promise.all([app.connect(true), app.connect(true)]);
+    assert.deepEqual(app.requests, [
+      ["get", "haulbot_feishu_employee/my%20employee/status"],
+      ["post", "haulbot_feishu_employee/my%20employee/authorize"],
+    ]);
+    assert.equal(
+      app.authorizationUrl.value,
+      "https://accounts.feishu.cn/employee",
+    );
+    const pending = await render(app, tm);
+    assert.ok(!pending.includes("im:message.send_as_user"));
+    assert.ok(!pending.includes("im:resource"));
+    assert.ok(!pending.includes("Required employee permissions"));
+    await app.poll();
+    assert.equal(app.timers.size, 0);
+    assert.equal(app.authorizationUrl.value, "");
+    assert.ok(!(await render(app, tm)).includes("im:message.send_as_user"));
+  });
+}
+
+test("a failed refresh after partial authorization shows the request error and can retry employee authorization", async () => {
+  let reads = 0;
+  const app = await session({
+    get: () => {
+      if (++reads === 1)
+        return response({
+          status: "unauthorized",
+          app_ready: true,
+          missing_scopes: ["im:message.send_as_user"],
+          last_error: "Required employee permissions have not been granted",
+        });
+      throw new Error("Network unavailable");
+    },
+    post: () => response(qr("employee")),
+  });
+  assert.equal(app.authorizationError.value, "employee.missingScopes");
+  await app.connect();
+  const failed = await render(app, (key) => key);
+  assert.ok(failed.includes("Network unavailable"));
+  assert.ok(!failed.includes("employee.missingScopes"));
+  assert.equal(
+    failed.match(/<v-btn[^>]*>([\s\S]*?)<\/v-btn>/)[1].trim(),
+    "employee.authorize",
+  );
+  assert.equal(app.requests.length, 2);
+  assert.equal(app.timers.size, 0);
+
+  await app.connect(true);
+  assert.equal(
+    app.authorizationUrl.value,
+    "https://accounts.feishu.cn/employee",
+  );
+  assert.equal(app.requests.filter(([method]) => method === "post").length, 1);
+  assert.equal(app.timers.size, 1);
+  const pending = await render(app, (key) => key);
+  assert.ok(!pending.includes("Network unavailable"));
+  assert.ok(!pending.includes("employee.missingScopes"));
+  app.unmount();
 });
 
 test("expired QR stops polling and requires an explicit retry", async () => {

@@ -43,6 +43,7 @@ export const REQUIRED_SCOPES = [
   "im:message.send_as_user",
   "im:message.p2p_msg:get_as_user",
   "im:message.group_msg:get_as_user",
+  "im:resource",
 ];
 
 function fail(code, message) {
@@ -59,6 +60,7 @@ export class FeishuWorker {
     this.currentStatus = "unauthorized";
     this.account = null;
     this.scope = [];
+    this.missingScopes = [];
     this.lastError = null;
     this.config = null;
     this.appReady = false;
@@ -77,6 +79,7 @@ export class FeishuWorker {
       app_ready: this.appReady,
       account: this.account,
       scope: this.scope,
+      missing_scopes: this.missingScopes,
       last_error: this.lastError,
     };
   }
@@ -189,6 +192,7 @@ export class FeishuWorker {
     this.currentStatus = "unauthorized";
     this.account = null;
     this.scope = [];
+    this.missingScopes = [];
     this.lastError = null;
     return this.status();
   }
@@ -286,6 +290,7 @@ export class FeishuWorker {
       this.currentStatus = "unauthorized";
       this.account = null;
       this.scope = [];
+      this.missingScopes = [];
       this.lastError = null;
       return this.status();
     } finally {
@@ -300,6 +305,8 @@ export class FeishuWorker {
     if (status.appId !== this.config.app_id || user?.available !== true) {
       this.currentStatus = "unauthorized";
       this.account = null;
+      this.scope = [];
+      this.missingScopes = [];
       this.running = false;
       this.lastError = "Employee authorization is unavailable";
       this.notify("status", this.status());
@@ -333,13 +340,14 @@ export class FeishuWorker {
     this.scope = String(user.scope || "")
       .split(/\s+/)
       .filter(Boolean);
-    if (REQUIRED_SCOPES.some((scope) => !this.scope.includes(scope))) {
+    this.missingScopes = REQUIRED_SCOPES.filter(
+      (scope) => !this.scope.includes(scope),
+    );
+    if (this.missingScopes.length) {
       this.running = false;
       this.currentStatus = "unauthorized";
-      throw fail(
-        "MISSING_SCOPE",
-        "Required employee permissions have not been granted",
-      );
+      this.lastError = `Required employee permissions have not been granted: ${this.missingScopes.join(", ")}`;
+      throw fail("MISSING_SCOPE", this.lastError);
     }
     this.account = {
       open_id: data.open_id,
@@ -1115,8 +1123,15 @@ export class FeishuWorker {
         return this.configure(params);
       case "app.configure":
         return this.configureApp(params);
-      case "auth.status":
-        return this.authTask ? this.status() : this.checkAccount();
+      case "auth.status": {
+        if (this.authTask) return this.status();
+        try {
+          return await this.checkAccount();
+        } catch (error) {
+          if (error.code !== "MISSING_SCOPE") throw error;
+          return this.status();
+        }
+      }
       case "auth.start":
         return this.authorize();
       case "start":

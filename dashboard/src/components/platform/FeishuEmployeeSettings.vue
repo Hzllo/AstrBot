@@ -8,9 +8,10 @@
       hide-details
       @update:model-value="update('enable', $event === true)"
     />
-    <v-checkbox
+    <v-switch
       :model-value="modelValue.allow_all_chats === true"
       :label="tm('employee.allowReplies')"
+      color="primary"
       :hint="tm('employee.replyScopeHint')"
       persistent-hint
       @update:model-value="update('allow_all_chats', $event === true)"

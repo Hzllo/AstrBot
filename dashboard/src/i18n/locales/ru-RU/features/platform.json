@@ -304,6 +304,8 @@
     "expires": "QR code expires in {seconds} seconds",
     "tenant": "Tenant",
     "failed": "Unable to read Feishu connection status. Please retry.",
+    "missingScopes": "Вход в Feishu выполнен, но необходимые разрешения не предоставлены: {scopes}. Нажмите «{action}», чтобы предоставить их. Если Feishu запросит одобрение, обратитесь к администратору организации, а затем повторите авторизацию.",
+    "sendAsEmployeePermission": "Отправка сообщений от имени сотрудника",
     "allowReplies": "Allow the internal Agent to reply to my Feishu messages automatically",
     "replyScopeHint": "Handle accessible private chats and genuine mentions of you in groups. Off by default; QR authorization does not enable replies.",
     "advanced": "Advanced settings (optional)",

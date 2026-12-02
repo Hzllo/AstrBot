@@ -93,7 +93,9 @@ HaulBot 已支持插件动态注册平台模板、显示名与字段 schema。�
 4. 重复点击或重新打开页面复用有效二维码；过期、拒绝或终态错误后由用户明确重试。已保存应用的重试只进行员工授权，不重新创建应用。后台临时状态在停用时清理，迟到通知不恢复连接。
 5. CLI 负责访问凭据刷新，重启复用本机私有 profile；不维护第二套员工 OAuth 回调或刷新实现。
 
-当前请求并校验 `offline_access`、`search:message`、`im:message`、`im:message.send_as_user`、`im:message.p2p_msg:get_as_user` 和 `im:message.group_msg:get_as_user`。企业策略和员工实际授权仍须满足；扫码不绕过平台权限限制。
+当前请求并校验 `offline_access`、`search:message`、`im:message`、`im:message.send_as_user`、`im:message.p2p_msg:get_as_user`、`im:message.group_msg:get_as_user` 和用于员工身份上传图片、文件的 `im:resource`。用户身份发送要求 `im:message` 与 `im:message.send_as_user` 同时具备，不能互相替代。企业策略和员工实际授权仍须满足；扫码不绕过平台权限限制。
+
+飞书显示登录成功不代表全部所需权限已授予。部分授权时，状态查询仍返回已初始化应用和具体 `missing_scopes`，供界面说明缺权并重新扫码授权；补授权复用原应用。开始处理、发送和投递仍执行完整权限校验，缺权时停止。管理员审批提示仅在飞书要求时适用，不根据本机缺权状态推断企业审批结果。
 
 业务命令固定用户身份，且核对实际登录员工、租户和实例绑定。授权失效、账号变化、权限不足时暂停收发并展示原因。默认不会借用系统当前 profile，也不静默切换 bot 身份。
 
@@ -174,7 +176,7 @@ Node 建议固定为当前桌面构建使用的兼容版本 `24.13.0`；CLI 固�
 - 方法为 `configure`、`app.configure`、`auth.start`、`auth.status`、`start`、`stop`、`send`、`complete`、`shutdown`。`auth.start` 返回验证 URL/用户码/期限，员工 device-code 保持在 worker 内；后台继续授权，`auth.status` 查询进展。
 - `configure` 仅接收受宿主控制的 `cli_path`、`data_dir`、`profile`、`allowed_chat_ids`、`allow_all_chats` 和内部检查间隔 `poll_interval_ms`；默认间隔 30000 毫秒。尚无应用时返回 `unauthorized`、`app_ready:false`，允许先保存并启用连接。
 - `app.configure` 仅接收后端扫码获得的 `app_id`、`app_secret`，用于安全初始化；界面不得调用此内部方法或获得其凭据。
-- 状态结果包含 `status`、`app_ready`、`account`、`scope`、`last_error`。状态采用 `unauthorized`、`authorizing`、`authorized`、`running`、`stopped`、`error`；`account` 包含实际 `open_id`、`tenant_key` 和可用的 `name`。
+- 状态结果包含 `status`、`app_ready`、`account`、`scope`、`missing_scopes`、`last_error`。状态采用 `unauthorized`、`authorizing`、`authorized`、`running`、`stopped`、`error`；`account` 包含实际 `open_id`、`tenant_key` 和可用的 `name`。缺权时 `auth.status` 返回 `unauthorized` 和已知缺失权限，保留 `app_ready:true`，使员工能够补授权；操作方法仍以 `MISSING_SCOPE` 拒绝执行。
 - 已鉴权的插件 API `GET /haulbot_feishu_employee/<bot_id>/status` 和 `POST /haulbot_feishu_employee/<bot_id>/authorize` 使用相同安全状态结构，额外包含 `authorization:null` 或 `{stage,verification_url,user_code,expires_in}`。`stage` 为 `application` 或 `employee`；两个二维码阶段均为 `authorizing`。仅允许官方飞书 HTTPS 验证 URL，后端轮询推进阶段，不向 WebUI 暴露 device-code 或凭据。
 - `inbound` 通知的 data 包含原始 `message_id`、`chat_id`、`chat_type`、`message_type`、`content`、`sender_id`、`sender_name`、`create_time`、`self_id`、`tenant_key`、`thread_id`、`parent_id`、`root_id`、`mentions:[{id,name}]`、`attachments:[{type,path,name}]`；缺失的可选字段为空。`content` 保留飞书消息正文 JSON 字符串。引用消息可读取时附带 `reply:{message_id,sender_id,sender_name,content,message_type}`，映射成真实 `Reply` 组件；无权限或已撤回时不伪造引用正文。
 - `send` 接收 `kind`（text/image/file）、`chat_id`、可选的 `thread_id`、`reply_to`、`inbound_id`、`idempotency_key` 以及 `text` 或 `path`。响应返回实际飞书 `message_id` 与 `identity:user`。发送目标必须属于该实例允许范围。

@@ -304,12 +304,14 @@
     "expires": "二维码在 {seconds} 秒后到期",
     "tenant": "租户",
     "failed": "无法获取飞书连接状态，请重试。",
+    "missingScopes": "飞书已登录，但尚未授予所需权限：{scopes}。点击“{action}”补充授权；若飞书要求审批，请企业管理员批准后再授权。",
+    "sendAsEmployeePermission": "以员工身份发送消息",
     "allowReplies": "允许内部 Agent 自动回复我的飞书消息",
     "replyScopeHint": "处理有权访问的私聊和群内明确提及我的消息。默认关闭；扫码授权不会自动开启回复。",
     "advanced": "高级设置（可选）",
     "allowedChats": "仅处理指定聊天 ID",
-    "allowedChatsHint": "可选，输入 chat_id 后按回车。不选择自动回复且不指定聊天时，只绑定账号，不处理消息。",
-    "repliesPaused": "账号已绑定，自动回复尚未开启。勾选「允许内部 Agent 自动回复我的飞书消息」并保存，或在高级设置中指定聊天。",
+    "allowedChatsHint": "可选，输入 chat_id 后按回车。不开启自动回复且不指定聊天时，只绑定账号，不处理消息。",
+    "repliesPaused": "账号已绑定，自动回复尚未开启。开启「允许内部 Agent 自动回复我的飞书消息」并保存，或在高级设置中指定聊天。",
     "stages": {
       "application": "扫码连接飞书",
       "employee": "扫码授权你的员工账号"

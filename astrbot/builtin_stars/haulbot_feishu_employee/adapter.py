@@ -131,6 +131,11 @@ def safe_status(value: dict) -> dict:
         "scope": [str(item) for item in value.get("scope", [])]
         if isinstance(value.get("scope"), list)
         else [],
+        "missing_scopes": [
+            item for item in value.get("missing_scopes", []) if isinstance(item, str)
+        ]
+        if isinstance(value.get("missing_scopes"), list)
+        else [],
         "last_error": str(value.get("last_error") or "")[:500],
         "authorization": safe_authorization,
     }
