@@ -12,9 +12,11 @@ This repository owns the Python core and `dashboard/` WebUI. Read only the refer
 ## Load on demand
 
 - **Branch creation, upstream sync, local setup, tests or release work:** [docs/development.md](docs/development.md).
-- **Core implementation, path handling, helpers, docstrings or WebUI components:** read [coding standards](docs/development.md#dev-environment-tips) and [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Module placement, dependencies or shared contracts:** read and follow the [project development skill](skills/project-development/SKILL.md) and its architecture reference.
+- **Python implementation, async work, persistence, logging or tests:** read and follow the [project development skill](skills/project-development/SKILL.md) and its Python reference.
+- **WebUI components, state, API calls, text, formatting or exports:** read and follow the [project development skill](skills/project-development/SKILL.md) and its WebUI reference.
 - **WebUI navigation, first-use onboarding or UI labels:** [Chinese instructions](docs/zh/use/webui.md), [English instructions](docs/en/use/webui.md), and the WebUI checklist in [CONTRIBUTING.md](CONTRIBUTING.md).
 - **HaulBot installation, data, branding or manual updates:** [中文](docs/zh/use/haulbot.md) and [English](docs/en/use/haulbot.md).
 - **Plugin behavior:** start at [plugin development](docs/zh/dev/star/plugin-new.md) and load only the guide needed for the affected API.
 
-Keep new comments and logs in English. Preserve `astrbot` technical contracts and upstream copyright. Store team instructions inside this repository, without personal absolute paths or dependencies on a parent workspace. Do not add generated report or SUMMARY files.
+Preserve `astrbot` technical contracts and upstream copyright. Store team instructions inside this repository, without personal absolute paths or dependencies on a parent workspace. Keep durable coding rules in the project development skill and workflows in `docs/development.md`; update the owning reference instead of duplicating it. Do not add generated report or SUMMARY files.

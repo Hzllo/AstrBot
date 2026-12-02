@@ -5,7 +5,8 @@ Choose the task entry before loading implementation details:
 | Task | Read first |
 | --- | --- |
 | Repository ownership, branch workflow, upstream integration, local setup or verification | [Development guide](development.md) |
-| Coding and contribution checklist | [Agent guide](../AGENTS.md), then [CONTRIBUTING.md](../CONTRIBUTING.md) |
+| Architecture, Python or Vue/TypeScript coding rules | [Project development skill](../skills/project-development/SKILL.md), then only the relevant reference |
+| Contribution and WebUI documentation checklist | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 | HaulBot installation, data and manual updates | [中文](zh/use/haulbot.md) · [English](en/use/haulbot.md) |
 | Feishu employee plugin design, source transplant and desktop runtime contract | [Phase 2 design](design/feishu-employee.md) |
 | Current navigation and first-use onboarding | [中文](zh/use/webui.md) · [English](en/use/webui.md) |

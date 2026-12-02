@@ -26,17 +26,17 @@ Run unit tests for changed behavior, then affected regression checks. Review the
 
 - Python: `uv run ruff format --check .`, `uv run ruff check .`, then focused `uv run pytest` cases for changed modules. Source paths/startup/distribution changes include `tests/test_haulbot_distribution.py`, `tests/test_main.py` and `tests/test_runtime_env.py`.
 - Onboarding/authentication: include `tests/test_onboarding_eligibility.py` and relevant API/auth cases.
+- API/schema changes: update `openspec/openapi-v1.yaml` and run `cd dashboard && pnpm generate:api`; update facade callers and affected contract tests. When API documentation changes, also run `cd dashboard && pnpm generate:docs:openapi` and inspect the generated docs.
 - WebUI: from `dashboard/`, run `node --test tests/*.test.mjs`, `pnpm i18n:check`, `pnpm typecheck` and `pnpm build` when affected. The build includes the matching Core version marker.
+- Development rules only: check the changed Markdown links, skill frontmatter and `git diff --check`. Runtime tests and installer builds are unnecessary unless behavior or build inputs also changed.
 - Navigation, page structure or terminology: follow the bilingual instructions, screenshot and changelog checklist in [CONTRIBUTING.md](../CONTRIBUTING.md), then run `cd docs && pnpm docs:build`.
-
-## Setup and implementation reference
 
 ## Setup commands
 
 ### Core
 
 ```
-uv sync
+uv sync --group dev
 uv run main.py
 ```
 
@@ -46,7 +46,7 @@ Exposed an API server on `http://localhost:6185` by default.
 
 ```
 cd dashboard
-pnpm install # First time only. Use npm install -g pnpm if pnpm is not installed.
+pnpm install --frozen-lockfile
 pnpm dev
 ```
 
@@ -72,65 +72,16 @@ ruff check .
 
 > **Note:** If you use VSCode, install the `Ruff` extension for real-time formatting and linting in the editor.
 
-## Dev environment tips
+## Coding standards
 
-### Basic
-
-1. When modifying the WebUI, be sure to maintain componentization and clean code. Avoid duplicate code.
-2. Do not add any report files such as xxx_SUMMARY.md.
-3. After finishing, use `ruff format .` and `ruff check .` to format and check the code.
-4. When committing, ensure to use conventional commits messages, such as `feat: add new agent for data analysis` or `fix: resolve bug in provider manager`.
-5. Use **English** for all comments and logs.
-6. For path handling, use `pathlib.Path` instead of string paths, and use `astrbot.core.utils.path_utils` to get the AstrBot data and temp directory.
-7. When backend API routes, request/response schemas, or OpenAPI definitions change, regenerate the frontend API client by running `cd dashboard && pnpm generate:api`.
-8. When updating the project version, keep `[project].version` in `pyproject.toml` and `__version__` in `astrbot/__init__.py` in sync. `VERSION` in `astrbot/core/config/default.py` should derive from `astrbot.__version__` instead of hardcoding a separate version string.
-9. When designing WebUI dialogs, use `text-h3 pa-4 pb-0 pl-6` as the base class for dialog titles, and use `variant="text"` or `variant="tonal"` for dialog buttons.
-10. Consider cross-platform compatibility (e.g., Windows, macOS, and Linux, as well as Arm64 and x86 CPU architectures) and compatibility with Python 3.12+.
-11. When changing WebUI navigation, page structure, or terminology, update the affected instructions and screenshots in `docs/zh` and `docs/en` in the same PR. For renamed, moved, or merged entry points, include an old-to-new mapping in the relevant docs and changelog. Keep layout redesigns separate from feature additions where practical, and explain necessary navigation changes in the PR. See `CONTRIBUTING.md` for the review checklist.
-
-### KISS and First Principles
-
-Follow the KISS principle and reason from first principles during development. Start by identifying the real problem, required behavior, and smallest useful change before adding code. Do not pile on features, configuration switches, abstractions, dependencies, or compatibility layers unless they directly solve the current problem and have clear evidence of need.
-
-Prefer the simplest implementation that is correct, maintainable, and consistent with the existing codebase. If a broader design seems attractive, reduce it to the essential behavior needed now and leave optional expansion for a later, explicit requirement.
-
-### No Unnecessary Helpers
-
-Prioritize inline implementation over abstraction. Avoid over-engineering and do not create helper functions unless absolutely necessary.
-
-1. **Inline-First Rule**: If a logic block can be implemented directly within the main function without breaking overall readability, **do not** extract it into a new helper function.
-2. **Strict Justification for Helpers**: You may only create a separate helper function if it meets at least one of these criteria:
-   - **High Reuse**: The exact same logic is repeated across **3 or more** different locations.
-   - **Extreme Complexity**: Inlining the logic makes the main function too long (e.g., >50 lines) or severely derails the main execution flow.
-3. **No Fragmentation**: Do not split continuous linear logic (e.g., a single API call, simple form validation, or one-time data formatting) into tiny functions just for the sake of "clean code."
-4. **Keep Context Compact**: Handle edge cases, error catching, and logging directly inside the main function block instead of offloading them.
-5. **Refactoring Constraint**: When modifying existing code, do not alter the current function structure or extract code into new helpers unless the existing code already violates the complexity or reuse rules above.
-
-### Mandatory Google-Style Docstrings
-* **Comment the complex**: Add clear comments to any non-obvious function, method, or parameter.
-* **Google Format**: All docstrings must strictly use the Google format (`Args:`, `Returns:`, `Raises:`).
-
-#### Example:
-
-```py
-def calculate_metrics(user_id: int, force_refresh: bool = False) -> dict:
-    """Brief description of the function.
-
-    Args:
-        user_id: Description of the ID.
-        force_refresh: Description of the flag.
-
-    Returns:
-        Description of the returned dict.
-
-    Raises:
-        ValueError: Description of when this occurs.
-    """
-    # Inline implementation here...
-```
-
+Read the [project development skill](../skills/project-development/SKILL.md), then only the reference
+for the affected architecture, Python or Vue/TypeScript work. It owns implementation, logging,
+resource-lifecycle and internationalization rules; this guide owns development commands and delivery.
+The [contribution checklist](../CONTRIBUTING.md) owns WebUI instruction and screenshot updates.
 
 ## PR instructions
+
+Use conventional commits for repository commits.
 
 1. Title format: use conventional commit messages
 2. Use English to write PR title and descriptions.
