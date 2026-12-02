@@ -69,9 +69,10 @@
 
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
-import { botApi, systemConfigApi } from '@/api/v1';
+import { botApi, systemConfigApi, validateBotConfig } from '@/api/v1';
 import { useModuleI18n } from '@/i18n/composables';
 import AddNewPlatform from '@/components/platform/AddNewPlatform.vue';
+import { platformLabel } from '@/utils/platformTemplates.mjs';
 
 const props = defineProps<{ disabled?: boolean }>();
 const emit = defineEmits<{
@@ -81,6 +82,7 @@ const emit = defineEmits<{
 }>();
 
 const { tm } = useModuleI18n('features/welcome');
+const { tm: platformTm } = useModuleI18n('features/platform');
 const formRef = ref<InstanceType<typeof AddNewPlatform>>();
 const loading = ref(false);
 const saving = ref(false);
@@ -101,7 +103,7 @@ const configuredPlatforms = computed(() =>
 
 const platformChoices = computed(() => [
   ...configuredPlatforms.value.map((platform) => ({
-    title: `${platform.id} (${platform.type || ''})`,
+    title: `${platformLabel(platform, platformTm('identity.employeeDefaultName'))} (${platform.type || ''})`,
     value: platform.id,
   })),
   { title: tm('guide.newAdapter'), value: '' },
@@ -194,12 +196,15 @@ async function save() {
   saving.value = true;
   platformError.value = '';
   try {
-    const draftCopy = JSON.parse(JSON.stringify(platformDraft.value));
+    const draftCopy = await validateBotConfig(
+      JSON.parse(JSON.stringify(platformDraft.value)),
+      tm('guide.adapterSaveFailed'),
+    );
     const result = await botApi.update(selectedPlatformId.value, draftCopy);
     if (result.data.status !== 'ok') {
       throw new Error(result.data.message || tm('guide.adapterSaveFailed'));
     }
-    await loadPlatforms(draftCopy.id);
+    await loadPlatforms(selectedPlatformId.value);
   } catch (error: any) {
     platformError.value =
       error?.response?.data?.message || error?.message || tm('guide.adapterSaveFailed');

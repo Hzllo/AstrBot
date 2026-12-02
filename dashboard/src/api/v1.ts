@@ -1503,6 +1503,21 @@ export const pluginExtensionApi = {
   },
 };
 
+export async function validateBotConfig(
+  config: OpenConfig,
+  failureMessage: string,
+): Promise<OpenConfig> {
+  if (config.type !== 'feishu_employee') return config;
+  const response = await pluginExtensionApi.post<{ config: OpenConfig }>(
+    'haulbot_feishu_employee/validate',
+    config,
+  );
+  if (response.data.status !== 'ok') {
+    throw new Error(response.data.message || failureMessage);
+  }
+  return response.data.data.config;
+}
+
 export const knowledgeApi = {
   list(params?: { page?: number; page_size?: number; refresh_stats?: boolean }) {
     return typed<any>(openApiV1.listKnowledgeBases({ query: params }));

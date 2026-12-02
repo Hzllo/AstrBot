@@ -708,8 +708,8 @@
         "hint": "When enabled, the bot can receive guild direct messages."
       },
       "id": {
-        "description": "Bot Name",
-        "hint": "Bot name"
+        "description": "Bot ID",
+        "hint": "Internal identifier that cannot be changed after creation"
       },
       "is_sandbox": {
         "description": "Sandbox Mode"

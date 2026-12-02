@@ -16,7 +16,14 @@ import { test } from "node:test";
 
 const main = fileURLToPath(new URL("./main.mjs", import.meta.url));
 const scopes =
-  "offline_access search:message im:message im:message.send_as_user im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:resource";
+  "offline_access search:message im:message im:message.send_as_user im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:resource im:chat:read contact:user:search";
+const defaultRoutes = [
+  {
+    bot_id: "bot_test",
+    group_chat_ids: ["oc_allowed"],
+    private_user_ids: ["ou_friend"],
+  },
+];
 
 async function session(t, initial = {}) {
   const dir = await mkdtemp(join(tmpdir(), "haulbot-feishu-worker-"));
@@ -79,6 +86,8 @@ else if (args.includes('login')) {
  if(state.delay_auth_ms&&!args.includes('--no-wait'))setTimeout(finish,state.delay_auth_ms);else finish();
 }
 else if (args.includes('/open-apis/authen/v1/user_info')) {const finish=()=>ok({open_id:state.owner||'ou_owner',tenant_key:state.tenant||'tenant_one',name:'Employee'});if(state.delay_user_info_ms)setTimeout(finish,state.delay_user_info_ms);else finish();}
+else if (args.includes('+chat-list')||args.includes('+chat-search')) ok(state.group_pages?.[args.includes('--page-token')?value('--page-token'):'']||{chats:state.groups||[],has_more:false});
+else if (args.includes('+search-user')) ok({users:state.users||[],has_more:!!state.users_more});
 else if (args.includes('+messages-search')) ok(state.pages?.[args.includes('--page-token')?value('--page-token'):'']||{messages:state.messages,has_more:!!state.has_more,notice:state.notice||''});
 else if (args.includes('+messages-resources-download')) {const path=require('node:path');const output=value('--output')+(!path.extname(value('--output'))?(state.download_extension||''):'');fs.writeFileSync(output,Buffer.from('fake-media'));ok({saved_path:state.saved_path||path.resolve(output),size_bytes:10});}
 else if (args.some(v=>v.startsWith('/open-apis/im/v1/messages/'))) {
@@ -155,8 +164,7 @@ else if (args.some(v=>v.startsWith('/open-apis/im/v1/messages/'))) {
       cli_path: cli,
       data_dir: join(dir, "private data"),
       profile: "employee-test",
-      allowed_chat_ids: ["oc_allowed"],
-      allow_all_chats: false,
+      routes: defaultRoutes,
       poll_interval_ms: 60,
       ...overrides,
     });
@@ -191,6 +199,426 @@ else if (args.some(v=>v.startsWith('/open-apis/im/v1/messages/'))) {
     restart,
   };
 }
+
+test("shared route snapshots reject duplicate owners atomically without stopping authorization", async (t) => {
+  const s = await session(t, { unauthorized: true, delay_auth_ms: 300 });
+  assert.equal((await s.ready({ routes: [] })).ok, true);
+  assert.equal((await s.request("auth.start")).ok, true);
+  assert.equal(
+    (await s.request("routes.configure", { routes: defaultRoutes })).ok,
+    true,
+  );
+  const duplicate = await s.request("routes.configure", {
+    routes: [
+      ...defaultRoutes,
+      {
+        bot_id: "bot_other",
+        group_chat_ids: ["oc_allowed"],
+        private_user_ids: [],
+      },
+    ],
+  });
+  assert.equal(duplicate.error.code, "INVALID_CONFIG");
+  await s.until(() => s.events.some((e) => e.data?.status === "authorized"));
+  assert.equal((await s.request("start")).ok, true);
+});
+
+test("one poll loop routes A and B groups and only C's selected private peer exactly once", async (t) => {
+  const s = await session(t);
+  const routes = [
+    { bot_id: "A", group_chat_ids: ["oc_one"], private_user_ids: [] },
+    { bot_id: "B", group_chat_ids: ["oc_two"], private_user_ids: [] },
+    { bot_id: "C", group_chat_ids: [], private_user_ids: ["ou_person"] },
+  ];
+  await s.ready({ routes, poll_interval_ms: 200 });
+  await Promise.all([s.request("start"), s.request("start")]);
+  const initialCalls = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.equal(
+    initialCalls.filter((args) => args.includes("+messages-search")).length,
+    2,
+  );
+  const message = (message_id, chat_id, chat_type, sender = "ou_person") => ({
+    message_id,
+    chat_id,
+    chat_type,
+    msg_type: "text",
+    content: "question",
+    create_time: new Date().toISOString(),
+    sender: { id: sender, sender_type: "user" },
+    mentions: [{ id: "ou_owner" }],
+  });
+  await s.update({
+    messages: [
+      message("om_a", "oc_one", "group"),
+      message("om_b", "oc_two", "group"),
+      message("om_c", "oc_person", "p2p"),
+      message("om_other_group", "oc_three", "group"),
+      message("om_other_private", "oc_other", "p2p", "ou_other"),
+    ],
+  });
+  await s.until(
+    () => s.events.filter((e) => e.event === "inbound").length === 2,
+  );
+  for (const event of s.events.filter((e) => e.event === "inbound")) {
+    assert.equal(
+      (
+        await s.request("complete", {
+          bot_id: event.data.bot_id,
+          message_id: event.data.message_id,
+          outcome: "completed",
+        })
+      ).ok,
+      true,
+    );
+  }
+  await s.until(
+    () => s.events.filter((e) => e.event === "inbound").length === 3,
+  );
+  assert.deepEqual(
+    Object.fromEntries(
+      s.events
+        .filter((e) => e.event === "inbound")
+        .map((e) => [e.data.message_id, e.data.bot_id]),
+    ),
+    { om_a: "A", om_b: "B", om_c: "C" },
+  );
+  assert.equal(
+    s.events.find((e) => e.data?.message_id === "om_c").data.peer_id,
+    "ou_person",
+  );
+  const calls = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.equal(
+    calls.some((args) =>
+      args.some((arg) => /\/om_other_(group|private)$/.test(arg)),
+    ),
+    false,
+  );
+  assert.ok(
+    calls.some(
+      (args) =>
+        args.includes("--sender") &&
+        args.includes("ou_person,ou_owner") &&
+        args.includes("p2p"),
+    ),
+  );
+});
+
+test("removing A cancels only A while stale owners cannot send or complete B's work", async (t) => {
+  const s = await session(t);
+  const routes = [
+    { bot_id: "A", group_chat_ids: ["oc_one"], private_user_ids: [] },
+    { bot_id: "B", group_chat_ids: ["oc_two"], private_user_ids: [] },
+  ];
+  await s.ready({ routes });
+  await s.request("start");
+  await s.update({
+    messages: routes.map((route, index) => ({
+      message_id: `om_${route.bot_id}`,
+      chat_id: route.group_chat_ids[0],
+      chat_type: "group",
+      msg_type: "text",
+      content: "question",
+      create_time: new Date(Date.now() + index).toISOString(),
+      sender: { id: "ou_friend", sender_type: "user" },
+      mentions: [{ id: "ou_owner" }],
+    })),
+    fail_send: true,
+  });
+  await s.until(
+    () => s.events.filter((e) => e.event === "inbound").length === 2,
+  );
+  const params = {
+    bot_id: "A",
+    chat_id: "oc_one",
+    inbound_id: "om_A",
+    kind: "text",
+    text: "A answer",
+    idempotency_key: "owned-A",
+  };
+  assert.equal((await s.request("send", params)).ok, false);
+  assert.equal(
+    (
+      await s.request("send", {
+        bot_id: "bot_test",
+        ...params,
+        bot_id: "B",
+      })
+    ).ok,
+    false,
+  );
+  assert.equal(
+    (
+      await s.request("complete", {
+        bot_id: "B",
+        message_id: "om_A",
+        outcome: "completed",
+      })
+    ).ok,
+    false,
+  );
+  assert.equal(
+    (await s.request("routes.configure", { routes: [routes[1]] })).ok,
+    true,
+  );
+  assert.equal(
+    (
+      await s.request("complete", {
+        bot_id: "A",
+        message_id: "om_A",
+        outcome: "completed",
+      })
+    ).ok,
+    false,
+  );
+  await s.update({ fail_send: false });
+  assert.equal((await s.request("send", params)).ok, false);
+  assert.equal(
+    (
+      await s.request("send", {
+        bot_id: "B",
+        chat_id: "oc_two",
+        inbound_id: "om_B",
+        kind: "text",
+        text: "B answer",
+        idempotency_key: "owned-B",
+      })
+    ).ok,
+    true,
+  );
+  assert.equal(
+    (
+      await s.request("complete", {
+        bot_id: "B",
+        message_id: "om_B",
+        outcome: "completed",
+      })
+    ).ok,
+    true,
+  );
+  assert.equal((await s.request("auth.status")).result.status, "running");
+  const calls = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.equal(calls.filter((args) => args.includes("owned-A")).length, 1);
+  assert.equal(calls.filter((args) => args.includes("owned-B")).length, 1);
+});
+
+test("verified partial grants expose safe group and people search only with the required permission", async (t) => {
+  const s = await session(t, {
+    scopes: "im:chat:read",
+    groups: [
+      {
+        chat_id: "oc_one",
+        name: "Operations",
+        description: "Dispatch",
+        app_secret: "NEVER_DISPLAY",
+      },
+    ],
+    users: [
+      {
+        open_id: "ou_person",
+        localized_name: "Alex",
+        department: "Dispatch",
+        email: "private@example.invalid",
+        p2p_chat_id: "oc_person",
+      },
+    ],
+    users_more: true,
+  });
+  await s.ready({ routes: [] });
+  const partial = await s.request("auth.status");
+  assert.equal(partial.result.account.name, "Employee");
+  const groups = await s.request("targets.search", {
+    kind: "group",
+    query: "Operations",
+  });
+  assert.deepEqual(groups.result, {
+    items: [{ id: "oc_one", name: "Operations", description: "Dispatch" }],
+    has_more: false,
+    page_token: "",
+  });
+  assert.equal(
+    (await s.request("targets.search", { kind: "user", query: "Alex" })).error
+      .code,
+    "MISSING_SCOPE",
+  );
+  await s.update({ scopes: "contact:user:search" });
+  const people = await s.request("targets.search", {
+    kind: "user",
+    query: "Alex",
+  });
+  assert.deepEqual(people.result, {
+    items: [{ id: "ou_person", name: "Alex", description: "Dispatch" }],
+    has_more: true,
+    page_token: "",
+  });
+  assert.deepEqual(
+    (await s.request("targets.search", { kind: "user", query: "" })).result
+      .items,
+    [],
+  );
+  const before = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.equal(
+    before.filter((args) => args.includes("+search-user")).length,
+    1,
+  );
+  assert.ok(
+    before.some(
+      (args) =>
+        args.includes("+chat-search") &&
+        args.includes("user") &&
+        args.includes("private,external,public_joined"),
+    ),
+  );
+  await s.update({ tenant: "tenant_changed" });
+  assert.equal(
+    (await s.request("targets.search", { kind: "user", query: "Alex" })).error
+      .code,
+    "ACCOUNT_CHANGED",
+  );
+  const after = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.equal(after.filter((args) => args.includes("+search-user")).length, 1);
+  assert.equal(
+    JSON.stringify([partial, groups, people]).includes("NEVER_DISPLAY"),
+    false,
+  );
+});
+
+test("new scopes skip old backlog and reassignment never replays an earlier bot's Agent", async (t) => {
+  const s = await session(t);
+  const a = { bot_id: "A", group_chat_ids: ["oc_one"], private_user_ids: [] };
+  const b = { bot_id: "B", group_chat_ids: ["oc_two"], private_user_ids: [] };
+  await s.ready({ routes: [a], poll_interval_ms: 100 });
+  await s.request("start");
+  const message = (message_id, chat_id, created = Date.now()) => ({
+    message_id,
+    chat_id,
+    chat_type: "group",
+    msg_type: "text",
+    content: "question",
+    create_time: String(created),
+    sender: { id: "ou_friend", sender_type: "user" },
+    mentions: [{ id: "ou_owner" }],
+  });
+  const old = message("om_backlog", "oc_two", Date.now() - 10000);
+  await s.update({ messages: [old] });
+  await s.request("routes.configure", { routes: [a, b] });
+  const firstA = message("om_still_A", "oc_one");
+  const firstB = message("om_new_B", "oc_two");
+  await s.update({ messages: [old, firstA, firstB] });
+  await s.until(
+    () => s.events.filter((e) => e.event === "inbound").length === 2,
+  );
+  assert.deepEqual(
+    s.events
+      .filter((e) => e.event === "inbound")
+      .map((e) => e.data.message_id)
+      .sort(),
+    ["om_new_B", "om_still_A"],
+  );
+  await s.request("routes.configure", { routes: [{ ...a, bot_id: "D" }, b] });
+  assert.equal(
+    (
+      await s.request("complete", {
+        bot_id: "A",
+        message_id: "om_still_A",
+        outcome: "completed",
+      })
+    ).ok,
+    false,
+  );
+  assert.equal(
+    (
+      await s.request("send", {
+        bot_id: "D",
+        inbound_id: "om_still_A",
+        chat_id: "oc_one",
+        kind: "text",
+        text: "wrong owner",
+        idempotency_key: "reassigned",
+      })
+    ).ok,
+    false,
+  );
+  await s.update({
+    messages: [old, firstA, firstB, message("om_new_D", "oc_one")],
+  });
+  await s.until(
+    () => s.events.filter((e) => e.event === "inbound").length === 3,
+  );
+  assert.equal(
+    s.events.find((e) => e.data?.message_id === "om_new_D").data.bot_id,
+    "D",
+  );
+  assert.equal(
+    s.events.filter((e) => e.data?.message_id === "om_still_A").length,
+    1,
+  );
+});
+
+test("reply sources reject a different chat, thread, reply message or missing owner", async (t) => {
+  const s = await session(t);
+  await s.ready();
+  await s.request("start");
+  await s.update({
+    messages: [
+      {
+        message_id: "om_owned",
+        chat_id: "oc_allowed",
+        chat_type: "p2p",
+        msg_type: "text",
+        content: "question",
+        thread_id: "omt_owned",
+        create_time: new Date().toISOString(),
+        sender: { id: "ou_friend", sender_type: "user" },
+      },
+    ],
+  });
+  await s.until(() => s.events.some((e) => e.event === "inbound"));
+  const params = {
+    bot_id: "bot_test",
+    inbound_id: "om_owned",
+    chat_id: "oc_allowed",
+    thread_id: "omt_owned",
+    kind: "text",
+    text: "answer",
+    idempotency_key: "guarded",
+  };
+  for (const changes of [
+    { chat_id: "oc_wrong" },
+    { thread_id: "omt_wrong" },
+    { reply_to: "om_wrong" },
+    { bot_id: null },
+  ])
+    assert.equal(
+      (await s.request("send", { ...params, ...changes })).ok,
+      false,
+    );
+  const calls = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.equal(
+    calls.some(
+      (args) =>
+        args.includes("+messages-send") || args.includes("+messages-reply"),
+    ),
+    false,
+  );
+});
 
 test("a fresh employee instance waits for application QR setup without using external credentials", async (t) => {
   const s = await session(t);
@@ -321,6 +749,7 @@ test("worker binds the actual employee and denies an unapproved chat", async (t)
   });
   assert.equal(status.result.status, "authorized");
   const denied = await s.request("send", {
+    bot_id: "bot_test",
     kind: "text",
     chat_id: "oc_other",
     text: "no",
@@ -365,7 +794,11 @@ test("worker seeds history, emits a real group mention with reply metadata once,
   assert.equal(inbound.thread_id, "omt_topic");
   assert.equal(inbound.parent_id, "om_parent");
   assert.equal(inbound.self_id, "ou_owner");
-  await s.request("complete", { message_id: "om_new", outcome: "completed" });
+  await s.request("complete", {
+    bot_id: "bot_test",
+    message_id: "om_new",
+    outcome: "completed",
+  });
   await new Promise((r) => setTimeout(r, 150));
   assert.equal(s.events.filter((e) => e.event === "inbound").length, 1);
   const owner = {
@@ -373,6 +806,7 @@ test("worker seeds history, emits a real group mention with reply metadata once,
     message_id: "om_human",
     content: "I will reply",
     sender: { id: "ou_owner", sender_type: "user" },
+    chat_partner: { open_id: "ou_friend" },
     create_time: new Date().toISOString(),
   };
   await s.update({ messages: [old, fresh, owner] });
@@ -424,6 +858,7 @@ test("a generated reply is retried as delivery only and is confirmed without ano
   await s.update({ messages: [message], fail_send: true });
   await s.until(() => s.events.some((e) => e.event === "inbound"));
   const params = {
+    bot_id: "bot_test",
     kind: "text",
     chat_id: "oc_allowed",
     inbound_id: "om_question",
@@ -432,7 +867,11 @@ test("a generated reply is retried as delivery only and is confirmed without ano
   };
   const first = await s.request("send", params);
   assert.equal(first.ok, false);
-  await s.request("complete", { message_id: "om_question", outcome: "failed" });
+  await s.request("complete", {
+    bot_id: "bot_test",
+    message_id: "om_question",
+    outcome: "failed",
+  });
   await s.restart();
   await s.ready();
   await s.update({ fail_send: false });
@@ -444,7 +883,11 @@ test("a generated reply is retried as delivery only and is confirmed without ano
     identity: "user",
   });
   assert.equal(s.events.filter((e) => e.event === "inbound").length, 1);
-  const conflicting = await s.request("send", { ...params, text: "different" });
+  const conflicting = await s.request("send", {
+    bot_id: "bot_test",
+    ...params,
+    text: "different",
+  });
   assert.equal(conflicting.error.code, "IDEMPOTENCY_CONFLICT");
   const calls = (await readFile(s.log, "utf8"))
     .split("\n")
@@ -483,6 +926,7 @@ test("authorization exposes only the verification fields and refuses employee re
   assert.equal(changed.ok, false);
   assert.equal(changed.error.code, "ACCOUNT_CHANGED");
   const send = await s.request("send", {
+    bot_id: "bot_test",
     kind: "text",
     chat_id: "oc_allowed",
     text: "must not send",
@@ -516,6 +960,7 @@ test("image attachments and file replies use private staged paths and employee i
   const file = join(s.dir, "a user file.txt");
   await writeFile(file, "outbound attachment");
   const sent = await s.request("send", {
+    bot_id: "bot_test",
     kind: "file",
     chat_id: "oc_allowed",
     inbound_id: "om_image",
@@ -533,6 +978,7 @@ test("image attachments and file replies use private staged paths and employee i
   assert.equal(
     (
       await s.request("send", {
+        bot_id: "bot_test",
         kind: "file",
         chat_id: "oc_allowed",
         inbound_id: "om_image",
@@ -636,6 +1082,7 @@ test("a quoted message contains the actual readable parent and a proactive threa
     message_type: "text",
   });
   const result = await s.request("send", {
+    bot_id: "bot_test",
     kind: "text",
     chat_id: "oc_allowed",
     thread_id: "omt_thread",
@@ -670,6 +1117,7 @@ test("all generated parts finish delivery before the next message in that conver
   assert.equal(
     (
       await s.request("send", {
+        bot_id: "bot_test",
         kind: "text",
         chat_id: "oc_allowed",
         inbound_id: "om_parts",
@@ -682,6 +1130,7 @@ test("all generated parts finish delivery before the next message in that conver
   assert.equal(
     (
       await s.request("send", {
+        bot_id: "bot_test",
         kind: "text",
         chat_id: "oc_allowed",
         inbound_id: "om_parts",
@@ -691,7 +1140,11 @@ test("all generated parts finish delivery before the next message in that conver
     ).ok,
     false,
   );
-  await s.request("complete", { message_id: "om_parts", outcome: "failed" });
+  await s.request("complete", {
+    bot_id: "bot_test",
+    message_id: "om_parts",
+    outcome: "failed",
+  });
   await s.update({
     messages: [
       first,
@@ -774,6 +1227,7 @@ test("CLI errors never expose raw credentials through responses or status notifi
       '{"access_token":"NEVER_DISPLAY_TOKEN","message":"permission denied"}',
   });
   const result = await s.request("send", {
+    bot_id: "bot_test",
     kind: "text",
     chat_id: "oc_allowed",
     text: "test",
@@ -802,6 +1256,7 @@ test("cancelling an inbound prevents queued and new output from sending after th
   await s.update({ messages: [message], delay_send_ms: 500 });
   await s.until(() => s.events.some((e) => e.event === "inbound"));
   const first = s.request("send", {
+    bot_id: "bot_test",
     kind: "text",
     chat_id: "oc_allowed",
     inbound_id: "om_cancel",
@@ -819,6 +1274,7 @@ test("cancelling an inbound prevents queued and new output from sending after th
     await new Promise((r) => setTimeout(r, 10));
   }
   const queued = s.request("send", {
+    bot_id: "bot_test",
     kind: "text",
     chat_id: "oc_allowed",
     inbound_id: "om_cancel",
@@ -826,6 +1282,7 @@ test("cancelling an inbound prevents queued and new output from sending after th
     idempotency_key: "cancel-two",
   });
   await s.request("complete", {
+    bot_id: "bot_test",
     message_id: "om_cancel",
     outcome: "cancelled",
   });
@@ -833,6 +1290,7 @@ test("cancelling an inbound prevents queued and new output from sending after th
   assert.equal(second.ok, false);
   assert.equal(second.error.code, "DELIVERY_CANCELLED");
   const fresh = await s.request("send", {
+    bot_id: "bot_test",
     kind: "text",
     chat_id: "oc_allowed",
     inbound_id: "om_cancel",
@@ -887,6 +1345,8 @@ test("partial employee authorization keeps the configured application immutable 
     "im:message.p2p_msg:get_as_user",
     "im:message.group_msg:get_as_user",
     "im:resource",
+    "im:chat:read",
+    "contact:user:search",
   ]);
   const initCount = async () =>
     (await readFile(s.log, "utf8"))
@@ -914,7 +1374,7 @@ test("partial employee authorization keeps the configured application immutable 
 
 test("partial employee permissions remain readable and retryable without enabling operations", async (t) => {
   const partialScopes =
-    "offline_access search:message im:message im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:resource";
+    "offline_access search:message im:message im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:resource im:chat:read contact:user:search";
   const s = await session(t, { scopes: partialScopes, delay_auth_ms: 250 });
   await s.ready();
   const partial = await s.request("auth.status");
@@ -927,6 +1387,7 @@ test("partial employee permissions remain readable and retryable without enablin
   const start = await s.request("start");
   assert.equal(start.error.code, "MISSING_SCOPE");
   const send = await s.request("send", {
+    bot_id: "bot_test",
     kind: "text",
     chat_id: "oc_allowed",
     text: "must not send",
@@ -951,7 +1412,10 @@ test("partial employee permissions remain readable and retryable without enablin
         e.data.missing_scopes?.includes("im:message.send_as_user"),
     ),
   );
-  assert.equal(s.events.some((e) => e.data?.status === "authorized"), false);
+  assert.equal(
+    s.events.some((e) => e.data?.status === "authorized"),
+    false,
+  );
   const stillPartial = await s.request("auth.status");
   assert.equal(stillPartial.result.status, "unauthorized");
   assert.deepEqual(stillPartial.result.missing_scopes, [
@@ -995,7 +1459,10 @@ test("partial employee permissions remain readable and retryable without enablin
     ),
     false,
   );
-  assert.equal(s.events.some((e) => e.event === "inbound"), false);
+  assert.equal(
+    s.events.some((e) => e.event === "inbound"),
+    false,
+  );
 });
 
 test("losing employee send permission blocks an already running delivery", async (t) => {
@@ -1004,9 +1471,10 @@ test("losing employee send permission blocks an already running delivery", async
   assert.equal((await s.request("start")).ok, true);
   await s.update({
     scopes:
-      "offline_access search:message im:message im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:resource",
+      "offline_access search:message im:message im:message.p2p_msg:get_as_user im:message.group_msg:get_as_user im:resource im:chat:read contact:user:search",
   });
   const send = await s.request("send", {
+    bot_id: "bot_test",
     kind: "text",
     chat_id: "oc_allowed",
     text: "must not send",
@@ -1024,7 +1492,10 @@ test("losing employee send permission blocks an already running delivery", async
     calls.some((args) => args.includes("+messages-send")),
     false,
   );
-  assert.equal(s.events.some((e) => e.event === "inbound"), false);
+  assert.equal(
+    s.events.some((e) => e.event === "inbound"),
+    false,
+  );
 });
 
 test("missing search chat metadata pauses the window instead of permanently completing the message", async (t) => {
@@ -1126,6 +1597,7 @@ test("cancellation during employee identity validation prevents the subsequent m
   ).length;
   await s.update({ delay_user_info_ms: 500 });
   const sending = s.request("send", {
+    bot_id: "bot_test",
     kind: "text",
     chat_id: "oc_allowed",
     inbound_id: "om_cancel_auth",
@@ -1142,6 +1614,7 @@ test("cancellation during employee identity validation prevents the subsequent m
     await new Promise((r) => setTimeout(r, 10));
   }
   await s.request("complete", {
+    bot_id: "bot_test",
     message_id: "om_cancel_auth",
     outcome: "cancelled",
   });

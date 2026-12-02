@@ -8,7 +8,7 @@ import {
 
 test("dynamic display names do not become persisted bot settings", () => {
   const templates = {
-    feishu_employee: { type: "feishu_employee", allow_all_chats: false },
+    feishu_employee: { type: "feishu_employee", group_targets: [], private_targets: [] },
   };
   assert.deepEqual(
     platformTypeOptions(templates, { feishu_employee: "Employee account" }),

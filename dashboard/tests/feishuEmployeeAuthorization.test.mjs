@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
-import { computed, createSSRApp, ref } from "vue";
+import { computed, createSSRApp, ref, watch } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { createI18n } from "vue-i18n";
 import { safeAuthorizationUrl } from "../src/utils/platformTemplates.mjs";
@@ -42,23 +42,21 @@ const qr = (stage) => ({
   },
 });
 
-async function session({
-  get,
-  post,
-  disabled = false,
-  tm = (key) => key,
-} = {}) {
+async function session({ get, post, tm = (key) => key } = {}) {
   const requests = [];
   const timers = new Map();
-  const props = { botId: "my employee", disabled };
-  let reset;
+  const events = [];
+  const watchers = [];
   let unmount;
   let timerId = 0;
   const context = vm.createContext({
     ref,
     computed,
     safeAuthorizationUrl,
-    defineProps: () => props,
+    defineEmits:
+      () =>
+      (...event) =>
+        events.push(event),
     useModuleI18n: () => ({ tm }),
     pluginExtensionApi: {
       get: async (path) => {
@@ -70,9 +68,10 @@ async function session({
         return post(path);
       },
     },
-    watch: (observe, callback, options) => {
-      reset = callback;
-      if (options.immediate) callback();
+    watch: (...args) => {
+      const stop = watch(...args);
+      watchers.push(stop);
+      return stop;
     },
     onBeforeUnmount: (callback) => {
       unmount = callback;
@@ -92,14 +91,13 @@ async function session({
   await settle();
   return {
     ...context.binding,
-    props,
+    events,
     requests,
     timers,
-    reset: async () => {
-      reset();
-      await settle();
+    unmount: () => {
+      unmount();
+      watchers.forEach((stop) => stop());
     },
-    unmount,
     async poll() {
       assert.equal(timers.size, 1);
       const [id, callback] = timers.entries().next().value;
@@ -113,7 +111,7 @@ async function session({
 async function render(app, tm) {
   const view = createSSRApp({
     template,
-    setup: () => ({ ...app, ...app.props, repliesEnabled: false, tm }),
+    setup: () => ({ ...app, tm }),
   });
   view.config.compilerOptions.isCustomElement = (tag) =>
     tag.startsWith("v-") || tag === "QrCodeViewer";
@@ -138,10 +136,7 @@ test("first connection automatically shows both QR stages, then removes the QR a
     app.requests.map(([method]) => method),
     ["get", "post"],
   );
-  assert.equal(
-    app.requests[1][1],
-    "haulbot_feishu_employee/my%20employee/authorize",
-  );
+  assert.equal(app.requests[1][1], "haulbot_feishu_employee/authorize");
   await app.poll();
   assert.equal(
     app.authorizationUrl.value,
@@ -231,16 +226,16 @@ for (const [locale, permission] of [
 
     await Promise.all([app.connect(true), app.connect(true)]);
     assert.deepEqual(app.requests, [
-      ["get", "haulbot_feishu_employee/my%20employee/status"],
-      ["post", "haulbot_feishu_employee/my%20employee/authorize"],
+      ["get", "haulbot_feishu_employee/account"],
+      ["post", "haulbot_feishu_employee/authorize"],
     ]);
     assert.equal(
       app.authorizationUrl.value,
       "https://accounts.feishu.cn/employee",
     );
     const pending = await render(app, tm);
-    assert.ok(!pending.includes("im:message.send_as_user"));
-    assert.ok(!pending.includes("im:resource"));
+    assert.ok(pending.includes("im:message.send_as_user"));
+    assert.ok(pending.includes("im:resource"));
     assert.ok(!pending.includes("Required employee permissions"));
     await app.poll();
     assert.equal(app.timers.size, 0);
@@ -309,7 +304,7 @@ test("expired QR stops polling and requires an explicit retry", async () => {
   assert.equal(app.authorizationUrl.value, "");
   assert.equal(app.timers.size, 0);
   assert.equal(app.requests.length, 2);
-  await app.reset();
+  await app.connect();
   assert.equal(app.requests.length, 3);
   assert.equal(app.timers.size, 0);
   await app.connect(true);
@@ -334,26 +329,6 @@ test("failed polling hides the stale QR and does not silently retry registration
   assert.equal(app.requests.length, 2);
 });
 
-test("switching bots discards old replies and a disabled bot makes no requests", async () => {
-  let finish;
-  const app = await session({
-    get: () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-  });
-  assert.equal(app.busy.value, true);
-  app.props.botId = "other";
-  app.props.disabled = true;
-  await app.reset();
-  finish(response(qr("application")));
-  await settle();
-  assert.equal(app.requests.length, 1);
-  assert.equal(app.authorizationUrl.value, "");
-  assert.equal(app.timers.size, 0);
-  assert.equal(app.busy.value, false);
-});
-
 test("duplicate clicks and unmount cannot create duplicate requests or restart polling", async () => {
   let finish;
   const app = await session({
@@ -373,103 +348,48 @@ test("duplicate clicks and unmount cannot create duplicate requests or restart p
   assert.equal(app.timers.size, 0);
 });
 
-test("creating an employee bot enables onboarding without enabling any chat scope", () => {
-  const source = readFileSync(
-    new URL("../src/components/platform/AddNewPlatform.vue", import.meta.url),
-    "utf8",
-  ).match(/<script>([\s\S]*?)<\/script>/)[1];
-  const program = ts.createSourceFile(
-    "create.js",
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-  );
-  const exported = program.statements.find((node) =>
-    ts.isExportAssignment(node),
-  );
-  const imports = {};
-  for (const node of program.statements.filter(ts.isImportDeclaration)) {
-    const clause = node.importClause;
-    if (clause?.name) imports[clause.name.text] = {};
-    for (const binding of clause?.namedBindings?.elements || [])
-      imports[binding.name.text] = {};
-  }
-  const options = vm.runInNewContext(
-    `(${exported.expression.getText(program)})`,
-    imports,
-  );
-  const instance = {
-    platformTemplates: {
-      feishu_employee: {
-        id: "feishu_employee",
-        type: "feishu_employee",
-        enable: false,
-        allow_all_chats: false,
-        allowed_chat_ids: [],
-      },
-    },
-    get isFeishuEmployeePlatform() {
-      return options.computed.isFeishuEmployeePlatform.call(this);
-    },
+test("verified employee names and partial status remain visible without displaying account identifiers", async () => {
+  const account = {
+    open_id: "ou_verified_employee",
+    tenant_key: "test-tenant",
+    name: "Ada Employee",
   };
-  options.watch.selectedPlatformType.call(instance, "feishu_employee");
-  assert.equal(instance.selectedPlatformConfig.enable, true);
-  assert.equal(instance.selectedPlatformConfig.allow_all_chats, false);
-  assert.equal(instance.selectedPlatformConfig.allowed_chat_ids.length, 0);
-  assert.equal("app_id" in instance.selectedPlatformConfig, false);
-  assert.equal("app_secret" in instance.selectedPlatformConfig, false);
-  assert.equal(instance.platformTemplates.feishu_employee.enable, false);
+  const state = {
+    status: "unauthorized",
+    app_ready: true,
+    account,
+    scope: ["im:chat:read", "contact:user:search"],
+    missing_scopes: ["im:message.send_as_user"],
+  };
+  const app = await session({ get: () => response(state) });
+  const html = await render(app, (key) => key);
+  assert.ok(html.includes("Ada Employee"));
+  assert.ok(html.includes("employee.status.partial"));
+  assert.ok(!html.includes(account.open_id));
+  assert.ok(!html.includes(account.tenant_key));
+  assert.equal(app.events.at(-1)[0], "status");
+  assert.deepEqual(JSON.parse(JSON.stringify(app.events.at(-1)[1])), state);
+  assert.deepEqual(app.requests, [["get", "haulbot_feishu_employee/account"]]);
+  app.unmount();
 });
 
-test("the employee enable switch can disable and re-enable the bot without changing its reply scope", () => {
-  const source = readFileSync(
-    new URL(
-      "../src/components/platform/FeishuEmployeeSettings.vue",
-      import.meta.url,
-    ),
-    "utf8",
-  );
-  const handler = source.match(
-    /<v-switch[\s\S]*?@update:model-value="([^"]+)"/,
-  )[1];
-  const script = source.match(/<script setup>([\s\S]*?)<\/script>/)[1];
-  const program = ts.createSourceFile(
-    "settings.js",
-    script,
-    ts.ScriptTarget.Latest,
-    true,
-  );
-  const body = program.statements
-    .filter((node) => !ts.isImportDeclaration(node))
-    .map((node) => node.getText(program))
-    .join("\n");
-  for (const enabled of [true, false]) {
-    const original = {
-      id: "employee",
-      enable: !enabled,
-      allow_all_chats: false,
-      allowed_chat_ids: ["selected-chat"],
-    };
-    const events = [];
-    const context = vm.createContext({
-      defineProps: () => ({ modelValue: original }),
-      defineEmits:
-        () =>
-        (...event) =>
-          events.push(event),
-      useModuleI18n: () => ({ tm: (key) => key }),
-    });
-    vm.runInContext(
-      `${body}\nglobalThis.toggle = ($event) => ${handler};`,
-      context,
-    );
-    context.toggle(enabled);
-    assert.equal(events.length, 1);
-    assert.equal(events[0][0], "update:modelValue");
-    assert.deepEqual(JSON.parse(JSON.stringify(events[0][1])), {
-      ...original,
-      enable: enabled,
-    });
-    assert.equal(original.enable, !enabled);
-  }
+test("multiple open widgets reuse the active account authorization", async () => {
+  const active = qr("employee");
+  let registrations = 0;
+  const api = {
+    get: () => response(active),
+    post: () => {
+      registrations++;
+      return response(active);
+    },
+  };
+  const [first, second] = await Promise.all([session(api), session(api)]);
+  assert.equal(first.authorizationUrl.value, second.authorizationUrl.value);
+  assert.equal(registrations, 0);
+  assert.equal(first.timers.size, 1);
+  assert.equal(second.timers.size, 1);
+  first.unmount();
+  assert.equal(first.timers.size, 0);
+  assert.equal(second.timers.size, 1);
+  second.unmount();
 });

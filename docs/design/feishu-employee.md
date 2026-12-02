@@ -8,6 +8,8 @@
 - 新增默认内置的“飞书数字员工”插件，并在“创建机器人”里提供“飞书数字员工（员工账号）”。
 - 发送身份为实际授权的飞书员工账号；授权或权限失败时明确报错，不改用机器人身份。
 - 一份桌面安装供一名员工使用，绑定全程扫码。首次依次完成本机应用初始化和员工授权，不要求填写 App ID/Secret 或操作开发者后台，不引入共用应用或多员工授权服务。
+- 同一员工授权由多个命名机器人共用。机器人按群名和联系人姓名搜索、选择范围，不要求输入内部 ID；联系人选择仅处理与该人的私聊，不包括其群内发言。
+- 内部机器人 ID 自动生成且不随名称改变。启用机器人的群聊和私聊目标不能重叠；每个机器人继续独立绑定 HaulBot 配置档案。
 - 原有“飞书（Lark）”接入独立保留，不修改其配置、创建流程或 API，也不借用其凭据。
 - 原项目的本地 Codex/其他 AI Runtime 接入 HaulBot 内部聊天 Agent，共用既有模型、人格、知识库、技能、MCP 和工具权限机制。
 - 两仓需求分支均从最新产品 `master` 创建。用户已纠正此前门禁中的 `main` 为笔误；`main` 继续作为官方源码同步线。
@@ -36,7 +38,7 @@
 flowchart LR
   F[飞书员工账号] --> L[内置飞书 CLI]
   L --> W[移植的 Node 飞书模块]
-  W -->|标准输入输出 JSON| P[Python 平台适配器]
+  W -->|bot_id 路由| P[多个 Python 平台适配器]
   P --> Q[HaulBot 正常消息流水线]
   Q --> A[内部 Agent 与配置档案]
   A --> P
@@ -47,7 +49,7 @@ flowchart LR
 
 Python 插件属于 Core 的 `astrbot/builtin_stars/haulbot_feishu_employee/`，注册独立平台类型 `feishu_employee`。Node 进程只负责飞书授权、消息收发与传输状态；人格、模型调用、知识库、Agent 工具与会话历史统一由 HaulBot 管理。
 
-插件每个机器人实例管理一个私有 Node 进程，通过标准输入输出交换 JSON 行；日志走 stderr。不增加 HTTP 服务、额外监听端口或另一套管理界面。所有入站消息保持真实发送者身份，经 `Platform.commit_event()` 进入既有白名单、唤醒、限流、内容处理、Agent 和发送流程。
+插件统一管理一个员工账号、Node 进程、CLI profile、轮询游标和 SQLite 数据库，通过标准输入输出交换 JSON 行；日志走 stderr。每个逻辑机器人只保存自己的名称、目标与 Agent 路由，入站按固定 `bot_id` 分发。不增加 HTTP 服务、额外监听端口或另一套管理界面。所有入站消息保持真实发送者身份，经 `Platform.commit_event()` 进入既有白名单、唤醒、限流、内容处理、Agent 和发送流程。
 
 此路线保留原 JavaScript 业务算法，避免将轮询、持久化与 CLI 进程逻辑整体翻译为 Python。Node 和官方飞书 CLI 随安装包内置，用户无需另装 Node、npm、CLI 或 Codex。
 
@@ -60,7 +62,7 @@ Python 插件属于 Core 的 `astrbot/builtin_stars/haulbot_feishu_employee/`，
 | `reliability.mjs` | 保留输入校验、窗口规划和必要重试逻辑 |
 | `process-runner.mjs`、必要延迟辅助 | 保留 CLI 安全启动、超时和输出限制；补齐宿主取消、stdin EOF 和子进程退出 |
 | `index.mjs` 的飞书相关函数 | 抽出 CLI 调用、员工发送、轮询、入队与消费；不直接导入整应用入口 |
-| `state.mjs` 的传输子集 | 保留游标、入站去重、处理状态、发送回声与必要审计；每实例独立数据库 |
+| `state.mjs` 的传输子集 | 保留游标、入站去重、处理状态、发送回声与必要审计；共享数据库中的消息与投递固定逻辑机器人所有权 |
 | 媒体相关函数 | 保留飞书下载和发送部分；图片理解、文件提取、转写复用 HaulBot |
 | `AiRuntimeClient` 调用点 | 改为等待 HaulBot 内部 Agent 的消息处理结果及实际发送确认 |
 
@@ -71,11 +73,13 @@ Python 插件属于 Core 的 `astrbot/builtin_stars/haulbot_feishu_employee/`，
 | 入口 | 用户操作与配置归属 |
 | --- | --- |
 | 插件 → 已安装 | 默认出现“飞书数字员工”系统插件，提供全局启停；随 HaulBot 安装包升级 |
-| 机器人 → 创建机器人 | 选择“飞书数字员工（员工账号）”，点击“保存并连接”，接入默认启用但自动回复默认关闭 |
-| 机器人 → 接入设置 | 自动展示初始化二维码，成功后切换员工授权二维码；展示实际员工、租户、状态、错误及重试入口 |
+| 机器人 → 创建机器人 | 填写机器人名称，选择“飞书数字员工（员工账号）”，搜索群名或人名并选择目标后保存；内部 ID 自动生成 |
+| 机器人 → 接入设置 | 共用员工账号的扫码授权、姓名和状态；分别配置本机器人启停、群聊与联系人私聊范围 |
 | 配置文件 | 继续选择模型、人格、知识库、技能、MCP 和业务工具插件；沿用当前机器人绑定配置档案的方式 |
 
-App 凭证不进入插件全局配置或机器人配置，由随包 CLI 管理。普通表单提供连接启停和自动回复的明确同意；可选高级设置保留指定聊天 ID。插件总开关控制该能力的启停，机器人开关控制对应连接。配置档案中的工具插件勾选维持既有作用范围。
+App 凭证不进入插件全局配置或机器人配置，由随包 CLI 管理。授权在机器人保存前、停用时均可进行；添加第二个机器人直接使用同一员工身份，不重复初始化应用。普通表单用多选搜索框选择处理目标，不提供“处理全部”或手填 ID。插件总开关控制全部员工机器人，机器人开关只控制自己的目标和在途任务，不解除账号授权。配置档案中的工具插件勾选维持既有作用范围。
+
+群名通过官方 CLI 的群列表/搜索接口查询，联系人通过用户搜索接口查询；仅返回授权范围内的 `{id,name,description}`。群结果支持分页；联系人结果没有可用 continuation token 时提示缩小姓名范围。前端搜索做防抖并丢弃过期响应，查询失败保留已选目标。保存为 `group_targets:[{id,name}]`、`private_targets:[{id,name}]`；ID 仅用于内部路由。创建、更新和启用 API 在持久化前使用适配器同一校验函数拒绝目标冲突；前端预检查与 worker 更新快照亦执行校验。最多 100 个启用机器人、合计 200 个目标。
 
 HaulBot 已支持插件动态注册平台模板、显示名与字段 schema。需让创建机器人下拉统一消费动态显示名，并在平台插件停用后为已有实例显示“平台插件不可用”，禁止缺失 schema 时把 Secret 回退成普通文本字段。
 
@@ -93,9 +97,9 @@ HaulBot 已支持插件动态注册平台模板、显示名与字段 schema。�
 4. 重复点击或重新打开页面复用有效二维码；过期、拒绝或终态错误后由用户明确重试。已保存应用的重试只进行员工授权，不重新创建应用。后台临时状态在停用时清理，迟到通知不恢复连接。
 5. CLI 负责访问凭据刷新，重启复用本机私有 profile；不维护第二套员工 OAuth 回调或刷新实现。
 
-当前请求并校验 `offline_access`、`search:message`、`im:message`、`im:message.send_as_user`、`im:message.p2p_msg:get_as_user`、`im:message.group_msg:get_as_user` 和用于员工身份上传图片、文件的 `im:resource`。用户身份发送要求 `im:message` 与 `im:message.send_as_user` 同时具备，不能互相替代。企业策略和员工实际授权仍须满足；扫码不绕过平台权限限制。
+当前请求并校验 `offline_access`、`search:message`、`im:message`、`im:message.send_as_user`、`im:message.p2p_msg:get_as_user`、`im:message.group_msg:get_as_user`、用于员工身份上传图片和文件的 `im:resource`，以及名称搜索需要的 `im:chat:read`、`contact:user:search`。用户身份发送要求 `im:message` 与 `im:message.send_as_user` 同时具备，不能互相替代。企业策略和员工实际授权仍须满足；扫码不绕过平台权限限制。
 
-飞书显示登录成功不代表全部所需权限已授予。部分授权时，状态查询仍返回已初始化应用和具体 `missing_scopes`，供界面说明缺权并重新扫码授权；补授权复用原应用。开始处理、发送和投递仍执行完整权限校验，缺权时停止。管理员审批提示仅在飞书要求时适用，不根据本机缺权状态推断企业审批结果。
+飞书显示登录成功不代表全部所需权限已授予。部分授权时，状态查询仍返回已初始化应用、已核验的员工姓名和具体 `missing_scopes`，供界面说明缺权并重新扫码授权；补授权复用原应用。具备相应查询权限时可以搜索目标；开始处理、发送和投递仍执行完整权限校验，缺权时停止。管理员审批提示仅在飞书要求时适用，不根据本机缺权状态推断企业审批结果。
 
 业务命令固定用户身份，且核对实际登录员工、租户和实例绑定。授权失效、账号变化、权限不足时暂停收发并展示原因。默认不会借用系统当前 profile，也不静默切换 bot 身份。
 
@@ -106,7 +110,8 @@ HaulBot 已支持插件动态注册平台模板、显示名与字段 schema。�
 ## 6. 会话与可靠性契约
 
 - 首次启用建立历史基线，不自动回复旧消息；保留原项目重叠轮询和持久化去重。
-- 允许回复的聊天范围必须由实例配置明确指定；支持指定会话列表和用户显式开启的全部有权会话。默认不开启无范围约束的自动代回复。
+- 允许回复的范围必须按机器人明确选择：群聊按 chat ID、私聊按对方 open ID 路由。未选目标、其他联系人的私聊及所选联系人在未选群中的发言不进入 Agent。
+- 每个新增目标记录激活时间，重叠轮询不回复激活前的旧消息。入站与待投递消息的 owner 固定；目标移交后不重新运行旧机器人的 Agent，旧 owner 的发送与完成回执不能跨到新 owner。
 - 本期默认触发为允许范围内的自然私聊，以及群内真实 `@员工`。员工手动回复触发原有人工接管机制；本工具自己的回声不应被误判成人工接管。
 - 原始消息 ID、实际发送者、chat_id、thread_id、root/parent 关联保持完整。会话按实例、员工/租户、聊天和话题隔离。
 - 内部 Agent 复用现有模型、人格、知识库、技能和工具配置；飞书会话拥有独立上下文。历史进入现有跨平台会话管理，不自动共用某个 ChatUI 网页会话。
@@ -124,7 +129,9 @@ HaulBot 已支持插件动态注册平台模板、显示名与字段 schema。�
 
 ### 启停契约
 
-系统插件默认内置，但未授权、未配置允许范围时不开始代回复。停用插件须停止全部自有实例的轮询、在途任务、worker 和 CLI 子进程，保留机器人配置和历史。重新启用或重载只恢复用户原先启用的实例一次，防止启动阶段与热加载重复连接。
+系统插件默认内置，但未授权、未配置允许范围时不开始代回复。启动 worker 时先带入完整已启用路由快照，全部 owner 的 Python 适配器注册后再开始派发。停用一个机器人只移除其路由和待处理/投递工作，其他机器人与授权流程继续运行。插件关闭时保留持久化待投递状态，停止共享 worker 与 CLI 子进程；重新启用或重载只恢复用户原先启用的机器人一次。
+
+账号引用保存在插件私有目录的 `account.json`，只包含 CLI 目录和 profile 名称，不复制凭据。已有唯一插件自有的已初始化 profile 时复用其授权和数据库；存在多个候选时明确报错，不猜测员工身份。新安装使用一个稳定 account 目录。机器人名称和 ID 不再决定凭据目录。
 
 复用现有 `terminate_platform` 和 `EventBus.stop_platform` 等原语，补最小宿主暂停/恢复接点及平台初始化状态；不调用删除机器人来模拟暂停。
 
@@ -156,7 +163,7 @@ Node 建议固定为当前桌面构建使用的兼容版本 `24.13.0`；CLI 固�
 7. 构建失败读取日志并回到需求分支修复；成功核对安装包摘要、构建记录、固定源码提交与对应源码归档。
 8. 仅交付 DMG，不进行界面操作、真实员工账号授权或业务消息代发。目标租户的实际扫码和收发由用户验收。
 
-验收重点：默认插件与新类型可见；授权身份真实且固定；私聊和群 @员工进入同一内部 Agent；同会话有连续上下文、不同账号/话题隔离；重启不回复历史基线；重复消息和回声不重复触发；发送失败不重新执行工具；授权失效提示重新授权；停用后不再回复；重新启用不重复连接；无系统 Node/CLI 的 Mac、Windows 均可通过安装包使用。
+验收重点：默认插件与新类型可见；一次授权供 A/B/C 共用；群名、人名搜索选择；名称修改不影响 ID 和历史；A/B 分别处理目标群，C 仅处理目标联系人的私聊；冲突在保存前拒绝；分别绑定 Agent 配置档案；新增范围不回复旧消息；重启和发送失败不重复运行 Agent；停用 A 不影响 B/C；授权失效提示重新授权。内置运行时不要求用户另装 Node/CLI。
 
 ## 9. 已知限制与后续确认项
 
@@ -173,13 +180,14 @@ Node 建议固定为当前桌面构建使用的兼容版本 `24.13.0`；CLI 固�
 插件名 `haulbot_feishu_employee`，平台类型 `feishu_employee`。私有 worker 入口为插件目录内的 `worker/main.mjs`；生成的可执行文件位于同插件的 `runtime/`，不提交二进制。
 
 - 请求为 `{id, method, params}`；响应为 `{id, ok, result}` 或 `{id, ok:false, error:{code,message}}`；通知为 `{event, data}`。一行一个 JSON；stdout 只承载协议，stderr 为日志。
-- 方法为 `configure`、`app.configure`、`auth.start`、`auth.status`、`start`、`stop`、`send`、`complete`、`shutdown`。`auth.start` 返回验证 URL/用户码/期限，员工 device-code 保持在 worker 内；后台继续授权，`auth.status` 查询进展。
-- `configure` 仅接收受宿主控制的 `cli_path`、`data_dir`、`profile`、`allowed_chat_ids`、`allow_all_chats` 和内部检查间隔 `poll_interval_ms`；默认间隔 30000 毫秒。尚无应用时返回 `unauthorized`、`app_ready:false`，允许先保存并启用连接。
+- 方法为 `configure`、`routes.configure`、`targets.search`、`app.configure`、`auth.start`、`auth.status`、`start`、`stop`、`send`、`complete`、`shutdown`。`auth.start` 返回验证 URL/用户码/期限，员工 device-code 保持在 worker 内；后台继续授权，`auth.status` 查询进展。
+- `configure` 接收受宿主控制的 `cli_path`、`data_dir`、`profile`、完整 `routes` 和内部检查间隔 `poll_interval_ms`；默认间隔 30000 毫秒。route 为 `{bot_id,group_chat_ids,private_user_ids}`；`routes.configure` 原子替换快照，不新建轮询或中止其他机器人的 CLI。尚无应用时返回 `unauthorized`、`app_ready:false`。
+- `targets.search` 接收 `kind`（group/user）、`query`、`page_token`，返回安全搜索元数据；群查询最多 64 字符、人名最多 50、分页 token 最多 4096。所有业务命令固定员工身份，不接受客户端传入 CLI 参数或凭据。
 - `app.configure` 仅接收后端扫码获得的 `app_id`、`app_secret`，用于安全初始化；界面不得调用此内部方法或获得其凭据。
 - 状态结果包含 `status`、`app_ready`、`account`、`scope`、`missing_scopes`、`last_error`。状态采用 `unauthorized`、`authorizing`、`authorized`、`running`、`stopped`、`error`；`account` 包含实际 `open_id`、`tenant_key` 和可用的 `name`。缺权时 `auth.status` 返回 `unauthorized` 和已知缺失权限，保留 `app_ready:true`，使员工能够补授权；操作方法仍以 `MISSING_SCOPE` 拒绝执行。
-- 已鉴权的插件 API `GET /haulbot_feishu_employee/<bot_id>/status` 和 `POST /haulbot_feishu_employee/<bot_id>/authorize` 使用相同安全状态结构，额外包含 `authorization:null` 或 `{stage,verification_url,user_code,expires_in}`。`stage` 为 `application` 或 `employee`；两个二维码阶段均为 `authorizing`。仅允许官方飞书 HTTPS 验证 URL，后端轮询推进阶段，不向 WebUI 暴露 device-code 或凭据。
-- `inbound` 通知的 data 包含原始 `message_id`、`chat_id`、`chat_type`、`message_type`、`content`、`sender_id`、`sender_name`、`create_time`、`self_id`、`tenant_key`、`thread_id`、`parent_id`、`root_id`、`mentions:[{id,name}]`、`attachments:[{type,path,name}]`；缺失的可选字段为空。`content` 保留飞书消息正文 JSON 字符串。引用消息可读取时附带 `reply:{message_id,sender_id,sender_name,content,message_type}`，映射成真实 `Reply` 组件；无权限或已撤回时不伪造引用正文。
-- `send` 接收 `kind`（text/image/file）、`chat_id`、可选的 `thread_id`、`reply_to`、`inbound_id`、`idempotency_key` 以及 `text` 或 `path`。响应返回实际飞书 `message_id` 与 `identity:user`。发送目标必须属于该实例允许范围。
-- `complete` 接收 `message_id`、`outcome`（completed/failed/cancelled）和可选错误摘要。只有宿主实际处理结束才确认；已有发送结果失败时重试发送，不重新运行 Agent。
+- 已鉴权的全局插件 API 为 `GET /haulbot_feishu_employee/account`、`POST /haulbot_feishu_employee/authorize`、`GET /haulbot_feishu_employee/targets?kind=group|user&query=...&page_token=...` 和 `POST /haulbot_feishu_employee/validate`。状态额外包含 `authorization:null` 或 `{stage,verification_url,user_code,expires_in}`；stage 为 application 或 employee。targets 返回 `{items:[{id,name,description}],has_more,page_token}`；validate 返回最终六字段配置 `data.config`。保持 `{status:"ok",data:...}` 包装，不保留按 bot_id 授权的旧接口。
+- `inbound` 通知的 data 包含固定 `bot_id`、原始 `message_id`、`chat_id`、`chat_type`、私聊 `peer_id`、`message_type`、`content`、`sender_id`、`sender_name`、`create_time`、`self_id`、`tenant_key`、`thread_id`、`parent_id`、`root_id`、`mentions:[{id,name}]`、`attachments:[{type,path,name}]`；缺失的可选字段为空。`content` 保留飞书消息正文 JSON 字符串。引用消息可读取时附带 `reply:{message_id,sender_id,sender_name,content,message_type}`，映射成真实 `Reply` 组件；无权限或已撤回时不伪造引用正文。
+- `send` 接收固定 `bot_id`、`kind`（text/image/file）、`chat_id`、可选 `peer_id`、`chat_type`、`thread_id`、`reply_to`、`inbound_id`、`idempotency_key` 以及 `text` 或 `path`。响应返回实际飞书 `message_id` 与 `identity:user`。发送前重新核验员工、租户、全部权限、owner 和目标；私聊主动发送仅允许持久化记录中已知的 bot/chat/thread/peer 组合。
+- `complete` 接收固定 `bot_id`、`message_id`、`outcome`（completed/failed/cancelled）和可选错误摘要。只有宿主实际处理结束才确认；已有发送结果失败时重试发送，不重新运行 Agent。移除单机器人时取消自己的任务，迟到回执不得恢复已取消工作。
 - Python 消息事件入队前调用 `event.request_processing_receipt()` 获得 `Future[None]`，再使用现有 `commit_event()`；宿主在成功/过滤时完成 future，失败时设异常，取消时取消 future。不请求回执的原有平台保持现有行为。
 - 宿主平台管理器提供只读 `initialized` 状态及 `suspend_platform(platform_id)`、`resume_platform(platform_config)`，供本插件调用已有停止/恢复原语；不改变既有 `terminate_platform` 的业务语义。

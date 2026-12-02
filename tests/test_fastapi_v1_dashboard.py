@@ -1477,7 +1477,7 @@ async def test_conversation_workspace_filters_and_options(
     )
     assert options_response.status_code == 200
     assert options_response.json()["data"]["bots"] == [
-        {"id": "webchat-main", "type": "webchat"}
+        {"id": "webchat-main", "name": "", "type": "webchat"}
     ]
 
     list_response = await asgi_client.get(
@@ -2253,6 +2253,139 @@ async def test_v1_safe_provider_routes_accept_slash_ids(
     assert source_models_response.json()["data"]["provider_source_id"] == source_id
     assert source_providers_response.status_code == 200
     assert source_providers_response.json()["data"]["providers"][0]["id"] == provider_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nested", [False, True])
+async def test_bot_display_name_round_trip_preserves_internal_identity(
+    asgi_client: httpx.AsyncClient,
+    fake_core_lifecycle,
+    fake_db: FakeDb,
+    monkeypatch: pytest.MonkeyPatch,
+    nested: bool,
+):
+    monkeypatch.setattr(config_service, "save_config", lambda *_args, **_kwargs: None)
+    bot_id = "named-bot"
+    monkeypatch.setattr(
+        fake_db, "get_conversation_platform_ids", AsyncMock(return_value=[bot_id])
+    )
+    config = {"id": bot_id, "type": "webchat", "name": "  Support A  ", "enable": True}
+    headers = _jwt_headers()
+    created = await asgi_client.post(
+        "/api/v1/bots", json={"config": config} if nested else config, headers=headers
+    )
+    assert created.status_code == 200
+    stored = fake_core_lifecycle.astrbot_config["platform"][-1]
+    assert stored["id"] == bot_id
+    assert stored["name"] == "Support A"
+    assert fake_core_lifecycle.platform_reload_configs[-1] == stored
+
+    renamed = await asgi_client.put(
+        "/api/v1/bots/by-id",
+        json={"bot_id": bot_id, "config": stored, "name": "  Support B  "},
+        headers=headers,
+    )
+    assert renamed.status_code == 200
+    retrieved = await asgi_client.get(
+        "/api/v1/bots/by-id", params={"bot_id": bot_id}, headers=headers
+    )
+    assert retrieved.json()["data"]["bot"] == {**stored, "name": "Support B"}
+    options = await asgi_client.get(
+        "/api/v1/conversations/filter-options", headers=headers
+    )
+    assert {"id": bot_id, "name": "Support B", "type": "webchat"} in options.json()[
+        "data"
+    ]["bots"]
+    assert fake_core_lifecycle.platform_reload_configs[-1]["id"] == bot_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [None, 123, True, {"value": "wrong"}])
+async def test_bot_config_rejects_invalid_nested_name_before_persistence(
+    asgi_client: httpx.AsyncClient,
+    fake_core_lifecycle,
+    name,
+):
+    before = copy.deepcopy(fake_core_lifecycle.astrbot_config["platform"])
+    response = await asgi_client.post(
+        "/api/v1/bots",
+        json={"config": {"id": "invalid-name", "type": "webchat", "name": name}},
+        headers=_jwt_headers(),
+    )
+    assert response.status_code == 400
+    assert response.json()["message"] == "Bot name must be a string"
+    assert fake_core_lifecycle.astrbot_config["platform"] == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registered", [False, True])
+@pytest.mark.parametrize("target_kind", ["group_targets", "private_targets"])
+@pytest.mark.parametrize("action", ["create", "update", "enable"])
+async def test_employee_scope_conflicts_rejected_before_config_is_saved(
+    asgi_client: httpx.AsyncClient,
+    fake_core_lifecycle,
+    monkeypatch: pytest.MonkeyPatch,
+    target_kind: str,
+    action: str,
+    registered: bool,
+):
+    from astrbot.builtin_stars.haulbot_feishu_employee.adapter import (
+        FeishuEmployeeAdapter,
+    )
+
+    if registered:
+        monkeypatch.setitem(
+            config_service.platform_cls_map, "feishu_employee", FeishuEmployeeAdapter
+        )
+    else:
+        monkeypatch.delitem(
+            config_service.platform_cls_map, "feishu_employee", raising=False
+        )
+    save = Mock()
+    monkeypatch.setattr(config_service, "save_config", save)
+    owner = {
+        "id": "employee-a",
+        "type": "feishu_employee",
+        "name": "Team A",
+        "enable": True,
+        "group_targets": [],
+        "private_targets": [],
+        target_kind: [
+            {
+                "id": "oc_team" if target_kind == "group_targets" else "ou_person",
+                "name": "Target",
+            }
+        ],
+    }
+    candidate = {**owner, "id": "employee-b", "name": "Team B", "enable": False}
+    platforms = fake_core_lifecycle.astrbot_config["platform"]
+    platforms.extend([owner, candidate])
+    before = copy.deepcopy(platforms)
+    headers = _jwt_headers()
+    if action == "create":
+        response = await asgi_client.post(
+            "/api/v1/bots",
+            json={**candidate, "id": "employee-c", "enable": True},
+            headers=headers,
+        )
+    elif action == "update":
+        response = await asgi_client.put(
+            "/api/v1/bots/by-id",
+            json={"bot_id": candidate["id"], "config": {**candidate, "enable": True}},
+            headers=headers,
+        )
+    else:
+        response = await asgi_client.patch(
+            "/api/v1/bots/enabled",
+            json={"bot_id": candidate["id"], "enabled": True},
+            headers=headers,
+        )
+    assert response.status_code == 400
+    expected = "Team A" if registered else "Enable the Feishu employee plugin"
+    assert expected in response.json()["message"]
+    assert platforms == before
+    save.assert_not_called()
+    assert fake_core_lifecycle.platform_reload_configs == []
 
 
 @pytest.mark.asyncio

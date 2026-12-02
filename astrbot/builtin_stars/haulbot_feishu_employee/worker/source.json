@@ -9,7 +9,7 @@
     "human-takeover.mjs": "src/human-takeover.mjs: takeover commands, status, activation and evaluation; other-channel helpers omitted",
     "reliability.mjs": "src/reliability.mjs: planPollWindow",
     "serial-key-queue.mjs": "src/serial-key-queue.mjs: full per-key queue",
-    "transport-state.mjs": "src/state.mjs: transport-only SQLite settings, inbox uniqueness/claim/completion and outbound echo; adapted for durable delivery payloads and uncertain recovery without Agent replay",
+    "transport-state.mjs": "src/state.mjs: transport-only SQLite settings, inbox uniqueness/claim/completion and outbound echo; adapted for fixed logical bot ownership, atomic route activation/cancellation, durable delivery payloads and uncertain recovery without Agent replay",
     "transport.mjs": "src/index.mjs:551-576 CLI user identity checking, 1035-1047 user sending, 4147-4361 inbox filtering/dispatch, 4374-4466 polling/baseline/cursor; src/multimodal-content.mjs:102-123 download arguments; src/artifact-channel-delivery.mjs:17-49 user media send arguments. Extracted and adapted to HaulBot's NDJSON protocol, explicit employee/tenant binding, real body/quote/thread metadata, deny-by-default chat scope and host processing receipts. No old AI runtime, Dashboard, other channels or bot fallback."
   },
   "cli": {

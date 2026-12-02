@@ -10,7 +10,7 @@
       <v-card-title v-if="!embedded" class="text-h3 pa-4 pb-0 pl-6">
         {{
           updatingMode
-            ? `${tm('dialog.edit')} ${updatingPlatformConfig.id} ${tm(
+            ? `${tm('dialog.edit')} ${platformLabel(updatingPlatformConfig, tm('identity.employeeDefaultName'))} ${tm(
                 'dialog.adapter',
               )}`
             : tm('dialog.addPlatform')
@@ -33,6 +33,18 @@
               tm("createDialog.step1Hint")
             }}</small>
             <div>
+              <v-text-field
+                v-model="botName"
+                name="bot_name"
+                :label="`${tm('identity.nameLabel')}${!updatingMode && isFeishuEmployeePlatform ? ' *' : ''}`"
+                :hint="tm('identity.nameHint')"
+                :required="!updatingMode && isFeishuEmployeePlatform"
+                maxlength="100"
+                variant="outlined"
+                density="compact"
+                persistent-hint
+                class="mt-4 mb-4"
+              />
               <div v-if="!updatingMode">
                 <v-select
                   v-model="selectedPlatformType"
@@ -146,7 +158,7 @@
                       </div>
                       <AstrBotConfig
                         :iterable="selectedPlatformConfig"
-                        :metadata="metadata['platform_group']?.metadata"
+                        :metadata="platformMetadata"
                         metadataKey="platform"
                       />
                     </div>
@@ -212,7 +224,7 @@
                       </div>
                       <AstrBotConfig
                         :iterable="selectedPlatformConfig"
-                        :metadata="metadata['platform_group']?.metadata"
+                        :metadata="platformMetadata"
                         metadataKey="platform"
                       />
                     </div>
@@ -278,7 +290,7 @@
                       </div>
                       <AstrBotConfig
                         :iterable="selectedPlatformConfig"
-                        :metadata="metadata['platform_group']?.metadata"
+                        :metadata="platformMetadata"
                         metadataKey="platform"
                       />
                     </div>
@@ -328,7 +340,7 @@
                     </div>
                     <AstrBotConfig
                       :iterable="selectedPlatformConfig"
-                      :metadata="metadata['platform_group']?.metadata"
+                      :metadata="platformMetadata"
                       metadataKey="platform"
                     />
                   </div>
@@ -364,7 +376,7 @@
                     <AstrBotConfig
                       v-else
                       :iterable="updatingPlatformConfig"
-                      :metadata="metadata['platform_group']?.metadata"
+                      :metadata="platformMetadata"
                       metadataKey="platform"
                     />
                   </div>
@@ -722,9 +734,7 @@
           v-if="!updatingMode"
           @click="newPlatform"
           :loading="loading"
-          >{{
-            tm(isFeishuEmployeePlatform ? "employee.saveAndConnect" : "dialog.save")
-          }}</v-btn
+          >{{ tm("dialog.save") }}</v-btn
         >
         <v-btn
           :disabled="!selectedAbConfId"
@@ -806,10 +816,19 @@
 
 <script>
 import {
+  createPlatformConfig,
   hasPlatformTemplate,
+  platformFormMetadata,
+  platformLabel,
   platformTypeOptions,
 } from "@/utils/platformTemplates.mjs";
-import { botApi, configProfileApi, configRouteApi, fileApi } from "@/api/v1";
+import {
+  botApi,
+  configProfileApi,
+  configRouteApi,
+  fileApi,
+  validateBotConfig,
+} from "@/api/v1";
 import { useModuleI18n } from "@/i18n/composables";
 import {
   getPlatformIcon,
@@ -867,6 +886,7 @@ export default {
     return {
       selectedPlatformType: null,
       selectedPlatformConfig: null,
+      newPlatformName: "",
       larkCreationMode: "",
       dingtalkCreationMode: "",
       qqOfficialCreationMode: "",
@@ -919,6 +939,27 @@ export default {
     return { tm };
   },
   computed: {
+    botName: {
+      get() {
+        return this.updatingMode
+          ? this.updatingPlatformConfig?.name || ""
+          : this.newPlatformName;
+      },
+      set(value) {
+        if (this.updatingMode) {
+          this.updatingPlatformConfig.name = value;
+        } else {
+          this.newPlatformName = value;
+          if (this.selectedPlatformConfig) this.selectedPlatformConfig.name = value;
+        }
+      },
+    },
+    platformMetadata() {
+      return platformFormMetadata(
+        this.metadata["platform_group"]?.metadata,
+        this.updatingMode,
+      );
+    },
     updatingPlatformAvailable() {
       return hasPlatformTemplate(
         this.updatingPlatformConfig,
@@ -950,6 +991,8 @@ export default {
       if (!this.selectedPlatformType) {
         return false;
       }
+
+      if (this.isFeishuEmployeePlatform && !this.botName.trim()) return false;
 
       if (!this.isPlatformIdValid(this.selectedPlatformConfig?.id)) {
         return false;
@@ -1110,11 +1153,10 @@ export default {
     },
     selectedPlatformType(newType) {
       if (newType && this.platformTemplates[newType]) {
-        this.selectedPlatformConfig = JSON.parse(
-          JSON.stringify(this.platformTemplates[newType]),
+        this.selectedPlatformConfig = createPlatformConfig(
+          this.platformTemplates[newType],
+          this.newPlatformName,
         );
-        if (this.isFeishuEmployeePlatform)
-          this.selectedPlatformConfig.enable = true;
         this.larkCreationMode = "";
         this.dingtalkCreationMode = "";
         this.qqOfficialCreationMode = "";
@@ -1197,6 +1239,7 @@ export default {
     },
   },
   methods: {
+    platformLabel,
     getPlatformIcon(platformType) {
       // Check for plugin-provided logo_token first
       const template = this.platformTemplates?.[platformType];
@@ -1209,6 +1252,7 @@ export default {
     resetForm() {
       this.selectedPlatformType = null;
       this.selectedPlatformConfig = null;
+      this.newPlatformName = "";
       this.larkCreationMode = "";
       this.dingtalkCreationMode = "";
       this.qqOfficialCreationMode = "";
@@ -1338,8 +1382,12 @@ export default {
       }
 
       try {
+        const config = await validateBotConfig(
+          this.updatingPlatformConfig,
+          this.tm("messages.platformUpdateFailed"),
+        );
         // 更新平台配置
-        let resp = await botApi.update(id, this.updatingPlatformConfig);
+        let resp = await botApi.update(id, config);
 
         if (resp.data.status === "error") {
           throw new Error(
@@ -1395,8 +1443,12 @@ export default {
       try {
         const createdPlatformId = this.selectedPlatformConfig.id;
         const connectEmployee = this.isFeishuEmployeePlatform;
+        const config = await validateBotConfig(
+          this.selectedPlatformConfig,
+          this.tm("messages.platformUpdateFailed"),
+        );
         // 先保存平台配置
-        const res = await botApi.create(this.selectedPlatformConfig);
+        const res = await botApi.create(config);
 
         // 平台保存成功后，处理配置文件
         if (!this.embedded) await this.handleConfigFile();

@@ -4,7 +4,9 @@
       <div class="bot-editor__headline">
         <img :src="platformIcon" class="bot-editor__icon" alt="bot logo" />
         <div class="bot-editor__headline-copy">
-          <div class="bot-editor__title">{{ draft.id || platform.id }}</div>
+          <div class="bot-editor__title" :title="platform.id">
+            {{ platformLabel(draft, tm('identity.employeeDefaultName')) }}
+          </div>
           <div class="bot-editor__subtitle">
             {{ draft.type || platform.type }}
             <template v-if="runtimeStat?.status">
@@ -84,6 +86,18 @@
           </v-btn>
         </div>
 
+        <v-text-field
+          v-model="draft.name"
+          name="bot_name"
+          :label="tm('identity.nameLabel')"
+          :hint="tm('identity.nameHint')"
+          maxlength="100"
+          variant="outlined"
+          density="compact"
+          persistent-hint
+          class="mb-4"
+          :disabled="!platformAvailable"
+        />
         <v-alert v-if="!platformAvailable" type="warning" variant="tonal">
           {{ tm("workspace.platformUnavailable") }}
         </v-alert>
@@ -94,21 +108,11 @@
         <AstrBotConfig
           v-else
           :iterable="draft"
-          :metadata="metadata['platform_group']?.metadata"
+          :metadata="platformMetadata"
           metadata-key="platform"
           :is-editing="true"
         />
       </section>
-
-      <FeishuEmployeeAuthorization
-        v-if="draft.type === 'feishu_employee' && platformAvailable"
-        :bot-id="originalPlatformId"
-        :disabled="!props.platform.enable || isModified || saving"
-        :replies-enabled="
-          props.platform.allow_all_chats === true ||
-          Boolean(props.platform.allowed_chat_ids?.length)
-        "
-      />
 
       <v-divider />
 
@@ -418,6 +422,7 @@ import {
   configRouteApi,
   sessionApi,
   fileApi,
+  validateBotConfig,
 } from "@/api/v1";
 import AstrBotConfig from "@/components/shared/AstrBotConfig.vue";
 import ConfigProfileDrawer from "@/components/config/ConfigProfileDrawer.vue";
@@ -427,8 +432,11 @@ import UmoDisplay from "@/components/shared/UmoDisplay.vue";
 import { ArrowUpRight } from "@lucide/vue";
 import { useModuleI18n } from "@/i18n/composables";
 import { getPlatformIcon, getTutorialLink } from "@/utils/platformUtils";
-import { hasPlatformTemplate } from "@/utils/platformTemplates.mjs";
-import FeishuEmployeeAuthorization from "./FeishuEmployeeAuthorization.vue";
+import {
+  hasPlatformTemplate,
+  platformFormMetadata,
+  platformLabel,
+} from "@/utils/platformTemplates.mjs";
 import FeishuEmployeeSettings from "./FeishuEmployeeSettings.vue";
 
 const SYSTEM_DEFAULT_CONFIG = "__astrbot_system_default__";
@@ -500,6 +508,9 @@ const platformTemplates = computed(
 );
 const platformAvailable = computed(() =>
   hasPlatformTemplate(draft.value, platformTemplates.value),
+);
+const platformMetadata = computed(() =>
+  platformFormMetadata(props.metadata["platform_group"]?.metadata, true),
 );
 
 const platformIcon = computed(() => {
@@ -923,6 +934,10 @@ async function save() {
   if (!canSave.value) return;
   saving.value = true;
   try {
+    const config = await validateBotConfig(
+      draft.value,
+      tm("messages.platformUpdateFailed"),
+    );
     const oldPlatformId = originalPlatformId.value;
     const newPlatformId = draft.value.id || oldPlatformId;
     let nextRoutingTable = null;
@@ -1004,12 +1019,13 @@ async function save() {
       ]);
     }
 
-    const response = await botApi.update(oldPlatformId, draft.value);
+    const response = await botApi.update(oldPlatformId, config);
     if (response.data.status === "error") {
       throw new Error(
         response.data.message || tm("messages.platformUpdateFailed"),
       );
     }
+    draft.value = config;
 
     for (const [umo, profileId] of Object.entries(sessionChanges)) {
       const result = await sessionApi.upsertRule({

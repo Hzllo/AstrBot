@@ -22,12 +22,15 @@ async def test_platform_readiness_tracks_startup_and_shutdown():
         {"platform": [], "platform_settings": {}}, asyncio.Queue()
     )
     assert manager.initialized is False
+    assert manager.stopping is False
     try:
         await manager.initialize()
         assert manager.initialized is True
+        assert manager.stopping is False
     finally:
         await manager.terminate()
     assert manager.initialized is False
+    assert manager.stopping is True
 
 
 class EmployeeTransport(Platform):
@@ -45,6 +48,21 @@ class EmployeeTransport(Platform):
 
     def meta(self):
         return PlatformMetadata("test_employee", "Employee", self.config["id"])
+
+
+def test_platform_stats_keep_bot_name_separate_from_adapter_type():
+    config = {"id": "immutable-owner", "name": "Group A", "enable": True}
+    platform = EmployeeTransport(config, {}, asyncio.Queue())
+    original = platform.get_stats()
+    assert original["id"] == "immutable-owner"
+    assert original["name"] == "Group A"
+    assert original["type"] == "test_employee"
+    assert original["meta"]["name"] == "test_employee"
+    config["name"] = "Group B"
+    renamed = platform.get_stats()
+    assert renamed["name"] == "Group B"
+    assert renamed["id"] == original["id"]
+    assert renamed["meta"] == original["meta"]
 
 
 @pytest.mark.asyncio

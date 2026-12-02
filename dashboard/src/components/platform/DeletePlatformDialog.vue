@@ -11,10 +11,10 @@
       </v-card-title>
       <v-card-text class="px-6 pt-4 pb-2">
         <p class="text-body-1 mb-3 delete-message">
-          {{ tm("deleteDialog.message", { id: platform?.id || "" }) }}
+          {{ tm("deleteDialog.message", { name: platformLabel(platform, tm('identity.employeeDefaultName')) }) }}
         </p>
         <div class="text-caption text-medium-emphasis delete-message">
-          {{ tm("deleteDialog.cleanup", { id: platform?.id || "" }) }}
+          {{ tm("deleteDialog.cleanup", { name: platformLabel(platform, tm('identity.employeeDefaultName')) }) }}
         </div>
         <div class="cleanup-grid">
           <template v-for="target in cleanupTargets" :key="target">
@@ -106,8 +106,9 @@ import { computed, ref, watch } from "vue";
 import { botApi } from "@/api/v1";
 import type { BotCleanupTarget } from "@/api/generated/openapi-v1";
 import { useModuleI18n } from "@/i18n/composables";
+import { platformLabel } from "@/utils/platformTemplates.mjs";
 
-const props = defineProps<{ platform: { id: string } | null }>();
+const props = defineProps<{ platform: { id: string; name?: string; type?: string } | null }>();
 const emit = defineEmits(["update:platform", "deleted"]);
 const { tm } = useModuleI18n("features/platform");
 type CleanupOption = Exclude<BotCleanupTarget, "custom_rules" | "routing"> | "config_mappings";

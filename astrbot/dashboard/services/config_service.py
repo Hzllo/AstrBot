@@ -1439,6 +1439,7 @@ class BotConfigService:
             raise ValueError("Bot config must have an 'id' field")
         if self._find_bot(bot_id) is not None:
             raise ValueError(f"Bot {bot_id} already exists")
+        config = self._validate_bot_config(config)
         ensure_platform_webhook_config(config)
         self.config["platform"].append(config)
         save_config(self.config, self.config, is_core=True)
@@ -1449,6 +1450,7 @@ class BotConfigService:
     async def update_bot(self, bot_id: str, config: dict) -> None:
         if config.get("id") != bot_id:
             raise ValueError("Bot id cannot be changed")
+        config = self._validate_bot_config(config)
         ensure_platform_webhook_config(config)
         for idx, bot in enumerate(self.config.get("platform", [])):
             if bot.get("id") == bot_id:
@@ -1457,6 +1459,25 @@ class BotConfigService:
                 await self.core_lifecycle.platform_manager.reload(config)
                 return
         raise ValueError(f"Bot {bot_id} not found")
+
+    def _validate_bot_config(self, config: dict) -> dict:
+        """Run a registered adapter's config validator before persistence.
+
+        Args:
+            config: Proposed platform instance configuration.
+
+        Returns:
+            Validated settings, or unchanged settings for other adapter types.
+        """
+        adapter = platform_cls_map.get(config.get("type"))
+        if config.get("type") == "feishu_employee" and adapter is None:
+            raise ValueError(
+                "Enable the Feishu employee plugin before editing its bots."
+            )
+        validator = getattr(adapter, "validate_config", None)
+        return (
+            validator(config, self.config.get("platform", [])) if validator else config
+        )
 
     async def set_bot_enabled(self, bot_id: str, enabled: bool) -> None:
         bot = self._find_bot(bot_id)

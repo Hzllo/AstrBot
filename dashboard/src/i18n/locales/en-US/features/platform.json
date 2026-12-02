@@ -4,6 +4,11 @@
   "adapters": "Platform Adapters",
   "addAdapter": "Add Adapter",
   "emptyText": "No platform adapters yet, click Add Adapter to create one",
+  "identity": {
+    "nameLabel": "Bot name",
+    "nameHint": "Choose a name to identify this bot. You can change it later.",
+    "employeeDefaultName": "Feishu employee account"
+  },
   "workspace": {
     "listTitle": "Bots",
     "selectHint": "Select a bot to configure",
@@ -263,8 +268,8 @@
   },
   "deleteDialog": {
     "title": "Delete bot",
-    "message": "Delete platform adapter {id}?",
-    "cleanup": "Also remove associated data for ID {id}",
+    "message": "Delete bot {name}?",
+    "cleanup": "Also remove associated data for bot {name}",
     "confirm": "Delete",
     "hint": "Selected data for this bot will be permanently removed.",
     "failed": "Deletion did not finish. Some selected data may already be removed. Retry or check the logs.",
@@ -291,27 +296,41 @@
     "deselectAll": "Deselect all"
   },
   "employee": {
-    "title": "Connect Feishu by QR code",
-    "description": "Scan with Feishu and confirm to bind your employee account to this computer. First-time setup may show two QR codes in sequence; no App ID or secret is needed.",
-    "setupDescription": "Use your own Feishu employee account on this computer. Save to scan the QR codes; the internal Agent generates replies and sends them as you.",
-    "saveFirst": "Save your changes and enable this bot before continuing.",
-    "saveAndConnect": "Save and connect",
+    "title": "Shared Feishu employee account",
+    "description": "All Feishu employee bots on this computer share one employee authorization. First setup may show two QR codes in sequence; scan with Feishu and confirm, without application credentials.",
+    "setupDescription": "Choose the scope for this bot. Groups respond to real mentions of the employee. Selecting a person handles only direct messages with them, without handling their group messages.",
+    "enableHint": "This switch controls only this bot. Disabling it keeps its selections; the shared account and other bots continue working.",
+    "connectToChoose": "Authorize the employee above, then select groups or people by name. Authorization works before saving.",
     "connect": "Connect Feishu",
     "authorize": "Scan to authorize again",
     "refresh": "Refresh status",
     "openAuthorization": "Open authorization in browser",
     "userCode": "Authorization code",
     "expires": "QR code expires in {seconds} seconds",
-    "tenant": "Tenant",
     "failed": "Unable to read Feishu connection status. Please retry.",
-    "missingScopes": "You are signed in to Feishu, but required permissions have not been granted: {scopes}. Click “{action}” to grant them. If Feishu requires approval, ask your organization administrator to approve access, then authorize again.",
+    "missingScopes": "The employee is signed in, but required permissions are missing: {scopes}. Before sending or receiving messages, click “{action}” to grant them. If Feishu requires approval, ask your organization administrator to approve access, then authorize again.",
     "sendAsEmployeePermission": "Send messages as the employee",
-    "allowReplies": "Allow the internal Agent to reply to my Feishu messages automatically",
-    "replyScopeHint": "Handle accessible private chats and genuine mentions of you in groups. Off by default; QR authorization does not enable replies.",
-    "advanced": "Advanced settings (optional)",
-    "allowedChats": "Handle only these chat IDs",
-    "allowedChatsHint": "Optional: enter a chat_id and press Enter. Without automatic replies or selected chats, the account is connected but no messages are handled.",
-    "repliesPaused": "Your account is connected, but automatic replies are off. Enable “Allow the internal Agent to reply to my Feishu messages automatically” and save, or select chats in advanced settings.",
+    "chooseTarget": "Select at least one group or person before saving an enabled bot. Each target can belong to only one enabled bot.",
+    "typeName": "Type a person’s name to search",
+    "noTargets": "No matching results",
+    "narrowSearch": "More results are available. Enter a more specific name to narrow the search.",
+    "searchFailed": "Search failed. Please retry; your selections are kept.",
+    "targets": {
+      "group": {
+        "label": "Groups to handle",
+        "hint": "Search by group name or choose from joined groups. Only real employee mentions trigger replies.",
+        "permission": "Group read permission is needed to search. Authorize again above.",
+        "retry": "Retry group search",
+        "more": "Load more groups"
+      },
+      "user": {
+        "label": "People for direct messages",
+        "hint": "Type a name and select from the results. This handles only direct messages with the selected people.",
+        "permission": "People search permission is needed. Authorize again above.",
+        "retry": "Retry people search",
+        "more": "Load more people"
+      }
+    },
     "stages": {
       "application": "Scan to connect Feishu",
       "employee": "Scan to authorize your employee account"
@@ -320,8 +339,9 @@
       "unauthorized": "Not connected",
       "authorizing": "Waiting for QR confirmation",
       "authorized": "Employee account connected",
-      "running": "Checking for new messages",
-      "stopped": "Stopped",
+      "partial": "Employee signed in; some permissions are missing",
+      "running": "Employee account connected",
+      "stopped": "Employee account connected; messaging is paused",
       "error": "Connection error"
     }
   }

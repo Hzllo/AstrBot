@@ -2,34 +2,20 @@
   <section class="bot-editor__section">
     <h3>{{ tm("employee.title") }}</h3>
     <p class="mb-3">{{ tm("employee.description") }}</p>
-    <v-alert v-if="disabled" type="info" variant="tonal" class="mb-3">
-      {{ tm("employee.saveFirst") }}
-    </v-alert>
     <div role="status" aria-live="polite" class="mb-3">
+      <strong v-if="state.account?.name" class="mr-2">{{
+        state.account.name
+      }}</strong>
       {{
         tm(
           authorization
             ? `employee.stages.${authorization.stage}`
+            : state.account?.open_id && state.missing_scopes?.length
+            ? "employee.status.partial"
             : `employee.status.${state.status || "unauthorized"}`,
         )
       }}
-      <template v-if="state.account?.open_id">
-        · {{ state.account.name || state.account.open_id }} ·
-        {{ tm("employee.tenant") }}: {{ state.account.tenant_key }}
-      </template>
     </div>
-    <v-alert
-      v-if="
-        !disabled &&
-        !repliesEnabled &&
-        ['authorized', 'running'].includes(state.status)
-      "
-      type="info"
-      variant="tonal"
-      class="mb-3"
-    >
-      {{ tm("employee.repliesPaused") }}
-    </v-alert>
     <v-alert
       v-if="authorizationError"
       type="error"
@@ -39,7 +25,7 @@
     >
       {{ authorizationError }}
     </v-alert>
-    <div v-if="!disabled && authorizationUrl" class="mb-4">
+    <div v-if="authorizationUrl" class="mb-4">
       <QrCodeViewer
         :key="authorizationUrl"
         :value="authorizationUrl"
@@ -61,21 +47,16 @@
         variant="tonal"
         color="primary"
         :loading="busy"
-        :disabled="disabled || busy"
+        :disabled="busy"
         @click="connect(true)"
       >
         {{ tm(state.app_ready ? "employee.authorize" : "employee.connect") }}
       </v-btn>
-      <v-btn
-        type="button"
-        variant="text"
-        :disabled="disabled || busy"
-        @click="connect()"
-      >
+      <v-btn type="button" variant="text" :disabled="busy" @click="connect()">
         {{ tm("employee.refresh") }}
       </v-btn>
       <v-btn
-        v-if="!disabled && authorizationUrl"
+        v-if="authorizationUrl"
         :href="authorizationUrl"
         target="_blank"
         rel="noopener noreferrer"
@@ -95,11 +76,7 @@ import { useModuleI18n } from "@/i18n/composables";
 import { safeAuthorizationUrl } from "@/utils/platformTemplates.mjs";
 import QrCodeViewer from "@/components/shared/QrCodeViewer.vue";
 
-const props = defineProps({
-  botId: { type: String, required: true },
-  disabled: Boolean,
-  repliesEnabled: Boolean,
-});
+const emit = defineEmits(["status"]);
 const { tm } = useModuleI18n("features/platform");
 const state = ref({ status: "unauthorized" });
 const authorization = computed(() => state.value.authorization);
@@ -107,7 +84,6 @@ const busy = ref(false);
 const error = ref("");
 const authorizationError = computed(() => {
   if (error.value) return error.value;
-  if (state.value.status === "authorizing") return "";
   const missingScopes = state.value.missing_scopes || [];
   if (missingScopes.length)
     return tm("employee.missingScopes", {
@@ -130,14 +106,13 @@ let generation = 0;
 
 async function connect(start = false, initial = false) {
   clearTimeout(timer);
-  if (props.disabled || busy.value) return;
+  if (busy.value) return;
   busy.value = true;
   const current = generation;
   try {
-    const path = `haulbot_feishu_employee/${encodeURIComponent(props.botId)}`;
     const response = start
-      ? await pluginExtensionApi.post(`${path}/authorize`)
-      : await pluginExtensionApi.get(`${path}/status`);
+      ? await pluginExtensionApi.post("haulbot_feishu_employee/authorize")
+      : await pluginExtensionApi.get("haulbot_feishu_employee/account");
     if (current !== generation) return;
     if (response.data.status !== "ok") throw new Error(response.data.message);
     state.value = response.data.data;
@@ -166,18 +141,8 @@ async function connect(start = false, initial = false) {
     void connect(true);
 }
 
-watch(
-  () => [props.botId, props.disabled],
-  () => {
-    generation++;
-    clearTimeout(timer);
-    state.value = { status: "unauthorized" };
-    error.value = "";
-    busy.value = false;
-    void connect(false, true);
-  },
-  { immediate: true },
-);
+watch(state, (value) => emit("status", value), { immediate: true });
+void connect(false, true);
 onBeforeUnmount(() => {
   generation++;
   clearTimeout(timer);

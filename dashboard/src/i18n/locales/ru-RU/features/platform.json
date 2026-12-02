@@ -4,6 +4,11 @@
   "adapters": "Адаптеры платформ",
   "addAdapter": "Создать бота",
   "emptyText": "Боты не настроены. Нажмите «Создать бота», чтобы начать.",
+  "identity": {
+    "nameLabel": "Имя бота",
+    "nameHint": "Выберите имя, чтобы различать ботов. Его можно изменить позже.",
+    "employeeDefaultName": "Аккаунт сотрудника Feishu"
+  },
   "workspace": {
     "listTitle": "Боты",
     "selectHint": "Выберите бота для настройки",
@@ -263,8 +268,8 @@
   },
   "deleteDialog": {
     "title": "Удалить бота",
-    "message": "Удалить адаптер платформы {id}?",
-    "cleanup": "Также удалить данные, связанные с ID {id}",
+    "message": "Удалить бота {name}?",
+    "cleanup": "Также удалить данные, связанные с ботом {name}",
     "confirm": "Удалить",
     "hint": "Выбранные данные бота будут удалены безвозвратно.",
     "failed": "Удаление не завершено. Часть данных могла быть удалена. Повторите попытку или проверьте журналы.",
@@ -291,38 +296,53 @@
     "deselectAll": "Снять выбор"
   },
   "employee": {
-    "title": "Connect Feishu by QR code",
-    "description": "Scan with Feishu and confirm to bind your employee account to this computer. First-time setup may show two QR codes in sequence; no App ID or secret is needed.",
-    "setupDescription": "Use your own Feishu employee account on this computer. Save to scan the QR codes; the internal Agent generates replies and sends them as you.",
-    "saveFirst": "Save your changes and enable this bot before continuing.",
-    "saveAndConnect": "Save and connect",
-    "connect": "Connect Feishu",
-    "authorize": "Scan to authorize again",
-    "refresh": "Refresh status",
-    "openAuthorization": "Open authorization in browser",
-    "userCode": "Authorization code",
-    "expires": "QR code expires in {seconds} seconds",
-    "tenant": "Tenant",
-    "failed": "Unable to read Feishu connection status. Please retry.",
-    "missingScopes": "Вход в Feishu выполнен, но необходимые разрешения не предоставлены: {scopes}. Нажмите «{action}», чтобы предоставить их. Если Feishu запросит одобрение, обратитесь к администратору организации, а затем повторите авторизацию.",
+    "title": "Общая учётная запись сотрудника Feishu",
+    "description": "Все боты сотрудника Feishu на этом компьютере используют одну авторизацию. При первом подключении могут последовательно появиться два QR-кода. Сканируйте их в Feishu и подтвердите; данные приложения вводить не нужно.",
+    "setupDescription": "Выберите область работы этого бота. В группах он отвечает на явные упоминания сотрудника. Выбор человека включает только личную переписку с ним, без обработки его сообщений в группах.",
+    "enableHint": "Переключатель управляет только этим ботом. При отключении выбор сохраняется, а общая учётная запись и другие боты продолжают работать.",
+    "connectToChoose": "Сначала авторизуйте сотрудника выше, затем выберите группы или людей по имени. Авторизация доступна до сохранения.",
+    "connect": "Подключить Feishu",
+    "authorize": "Повторить авторизацию по QR-коду",
+    "refresh": "Обновить статус",
+    "openAuthorization": "Открыть авторизацию в браузере",
+    "userCode": "Код авторизации",
+    "expires": "QR-код действует ещё {seconds} сек.",
+    "failed": "Не удалось получить статус подключения Feishu. Повторите попытку.",
+    "missingScopes": "Сотрудник вошёл в систему, но не все разрешения предоставлены: {scopes}. Перед отправкой и получением сообщений нажмите «{action}». Если Feishu требует одобрения, обратитесь к администратору организации и повторите авторизацию.",
     "sendAsEmployeePermission": "Отправка сообщений от имени сотрудника",
-    "allowReplies": "Allow the internal Agent to reply to my Feishu messages automatically",
-    "replyScopeHint": "Handle accessible private chats and genuine mentions of you in groups. Off by default; QR authorization does not enable replies.",
-    "advanced": "Advanced settings (optional)",
-    "allowedChats": "Handle only these chat IDs",
-    "allowedChatsHint": "Optional: enter a chat_id and press Enter. Without automatic replies or selected chats, the account is connected but no messages are handled.",
-    "repliesPaused": "Your account is connected, but automatic replies are off. Enable “Allow the internal Agent to reply to my Feishu messages automatically” and save, or select chats in advanced settings.",
+    "chooseTarget": "Перед сохранением включённого бота выберите хотя бы одну группу или человека. Каждая цель может принадлежать только одному включённому боту.",
+    "typeName": "Введите имя человека для поиска",
+    "noTargets": "Совпадений нет",
+    "narrowSearch": "Есть и другие результаты. Уточните имя, чтобы сузить поиск.",
+    "searchFailed": "Поиск не удался. Повторите попытку; выбранные цели сохранены.",
+    "targets": {
+      "group": {
+        "label": "Группы для обработки",
+        "hint": "Ищите по названию или выбирайте из групп сотрудника. Ответы запускают только явные упоминания сотрудника.",
+        "permission": "Для поиска нужно разрешение на чтение групп. Повторите авторизацию выше.",
+        "retry": "Повторить поиск групп",
+        "more": "Загрузить ещё группы"
+      },
+      "user": {
+        "label": "Люди для личной переписки",
+        "hint": "Введите имя и выберите человека из результатов. Обрабатывается только личная переписка с выбранными людьми.",
+        "permission": "Нужно разрешение на поиск людей. Повторите авторизацию выше.",
+        "retry": "Повторить поиск людей",
+        "more": "Загрузить ещё людей"
+      }
+    },
     "stages": {
-      "application": "Scan to connect Feishu",
-      "employee": "Scan to authorize your employee account"
+      "application": "Сканируйте для подключения Feishu",
+      "employee": "Сканируйте для авторизации сотрудника"
     },
     "status": {
-      "unauthorized": "Not connected",
-      "authorizing": "Waiting for QR confirmation",
-      "authorized": "Employee account connected",
-      "running": "Checking for new messages",
-      "stopped": "Stopped",
-      "error": "Connection error"
+      "unauthorized": "Не подключено",
+      "authorizing": "Ожидание подтверждения QR-кода",
+      "authorized": "Учётная запись сотрудника подключена",
+      "partial": "Сотрудник вошёл; не хватает части разрешений",
+      "running": "Учётная запись сотрудника подключена",
+      "stopped": "Учётная запись подключена; обработка сообщений приостановлена",
+      "error": "Ошибка подключения"
     }
   }
 }

@@ -1,6 +1,7 @@
 // Transplanted from James/AIPRO; see source.json.
-function messageTime(message) {
+export function messageTime(message) {
   const raw = String(message?.create_time || "");
+  if (/^\d{13}$/.test(raw)) return Number(raw);
   const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(raw)
     ? `${raw.replace(" ", "T")}:00+08:00`
     : raw;

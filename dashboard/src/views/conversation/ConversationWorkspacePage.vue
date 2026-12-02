@@ -37,6 +37,7 @@ import {
   useConfirmDialog,
 } from "@/utils/confirmDialog";
 import { getPlatformIcon } from "@/utils/platformUtils";
+import { platformLabel } from "@/utils/platformTemplates.mjs";
 
 type UmoInfo = {
   umo?: string;
@@ -61,6 +62,7 @@ type Conversation = {
 
 type BotOption = {
   id: string;
+  name?: string;
   type: string;
 };
 
@@ -83,6 +85,7 @@ type ConversationListEntry =
 
 const { locale } = useI18n();
 const { tm } = useModuleI18n("features/conversation");
+const { tm: platformTm } = useModuleI18n("features/platform");
 const route = useRoute();
 const router = useRouter();
 const customizerStore = useCustomizerStore();
@@ -315,6 +318,13 @@ function platformIcon(item: Conversation | BotOption) {
   const platformType =
     "type" in item ? item.type : botTypes.value[platformId] || platformId;
   return getPlatformIcon(platformType);
+}
+
+function botLabelForId(id: string) {
+  return platformLabel(
+    availableBots.value.find((bot) => bot.id === id) || { id },
+    platformTm("identity.employeeDefaultName"),
+  );
 }
 
 function formatTimestamp(timestamp?: number) {
@@ -827,7 +837,7 @@ function changePage(nextPage: number) {
               <span v-else class="platform-icon platform-icon--fallback">
                 <Bot :size="15" aria-hidden="true" />
               </span>
-              <span class="robot-id">{{ botOption.id }}</span>
+              <span class="robot-id" :title="botOption.id">{{ platformLabel(botOption, platformTm('identity.employeeDefaultName')) }}</span>
             </label>
           </div>
           <div v-else class="filter-empty">
@@ -1061,7 +1071,7 @@ function changePage(nextPage: number) {
                   </span>
                   <span class="row-meta">
                     <template v-if="!entry.group.isWebChat">
-                      <span>{{ entry.group.sample.platform_id }}</span>
+                      <span :title="entry.group.sample.platform_id">{{ botLabelForId(entry.group.sample.platform_id) }}</span>
                       <span aria-hidden="true">·</span>
                       <span>{{ messageTypeLabel(entry.group.sample) }}</span>
                       <span aria-hidden="true">·</span>
@@ -1134,7 +1144,7 @@ function changePage(nextPage: number) {
                   </span>
                 </span>
                 <span class="row-meta">
-                  <span>{{ entry.item.platform_id }}</span>
+                  <span :title="entry.item.platform_id">{{ botLabelForId(entry.item.platform_id) }}</span>
                   <span aria-hidden="true">·</span>
                   <span>{{ messageTypeLabel(entry.item) }}</span>
                   <template v-if="!entry.grouped">
@@ -1251,7 +1261,7 @@ function changePage(nextPage: number) {
               {{ conversationIdentity(activeConversation) }}
             </span>
             <span class="preview-meta">
-              {{ activeConversation.platform_id }} ·
+              {{ botLabelForId(activeConversation.platform_id) }} ·
               {{ messageTypeLabel(activeConversation) }} ·
               {{ formatTimestamp(activeConversation.updated_at) }}
             </span>

@@ -912,9 +912,9 @@ CONFIG_METADATA_2 = {
                         "show_key": True,
                     },
                     "id": {
-                        "description": "机器人名称",
+                        "description": "机器人 ID",
                         "type": "string",
-                        "hint": "机器人名称",
+                        "hint": "连接的内部唯一标识，创建后不可更改。",
                     },
                     "type": {
                         "description": "适配器类型",

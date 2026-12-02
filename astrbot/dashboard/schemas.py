@@ -502,6 +502,12 @@ class BotConfigRequest(OpenModel):
             config["type"] = self.type
         if self.id and "id" not in config:
             config["id"] = self.id
+        if self.name is not None:
+            config["name"] = self.name
+        if "name" in config:
+            if not isinstance(config["name"], str):
+                raise ValueError("Bot name must be a string")
+            config["name"] = config["name"].strip()
         if self.enabled is not None:
             config["enable"] = self.enabled
         elif self.enable is not None:

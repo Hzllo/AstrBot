@@ -32,6 +32,7 @@ class PlatformManager:
         self._inst_map: dict[str, dict] = {}
         self._platform_tasks: dict[str, PlatformTasks] = {}
         self._initialized = False
+        self._stopping = False
 
         self.astrbot_config = config
         self.platforms_config = config["platform"]
@@ -48,6 +49,11 @@ class PlatformManager:
     def initialized(self) -> bool:
         """Whether initial platform loading has finished."""
         return self._initialized
+
+    @property
+    def stopping(self) -> bool:
+        """Whether all adapters are being stopped for core shutdown or restart."""
+        return self._stopping
 
     def _is_valid_platform_id(self, platform_id: str | None) -> bool:
         if not platform_id:
@@ -114,6 +120,7 @@ class PlatformManager:
 
     async def initialize(self) -> None:
         """初始化所有平台适配器"""
+        self._stopping = False
         for platform in self.platforms_config:
             try:
                 if ensure_platform_webhook_config(platform):
@@ -354,6 +361,7 @@ class PlatformManager:
             await self.load_platform(platform_config)
 
     async def terminate(self) -> None:
+        self._stopping = True
         self._initialized = False
         terminated_client_ids: set[str] = set()
         for platform_id in list(self._inst_map.keys()):

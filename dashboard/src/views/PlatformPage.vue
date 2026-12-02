@@ -99,7 +99,9 @@
                       alt="bot logo"
                     />
                     <div class="bot-list-item__copy">
-                      <div class="bot-list-item__title">{{ platform.id }}</div>
+                      <div class="bot-list-item__title" :title="platform.id">
+                        {{ platformLabel(platform, tm('identity.employeeDefaultName')) }}
+                      </div>
                       <div class="bot-list-item__subtitle">
                         <span
                           class="bot-list-item__status-dot"
@@ -332,6 +334,7 @@ import QrCodeViewer from "@/components/shared/QrCodeViewer.vue";
 import { mergeDynamicTranslations, useModuleI18n } from "@/i18n/composables";
 import { copyToClipboard } from "@/utils/clipboard";
 import { getPlatformIcon } from "@/utils/platformUtils";
+import { platformLabel } from "@/utils/platformTemplates.mjs";
 
 const { tm } = useModuleI18n("features/platform");
 const route = useRoute();
@@ -365,7 +368,7 @@ const selectedPlatform = computed(
 
 const platformOptions = computed(() =>
   platforms.value.map((platform) => ({
-    title: platform.id,
+    title: platformLabel(platform, tm("identity.employeeDefaultName")),
     subtitle: `${getPlatformStatusLabel(platform)} · ${platform.type || ""}`,
     value: platform.id,
     platform,

@@ -207,9 +207,9 @@
                   class="platform-list-item"
                 >
                   <div class="platform-name">
-                    {{ platform.display_name || platform.name }}
+                    {{ platformLabel(platform, platformTm('identity.employeeDefaultName')) }}
                   </div>
-                  <div class="platform-id">{{ platform.id }}</div>
+                  <div class="platform-id">{{ platform.display_name || platform.type }}</div>
                 </div>
               </div>
               <div v-else class="dashboard-empty platform-dialog-empty">
@@ -401,8 +401,10 @@ import { useModuleI18n } from "@/i18n/composables";
 import OutlinedActionListItem from "@/components/shared/OutlinedActionListItem.vue";
 import StyledMenu from "@/components/shared/StyledMenu.vue";
 import UmoSelector from "@/components/shared/UmoSelector.vue";
+import { platformLabel } from "@/utils/platformTemplates.mjs";
 
 const { tm } = useModuleI18n("features/cron");
+const { tm: platformTm } = useModuleI18n("features/platform");
 const theme = useTheme();
 
 const isDark = computed(() => theme.global.current.value.dark);
@@ -411,7 +413,7 @@ const jobs = ref<any[]>([]);
 const taskSearch = ref("");
 const selectedUmoFilter = ref<string | null>(null);
 const proactivePlatforms = ref<
-  { id: string; name: string; display_name?: string }[]
+  { id: string; name?: string; type: string; display_name?: string }[]
 >([]);
 const platformDialog = ref(false);
 const createDialog = ref(false);
@@ -698,7 +700,8 @@ async function loadPlatforms() {
         .filter((p: any) => p?.meta?.support_proactive_message)
         .map((p: any) => ({
           id: p?.id || p?.meta?.id || "unknown",
-          name: p?.meta?.name || p?.type || "",
+          name: p?.name,
+          type: p?.meta?.name || p?.type || "",
           display_name: p?.meta?.display_name || p?.display_name,
         }));
     }

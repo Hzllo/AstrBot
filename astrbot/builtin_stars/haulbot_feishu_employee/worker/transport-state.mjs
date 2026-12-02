@@ -47,6 +47,28 @@ export class TransportState {
       .all()
       .map((row) => JSON.parse(row.payload));
   }
+  configureRoutes(activations, isActive) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.set("route_activations", activations);
+      for (const row of this.db
+        .prepare(
+          "SELECT id,payload FROM inbox WHERE status IN ('pending','dispatched','awaiting_delivery')",
+        )
+        .all()) {
+        if (!isActive(JSON.parse(row.payload))) this.mark(row.id, "cancelled");
+      }
+      for (const row of this.db
+        .prepare("SELECT key,payload FROM outbound WHERE status='pending'")
+        .all()) {
+        if (!isActive(JSON.parse(row.payload))) this.cancelSend(row.key);
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   uncertain() {
     return Number(
       this.db
@@ -78,13 +100,13 @@ export class TransportState {
     return this.db.prepare("SELECT status FROM inbox WHERE id=?").get(id)
       ?.status;
   }
-  threadSource(chatId, threadId) {
+  threadSource(botId, chatId, threadId) {
     return (
       this.db
         .prepare(
-          "SELECT id FROM inbox WHERE json_extract(payload,'$.chat_id')=? AND json_extract(payload,'$.thread_id')=? ORDER BY rowid DESC LIMIT 1",
+          "SELECT id FROM inbox WHERE json_extract(payload,'$.bot_id')=? AND json_extract(payload,'$.chat_id')=? AND coalesce(json_extract(payload,'$.thread_id'),'')=? ORDER BY rowid DESC LIMIT 1",
         )
-        .get(chatId, threadId)?.id || ""
+        .get(botId, chatId, threadId)?.id || ""
     );
   }
   outbound(key) {

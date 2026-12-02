@@ -46,6 +46,9 @@ export type BotCleanupTarget = 'custom_rules' | 'preferences' | 'routing' | 'cro
 
 export type BotConfigRequest = {
     id?: string;
+    /**
+     * User-facing bot name, independent of the immutable internal id.
+     */
     name?: string;
     /**
      * Platform adapter type, such as aiocqhttp, telegram, lark.

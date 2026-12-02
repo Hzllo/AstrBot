@@ -4,6 +4,11 @@
   "adapters": "平台适配器",
   "addAdapter": "创建机器人",
   "emptyText": "暂无平台适配器，点击 创建机器人 添加",
+  "identity": {
+    "nameLabel": "机器人名称",
+    "nameHint": "起一个便于区分的名称，以后可以修改。",
+    "employeeDefaultName": "飞书数字员工（员工账号）"
+  },
   "workspace": {
     "listTitle": "机器人",
     "selectHint": "选择一个机器人进行配置",
@@ -263,8 +268,8 @@
   },
   "deleteDialog": {
     "title": "删除机器人",
-    "message": "确定要删除平台适配器 {id}？",
-    "cleanup": "同时清理 ID 为 {id} 的关联数据",
+    "message": "确定要删除机器人 {name}？",
+    "cleanup": "同时清理机器人 {name} 的关联数据",
     "confirm": "删除",
     "hint": "仅清理此机器人的数据，所选数据不可恢复。",
     "failed": "删除未完成，部分所选数据可能已清理。请重试或查看日志。",
@@ -291,27 +296,41 @@
     "deselectAll": "取消全选"
   },
   "employee": {
-    "title": "扫码绑定飞书",
-    "description": "用飞书扫码并确认即可绑定本机员工账号。首次连接可能依次出现两个二维码，无需填写应用 ID 或密钥。",
-    "setupDescription": "本机使用你自己的飞书员工账号。保存后直接扫码，内部 Agent 生成回复，并以你的员工身份发送。",
-    "saveFirst": "请先保存修改并启用此机器人，再继续扫码。",
-    "saveAndConnect": "保存并连接",
+    "title": "共享飞书员工账号",
+    "description": "本机所有飞书数字员工机器人共用一次员工授权。首次连接可能依次出现两个二维码，用飞书扫码确认即可，无需填写应用凭据。",
+    "setupDescription": "为这个机器人选择处理范围。群聊只响应群内真实 @员工；选择联系人只处理与此人的私聊，不处理此人的群消息。",
+    "enableHint": "开关只控制这个机器人。停用后保留已选范围，共享账号和其他机器人继续工作。",
+    "connectToChoose": "先在上方完成员工授权，再按名称选择群聊或联系人；保存前也可以授权。",
     "connect": "连接飞书",
     "authorize": "重新扫码授权",
     "refresh": "刷新状态",
     "openAuthorization": "在浏览器中打开授权",
     "userCode": "授权码",
     "expires": "二维码在 {seconds} 秒后到期",
-    "tenant": "租户",
     "failed": "无法获取飞书连接状态，请重试。",
-    "missingScopes": "飞书已登录，但尚未授予所需权限：{scopes}。点击“{action}”补充授权；若飞书要求审批，请企业管理员批准后再授权。",
+    "missingScopes": "员工已登录，但尚未授予全部所需权限：{scopes}。收发消息前需点击“{action}”补充授权；若飞书要求审批，请企业管理员批准后再授权。",
     "sendAsEmployeePermission": "以员工身份发送消息",
-    "allowReplies": "允许内部 Agent 自动回复我的飞书消息",
-    "replyScopeHint": "处理有权访问的私聊和群内明确提及我的消息。默认关闭；扫码授权不会自动开启回复。",
-    "advanced": "高级设置（可选）",
-    "allowedChats": "仅处理指定聊天 ID",
-    "allowedChatsHint": "可选，输入 chat_id 后按回车。不开启自动回复且不指定聊天时，只绑定账号，不处理消息。",
-    "repliesPaused": "账号已绑定，自动回复尚未开启。开启「允许内部 Agent 自动回复我的飞书消息」并保存，或在高级设置中指定聊天。",
+    "chooseTarget": "启用的机器人至少选择一个群聊或私聊对象后才能保存。同一目标只能由一个已启用的机器人处理。",
+    "typeName": "输入联系人姓名开始搜索",
+    "noTargets": "没有匹配的结果",
+    "narrowSearch": "还有更多匹配结果，请输入更完整的名称缩小范围。",
+    "searchFailed": "搜索失败，请重试。已选范围已保留。",
+    "targets": {
+      "group": {
+        "label": "处理的群聊",
+        "hint": "可按群名称搜索，也可从已加入的群中选择。只响应真实 @员工。",
+        "permission": "需要群聊读取权限后才能搜索。请在上方重新扫码授权。",
+        "retry": "重试群聊搜索",
+        "more": "加载更多群聊"
+      },
+      "user": {
+        "label": "处理的私聊对象",
+        "hint": "输入姓名后从结果中选择，仅处理与所选联系人的私聊。",
+        "permission": "需要联系人搜索权限后才能搜索。请在上方重新扫码授权。",
+        "retry": "重试联系人搜索",
+        "more": "加载更多联系人"
+      }
+    },
     "stages": {
       "application": "扫码连接飞书",
       "employee": "扫码授权你的员工账号"
@@ -319,9 +338,10 @@
     "status": {
       "unauthorized": "尚未绑定",
       "authorizing": "等待扫码确认",
-      "authorized": "员工账号已绑定",
-      "running": "正在检查新消息",
-      "stopped": "已停止",
+      "authorized": "员工账号已连接",
+      "partial": "员工已登录，部分权限待补充",
+      "running": "员工账号已连接",
+      "stopped": "员工账号已连接，消息处理已暂停",
       "error": "连接异常"
     }
   }

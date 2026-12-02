@@ -4,6 +4,11 @@
   "adapters": "プラットフォームアダプター",
   "addAdapter": "ボットを作成",
   "emptyText": "プラットフォームアダプターがありません。「ボットを作成」をクリックして追加してください",
+  "identity": {
+    "nameLabel": "ボット名",
+    "nameHint": "区別しやすい名前を付けてください。後から変更できます。",
+    "employeeDefaultName": "飛書の従業員アカウント"
+  },
   "workspace": {
     "listTitle": "ボット",
     "selectHint": "設定するボットを選択してください",
@@ -263,8 +268,8 @@
   },
   "deleteDialog": {
     "title": "ボットを削除",
-    "message": "プラットフォームアダプター {id} を削除しますか？",
-    "cleanup": "ID が {id} の関連データも削除",
+    "message": "ボット {name} を削除しますか？",
+    "cleanup": "ボット {name} の関連データも削除",
     "confirm": "削除",
     "hint": "選択したボットのデータは復元できません。",
     "failed": "削除が完了しませんでした。一部のデータは削除済みの可能性があります。再試行するかログを確認してください。",
@@ -291,38 +296,53 @@
     "deselectAll": "選択を解除"
   },
   "employee": {
-    "title": "Connect Feishu by QR code",
-    "description": "Scan with Feishu and confirm to bind your employee account to this computer. First-time setup may show two QR codes in sequence; no App ID or secret is needed.",
-    "setupDescription": "Use your own Feishu employee account on this computer. Save to scan the QR codes; the internal Agent generates replies and sends them as you.",
-    "saveFirst": "Save your changes and enable this bot before continuing.",
-    "saveAndConnect": "Save and connect",
-    "connect": "Connect Feishu",
-    "authorize": "Scan to authorize again",
-    "refresh": "Refresh status",
-    "openAuthorization": "Open authorization in browser",
-    "userCode": "Authorization code",
-    "expires": "QR code expires in {seconds} seconds",
-    "tenant": "Tenant",
-    "failed": "Unable to read Feishu connection status. Please retry.",
-    "missingScopes": "Feishu へのログインは完了していますが、必要な権限が付与されていません：{scopes}。「{action}」から再認証してください。Feishu で承認が求められた場合は、組織の管理者に承認を依頼してから再認証してください。",
+    "title": "共有 Feishu 従業員アカウント",
+    "description": "このコンピューター上のすべての Feishu 従業員ボットは、1 回の従業員認証を共有します。初回は QR コードが順番に 2 つ表示されることがあります。Feishu でスキャンして確認してください。アプリの認証情報は不要です。",
+    "setupDescription": "このボットの処理範囲を選択します。グループでは従業員への実際のメンションに応答します。連絡先を選ぶと、その人との個別チャットのみを処理し、その人のグループメッセージは処理しません。",
+    "enableHint": "このスイッチはこのボットだけを制御します。無効にしても選択は保持され、共有アカウントとほかのボットは動作を続けます。",
+    "connectToChoose": "上で従業員認証を完了してから、名前でグループや連絡先を選択します。保存前でも認証できます。",
+    "connect": "Feishu に接続",
+    "authorize": "QR コードで再認証",
+    "refresh": "状態を更新",
+    "openAuthorization": "ブラウザーで認証を開く",
+    "userCode": "認証コード",
+    "expires": "QR コードは {seconds} 秒後に期限切れになります",
+    "failed": "Feishu の接続状態を取得できません。再試行してください。",
+    "missingScopes": "従業員のログインは完了していますが、必要な権限が不足しています：{scopes}。メッセージの送受信前に「{action}」で権限を付与してください。承認が必要な場合は、組織の管理者に依頼してから再認証してください。",
     "sendAsEmployeePermission": "従業員としてメッセージを送信する権限",
-    "allowReplies": "Allow the internal Agent to reply to my Feishu messages automatically",
-    "replyScopeHint": "Handle accessible private chats and genuine mentions of you in groups. Off by default; QR authorization does not enable replies.",
-    "advanced": "Advanced settings (optional)",
-    "allowedChats": "Handle only these chat IDs",
-    "allowedChatsHint": "Optional: enter a chat_id and press Enter. Without automatic replies or selected chats, the account is connected but no messages are handled.",
-    "repliesPaused": "Your account is connected, but automatic replies are off. Enable “Allow the internal Agent to reply to my Feishu messages automatically” and save, or select chats in advanced settings.",
+    "chooseTarget": "有効なボットを保存するには、グループまたは個別チャットの相手を 1 つ以上選択してください。同じ対象は 1 つの有効なボットにのみ割り当てられます。",
+    "typeName": "連絡先の名前を入力して検索",
+    "noTargets": "一致する結果はありません",
+    "narrowSearch": "ほかにも結果があります。より詳しい名前で絞り込んでください。",
+    "searchFailed": "検索に失敗しました。再試行してください。選択は保持されています。",
+    "targets": {
+      "group": {
+        "label": "処理するグループ",
+        "hint": "グループ名で検索するか、参加中のグループから選択します。従業員への実際のメンションにのみ応答します。",
+        "permission": "検索にはグループの読み取り権限が必要です。上で再認証してください。",
+        "retry": "グループ検索を再試行",
+        "more": "グループをさらに読み込む"
+      },
+      "user": {
+        "label": "個別チャットの相手",
+        "hint": "名前を入力して結果から選択します。選択した連絡先との個別チャットのみを処理します。",
+        "permission": "連絡先の検索権限が必要です。上で再認証してください。",
+        "retry": "連絡先検索を再試行",
+        "more": "連絡先をさらに読み込む"
+      }
+    },
     "stages": {
-      "application": "Scan to connect Feishu",
-      "employee": "Scan to authorize your employee account"
+      "application": "スキャンして Feishu に接続",
+      "employee": "スキャンして従業員アカウントを認証"
     },
     "status": {
-      "unauthorized": "Not connected",
-      "authorizing": "Waiting for QR confirmation",
-      "authorized": "Employee account connected",
-      "running": "Checking for new messages",
-      "stopped": "Stopped",
-      "error": "Connection error"
+      "unauthorized": "未接続",
+      "authorizing": "QR コードの確認待ち",
+      "authorized": "従業員アカウント接続済み",
+      "partial": "従業員ログイン済み、一部の権限が不足しています",
+      "running": "従業員アカウント接続済み",
+      "stopped": "従業員アカウント接続済み、メッセージ処理は停止中",
+      "error": "接続エラー"
     }
   }
 }

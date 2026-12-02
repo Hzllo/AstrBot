@@ -102,6 +102,7 @@ class Platform(abc.ABC):
         }
         return {
             "id": meta.id or self.config.get("id"),
+            "name": str(self.config.get("name") or ""),
             "type": meta.name,
             "display_name": meta.adapter_display_name or meta.name,
             "status": self._status.value,

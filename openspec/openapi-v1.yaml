@@ -6296,6 +6296,7 @@ components:
           type: string
         name:
           type: string
+          description: User-facing bot name, independent of the immutable internal id.
         type:
           type: string
           description: Platform adapter type, such as aiocqhttp, telegram, lark.

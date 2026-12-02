@@ -25,6 +25,7 @@ import {
 import { TransportState } from "./transport-state.mjs";
 import {
   comparePollingItems,
+  messageTime,
   toLarkSearchIso,
   pollFailureDelayMs,
 } from "./polling.mjs";
@@ -44,6 +45,8 @@ export const REQUIRED_SCOPES = [
   "im:message.p2p_msg:get_as_user",
   "im:message.group_msg:get_as_user",
   "im:resource",
+  "im:chat:read",
+  "contact:user:search",
 ];
 
 function fail(code, message) {
@@ -51,6 +54,68 @@ function fail(code, message) {
 }
 function errorMessage(error) {
   return error.safe === true ? error.message : "Feishu worker operation failed";
+}
+
+function validateRoutes(routes) {
+  if (!Array.isArray(routes) || routes.length > 100)
+    throw fail("INVALID_CONFIG", "At most 100 employee bot routes are allowed");
+  const owners = new Set();
+  const targets = new Set();
+  const normalized = routes.map((route) => {
+    if (
+      !route ||
+      typeof route.bot_id !== "string" ||
+      !route.bot_id.trim() ||
+      route.bot_id.length > 128 ||
+      /[:!\x00-\x1f\x7f]/.test(route.bot_id) ||
+      owners.has(route.bot_id)
+    )
+      throw fail(
+        "INVALID_CONFIG",
+        "Each employee bot must have a unique valid ID",
+      );
+    owners.add(route.bot_id);
+    const result = { bot_id: route.bot_id };
+    for (const [field, prefix] of [
+      ["group_chat_ids", "oc_"],
+      ["private_user_ids", "ou_"],
+    ]) {
+      if (
+        !Array.isArray(route[field]) ||
+        route[field].length > 200 ||
+        route[field].some(
+          (id) =>
+            typeof id !== "string" ||
+            !new RegExp(`^${prefix}[\\w-]+$`).test(id),
+        )
+      )
+        throw fail(
+          "INVALID_CONFIG",
+          "Select valid employee groups and private contacts",
+        );
+      result[field] = [...route[field]];
+      for (const id of result[field]) {
+        if (targets.has(id))
+          throw fail(
+            "INVALID_CONFIG",
+            "A group or private contact can belong to only one employee bot",
+          );
+        targets.add(id);
+      }
+    }
+    if (!result.group_chat_ids.length && !result.private_user_ids.length)
+      throw fail(
+        "INVALID_CONFIG",
+        "Choose at least one target for each enabled employee bot",
+      );
+    return result;
+  });
+  if (targets.size > 200)
+    throw fail(
+      "INVALID_CONFIG",
+      "At most 200 employee groups and private contacts are allowed",
+    );
+  return normalized;
 }
 
 export class FeishuWorker {
@@ -159,15 +224,7 @@ export class FeishuWorker {
       throw fail("INVALID_CONFIG", "Runtime and data paths must be absolute");
     if (!/^[\w-]{1,64}$/.test(params.profile || ""))
       throw fail("INVALID_CONFIG", "A private CLI profile is required");
-    if (
-      !Array.isArray(params.allowed_chat_ids) ||
-      params.allowed_chat_ids.length > 200 ||
-      params.allowed_chat_ids.some((id) => !/^oc_[\w-]+$/.test(id))
-    )
-      throw fail(
-        "INVALID_CONFIG",
-        "Allowed chat IDs must be an explicit list of at most 200 chats",
-      );
+    const routes = validateRoutes(params.routes ?? []);
     if (!(await stat(params.cli_path)).isFile())
       throw fail("INVALID_CONFIG", "CLI path must be a file");
     await mkdir(params.data_dir, { recursive: true, mode: 0o700 });
@@ -175,8 +232,7 @@ export class FeishuWorker {
       cli_path: params.cli_path,
       data_dir: params.data_dir,
       profile: params.profile,
-      allowed_chat_ids: params.allowed_chat_ids,
-      allow_all_chats: params.allow_all_chats === true,
+      routes,
       poll_interval_ms: params.poll_interval_ms ?? 30000,
     };
     if (
@@ -188,12 +244,39 @@ export class FeishuWorker {
     this.state?.close();
     this.state = new TransportState(join(params.data_dir, "transport.sqlite"));
     this.config = configuration;
+    this.configureRoutes({ routes });
     await this.loadApplication();
     this.currentStatus = "unauthorized";
     this.account = null;
     this.scope = [];
     this.missingScopes = [];
     this.lastError = null;
+    return this.status();
+  }
+
+  configureRoutes(params) {
+    if (!this.config)
+      throw fail("NOT_CONFIGURED", "Configure the employee account first");
+    const routes = validateRoutes(params.routes);
+    const previous = this.state.get("route_activations", {});
+    const activations = {};
+    for (const route of routes) {
+      for (const id of [...route.group_chat_ids, ...route.private_user_ids]) {
+        activations[id] =
+          previous[id]?.bot_id === route.bot_id
+            ? previous[id]
+            : { bot_id: route.bot_id, activated_at: Date.now() };
+      }
+    }
+    this.state.configureRoutes(activations, (message) =>
+      this.owns(message, activations),
+    );
+    this.config.routes = routes;
+    this.routeActivations = activations;
+    for (const [key, id] of this.inflight)
+      if (this.state.inboundStatus(id) !== "dispatched")
+        this.inflight.delete(key);
+    this.drain();
     return this.status();
   }
 
@@ -298,7 +381,7 @@ export class FeishuWorker {
     }
   }
 
-  async checkAccount() {
+  async checkAccount({ requireScopes = true } = {}) {
     if (!this.appReady) return this.status();
     const status = await this.cli(["auth", "status", "--json"]);
     const user = status.identities?.user;
@@ -332,6 +415,7 @@ export class FeishuWorker {
     ) {
       this.running = false;
       this.currentStatus = "error";
+      this.account = null;
       throw fail(
         "IDENTITY_MISMATCH",
         "Employee identity could not be verified",
@@ -343,13 +427,7 @@ export class FeishuWorker {
     this.missingScopes = REQUIRED_SCOPES.filter(
       (scope) => !this.scope.includes(scope),
     );
-    if (this.missingScopes.length) {
-      this.running = false;
-      this.currentStatus = "unauthorized";
-      this.lastError = `Required employee permissions have not been granted: ${this.missingScopes.join(", ")}`;
-      throw fail("MISSING_SCOPE", this.lastError);
-    }
-    this.account = {
+    const account = {
       open_id: data.open_id,
       tenant_key: data.tenant_key,
       name: String(data.name || "").slice(0, 200),
@@ -362,12 +440,23 @@ export class FeishuWorker {
     ) {
       this.running = false;
       this.currentStatus = "error";
+      this.account = null;
       throw fail(
         "ACCOUNT_CHANGED",
-        "The authorized employee or tenant changed; create a separate employee instance",
+        "The authorized employee or organization changed; use the account already linked to this installation",
       );
     }
+    this.account = account;
     this.state.set("binding", this.account);
+    if (this.missingScopes.length) {
+      this.running = false;
+      this.currentStatus = "unauthorized";
+      this.lastError = `Required employee permissions have not been granted: ${this.missingScopes.join(
+        ", ",
+      )}`;
+      if (requireScopes) throw fail("MISSING_SCOPE", this.lastError);
+      return this.status();
+    }
     if (this.currentStatus !== "running" && this.currentStatus !== "stopped")
       this.currentStatus = "authorized";
     this.lastError = this.state.uncertain()
@@ -376,12 +465,113 @@ export class FeishuWorker {
     return this.status();
   }
 
-  allowed(chatId) {
-    return (
-      /^oc_[\w-]+$/.test(chatId || "") &&
-      (this.config.allow_all_chats ||
-        this.config.allowed_chat_ids.includes(chatId))
+  routeFor(message, activations = this.routeActivations) {
+    const id =
+      message.chat_type === "group"
+        ? message.chat_id
+        : message.chat_type === "p2p"
+        ? message.peer_id
+        : "";
+    return activations?.[id] || null;
+  }
+
+  owns(message, activations) {
+    const route = this.routeFor(message, activations);
+    return Boolean(
+      route &&
+        route.bot_id === message.bot_id &&
+        route.activated_at === message.activation_at,
     );
+  }
+
+  async searchTargets(params) {
+    const { kind } = params;
+    const query = params.query ?? "";
+    const token = params.page_token ?? "";
+    if (
+      !["group", "user"].includes(kind) ||
+      typeof query !== "string" ||
+      [...query].length > (kind === "user" ? 50 : 64) ||
+      typeof token !== "string" ||
+      token.length > 4096 ||
+      /[\r\n\0]/.test(query + token) ||
+      (kind === "user" && token)
+    )
+      throw fail(
+        "INVALID_REQUEST",
+        "Choose a target type and a short group or person name",
+      );
+    if (kind === "user" && !query.trim())
+      return { items: [], has_more: false, page_token: "" };
+    await this.checkAccount({ requireScopes: false });
+    if (!this.account)
+      throw fail(
+        "AUTH_REQUIRED",
+        "Authorize the employee before searching targets",
+      );
+    const scope = kind === "group" ? "im:chat:read" : "contact:user:search";
+    if (!this.scope.includes(scope))
+      throw fail("MISSING_SCOPE", `Grant ${scope} to search employee targets`);
+    let args;
+    if (kind === "user")
+      args = ["contact", "+search-user", "--query", query.trim()];
+    else if (query.trim())
+      args = [
+        "im",
+        "+chat-search",
+        "--query",
+        query.trim(),
+        "--search-types",
+        "private,external,public_joined",
+        "--disable-search-by-user",
+      ];
+    else args = ["im", "+chat-list", "--types", "group"];
+    args.push("--as", "user", "--page-size", "30", "--format", "json");
+    if (token) args.push("--page-token", token);
+    const result = await this.cli(args, { user: true });
+    const data = result.data;
+    const rows = kind === "group" ? data?.chats : data?.users;
+    if (!Array.isArray(rows))
+      throw fail(
+        "CLI_INVALID_RESPONSE",
+        "Feishu did not return readable target search results",
+      );
+    const items = rows
+      .filter((row) => row && typeof row === "object")
+      .filter((row) =>
+        kind === "group"
+          ? /^oc_[\w-]+$/.test(row.chat_id || "") &&
+            !["dissolved", "dissolved_save"].includes(row.chat_status)
+          : /^ou_[\w-]+$/.test(row.open_id || "") &&
+            row.open_id !== this.account.open_id,
+      )
+      .map((row) => ({
+        id: kind === "group" ? row.chat_id : row.open_id,
+        name: String(
+          kind === "group"
+            ? row.name || ""
+            : row.localized_name === row.open_id
+            ? ""
+            : row.localized_name || "",
+        ).slice(0, 200),
+        description: String(
+          kind === "group" ? row.description || "" : row.department || "",
+        ).slice(0, 500),
+      }));
+    const next =
+      kind === "group" && typeof data.page_token === "string"
+        ? data.page_token
+        : "";
+    if (
+      next.length > 4096 ||
+      /[\r\n\0]/.test(next) ||
+      (kind === "group" && data.has_more && !next)
+    )
+      throw fail(
+        "INCOMPLETE_SEARCH",
+        "Group search pagination is incomplete; retry the search",
+      );
+    return { items, has_more: data.has_more === true, page_token: next };
   }
 
   async authorize() {
@@ -454,51 +644,73 @@ export class FeishuWorker {
 
   async fetchMessages(startMs, endMs) {
     const messages = [];
-    let token = "";
-    const seen = new Set();
-    do {
-      const args = [
-        "im",
-        "+messages-search",
-        "--as",
-        "user",
-        "--query",
-        "",
-        "--sender-type",
-        "user",
-        "--start",
-        toLarkSearchIso(new Date(startMs)),
-        "--end",
-        toLarkSearchIso(new Date(endMs)),
-        "--page-size",
-        "30",
-        "--no-reactions",
-        "--format",
-        "json",
-      ];
-      if (!this.config.allow_all_chats)
-        args.push("--chat-id", this.config.allowed_chat_ids.join(","));
-      if (token) args.push("--page-token", token);
-      const result = await this.cli(args, { user: true });
-      const data = result.data;
-      if (!Array.isArray(data?.messages) || data.notice)
-        throw fail(
-          "INCOMPLETE_SEARCH",
-          "Message search is incomplete; polling cursor was retained",
-        );
-      messages.push(...data.messages);
-      if (!data.has_more) break;
-      if (!data.page_token || seen.has(data.page_token))
-        throw fail("INCOMPLETE_SEARCH", "Message pagination did not complete");
-      token = data.page_token;
-      seen.add(token);
-      if (seen.size > 100)
-        throw fail(
-          "INCOMPLETE_SEARCH",
-          "Message window exceeded the pagination limit",
-        );
-    } while (true);
-    return messages.sort(comparePollingItems);
+    const groups = this.config.routes.flatMap((route) => route.group_chat_ids);
+    const people = this.config.routes.flatMap(
+      (route) => route.private_user_ids,
+    );
+    const queries = [];
+    if (groups.length)
+      queries.push(["--chat-id", groups.join(","), "--chat-type", "group"]);
+    if (people.length)
+      queries.push([
+        "--sender",
+        [...people, this.account.open_id].join(","),
+        "--chat-type",
+        "p2p",
+      ]);
+    for (const query of queries) {
+      let token = "";
+      const seen = new Set();
+      do {
+        const args = [
+          "im",
+          "+messages-search",
+          "--as",
+          "user",
+          "--query",
+          "",
+          "--sender-type",
+          "user",
+          "--start",
+          toLarkSearchIso(new Date(startMs)),
+          "--end",
+          toLarkSearchIso(new Date(endMs)),
+          "--page-size",
+          "30",
+          "--no-reactions",
+          "--format",
+          "json",
+        ];
+        args.push(...query);
+        if (token) args.push("--page-token", token);
+        const result = await this.cli(args, { user: true });
+        const data = result.data;
+        if (!Array.isArray(data?.messages) || data.notice)
+          throw fail(
+            "INCOMPLETE_SEARCH",
+            "Message search is incomplete; polling cursor was retained",
+          );
+        messages.push(...data.messages);
+        if (!data.has_more) break;
+        if (!data.page_token || seen.has(data.page_token))
+          throw fail(
+            "INCOMPLETE_SEARCH",
+            "Message pagination did not complete",
+          );
+        token = data.page_token;
+        seen.add(token);
+        if (seen.size > 100)
+          throw fail(
+            "INCOMPLETE_SEARCH",
+            "Message window exceeded the pagination limit",
+          );
+      } while (true);
+    }
+    return [
+      ...new Map(
+        messages.map((message) => [message.message_id, message]),
+      ).values(),
+    ].sort(comparePollingItems);
   }
 
   async poll(generation, baseline = false) {
@@ -526,8 +738,7 @@ export class FeishuWorker {
           "INCOMPLETE_MESSAGE_METADATA",
           "Message metadata is incomplete; polling cursor was retained",
         );
-      if (!this.allowed(row.chat_id) || this.state.has(row.message_id))
-        continue;
+      if (this.state.has(row.message_id)) continue;
       const chatType =
         row.chat_type === "topic"
           ? "group"
@@ -542,8 +753,34 @@ export class FeishuWorker {
           "INCOMPLETE_MESSAGE_METADATA",
           "Message chat metadata is unavailable; polling cursor was retained",
         );
+      const senderId = row.sender?.id || "";
+      const peerId =
+        chatType === "p2p"
+          ? row.chat_partner?.open_id ||
+            (senderId !== this.account.open_id ? senderId : "")
+          : "";
+      if (chatType === "p2p" && !/^ou_[\w-]+$/.test(peerId))
+        throw fail(
+          "INCOMPLETE_MESSAGE_METADATA",
+          "Private chat peer metadata is unavailable; polling cursor was retained",
+        );
+      const source = {
+        chat_id: row.chat_id,
+        chat_type: chatType,
+        peer_id: peerId,
+      };
+      const route = this.routeFor(source);
+      if (!route) continue;
       if (baseline) {
-        this.state.add({ message_id: row.message_id }, "completed");
+        this.state.add(
+          {
+            ...source,
+            message_id: row.message_id,
+            bot_id: route.bot_id,
+            activation_at: route.activated_at,
+          },
+          "completed",
+        );
         continue;
       }
       const response = await this.cli(
@@ -571,9 +808,12 @@ export class FeishuWorker {
       )
         throw fail("INVALID_MESSAGE", "Message details could not be verified");
       const message = {
+        bot_id: route.bot_id,
+        activation_at: route.activated_at,
         message_id: detail.message_id,
         chat_id: detail.chat_id,
         chat_type: chatType,
+        peer_id: peerId,
         message_type: detail.msg_type,
         content: detail.body.content,
         sender_id: detail.sender.id,
@@ -590,6 +830,26 @@ export class FeishuWorker {
         })),
         attachments: [],
       };
+      if (
+        chatType === "p2p" &&
+        message.sender_id !== this.account.open_id &&
+        message.sender_id !== peerId
+      )
+        throw fail(
+          "INVALID_MESSAGE",
+          "Private message sender does not match its selected peer",
+        );
+      if (!this.owns(message)) continue;
+      const created = messageTime(message);
+      if (!created)
+        throw fail(
+          "INCOMPLETE_MESSAGE_METADATA",
+          "Message creation time is unavailable; polling cursor was retained",
+        );
+      if (created < route.activated_at) {
+        this.state.add(message, "completed");
+        continue;
+      }
       if (
         !["p2p", "group"].includes(message.chat_type) ||
         !["text", "post", "image", "file"].includes(message.message_type) ||
@@ -642,7 +902,9 @@ export class FeishuWorker {
             [
               "api",
               "GET",
-              `/open-apis/im/v1/messages/${encodeURIComponent(message.parent_id)}`,
+              `/open-apis/im/v1/messages/${encodeURIComponent(
+                message.parent_id,
+              )}`,
               "--params",
               '{"user_id_type":"open_id"}',
               "--as",
@@ -672,6 +934,18 @@ export class FeishuWorker {
           this.notify("status", this.status());
         }
       }
+      if (
+        !this.owns(message) ||
+        !this.running ||
+        generation !== this.generation
+      ) {
+        await Promise.all(
+          message.attachments.map((attachment) =>
+            rm(attachment.path, { force: true }),
+          ),
+        );
+        continue;
+      }
       this.state.add(message);
     }
     if (!this.running || generation !== this.generation) return;
@@ -685,7 +959,7 @@ export class FeishuWorker {
     if (!this.running) return;
     for (const message of this.state.pending()) {
       if (
-        !this.allowed(message.chat_id) ||
+        !this.owns(message) ||
         humanTakeoverStatus(this.state.get(`takeover:${message.chat_id}`))
           .active
       ) {
@@ -739,13 +1013,23 @@ export class FeishuWorker {
   }
 
   async start() {
+    if (this.startTask) return this.startTask;
+    this.startTask = this.startPolling();
+    try {
+      return await this.startTask;
+    } finally {
+      this.startTask = null;
+    }
+  }
+
+  async startPolling() {
     if (this.running) return this.status();
-    if (
-      !this.config ||
-      (!this.config.allow_all_chats && !this.config.allowed_chat_ids.length)
-    )
+    if (!this.config || !this.config.routes.length)
       throw fail("CHAT_SCOPE_REQUIRED", "Choose allowed chats before starting");
+    const before = this.generation;
     await this.checkAccount();
+    if (before !== this.generation)
+      throw fail("NOT_RUNNING", "Employee account stopped during startup");
     if (
       !this.account ||
       !["authorized", "stopped"].includes(this.currentStatus)
@@ -755,6 +1039,8 @@ export class FeishuWorker {
     const generation = ++this.generation;
     try {
       await this.poll(generation, !this.state.get("initialized", false));
+      if (!this.running || generation !== this.generation)
+        throw fail("NOT_RUNNING", "Employee account stopped during startup");
     } catch (error) {
       this.running = false;
       throw error;
@@ -768,13 +1054,13 @@ export class FeishuWorker {
   }
 
   async send(params) {
-    if (!this.config || !this.allowed(params.chat_id))
+    if (typeof params.bot_id !== "string" || !params.bot_id)
+      throw fail("INVALID_SEND", "An employee bot owner is required");
+    if (!this.config || !/^oc_[\w-]+$/.test(params.chat_id || ""))
       throw fail(
         "CHAT_NOT_ALLOWED",
-        "Chat is outside this employee instance scope",
+        "Chat is outside this employee bot's selected targets",
       );
-    if (!this.running)
-      throw fail("NOT_RUNNING", "Start the employee instance before sending");
     if (
       !["text", "image", "file"].includes(params.kind) ||
       (params.kind === "text" &&
@@ -788,34 +1074,69 @@ export class FeishuWorker {
         "INVALID_SEND",
         "A stable idempotency key of at most 50 characters is required",
       );
+    const sourceId =
+      params.inbound_id ||
+      params.reply_to ||
+      this.state.threadSource(
+        params.bot_id,
+        params.chat_id,
+        params.thread_id || "",
+      );
+    const source = sourceId ? this.state.inbound(sourceId) : null;
+    if (
+      (params.inbound_id || params.reply_to || params.thread_id) &&
+      (!source ||
+        source.bot_id !== params.bot_id ||
+        !this.owns(source) ||
+        source.chat_id !== params.chat_id ||
+        (source.thread_id || "") !== (params.thread_id || "") ||
+        (params.reply_to && params.reply_to !== source.message_id))
+    )
+      throw fail(
+        "INVALID_SEND",
+        "Reply does not match this bot's original inbound conversation",
+      );
+    const groupRoute = this.routeFor({
+      chat_type: "group",
+      chat_id: params.chat_id,
+    });
+    const target =
+      groupRoute?.bot_id === params.bot_id
+        ? {
+            chat_type: "group",
+            peer_id: "",
+            bot_id: params.bot_id,
+            activation_at: groupRoute.activated_at,
+          }
+        : source?.chat_type === "p2p"
+        ? source
+        : null;
+    if (
+      !target ||
+      target.bot_id !== params.bot_id ||
+      !this.owns({ ...target, chat_id: params.chat_id }) ||
+      (params.peer_id != null && params.peer_id !== target.peer_id)
+    )
+      throw fail(
+        "CHAT_NOT_ALLOWED",
+        "Chat is outside this employee bot's selected targets",
+      );
+    if (!this.running)
+      throw fail("NOT_RUNNING", "Start the employee account before sending");
     const payload = {
+      bot_id: params.bot_id,
+      chat_type: target.chat_type,
+      peer_id: target.peer_id,
+      activation_at: target.activation_at,
       kind: params.kind,
       chat_id: params.chat_id,
       thread_id: params.thread_id || "",
-      reply_to: params.reply_to || "",
+      reply_to:
+        params.reply_to || (params.thread_id ? source?.message_id || "" : ""),
       inbound_id: params.inbound_id || "",
       text: params.kind === "text" ? params.text : "",
       path: params.kind === "text" ? "" : params.path,
     };
-    const inbound =
-      payload.inbound_id && this.state.inbound(payload.inbound_id);
-    if (
-      payload.inbound_id &&
-      (!inbound ||
-        inbound.chat_id !== payload.chat_id ||
-        inbound.thread_id !== payload.thread_id)
-    )
-      throw fail(
-        "INVALID_SEND",
-        "Reply does not match its original inbound conversation",
-      );
-    if (payload.thread_id && !payload.reply_to)
-      payload.reply_to =
-        inbound?.message_id ||
-        this.state.threadSource(payload.chat_id, payload.thread_id) ||
-        "";
-    if (payload.thread_id && !payload.reply_to)
-      throw fail("INVALID_SEND", "A thread reply requires its source message");
     const key = params.idempotency_key;
     const existing = this.state.outbound(key);
     if (existing) {
@@ -886,11 +1207,13 @@ export class FeishuWorker {
       );
     }
     if (!this.running) throw fail("NOT_RUNNING", "Employee instance stopped");
-    if (!this.allowed(payload.chat_id))
+    if (!this.owns(payload)) {
+      this.state.cancelSend(key);
       throw fail(
-        "CHAT_NOT_ALLOWED",
-        "Chat is outside this employee instance scope",
+        "DELIVERY_CANCELLED",
+        "This employee bot no longer owns the delivery target",
       );
+    }
     if (
       humanTakeoverStatus(this.state.get(`takeover:${payload.chat_id}`)).active
     ) {
@@ -954,6 +1277,7 @@ export class FeishuWorker {
           const confirmation = { message_id: id, identity: "user" };
           this.notify("delivery", {
             ...confirmation,
+            bot_id: payload.bot_id,
             inbound_id: payload.inbound_id,
             idempotency_key: key,
           });
@@ -1123,6 +1447,10 @@ export class FeishuWorker {
         return this.configure(params);
       case "app.configure":
         return this.configureApp(params);
+      case "routes.configure":
+        return this.configureRoutes(params);
+      case "targets.search":
+        return this.searchTargets(params);
       case "auth.status": {
         if (this.authTask) return this.status();
         try {
@@ -1139,11 +1467,26 @@ export class FeishuWorker {
       case "complete": {
         if (
           !["completed", "failed", "cancelled"].includes(params.outcome) ||
-          typeof params.message_id !== "string"
+          typeof params.message_id !== "string" ||
+          typeof params.bot_id !== "string"
         )
           throw fail(
             "INVALID_REQUEST",
             "A valid message completion is required",
+          );
+        const inbound = this.state.inbound(params.message_id);
+        if (!inbound || inbound.bot_id !== params.bot_id)
+          throw fail(
+            "OWNER_MISMATCH",
+            "Message completion does not belong to this employee bot",
+          );
+        if (
+          !this.owns(inbound) ||
+          this.state.inboundStatus(params.message_id) !== "dispatched"
+        )
+          throw fail(
+            "INBOUND_NOT_ACTIVE",
+            "The original message is no longer being processed",
           );
         this.state.complete(
           params.message_id,

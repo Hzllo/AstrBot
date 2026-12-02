@@ -126,6 +126,7 @@ class ConversationService:
         bots = [
             {
                 "id": str(platform.get("id", "")),
+                "name": str(platform.get("name") or ""),
                 "type": str(platform.get("type", "")),
             }
             for platform in configured_platforms
