@@ -13,6 +13,12 @@ Data lives in `~/.haulbot`: `data/` holds configuration, plugins, conversations,
 
 ![HaulBot overview](./images/haulbot-overview-en.jpg)
 
+## Theme and plugin version requirements
+
+Use **Options → Theme** in the top-right menu to choose Light, Dark, or System. System clears the desktop window's appearance override and updates the page when the system appearance changes. Light and Dark keep the selected appearance.
+
+The **HaulBot Version Requirement** on a plugin card is the range of supported core versions, separate from the plugin's own version.
+
 ## Updates
 
 The top-right menu's **Update HaulBot** action explains manual installation and links to [our downloads](https://github.com/Hzllo/HaulBot-desktop/releases). Until an installer is published, use the complete DMG supplied by your team. Fully quit HaulBot, replace the app in Applications, then reopen it. Back up data through **Settings → Backup & Restore** before upgrading.

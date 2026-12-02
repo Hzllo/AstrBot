@@ -1997,7 +1997,7 @@ export const useExtensionPage = (initialTab = "installed") => {
         return {
           checked: true,
           supported: false,
-          message: `AstrBot ${currentVersion} does not satisfy plugin astrbot_version: ${normalizedSpec}`,
+          message: `HaulBot ${currentVersion} does not satisfy plugin astrbot_version: ${normalizedSpec}`,
         };
       }
     }

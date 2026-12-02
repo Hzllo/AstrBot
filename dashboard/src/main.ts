@@ -62,15 +62,14 @@ function setupThemeSync(pinia: ReturnType<typeof createPinia>) {
       vuetify.theme.global.name.value = uiTheme;
     });
 
-    // 5. Sync the desktop window's appearance with the app theme, so the native
-    //    vibrancy material matches the sidebar/header in both light and dark mode.
+    // Follow the user's mode; forcing the resolved color would mask OS changes.
     const syncDesktopWindowTheme = () => {
       const setWindowTheme = window.astrbotDesktop?.setWindowTheme;
       if (typeof setWindowTheme !== 'function') return;
-      setWindowTheme(customizer.uiTheme === 'PurpleThemeDark' ? 'dark' : 'light');
+      setWindowTheme(customizer.themeMode === 'system' ? null : customizer.themeMode);
     };
     syncDesktopWindowTheme();
-    watch(() => customizer.uiTheme, syncDesktopWindowTheme);
+    watch(() => customizer.themeMode, syncDesktopWindowTheme);
   });
 }
 

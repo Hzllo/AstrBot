@@ -13,6 +13,12 @@ HaulBot 由 HAULGO LOGISTICS 基于 AstrBot 与 AstrBot Desktop 维护。首次�
 
 ![HaulBot 中文总览](./images/haulbot-overview-zh.jpg)
 
+## 主题与插件版本提示
+
+右上角「选项 → 主题」可选择浅色、深色或跟随系统。「跟随系统」会解除桌面窗口的固定外观，并随系统外观变化更新页面；浅色和深色则保持所选外观。
+
+插件卡片中的「HaulBot 版本要求」表示插件支持的内核版本范围；它不代表插件自身版本。
+
 ## 更新
 
 右上角功能菜单的「更新 HaulBot」显示手动安装说明与[自有下载页](https://github.com/Hzllo/HaulBot-desktop/releases)。内部首包未公开时，请使用团队提供的完整 DMG。完全退出 HaulBot 后再覆盖 Applications 中的应用，然后重新启动。更新前可在「系统设置 → 备份与恢复」导出数据备份。

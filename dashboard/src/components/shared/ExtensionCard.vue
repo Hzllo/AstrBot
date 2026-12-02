@@ -338,7 +338,7 @@ const openView = () => {
               label
               size="small"
             >
-              AstrBot: {{ astrbotVersionRequirement }}
+              {{ tm("card.status.astrbotVersion") }}: {{ astrbotVersionRequirement }}
             </v-chip>
           </div>
 
