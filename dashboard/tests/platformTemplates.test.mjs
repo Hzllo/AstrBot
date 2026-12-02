@@ -8,7 +8,7 @@ import {
 
 test("dynamic display names do not become persisted bot settings", () => {
   const templates = {
-    feishu_employee: { type: "feishu_employee", app_secret: "" },
+    feishu_employee: { type: "feishu_employee", allow_all_chats: false },
   };
   assert.deepEqual(
     platformTypeOptions(templates, { feishu_employee: "Employee account" }),
@@ -25,11 +25,22 @@ test("unavailable plugin templates lock existing platform configuration", () => 
   );
 });
 
-test("authorization links reject script and credential URLs", () => {
+test("authorization links accept only official Feishu HTTPS endpoints", () => {
   assert.equal(safeAuthorizationUrl("javascript:alert(1)"), "");
   assert.equal(safeAuthorizationUrl("https://secret@example.com/"), "");
+  assert.equal(safeAuthorizationUrl("https://example.com/"), "");
+  assert.equal(
+    safeAuthorizationUrl("https://accounts.feishu.cn.attacker.test/"),
+    "",
+  );
+  assert.equal(safeAuthorizationUrl("https://accounts.feishu.cn:8443/"), "");
+  assert.equal(safeAuthorizationUrl("http://accounts.feishu.cn/"), "");
   assert.equal(
     safeAuthorizationUrl("https://accounts.feishu.cn/authorize"),
     "https://accounts.feishu.cn/authorize",
+  );
+  assert.equal(
+    safeAuthorizationUrl("https://open.feishu.cn/page/cli?user_code=test"),
+    "https://open.feishu.cn/page/cli?user_code=test",
   );
 });

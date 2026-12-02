@@ -31,8 +31,6 @@ def adapter(tmp_path, monkeypatch):
     result = FeishuEmployeeAdapter(
         {
             "id": "employee",
-            "app_id": "test-app",
-            "app_secret": "test-secret",
             "allowed_chat_ids": ["chat"],
         },
         {},
@@ -40,6 +38,7 @@ def adapter(tmp_path, monkeypatch):
     )
     result.employee_status = {
         "status": "running",
+        "app_ready": True,
         "account": {"open_id": "self", "tenant_key": "tenant", "name": "Employee"},
     }
     result.worker = SimpleNamespace(
@@ -319,16 +318,19 @@ async def test_restored_authorization_starts_without_opening_dashboard(
         async def request(self, method, params=None, **kwargs):
             calls.append(method)
             if method == "configure":
-                return {"status": "unauthorized"}
+                assert "app_id" not in params and "app_secret" not in params
+                return {"status": "unauthorized", "app_ready": True}
             if method == "auth.status":
                 return {
                     "status": "authorized",
+                    "app_ready": True,
                     "account": {"open_id": "self", "tenant_key": "tenant"},
                 }
             if method == "start":
                 started.set()
                 return {
                     "status": "running",
+                    "app_ready": True,
                     "account": {"open_id": "self", "tenant_key": "tenant"},
                 }
 
@@ -342,8 +344,6 @@ async def test_restored_authorization_starts_without_opening_dashboard(
     target = module.FeishuEmployeeAdapter(
         {
             "id": "employee",
-            "app_id": "app",
-            "app_secret": "secret",
             "allowed_chat_ids": ["chat"],
         },
         {},
@@ -486,3 +486,465 @@ async def test_streaming_send_failure_is_retained_when_caller_handles_error(adap
     await task
     assert adapter.worker.request.await_args.args[1]["outcome"] == "failed"
     adapter.send_chain.assert_awaited_once()
+
+
+@pytest.fixture
+def qr_adapter(adapter, monkeypatch):
+    import astrbot.builtin_stars.haulbot_feishu_employee.adapter as module
+    from astrbot.core.platform.sources.lark.app_registration import LarkAppRegistration
+
+    clock = SimpleNamespace(now=1000.0)
+    clock.monotonic = lambda: clock.now
+    monkeypatch.setattr(module, "time", clock)
+    state = {"status": "unauthorized", "app_ready": False}
+    calls = []
+
+    async def request(method, params=None, **kwargs):
+        calls.append((method, params))
+        if method == "app.configure":
+            state.update(status="unauthorized", app_ready=True)
+        elif method == "auth.start":
+            state.update(status="authorizing")
+            return {
+                "verification_url": "https://accounts.feishu.cn/verify?code=employee-code",
+                "user_code": "employee-code",
+                "expires_in": 600,
+                "device_code": "never-exposed",
+            }
+        elif method == "start":
+            state.update(status="running")
+        elif method == "stop":
+            state.update(status="authorized")
+        elif method != "auth.status":
+            raise AssertionError(method)
+        return dict(state)
+
+    worker = SimpleNamespace(
+        request=AsyncMock(side_effect=request),
+        secrets=(),
+        close=AsyncMock(),
+    )
+    adapter.worker = worker
+    adapter.employee_status = safe_status(state)
+    adapter._ready.set()
+    registration = LarkAppRegistration(
+        device_code="private-registration-device",
+        user_code="application-code",
+        verification_uri="https://open.feishu.cn/page/cli",
+        verification_uri_complete="https://open.feishu.cn/page/cli?user_code=application-code",
+        expires_in=300,
+        interval=5,
+    )
+    begin = AsyncMock(return_value=registration)
+    poll = AsyncMock(
+        return_value={
+            "status": "created",
+            "app_id": "registered-test-app",
+            "app_secret": "registered-test-secret",
+            "tenant_brand": "feishu",
+        }
+    )
+    monkeypatch.setattr(module, "request_app_registration", begin)
+    monkeypatch.setattr(module, "poll_app_registration_once", poll)
+    return SimpleNamespace(
+        adapter=adapter,
+        worker=worker,
+        clock=clock,
+        state=state,
+        calls=calls,
+        registration=registration,
+        begin=begin,
+        poll=poll,
+    )
+
+
+def test_employee_config_has_no_manual_application_fields():
+    from astrbot.builtin_stars.haulbot_feishu_employee.adapter import (
+        DEFAULT_CONFIG,
+        SCHEMA,
+    )
+
+    assert "app_id" not in DEFAULT_CONFIG and "app_secret" not in DEFAULT_CONFIG
+    assert "app_id" not in SCHEMA and "app_secret" not in SCHEMA
+    assert DEFAULT_CONFIG["allow_all_chats"] is False
+
+
+@pytest.mark.asyncio
+async def test_status_before_scan_does_not_register_an_application(qr_adapter):
+    s = qr_adapter
+    result = await s.adapter.auth_status()
+    assert result["status"] == "unauthorized"
+    assert result["app_ready"] is False
+    assert result["authorization"] is None
+    s.begin.assert_not_awaited()
+    s.poll.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_application_scan_automatically_advances_to_employee_scan(qr_adapter):
+    s = qr_adapter
+    application = await s.adapter.auth_start()
+    assert application["status"] == "authorizing"
+    assert application["app_ready"] is False
+    assert application["authorization"]["stage"] == "application"
+    assert application["authorization"]["user_code"] == "application-code"
+    assert "private-registration-device" not in json.dumps(application)
+    assert await s.adapter.auth_start() == application
+    s.begin.assert_awaited_once()
+    assert (await s.adapter.auth_status())["authorization"] == application[
+        "authorization"
+    ]
+    s.poll.assert_not_awaited()
+
+    s.clock.now += 5
+    employee = await s.adapter.auth_status()
+    assert employee["status"] == "authorizing"
+    assert employee["app_ready"] is True
+    assert employee["authorization"]["stage"] == "employee"
+    assert "never-exposed" not in json.dumps(employee)
+    assert "registered-test-secret" not in json.dumps(employee)
+    assert s.worker.secrets == ("registered-test-secret",)
+    assert (
+        "app.configure",
+        {"app_id": "registered-test-app", "app_secret": "registered-test-secret"},
+    ) in s.calls
+    assert await s.adapter.auth_start() == employee
+    assert sum(method == "auth.start" for method, _ in s.calls) == 1
+
+    s.state.update(
+        status="authorized",
+        account={"open_id": "self", "tenant_key": "tenant", "name": "Employee"},
+        scope=["im:message"],
+    )
+    connected = await s.adapter.auth_status()
+    assert connected["status"] == "running"
+    assert connected["authorization"] is None
+    assert connected["account"]["open_id"] == "self"
+    s.begin.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_application_scan_respects_slow_down_and_expiry(qr_adapter):
+    s = qr_adapter
+    s.poll.return_value = {"status": "slow_down"}
+    await s.adapter.auth_start()
+    s.clock.now += 5
+    assert (await s.adapter.auth_status())["status"] == "authorizing"
+    s.poll.assert_awaited_once()
+    s.clock.now += 9
+    await s.adapter.auth_status()
+    s.poll.assert_awaited_once()
+    s.clock.now += 1
+    await s.adapter.auth_status()
+    assert s.poll.await_count == 2
+    s.clock.now += 300
+    expired = await s.adapter.auth_status()
+    assert expired["status"] == "unauthorized"
+    assert expired["authorization"] is None
+    assert "expired" in expired["last_error"]
+    assert await s.adapter.auth_status() == expired
+    retried = await s.adapter.auth_start()
+    assert retried["authorization"]["stage"] == "application"
+    assert retried["last_error"] == ""
+    assert s.begin.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["denied", "expired", "error"])
+async def test_application_scan_rejection_is_safe_and_retryable(qr_adapter, status):
+    s = qr_adapter
+    s.poll.return_value = {"status": status, "message": "private-remote-description"}
+    await s.adapter.auth_start()
+    s.clock.now += 5
+    result = await s.adapter.auth_status()
+    assert result["status"] == "unauthorized"
+    assert result["app_ready"] is False
+    assert result["authorization"] is None
+    assert "private" not in json.dumps(result)
+    assert await s.adapter.auth_status() == result
+    assert await s.adapter.auth_status() == result
+    s.begin.assert_awaited_once()
+    retried = await s.adapter.auth_start()
+    assert retried["authorization"]["stage"] == "application"
+    assert retried["last_error"] == ""
+    assert s.begin.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_registration_network_failure_keeps_valid_qr_for_retry(qr_adapter):
+    s = qr_adapter
+    s.poll.side_effect = RuntimeError("private-registration-device private-remote")
+    await s.adapter.auth_start()
+    s.clock.now += 5
+    result = await s.adapter.auth_status()
+    assert result["status"] == "authorizing"
+    assert result["authorization"]["stage"] == "application"
+    assert result["authorization"]["expires_in"] == 295
+    assert "private" not in json.dumps(result)
+    await s.adapter.auth_status()
+    s.poll.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_application_credentials_survive_retry_without_registering_again(
+    qr_adapter,
+):
+    s = qr_adapter
+    request = s.worker.request.side_effect
+    fail_setup = True
+    setup_attempts = 0
+
+    async def retry_request(method, params=None, **kwargs):
+        nonlocal setup_attempts
+        if method == "app.configure":
+            setup_attempts += 1
+            if fail_setup:
+                raise WorkerError("App configuration failed")
+        return await request(method, params, **kwargs)
+
+    s.worker.request.side_effect = retry_request
+    await s.adapter.auth_start()
+    s.clock.now += 5
+    failed = await s.adapter.auth_status()
+    assert failed["status"] == "error"
+    assert failed["app_ready"] is False
+    assert failed["authorization"] is None
+    assert setup_attempts == 1
+    fail_setup = False
+    for _ in range(3):
+        assert await s.adapter.auth_status() == failed
+    assert setup_attempts == 1
+    result = await s.adapter.auth_start()
+    assert setup_attempts == 2
+    assert result["authorization"]["stage"] == "employee"
+    assert result["app_ready"] is True
+    s.begin.assert_awaited_once()
+    s.poll.assert_awaited_once()
+    assert s.adapter._pending_app is None
+
+
+@pytest.mark.asyncio
+async def test_saved_application_continues_after_cli_network_probe_failure(qr_adapter):
+    s = qr_adapter
+    request = s.worker.request.side_effect
+
+    async def probe_failure(method, params=None, **kwargs):
+        if method == "app.configure":
+            s.state.update(status="unauthorized", app_ready=True)
+            raise WorkerError("The CLI network probe failed")
+        return await request(method, params, **kwargs)
+
+    s.worker.request.side_effect = probe_failure
+    await s.adapter.auth_start()
+    s.clock.now += 5
+    result = await s.adapter.auth_status()
+    assert result["app_ready"] is True
+    assert result["authorization"]["stage"] == "employee"
+    assert s.adapter._pending_app is None
+    s.begin.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_employee_qr_failure_keeps_application_for_retry(qr_adapter):
+    s = qr_adapter
+    request = s.worker.request.side_effect
+    fail_auth = True
+
+    async def retry_request(method, params=None, **kwargs):
+        if method == "auth.start" and fail_auth:
+            raise WorkerError("registered-test-secret must stay private")
+        return await request(method, params, **kwargs)
+
+    s.worker.request.side_effect = retry_request
+    await s.adapter.auth_start()
+    s.clock.now += 5
+    failed = await s.adapter.auth_status()
+    assert failed["status"] == "error"
+    assert failed["app_ready"] is True
+    assert failed["authorization"] is None
+    assert "registered-test-secret" not in json.dumps(failed)
+    fail_auth = False
+    result = await s.adapter.auth_start()
+    assert result["authorization"]["stage"] == "employee"
+    s.begin.assert_awaited_once()
+    s.poll.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_existing_application_only_needs_employee_qr(qr_adapter):
+    s = qr_adapter
+    s.state["app_ready"] = True
+    result = await s.adapter.auth_start()
+    assert result["authorization"]["stage"] == "employee"
+    s.begin.assert_not_awaited()
+    s.poll.assert_not_awaited()
+    s.clock.now += 600
+    expired = await s.adapter.auth_status()
+    assert expired["status"] == "unauthorized"
+    assert expired["authorization"] is None
+    s.state["status"] = "unauthorized"
+    assert (await s.adapter.auth_start())["authorization"]["stage"] == "employee"
+    s.begin.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"device_code": ""},
+        {"expires_in": 0},
+        {"expires_in": 999999},
+        {"expires_in": True},
+        {"interval": 0},
+        {"interval": 61},
+        {"interval": True},
+        {"verification_uri_complete": "http://open.feishu.cn/page/cli"},
+        {"verification_uri_complete": "https://open.feishu.cn.attacker.example/qr"},
+        {"verification_uri_complete": "https://open.feishu.cn@attacker.example/qr"},
+        {"verification_uri_complete": "https://open.feishu.cn:444/qr"},
+        {
+            "verification_uri_complete": "https://accounts.feishu.cn/qr?device_code=private-registration-device"
+        },
+    ],
+)
+async def test_invalid_application_qr_never_reaches_ui(qr_adapter, changes):
+    from dataclasses import replace
+
+    s = qr_adapter
+    s.begin.return_value = replace(s.registration, **changes)
+    result = await s.adapter.auth_start()
+    assert result["status"] == "error"
+    assert result["authorization"] is None
+    assert s.adapter._registration is None
+    s.poll.assert_not_awaited()
+    assert await s.adapter.auth_status() == result
+    s.begin.return_value = s.registration
+    retried = await s.adapter.auth_start()
+    assert retried["authorization"]["stage"] == "application"
+    assert retried["last_error"] == ""
+
+
+@pytest.mark.asyncio
+async def test_concurrent_authorization_requests_reuse_one_application_qr(qr_adapter):
+    s = qr_adapter
+    results = await asyncio.gather(*(s.adapter.auth_start() for _ in range(5)))
+    s.begin.assert_awaited_once()
+    assert all(result == results[0] for result in results)
+
+
+@pytest.mark.asyncio
+async def test_terminate_discards_private_registration_and_pending_credentials(
+    qr_adapter,
+):
+    s = qr_adapter
+    await s.adapter.auth_start()
+    s.adapter._pending_app = {"app_id": "pending-app", "app_secret": "pending-secret"}
+    await s.adapter.terminate()
+    assert s.adapter._registration is None
+    assert s.adapter._authorization is None
+    assert s.adapter._pending_app is None
+    with pytest.raises(WorkerError):
+        await s.adapter.auth_status()
+    s.poll.assert_not_awaited()
+    s.worker.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_reopening_authorization_preserves_active_qr_and_lifetime(qr_adapter):
+    s = qr_adapter
+    first = await s.adapter.auth_start()
+    s.poll.return_value = {"status": "pending"}
+    s.clock.now += 20
+    reopened = await s.adapter.auth_status()
+    assert (
+        reopened["authorization"]["verification_url"]
+        == first["authorization"]["verification_url"]
+    )
+    assert reopened["authorization"]["expires_in"] == 280
+    assert await s.adapter.auth_start() == reopened
+    s.begin.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_employee_denial_notification_allows_fresh_qr(qr_adapter):
+    s = qr_adapter
+    s.state["app_ready"] = True
+    await s.adapter.auth_start()
+    s.state.update(status="unauthorized", last_error="Employee declined authorization")
+    s.adapter._notification("status", dict(s.state))
+    result = await s.adapter.auth_start()
+    assert result["status"] == "authorizing"
+    assert result["authorization"]["stage"] == "employee"
+    assert result["last_error"] == ""
+    assert sum(method == "auth.start" for method, _ in s.calls) == 2
+    s.begin.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_explicit_reauthorization_stops_running_worker_and_pending_inbound(
+    qr_adapter,
+):
+    s = qr_adapter
+    s.state.update(status="running", app_ready=True)
+    pending = asyncio.create_task(asyncio.Event().wait())
+    s.adapter._inbound_tasks.add(pending)
+    result = await s.adapter.auth_start()
+    assert pending.cancelled()
+    assert result["authorization"]["stage"] == "employee"
+    assert [method for method, _ in s.calls] == ["auth.status", "stop", "auth.start"]
+    s.begin.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_terminated_adapter_discards_secrets_and_ignores_late_notifications(
+    qr_adapter,
+):
+    s = qr_adapter
+    s.worker.secrets = ("ephemeral-test-secret",)
+    await s.adapter.terminate()
+    before = dict(s.adapter.employee_status)
+    s.adapter._notification("status", {"status": "running", "app_ready": True})
+    s.adapter._notification("inbound", inbound())
+    assert s.adapter.employee_status == before
+    assert s.worker.secrets == ()
+    assert not s.adapter._inbound_tasks
+
+
+@pytest.mark.asyncio
+async def test_initial_registration_error_does_not_expose_remote_detail(qr_adapter):
+    s = qr_adapter
+    s.begin.side_effect = RuntimeError("private-external-response")
+    result = await s.adapter.auth_start()
+    assert result["status"] == "error"
+    assert result["authorization"] is None
+    assert "private" not in json.dumps(result)
+    assert s.adapter._registration is None
+    assert await s.adapter.auth_status() == result
+    s.begin.side_effect = None
+    retried = await s.adapter.auth_start()
+    assert retried["authorization"]["stage"] == "application"
+    assert retried["last_error"] == ""
+
+
+@pytest.mark.asyncio
+async def test_terminate_during_employee_auth_does_not_restore_qr(qr_adapter):
+    s = qr_adapter
+    s.state["app_ready"] = True
+    request = s.worker.request.side_effect
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed_request(method, params=None, **kwargs):
+        if method == "auth.start":
+            entered.set()
+            await release.wait()
+        return await request(method, params, **kwargs)
+
+    s.worker.request.side_effect = delayed_request
+    task = asyncio.create_task(s.adapter.auth_start())
+    await entered.wait()
+    await s.adapter.terminate()
+    release.set()
+    assert (await task)["authorization"] is None
+    assert s.adapter._authorization is None
+    assert s.adapter._closed

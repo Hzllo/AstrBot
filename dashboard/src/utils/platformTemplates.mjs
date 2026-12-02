@@ -18,7 +18,11 @@ export function hasPlatformTemplate(platform, templates) {
 export function safeAuthorizationUrl(value) {
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password
+    return url.protocol === "https:" &&
+      !url.username &&
+      !url.password &&
+      !url.port &&
+      ["accounts.feishu.cn", "open.feishu.cn"].includes(url.hostname)
       ? url.href
       : "";
   } catch {

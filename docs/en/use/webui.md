@@ -31,7 +31,7 @@ Old log, trace, conversation, and statistics URLs still redirect to the correspo
 
 ## Documentation Navigation
 
-Employee account integration is under **Bots → Create bot → 飞书数字员工（员工账号）**. Save and enable the bot, then authorize the employee in its connection settings. The system plugin switch is under **Extensions → Installed**. See [Feishu employee](./feishu-employee.md) for permissions and setup.
+Employee account integration is under **Bots → Create bot → 飞书数字员工（员工账号）**. Save and connect, then scan the initialization and employee authorization QR codes in connection settings without entering application credentials. The original **Feishu (Lark)** integration remains independent. The system plugin switch is under **Extensions → Installed**. See [Feishu employee](./feishu-employee.md) for permissions and setup.
 
 The **Usage → Plugins** documentation group contains Plugins, MCP, and Skills. **Usage → AstrBot Built-in AI** contains Agent Sandbox, SubAgent Orchestration, Proactive Capabilities, Web Search, Knowledge Base, and Context Compression. Their URLs remain unchanged.
 

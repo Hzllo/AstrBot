@@ -6,6 +6,7 @@ import {
   stat,
   rm,
   realpath,
+  readFile,
 } from "node:fs/promises";
 import {
   basename,
@@ -60,6 +61,8 @@ export class FeishuWorker {
     this.scope = [];
     this.lastError = null;
     this.config = null;
+    this.appReady = false;
+    this.initializingApp = false;
     this.running = false;
     this.generation = 0;
     this.timer = null;
@@ -71,6 +74,7 @@ export class FeishuWorker {
   status() {
     return {
       status: this.currentStatus,
+      app_ready: this.appReady,
       account: this.account,
       scope: this.scope,
       last_error: this.lastError,
@@ -141,7 +145,8 @@ export class FeishuWorker {
   async configure(params) {
     if (
       this.currentStatus === "running" ||
-      this.currentStatus === "authorizing"
+      this.currentStatus === "authorizing" ||
+      this.initializingApp
     )
       throw fail("BUSY", "Stop the instance before configuring it");
     if (
@@ -149,11 +154,8 @@ export class FeishuWorker {
       !isAbsolute(params.data_dir || "")
     )
       throw fail("INVALID_CONFIG", "Runtime and data paths must be absolute");
-    if (
-      !/^cli_[a-f\d]{16}$/i.test(params.app_id || "") ||
-      !/^[\w-]{1,64}$/.test(params.profile || "")
-    )
-      throw fail("INVALID_CONFIG", "App ID and profile are required");
+    if (!/^[\w-]{1,64}$/.test(params.profile || ""))
+      throw fail("INVALID_CONFIG", "A private CLI profile is required");
     if (
       !Array.isArray(params.allowed_chat_ids) ||
       params.allowed_chat_ids.length > 200 ||
@@ -167,8 +169,10 @@ export class FeishuWorker {
       throw fail("INVALID_CONFIG", "CLI path must be a file");
     await mkdir(params.data_dir, { recursive: true, mode: 0o700 });
     const configuration = {
-      ...params,
-      app_secret: undefined,
+      cli_path: params.cli_path,
+      data_dir: params.data_dir,
+      profile: params.profile,
+      allowed_chat_ids: params.allowed_chat_ids,
       allow_all_chats: params.allow_all_chats === true,
       poll_interval_ms: params.poll_interval_ms ?? 30000,
     };
@@ -180,16 +184,86 @@ export class FeishuWorker {
       throw fail("INVALID_CONFIG", "Polling interval is invalid");
     this.state?.close();
     this.state = new TransportState(join(params.data_dir, "transport.sqlite"));
+    this.config = configuration;
+    await this.loadApplication();
+    this.currentStatus = "unauthorized";
+    this.account = null;
+    this.scope = [];
+    this.lastError = null;
+    return this.status();
+  }
+
+  async loadApplication() {
+    this.appReady = false;
+    this.config.app_id = null;
+    const profile = this.state.get("configured_profile");
+    if (profile && profile !== this.config.profile)
+      throw fail(
+        "ACCOUNT_CHANGED",
+        "This instance's CLI profile cannot be changed",
+      );
+    let stored;
+    try {
+      stored = JSON.parse(
+        await readFile(
+          join(this.config.data_dir, "cli", "config.json"),
+          "utf8",
+        ),
+      );
+    } catch (error) {
+      if (error.code === "ENOENT") return;
+      throw fail(
+        "INVALID_CONFIG",
+        "The private application configuration could not be loaded",
+      );
+    }
+    const app = stored.apps?.find((item) => item.name === this.config.profile);
+    if (!app) return;
+    if (!/^cli_[a-f\d]{16}$/i.test(app.appId || "") || !app.appSecret)
+      throw fail(
+        "INVALID_CONFIG",
+        "The private application configuration is incomplete",
+      );
+    const configuredApp = this.state.get("configured_app_id");
+    if (configuredApp && configuredApp !== app.appId)
+      throw fail(
+        "ACCOUNT_CHANGED",
+        "This instance's application identity changed",
+      );
+    this.state.set("configured_app_id", app.appId);
+    this.state.set("configured_profile", this.config.profile);
+    this.config.app_id = app.appId;
+    this.appReady = true;
+  }
+
+  async configureApp(params) {
+    if (!this.config)
+      throw fail("NOT_CONFIGURED", "Configure the employee instance first");
+    if (this.running || this.authTask || this.initializingApp)
+      throw fail(
+        "BUSY",
+        "Stop the instance before configuring its application",
+      );
+    if (
+      !/^cli_[a-f\d]{16}$/i.test(params.app_id || "") ||
+      typeof params.app_secret !== "string" ||
+      !params.app_secret.trim() ||
+      params.app_secret.length > 4096 ||
+      /[\r\n]/.test(params.app_secret)
+    )
+      throw fail(
+        "INVALID_CONFIG",
+        "Valid application QR credentials are required",
+      );
     const configuredApp = this.state.get("configured_app_id");
     if (configuredApp && configuredApp !== params.app_id)
       throw fail(
         "ACCOUNT_CHANGED",
-        "This instance already has a configured App ID; create a separate instance",
+        "This instance already has a configured App ID; use its existing application",
       );
-    // CLI initialization can touch shared credentials even before authorization succeeds.
-    this.state.set("configured_app_id", params.app_id);
-    this.config = configuration;
-    if (params.app_secret)
+    this.initializingApp = true;
+    try {
+      // Initialization saves the profile before its network probe can fail.
       await this.cli(
         [
           "config",
@@ -200,18 +274,27 @@ export class FeishuWorker {
           "--brand",
           "feishu",
           "--name",
-          params.profile,
+          this.config.profile,
         ],
         { input: `${params.app_secret}\n` },
-      );
-    this.currentStatus = "unauthorized";
-    this.account = null;
-    this.scope = [];
-    this.lastError = null;
-    return this.status();
+      ).finally(() => this.loadApplication());
+      if (!this.appReady || this.config.app_id !== params.app_id)
+        throw fail(
+          "INVALID_CONFIG",
+          "Application setup did not save its private profile",
+        );
+      this.currentStatus = "unauthorized";
+      this.account = null;
+      this.scope = [];
+      this.lastError = null;
+      return this.status();
+    } finally {
+      this.initializingApp = false;
+    }
   }
 
   async checkAccount() {
+    if (!this.appReady) return this.status();
     const status = await this.cli(["auth", "status", "--json"]);
     const user = status.identities?.user;
     if (status.appId !== this.config.app_id || user?.available !== true) {
@@ -294,6 +377,10 @@ export class FeishuWorker {
   }
 
   async authorize() {
+    if (this.initializingApp)
+      throw fail("BUSY", "Application QR setup is still in progress");
+    if (!this.appReady)
+      throw fail("APP_REQUIRED", "Complete application QR setup first");
     if (this.running)
       throw fail("BUSY", "Stop the instance before authorizing");
     if (this.authTask)
@@ -1026,6 +1113,8 @@ export class FeishuWorker {
     switch (method) {
       case "configure":
         return this.configure(params);
+      case "app.configure":
+        return this.configureApp(params);
       case "auth.status":
         return this.authTask ? this.status() : this.checkAccount();
       case "auth.start":

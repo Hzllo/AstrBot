@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, writeFile, readFile, rm, chmod } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  writeFile,
+  readFile,
+  rm,
+  chmod,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -20,8 +27,12 @@ async function session(t, initial = {}) {
   await writeFile(
     bootstrap,
     `import {serve} from ${JSON.stringify(pathToFileURL(main).href)};
-import {FeishuWorker} from ${JSON.stringify(new URL("./transport.mjs", import.meta.url).href)};
-import {runBufferedProcess} from ${JSON.stringify(new URL("./process-runner.mjs", import.meta.url).href)};
+import {FeishuWorker} from ${JSON.stringify(
+      new URL("./transport.mjs", import.meta.url).href,
+    )};
+import {runBufferedProcess} from ${JSON.stringify(
+      new URL("./process-runner.mjs", import.meta.url).href,
+    )};
 serve(new FeishuWorker((event,data)=>process.stdout.write(JSON.stringify({event,data})+'\\n'),(command,args,options)=>runBufferedProcess(process.execPath,[command,...args],options)));
 `,
   );
@@ -35,9 +46,22 @@ const state = JSON.parse(fs.readFileSync(${JSON.stringify(fixture)}, 'utf8'));
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args)+'\\n');
 const value = flag => args[args.indexOf(flag)+1];
 const ok = data => console.log(JSON.stringify({ok:true,identity:'user',data}));
-if (args.includes('config')) console.log('{}');
-else if (args.includes('status')) { if(state.hang_status){fs.writeFileSync(${JSON.stringify(join(dir, "cli-pid"))},String(process.pid));setInterval(()=>{},1000);} else console.log(JSON.stringify({appId:'cli_1234567890abcdef',identity:state.unauthorized?'none':'user',identities:{user:{available:!state.unauthorized,openId:'ou_owner',scope:state.scopes??${JSON.stringify(scopes)}}}})); }
-else if (args.includes('login')) { const finish=()=>{if(!args.includes('--no-wait')) {state.unauthorized=false;fs.writeFileSync(${JSON.stringify(fixture)},JSON.stringify(state));} console.log(JSON.stringify(args.includes('--no-wait')?{verification_url:'https://accounts.feishu.cn/verify',device_code:'fake-device',expires_in:600}:{ok:true}));};if(state.delay_auth_ms&&!args.includes('--no-wait'))setTimeout(finish,state.delay_auth_ms);else finish(); }
+if (args.includes('config')) {
+ const secret=fs.readFileSync(0,'utf8');
+ if(secret!=='fake-secret\\n'||state.fail_config_before_save){console.error('fake-secret initialization failed');process.exit(1);}
+ const configDir=process.env.LARKSUITE_CLI_CONFIG_DIR;
+ fs.mkdirSync(configDir,{recursive:true});
+ fs.writeFileSync(require('node:path').join(configDir,'config.json'),JSON.stringify({apps:[{name:value('--name'),appId:value('--app-id'),appSecret:'keychain-reference',brand:'feishu'}]}));
+ if(state.fail_config_after_save){console.error('fake-secret probe failed');process.exit(1);}
+ console.log('{}');
+} else if (args.includes('status')) { if(state.hang_status){fs.writeFileSync(${JSON.stringify(
+      join(dir, "cli-pid"),
+    )},String(process.pid));setInterval(()=>{},1000);} else {const config=JSON.parse(fs.readFileSync(require('node:path').join(process.env.LARKSUITE_CLI_CONFIG_DIR,'config.json'),'utf8'));const app=config.apps.find(app=>app.name===value('--profile'));console.log(JSON.stringify({appId:app?.appId,identity:state.unauthorized?'none':'user',identities:{user:{available:!state.unauthorized,openId:'ou_owner',scope:state.scopes??${JSON.stringify(
+      scopes,
+    )}}}}));} }
+else if (args.includes('login')) { const finish=()=>{if(!args.includes('--no-wait')) {state.unauthorized=false;fs.writeFileSync(${JSON.stringify(
+      fixture,
+    )},JSON.stringify(state));} console.log(JSON.stringify(args.includes('--no-wait')?{verification_url:'https://accounts.feishu.cn/verify',device_code:'fake-device',expires_in:600}:{ok:true}));};if(state.delay_auth_ms&&!args.includes('--no-wait'))setTimeout(finish,state.delay_auth_ms);else finish(); }
 else if (args.includes('/open-apis/authen/v1/user_info')) {const finish=()=>ok({open_id:state.owner||'ou_owner',tenant_key:state.tenant||'tenant_one',name:'Employee'});if(state.delay_user_info_ms)setTimeout(finish,state.delay_user_info_ms);else finish();}
 else if (args.includes('+messages-search')) ok(state.pages?.[args.includes('--page-token')?value('--page-token'):'']||{messages:state.messages,has_more:!!state.has_more,notice:state.notice||''});
 else if (args.includes('+messages-resources-download')) {const path=require('node:path');const output=value('--output')+(!path.extname(value('--output'))?(state.download_extension||''):'');fs.writeFileSync(output,Buffer.from('fake-media'));ok({saved_path:state.saved_path||path.resolve(output),size_bytes:10});}
@@ -114,14 +138,22 @@ else if (args.some(v=>v.startsWith('/open-apis/im/v1/messages/'))) {
     request("configure", {
       cli_path: cli,
       data_dir: join(dir, "private data"),
-      app_id: "cli_1234567890abcdef",
-      app_secret: "fake-secret",
       profile: "employee-test",
       allowed_chat_ids: ["oc_allowed"],
       allow_all_chats: false,
       poll_interval_ms: 60,
       ...overrides,
     });
+  const configureApp = (overrides) =>
+    request("app.configure", {
+      app_id: "cli_1234567890abcdef",
+      app_secret: "fake-secret",
+      ...overrides,
+    });
+  const ready = async (overrides) => {
+    const configured = await configure(overrides);
+    return configured.ok ? configureApp() : configured;
+  };
   const restart = async () => {
     child.kill("SIGKILL");
     await new Promise((resolve) => child.once("exit", resolve));
@@ -130,6 +162,8 @@ else if (args.some(v=>v.startsWith('/open-apis/im/v1/messages/'))) {
   return {
     request,
     configure,
+    configureApp,
+    ready,
     events,
     update,
     until,
@@ -142,9 +176,126 @@ else if (args.some(v=>v.startsWith('/open-apis/im/v1/messages/'))) {
   };
 }
 
+test("a fresh employee instance waits for application QR setup without using external credentials", async (t) => {
+  const s = await session(t);
+  const configured = await s.configure();
+  assert.equal(configured.ok, true);
+  assert.deepEqual(configured.result, {
+    status: "unauthorized",
+    app_ready: false,
+    account: null,
+    scope: [],
+    last_error: null,
+  });
+  const status = await s.request("auth.status");
+  assert.deepEqual(status.result, configured.result);
+  const authorization = await s.request("auth.start");
+  assert.equal(authorization.error.code, "APP_REQUIRED");
+  await assert.rejects(readFile(s.log, "utf8"), { code: "ENOENT" });
+});
+
+test("application QR credentials initialize only the private profile and stay out of responses and arguments", async (t) => {
+  const s = await session(t);
+  await s.configure();
+  const application = await s.configureApp();
+  assert.equal(application.ok, true);
+  assert.equal(application.result.app_ready, true);
+  assert.equal(application.result.status, "unauthorized");
+  assert.equal(JSON.stringify(application).includes("fake-secret"), false);
+  const status = await s.request("auth.status");
+  assert.equal(status.result.status, "authorized");
+  const calls = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.deepEqual(calls[0], [
+    "config",
+    "init",
+    "--app-id",
+    "cli_1234567890abcdef",
+    "--app-secret-stdin",
+    "--brand",
+    "feishu",
+    "--name",
+    "employee-test",
+    "--profile",
+    "employee-test",
+  ]);
+  assert.equal(calls.flat().includes("fake-secret"), false);
+});
+
+test("restarting reloads this instance's application without repeating application setup", async (t) => {
+  const s = await session(t);
+  await s.ready();
+  await s.request("auth.status");
+  const before = await readFile(s.log, "utf8");
+  await s.restart();
+  const configured = await s.configure();
+  assert.equal(configured.result.app_ready, true);
+  const status = await s.request("auth.status");
+  assert.equal(status.result.status, "authorized");
+  const calls = (await readFile(s.log, "utf8")).slice(before.length);
+  assert.equal(calls.includes('"init"'), false);
+});
+
+test("an unrelated CLI profile is never adopted as the employee's application", async (t) => {
+  const s = await session(t);
+  const cliDir = join(s.dir, "private data", "cli");
+  await mkdir(cliDir, { recursive: true });
+  await writeFile(
+    join(cliDir, "config.json"),
+    JSON.stringify({
+      currentApp: "another-profile",
+      apps: [
+        {
+          name: "another-profile",
+          appId: "cli_0000000000000000",
+          appSecret: "keychain-reference",
+        },
+      ],
+    }),
+  );
+  assert.equal((await s.configure()).result.app_ready, false);
+  assert.equal((await s.request("auth.status")).result.app_ready, false);
+  await assert.rejects(readFile(s.log, "utf8"), { code: "ENOENT" });
+});
+
+test("application initialization remains retryable if saving credentials fails", async (t) => {
+  const s = await session(t, { fail_config_before_save: true });
+  await s.configure();
+  const failed = await s.configureApp();
+  assert.equal(failed.error.code, "PROCESS_EXIT");
+  assert.equal(JSON.stringify(failed).includes("fake-secret"), false);
+  assert.equal((await s.request("auth.status")).result.app_ready, false);
+  await s.restart();
+  await s.configure();
+  await s.update({ fail_config_before_save: false });
+  const retry = await s.configureApp({ app_id: "cli_0000000000000000" });
+  assert.equal(retry.ok, true);
+  assert.equal(retry.result.app_ready, true);
+  assert.equal((await s.request("auth.status")).result.status, "authorized");
+});
+
+test("a saved application remains ready and cannot be replaced when the post-save network probe fails", async (t) => {
+  const s = await session(t, { fail_config_after_save: true });
+  await s.configure();
+  const failed = await s.configureApp();
+  assert.equal(failed.error.code, "PROCESS_EXIT");
+  assert.equal(JSON.stringify(failed).includes("fake-secret"), false);
+  assert.equal((await s.request("auth.status")).result.app_ready, true);
+  const replaced = await s.configureApp({ app_id: "cli_0000000000000000" });
+  assert.equal(replaced.error.code, "ACCOUNT_CHANGED");
+  await s.restart();
+  assert.equal((await s.configure()).result.app_ready, true);
+  await s.update({ fail_config_after_save: false });
+  assert.equal((await s.configureApp()).ok, true);
+  const authorization = await s.request("auth.start");
+  assert.equal(authorization.ok, true);
+});
+
 test("worker binds the actual employee and denies an unapproved chat", async (t) => {
   const s = await session(t);
-  assert.equal((await s.configure()).ok, true);
+  assert.equal((await s.ready()).ok, true);
   const status = await s.request("auth.status");
   assert.deepEqual(status.result.account, {
     open_id: "ou_owner",
@@ -176,7 +327,7 @@ test("worker seeds history, emits a real group mention with reply metadata once,
     sender: { id: "ou_friend", sender_type: "user" },
   };
   const s = await session(t, { messages: [old] });
-  await s.configure();
+  await s.ready();
   assert.equal((await s.request("start")).ok, true);
   assert.equal(s.events.filter((e) => e.event === "inbound").length, 0);
   const fresh = {
@@ -242,7 +393,7 @@ test("worker seeds history, emits a real group mention with reply metadata once,
 
 test("a generated reply is retried as delivery only and is confirmed without another inbound event", async (t) => {
   const s = await session(t);
-  await s.configure();
+  await s.ready();
   await s.request("start");
   const message = {
     message_id: "om_question",
@@ -266,7 +417,7 @@ test("a generated reply is retried as delivery only and is confirmed without ano
   assert.equal(first.ok, false);
   await s.request("complete", { message_id: "om_question", outcome: "failed" });
   await s.restart();
-  await s.configure();
+  await s.ready();
   await s.update({ fail_send: false });
   await s.request("start");
   await s.until(() => s.events.some((e) => e.event === "delivery"));
@@ -295,7 +446,7 @@ test("a generated reply is retried as delivery only and is confirmed without ano
 
 test("authorization exposes only the verification fields and refuses employee rebinding", async (t) => {
   const s = await session(t, { unauthorized: true, delay_auth_ms: 250 });
-  await s.configure();
+  await s.ready();
   const authorization = await s.request("auth.start");
   assert.equal(authorization.ok, true);
   assert.equal(
@@ -325,7 +476,7 @@ test("authorization exposes only the verification fields and refuses employee re
 
 test("image attachments and file replies use private staged paths and employee identity", async (t) => {
   const s = await session(t);
-  await s.configure();
+  await s.ready();
   await s.request("start");
   const message = {
     message_id: "om_image",
@@ -378,7 +529,7 @@ test("image attachments and file replies use private staged paths and employee i
 
 test("worker restart does not rerun a dispatched Agent and exposes uncertainty", async (t) => {
   const s = await session(t);
-  await s.configure();
+  await s.ready();
   await s.request("start");
   await s.update({
     messages: [
@@ -395,7 +546,7 @@ test("worker restart does not rerun a dispatched Agent and exposes uncertainty",
   });
   await s.until(() => s.events.some((e) => e.event === "inbound"));
   await s.restart();
-  await s.configure();
+  await s.ready();
   const started = await s.request("start");
   assert.match(started.result.last_error, /uncertain/i);
   await new Promise((r) => setTimeout(r, 250));
@@ -404,7 +555,7 @@ test("worker restart does not rerun a dispatched Agent and exposes uncertainty",
 
 test("incomplete pagination never establishes a baseline or emits inbound", async (t) => {
   const s = await session(t, { has_more: true });
-  await s.configure();
+  await s.ready();
   const start = await s.request("start");
   assert.equal(start.ok, false);
   assert.equal(start.error.code, "INCOMPLETE_SEARCH");
@@ -415,7 +566,7 @@ test("incomplete pagination never establishes a baseline or emits inbound", asyn
 
 test("stdin EOF terminates an in-flight CLI child and exits the private worker", async (t) => {
   const s = await session(t, { hang_status: true });
-  await s.configure();
+  await s.ready();
   const pending = s.request("auth.status");
   let pid;
   const limit = Date.now() + 3000;
@@ -445,7 +596,7 @@ test("a quoted message contains the actual readable parent and a proactive threa
     sender: { id: "ou_other", sender_type: "user", name: "Quoted sender" },
   };
   const s = await session(t, { messages: [parent] });
-  await s.configure();
+  await s.ready();
   await s.request("start");
   const question = {
     ...parent,
@@ -486,7 +637,7 @@ test("a quoted message contains the actual readable parent and a proactive threa
 
 test("all generated parts finish delivery before the next message in that conversation is dispatched", async (t) => {
   const s = await session(t);
-  await s.configure();
+  await s.ready();
   await s.request("start");
   const first = {
     message_id: "om_parts",
@@ -576,7 +727,7 @@ test("all search pages establish the baseline and later emit only the new page i
     next: { messages: [old], has_more: false },
   };
   const s = await session(t, { messages: [old], pages });
-  await s.configure();
+  await s.ready();
   assert.equal((await s.request("start")).ok, true);
   assert.equal(s.events.filter((e) => e.event === "inbound").length, 0);
   const fresh = {
@@ -598,7 +749,7 @@ test("all search pages establish the baseline and later emit only the new page i
 
 test("CLI errors never expose raw credentials through responses or status notifications", async (t) => {
   const s = await session(t);
-  await s.configure();
+  await s.ready();
   await s.request("start");
   await s.update({
     fail_send: true,
@@ -620,7 +771,7 @@ test("CLI errors never expose raw credentials through responses or status notifi
 
 test("cancelling an inbound prevents queued and new output from sending after the current CLI call", async (t) => {
   const s = await session(t);
-  await s.configure();
+  await s.ready();
   await s.request("start");
   const message = {
     message_id: "om_cancel",
@@ -684,14 +835,14 @@ test("cancelling an inbound prevents queued and new output from sending after th
 
 test("changing an already-bound App ID is rejected before CLI initialization touches shared credentials", async (t) => {
   const s = await session(t);
-  await s.configure();
+  await s.ready();
   await s.request("auth.status");
   const before = (await readFile(s.log, "utf8"))
     .split("\n")
     .filter(Boolean)
     .map(JSON.parse)
     .filter((args) => args.includes("init")).length;
-  const changed = await s.configure({
+  const changed = await s.configureApp({
     app_id: "cli_0000000000000000",
     app_secret: "replacement-secret",
   });
@@ -705,9 +856,9 @@ test("changing an already-bound App ID is rejected before CLI initialization tou
   assert.equal(after, before);
 });
 
-test("partial authorization without required scopes still pins App ID before any later CLI initialization", async (t) => {
+test("partial employee authorization keeps the configured application immutable across restart", async (t) => {
   const s = await session(t, { scopes: "search:message" });
-  assert.equal((await s.configure()).result.account, null);
+  assert.equal((await s.ready()).result.account, null);
   const partial = await s.request("auth.status");
   assert.equal(partial.error.code, "MISSING_SCOPE");
   const initCount = async () =>
@@ -718,7 +869,8 @@ test("partial authorization without required scopes still pins App ID before any
       .filter((args) => args.includes("init")).length;
   const before = await initCount();
   await s.restart();
-  const changed = await s.configure({
+  await s.configure();
+  const changed = await s.configureApp({
     app_id: "cli_0000000000000000",
     app_secret: "replacement-secret",
   });
@@ -729,7 +881,7 @@ test("partial authorization without required scopes still pins App ID before any
 
 test("missing search chat metadata pauses the window instead of permanently completing the message", async (t) => {
   const s = await session(t);
-  await s.configure();
+  await s.ready();
   await s.request("start");
   const unknown = {
     message_id: "om_unknown_chat",
@@ -756,7 +908,7 @@ test("missing search chat metadata pauses the window instead of permanently comp
 
 test("an extensionless file uses the actual confined CLI saved path", async (t) => {
   const s = await session(t);
-  await s.configure();
+  await s.ready();
   await s.request("start");
   const file = {
     message_id: "om_readme",
@@ -778,7 +930,7 @@ test("an extensionless file uses the actual confined CLI saved path", async (t) 
 
 test("a CLI saved path outside the private media directory is rejected without emitting an attachment", async (t) => {
   const s = await session(t);
-  await s.configure();
+  await s.ready();
   await s.request("start");
   const outside = join(s.dir, "outside.txt");
   await writeFile(outside, "must not import");
@@ -806,7 +958,7 @@ test("a CLI saved path outside the private media directory is rejected without e
 
 test("cancellation during employee identity validation prevents the subsequent message launch", async (t) => {
   const s = await session(t);
-  await s.configure({ poll_interval_ms: 500 });
+  await s.ready({ poll_interval_ms: 500 });
   await s.request("start");
   const message = {
     message_id: "om_cancel_auth",

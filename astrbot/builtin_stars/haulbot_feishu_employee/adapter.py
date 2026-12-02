@@ -3,9 +3,11 @@
 import asyncio
 import hashlib
 import json
+import math
 import os
+import time
 from pathlib import Path
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
 
 from astrbot.api.message_components import At, File, Image, Plain, Reply
@@ -20,6 +22,12 @@ from astrbot.api.platform import (
 )
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.register import platform_cls_map, register_platform_adapter
+from astrbot.core.platform.sources.lark.app_registration import (
+    DEFAULT_FEISHU_OPEN_DOMAIN,
+    LarkAppRegistration,
+    poll_app_registration_once,
+    request_app_registration,
+)
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 from .worker_client import WorkerClient, WorkerError
@@ -29,18 +37,10 @@ DEFAULT_CONFIG = {
     "type": TYPE,
     "id": TYPE,
     "enable": False,
-    "app_id": "",
-    "app_secret": "",
     "allowed_chat_ids": [],
     "allow_all_chats": False,
 }
 SCHEMA = {
-    "app_id": {
-        "type": "string",
-        "description": "应用 ID",
-        "hint": "飞书员工账号实例首次配置后 App ID 固定（包括尚未完成授权的实例）；更换应用须创建新的机器人实例。其他平台按其接入说明配置。",
-        "show_key": True,
-    },
     "allowed_chat_ids": {
         "type": "list",
         "description": "允许处理的聊天 ID",
@@ -81,10 +81,48 @@ def message_text(content: str, message_type: str) -> str:
 
 
 def safe_status(value: dict) -> dict:
-    """Expose account and authorization state, never CLI credential objects."""
+    """Expose account and authorization state, never CLI credential objects.
+
+    Args:
+        value: Internal employee state and optional public QR information.
+
+    Returns:
+        Whitelisted fields with only valid Feishu verification URLs.
+    """
     account = value.get("account")
+    authorization = value.get("authorization")
+    safe_authorization = None
+    if isinstance(authorization, dict):
+        url = str(authorization.get("verification_url") or "")
+        try:
+            parsed = urlsplit(url)
+            valid_url = (
+                parsed.scheme == "https"
+                and parsed.hostname in {"accounts.feishu.cn", "open.feishu.cn"}
+                and not parsed.username
+                and not parsed.password
+                and parsed.port in {None, 443}
+                and not parsed.fragment
+            )
+        except ValueError:
+            valid_url = False
+        expires = authorization.get("expires_in")
+        if (
+            valid_url
+            and authorization.get("stage") in {"application", "employee"}
+            and isinstance(expires, int)
+            and not isinstance(expires, bool)
+            and 0 < expires <= 3600
+        ):
+            safe_authorization = {
+                "stage": authorization["stage"],
+                "verification_url": url,
+                "user_code": str(authorization.get("user_code") or "")[:256],
+                "expires_in": expires,
+            }
     return {
         "status": str(value.get("status", "unauthorized")),
+        "app_ready": value.get("app_ready") is True,
         "account": {
             key: str(account.get(key, "")) for key in ("open_id", "tenant_key", "name")
         }
@@ -94,6 +132,7 @@ def safe_status(value: dict) -> dict:
         if isinstance(value.get("scope"), list)
         else [],
         "last_error": str(value.get("last_error") or "")[:500],
+        "authorization": safe_authorization,
     }
 
 
@@ -144,11 +183,6 @@ class EmployeeMessageEvent(AstrMessageEvent):
 class FeishuEmployeeAdapter(Platform):
     def __init__(self, platform_config, platform_settings, event_queue):
         super().__init__(platform_config, event_queue)
-        if (
-            not str(platform_config.get("app_id", "")).strip()
-            or not str(platform_config.get("app_secret", "")).strip()
-        ):
-            raise ValueError("Feishu App ID and App Secret are required.")
         allowed = platform_config.get("allowed_chat_ids", [])
         if not isinstance(allowed, list) or any(
             not isinstance(item, str) for item in allowed
@@ -166,6 +200,12 @@ class FeishuEmployeeAdapter(Platform):
         self._inbound_tasks: set[asyncio.Task] = set()
         self._ready = asyncio.Event()
         self._authorization_lock = asyncio.Lock()
+        self._authorization: dict | None = None
+        self._authorization_deadline = 0.0
+        self._registration: LarkAppRegistration | None = None
+        self._registration_poll_at = 0.0
+        self._registration_interval = 0
+        self._pending_app: dict | None = None
         self._closed = False
 
     def meta(self):
@@ -189,9 +229,7 @@ class FeishuEmployeeAdapter(Platform):
                 "Bundled Feishu runtime is missing. Install a complete HaulBot package."
             )
         self.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.worker = WorkerClient(
-            self._notification, secrets=(str(self.config["app_secret"]),)
-        )
+        self.worker = WorkerClient(self._notification)
         try:
             await self.worker.open(node, root / "worker" / "main.mjs")
             result = await self.worker.request(
@@ -199,8 +237,6 @@ class FeishuEmployeeAdapter(Platform):
                 {
                     "cli_path": str(cli),
                     "data_dir": str(self.data_dir.resolve()),
-                    "app_id": self.config["app_id"],
-                    "app_secret": self.config["app_secret"],
                     "profile": self.profile,
                     "allowed_chat_ids": sorted(self.allowed_chats),
                     "allow_all_chats": self.allow_all,
@@ -213,7 +249,7 @@ class FeishuEmployeeAdapter(Platform):
                 await self.auth_status()
             except WorkerError as exc:
                 self.employee_status = safe_status(
-                    {"status": "error", "last_error": str(exc)}
+                    {**self.employee_status, "status": "error", "last_error": str(exc)}
                 )
             await self.worker.wait()
         finally:
@@ -221,42 +257,272 @@ class FeishuEmployeeAdapter(Platform):
             await self.terminate()
 
     def _notification(self, event, data):
+        if self._closed:
+            return
         if event == "status" and isinstance(data, dict):
             self.employee_status = safe_status(data)
-        elif event == "inbound" and isinstance(data, dict) and not self._closed:
+        elif event == "inbound" and isinstance(data, dict):
             task = asyncio.create_task(self.handle_inbound(data))
             self._inbound_tasks.add(task)
             task.add_done_callback(self._inbound_tasks.discard)
 
+    def _authorization_status(self):
+        """Return the public QR step with its remaining lifetime.
+
+        Returns:
+            Whitelisted employee state and the active public verification URL.
+        """
+        authorization = self._authorization
+        if authorization:
+            authorization = {
+                **authorization,
+                "expires_in": math.ceil(
+                    self._authorization_deadline - time.monotonic()
+                ),
+            }
+        return safe_status({**self.employee_status, "authorization": authorization})
+
     async def auth_status(self):
+        """Advance the active QR step and report the employee connection.
+
+        Returns:
+            Safe connection state, including the current QR step if pending.
+
+        Raises:
+            WorkerError: The instance is closed or its worker is unavailable.
+        """
         await asyncio.wait_for(self._ready.wait(), 10)
         if self.worker is None or self._closed:
             raise WorkerError("Feishu worker is unavailable. Enable or reload the bot.")
+        begin_employee_auth = False
         async with self._authorization_lock:
-            self.employee_status = safe_status(await self.worker.request("auth.status"))
-            if self.employee_status["status"] == "authorized" and (
-                self.allow_all or self.allowed_chats
-            ):
-                self.employee_status = safe_status(
-                    await self.worker.request("start", timeout=180)
-                )
-            return self.employee_status
+            if self._closed:
+                raise WorkerError("Feishu employee connection was closed.")
+            if self._pending_app and self.employee_status["status"] == "error":
+                return self._authorization_status()
+            if self._registration:
+                now = time.monotonic()
+                if now >= self._authorization_deadline:
+                    self._registration = None
+                    self._authorization = None
+                    self.employee_status.update(
+                        status="unauthorized",
+                        last_error="The QR code expired. Scan a new code to connect.",
+                    )
+                    return self._authorization_status()
+                if now < self._registration_poll_at:
+                    return self._authorization_status()
+                self._registration_poll_at = now + self._registration_interval
+                try:
+                    result = await poll_app_registration_once(
+                        domain=DEFAULT_FEISHU_OPEN_DOMAIN,
+                        device_code=self._registration.device_code,
+                    )
+                except Exception:
+                    self.employee_status["last_error"] = (
+                        "Unable to check the QR code. Retrying while the code is valid."
+                    )
+                    return self._authorization_status()
+                if self._closed:
+                    raise WorkerError("Feishu employee connection was closed.")
+                status = result.get("status")
+                if status in {"pending", "slow_down"}:
+                    if status == "slow_down":
+                        self._registration_interval = min(
+                            self._registration_interval + 5, 60
+                        )
+                        self._registration_poll_at = (
+                            time.monotonic() + self._registration_interval
+                        )
+                    self.employee_status["last_error"] = ""
+                    return self._authorization_status()
+                self._registration = None
+                self._authorization = None
+                if status != "created":
+                    self.employee_status.update(
+                        status="unauthorized",
+                        last_error={
+                            "denied": "QR connection was cancelled. Scan again to retry.",
+                            "expired": "The QR code expired. Scan a new code to connect.",
+                        }.get(status, "QR connection failed. Scan again to retry."),
+                    )
+                    return self._authorization_status()
+                if (
+                    result.get("tenant_brand") not in {None, "", "feishu"}
+                    or not isinstance(result.get("app_id"), str)
+                    or not result["app_id"].strip()
+                    or not isinstance(result.get("app_secret"), str)
+                    or not result["app_secret"].strip()
+                ):
+                    self.employee_status.update(
+                        status="error",
+                        last_error="Feishu did not return usable application credentials.",
+                    )
+                    return self._authorization_status()
+                self._pending_app = {
+                    "app_id": result["app_id"],
+                    "app_secret": result["app_secret"],
+                }
+                self.worker.secrets = (*self.worker.secrets, result["app_secret"])
+            if self._pending_app:
+                try:
+                    self.employee_status = safe_status(
+                        await self.worker.request("app.configure", self._pending_app)
+                    )
+                except WorkerError:
+                    try:
+                        self.employee_status = safe_status(
+                            await self.worker.request("auth.status")
+                        )
+                    except WorkerError:
+                        pass
+                if not self.employee_status["app_ready"]:
+                    self.employee_status.update(
+                        status="error",
+                        last_error="Unable to finish the connection. Retry to continue.",
+                    )
+                    return self._authorization_status()
+                self._pending_app = None
+                begin_employee_auth = True
+            else:
+                worker_status = safe_status(await self.worker.request("auth.status"))
+                if (
+                    not worker_status["app_ready"]
+                    and not self.employee_status["app_ready"]
+                    and self.employee_status["status"] in {"unauthorized", "error"}
+                    and self.employee_status["last_error"]
+                ):
+                    worker_status.update(
+                        status=self.employee_status["status"],
+                        last_error=self.employee_status["last_error"],
+                    )
+                self.employee_status = worker_status
+                status = self.employee_status["status"]
+                if status != "authorizing":
+                    self._authorization = None
+                elif time.monotonic() >= self._authorization_deadline:
+                    self._authorization = None
+                    self.employee_status.update(
+                        status="unauthorized",
+                        last_error="The QR code expired. Scan a new code to connect.",
+                    )
+                if status == "authorized" and (self.allow_all or self.allowed_chats):
+                    self.employee_status = safe_status(
+                        await self.worker.request("start", timeout=180)
+                    )
+            result = self._authorization_status()
+        if begin_employee_auth:
+            return await self.auth_start()
+        return result
 
     async def auth_start(self):
+        """Start or reuse QR onboarding for this installation's employee.
+
+        Returns:
+            Safe connection state and a public QR code, or a safe error state.
+
+        Raises:
+            WorkerError: The instance is closed or its worker is unavailable.
+        """
         await asyncio.wait_for(self._ready.wait(), 10)
         if self.worker is None or self._closed:
             raise WorkerError("Feishu worker is unavailable. Enable or reload the bot.")
         async with self._authorization_lock:
-            if self.employee_status["status"] == "running":
-                self.employee_status = safe_status(await self.worker.request("stop"))
-                for task in tuple(self._inbound_tasks):
-                    task.cancel()
-                await asyncio.gather(*self._inbound_tasks, return_exceptions=True)
-            result = await self.worker.request("auth.start")
-        return {
-            key: result.get(key, "")
-            for key in ("verification_url", "user_code", "expires_in")
-        }
+            if self._closed:
+                raise WorkerError("Feishu employee connection was closed.")
+            now = time.monotonic()
+            if self._registration and now < self._authorization_deadline:
+                return self._authorization_status()
+            self.employee_status = safe_status(await self.worker.request("auth.status"))
+            if (
+                self._authorization
+                and now < self._authorization_deadline
+                and self.employee_status["status"] == "authorizing"
+            ):
+                return self._authorization_status()
+            self._registration = None
+            self._authorization = None
+            if not self.employee_status["app_ready"] and not self._pending_app:
+                try:
+                    registration = await request_app_registration(
+                        DEFAULT_FEISHU_OPEN_DOMAIN
+                    )
+                    if self._closed:
+                        raise WorkerError("Feishu employee connection was closed.")
+                    authorization = safe_status(
+                        {
+                            "authorization": {
+                                "stage": "application",
+                                "verification_url": registration.verification_uri_complete
+                                or registration.verification_uri,
+                                "user_code": registration.user_code,
+                                "expires_in": registration.expires_in,
+                            }
+                        }
+                    )["authorization"]
+                    if (
+                        not authorization
+                        or not isinstance(registration.device_code, str)
+                        or not registration.device_code
+                        or not isinstance(registration.interval, int)
+                        or isinstance(registration.interval, bool)
+                        or not 1 <= registration.interval <= 60
+                        or registration.device_code
+                        in unquote(authorization["verification_url"])
+                        or registration.device_code in authorization["user_code"]
+                    ):
+                        raise WorkerError("Feishu returned an invalid QR registration.")
+                except Exception:
+                    self.employee_status.update(
+                        status="error",
+                        last_error="Unable to obtain a QR code. Retry to connect.",
+                    )
+                    return self._authorization_status()
+                self._registration = registration
+                self._authorization = authorization
+                self._authorization_deadline = (
+                    time.monotonic() + registration.expires_in
+                )
+                self._registration_interval = registration.interval
+                self._registration_poll_at = (
+                    time.monotonic() + self._registration_interval
+                )
+                self.employee_status.update(status="authorizing", last_error="")
+                return self._authorization_status()
+            if not self._pending_app:
+                if self.employee_status["status"] == "running":
+                    self.employee_status = safe_status(
+                        await self.worker.request("stop")
+                    )
+                    for task in tuple(self._inbound_tasks):
+                        task.cancel()
+                    await asyncio.gather(*self._inbound_tasks, return_exceptions=True)
+                try:
+                    result = await self.worker.request("auth.start")
+                    if self._closed:
+                        raise WorkerError("Feishu employee connection was closed.")
+                    authorization = safe_status(
+                        {
+                            "authorization": {**result, "stage": "employee"},
+                        }
+                    )["authorization"]
+                    if not authorization:
+                        raise WorkerError(
+                            "Feishu returned an invalid employee QR code."
+                        )
+                except WorkerError:
+                    self.employee_status.update(
+                        status="error",
+                        last_error="Unable to obtain the employee QR code. Retry to continue.",
+                    )
+                    return self._authorization_status()
+                self._authorization = authorization
+                self._authorization_deadline = (
+                    time.monotonic() + authorization["expires_in"]
+                )
+                self.employee_status.update(status="authorizing", last_error="")
+                return self._authorization_status()
+        return await self.auth_status()
 
     def _check_target(self, chat_id):
         if not chat_id or not (self.allow_all or chat_id in self.allowed_chats):
@@ -475,8 +741,12 @@ class FeishuEmployeeAdapter(Platform):
         if self._closed:
             return
         self._closed = True
+        self._registration = None
+        self._pending_app = None
+        self._authorization = None
         for task in tuple(self._inbound_tasks):
             task.cancel()
         await asyncio.gather(*self._inbound_tasks, return_exceptions=True)
         if self.worker:
             await self.worker.close()
+            self.worker.secrets = ()

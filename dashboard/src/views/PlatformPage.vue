@@ -323,6 +323,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { useRoute } from "vue-router";
 import { botApi, fileApi, systemConfigApi } from "@/api/v1";
 import AddNewPlatform from "@/components/platform/AddNewPlatform.vue";
 import DeletePlatformDialog from "@/components/platform/DeletePlatformDialog.vue";
@@ -333,11 +334,14 @@ import { copyToClipboard } from "@/utils/clipboard";
 import { getPlatformIcon } from "@/utils/platformUtils";
 
 const { tm } = useModuleI18n("features/platform");
+const route = useRoute();
 
 const configData = ref({});
 const metadata = ref({});
 const loadingPlatforms = ref(true);
-const selectedPlatformId = ref(null);
+const selectedPlatformId = ref(
+  typeof route.query.bot === "string" ? route.query.bot : null,
+);
 const showAddPlatformDialog = ref(false);
 const platformToDelete = ref(null);
 const platformStats = ref({});

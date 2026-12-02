@@ -1,18 +1,20 @@
 # HaulBot 第二期：飞书员工账号数字员工
 
-日期：2026-12-02。方案已获准按本文路线实施；实施、测试、复审与安装包产出以实际结果为准。
+日期：2026-12-02。本文描述当前二期设计；实施、测试、复审与安装包产出以实际结果为准。
 
 ## 1. 已确认的需求与实施边界
 
 - 将同事项目的飞书员工账号收发能力复制移植后进行二开。用户已确认内部授权，保留来源与作者信息，不再以公开仓库许可证缺失阻止移植。
 - 新增默认内置的“飞书数字员工”插件，并在“创建机器人”里提供“飞书数字员工（员工账号）”。
 - 发送身份为实际授权的飞书员工账号；授权或权限失败时明确报错，不改用机器人身份。
+- 一份桌面安装供一名员工使用，绑定全程扫码。首次依次完成本机应用初始化和员工授权，不要求填写 App ID/Secret 或操作开发者后台，不引入共用应用或多员工授权服务。
+- 原有“飞书（Lark）”接入独立保留，不修改其配置、创建流程或 API，也不借用其凭据。
 - 原项目的本地 Codex/其他 AI Runtime 接入 HaulBot 内部聊天 Agent，共用既有模型、人格、知识库、技能、MCP 和工具权限机制。
 - 两仓需求分支均从最新产品 `master` 创建。用户已纠正此前门禁中的 `main` 为笔误；`main` 继续作为官方源码同步线。
-- 用户已授权方案完成后直接实施，按编码、单元测试、独立复审、修复的流程推进，最后用 `gh` 命令行远程构建并取得 macOS arm64 DMG、Windows x64 EXE。无需浏览器或桌面界面操作。
+- 用户已授权方案完成后直接实施，按编码、单元测试、独立复审、修复的流程推进。当前交付仅需 macOS arm64 DMG，已授权本地构建；无需浏览器或桌面界面操作，不再为本轮重建 EXE。
 - 二期安装包使用 `build2` 文件名和构建编号，Core 插件兼容版本保持一致，避免与一期交付混淆。
 
-调研基线：Core `0e54b7e45d98f4421c6a458735b0406ce6bbe2ce`；Desktop `3f515333ce4dceca42f7d4d0d93c3e6c5bd4225e`。正式实施前重新同步各仓 `master`。
+本期需求分支基线：Core `0e54b7e45d98f4421c6a458735b0406ce6bbe2ce`；Desktop `3f515333ce4dceca42f7d4d0d93c3e6c5bd4225e`。验收修订继续在原需求分支完成，不重新合并未验收的需求代码作为兼容基线。
 
 ## 2. 源码调研结论
 
@@ -69,11 +71,11 @@ Python 插件属于 Core 的 `astrbot/builtin_stars/haulbot_feishu_employee/`，
 | 入口 | 用户操作与配置归属 |
 | --- | --- |
 | 插件 → 已安装 | 默认出现“飞书数字员工”系统插件，提供全局启停；随 HaulBot 安装包升级 |
-| 机器人 → 创建机器人 | 选择“飞书数字员工（员工账号）”，填写 App ID/Secret，完成员工授权并设置允许处理的聊天范围 |
-| 机器人 → 接入设置 | 展示实际员工、租户、授权状态、连接状态、最近错误及重新授权入口 |
+| 机器人 → 创建机器人 | 选择“飞书数字员工（员工账号）”，点击“保存并连接”，接入默认启用但自动回复默认关闭 |
+| 机器人 → 接入设置 | 自动展示初始化二维码，成功后切换员工授权二维码；展示实际员工、租户、状态、错误及重试入口 |
 | 配置文件 | 继续选择模型、人格、知识库、技能、MCP 和业务工具插件；沿用当前机器人绑定配置档案的方式 |
 
-同一套 App 凭证不再同时保存在插件全局配置与机器人配置中。插件总开关控制该能力的全部实例；机器人开关只控制对应员工实例。配置档案中的工具插件勾选维持既有作用范围。
+App 凭证不进入插件全局配置或机器人配置，由随包 CLI 管理。普通表单提供连接启停和自动回复的明确同意；可选高级设置保留指定聊天 ID。插件总开关控制该能力的启停，机器人开关控制对应连接。配置档案中的工具插件勾选维持既有作用范围。
 
 HaulBot 已支持插件动态注册平台模板、显示名与字段 schema。需让创建机器人下拉统一消费动态显示名，并在平台插件停用后为已有实例显示“平台插件不可用”，禁止缺失 schema 时把 Secret 回退成普通文本字段。
 
@@ -83,20 +85,21 @@ HaulBot 已支持插件动态注册平台模板、显示名与字段 schema。�
 
 使用固定版官方 [lark-cli v1.0.100](https://github.com/larksuite/cli/releases/tag/v1.0.100)，其发行包已有 `darwin-arm64`、`windows-amd64` 和校验和。
 
-授权由 CLI 统一管理：
+应用初始化复用现有 `astrbot/core/platform/sources/lark/app_registration.py`，员工 OAuth 由 CLI 统一管理：
 
-1. HaulBot 以实例专属的配置目录和显式 profile 初始化应用，App Secret 经 stdin 传入。
-2. 调用 CLI 的非等待授权接口取得验证 URL 和授权期限，界面引导员工在浏览器完成同意。
-3. 后台使用 device-code 流程等待授权结束，读取实际员工身份与权限，绑定该机器人实例。
-4. CLI 负责访问凭据刷新；本期不再维护第二套 OAuth 回调或刷新实现。
+1. 未初始化时，Python 向官方 `accounts.feishu.cn/oauth/v1/app/registration` 发起 `PersonalAgent` 注册，界面只展示公开验证 URL 生成的二维码、用户码和期限。私有 device code 留在后端。
+2. 员工扫码确认后，后端按官方间隔轮询取得应用凭据，通过内部 `app.configure` 写入私有 CLI 配置。App Secret 经 stdin 传给 CLI，不进入 argv、日志或界面。实际保存成功后固定应用绑定；网络探测失败不能把已保存应用当成未初始化而重复创建。
+3. 自动调用 CLI 的非等待授权接口取得员工验证 URL，页面替换为员工授权二维码。后台 CLI 使用 device-code 流程等待同意，核验实际员工、租户和完整权限后固定身份。
+4. 重复点击或重新打开页面复用有效二维码；过期、拒绝或终态错误后由用户明确重试。已保存应用的重试只进行员工授权，不重新创建应用。后台临时状态在停用时清理，迟到通知不恢复连接。
+5. CLI 负责访问凭据刷新，重启复用本机私有 profile；不维护第二套员工 OAuth 回调或刷新实现。
 
-最小候选权限为 `offline_access`、`search:message`、`im:message`、`im:message.send_as_user`，以及按接入场景申请的 `im:message.p2p_msg:get_as_user`、`im:message.group_msg:get_as_user`。必须同时满足应用权限开通和员工实际授权；以实际授权结果为准。
+当前请求并校验 `offline_access`、`search:message`、`im:message`、`im:message.send_as_user`、`im:message.p2p_msg:get_as_user` 和 `im:message.group_msg:get_as_user`。企业策略和员工实际授权仍须满足；扫码不绕过平台权限限制。
 
 业务命令固定用户身份，且核对实际登录员工、租户和实例绑定。授权失效、账号变化、权限不足时暂停收发并展示原因。默认不会借用系统当前 profile，也不静默切换 bot 身份。
 
-**凭据存储的实际边界：**CLI 配置可放在 HaulBot 私有目录，但官方 CLI 的安全存储按 App ID + 员工身份命名，Mac 使用系统安全存储与加密文件，Windows 使用 DPAPI；profile 不提供独立的凭据命名空间。建议配置 HaulBot 专用飞书应用。若复用另一套程序正在使用的相同 App ID + 员工，授权刷新和退出可能共享影响；不能宣称全部 token 都在 HaulBot 插件目录中。解除实例时不擅自删除其他程序共享的凭据。
+**凭据存储的实际边界：**HaulBot 自动初始化自己的飞书应用并使用私有 CLI 配置。官方 CLI 的安全存储仍按 App ID + 员工身份命名，Mac 使用系统安全存储与加密文件，Windows 使用 DPAPI；profile 本身不是独立凭据命名空间，不能宣称全部 token 都在插件目录中。接入不读取或接管系统当前 CLI 配置，解除连接时不擅自删除其他程序的凭据。
 
-来源：[CLI 非交互授权](https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/cmd/auth/login.go#L340-L370)、[CLI 凭据键](https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/internal/auth/token_store.go#L47-L69)、[飞书搜索消息](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/search.md)、[用户身份发送权限](https://open.feishu.cn/document/server-docs/im-v1/message/create.md)。
+来源：[CLI 扫码初始化](https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/cmd/config/init_interactive.go#L181-L232)、[CLI 非交互授权](https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/cmd/auth/login.go#L340-L370)、[CLI 凭据键](https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/internal/auth/token_store.go#L47-L69)、[飞书搜索消息](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/search.md)、[用户身份发送权限](https://open.feishu.cn/document/server-docs/im-v1/message/create.md)。
 
 ## 6. 会话与可靠性契约
 
@@ -147,9 +150,9 @@ Node 建议固定为当前桌面构建使用的兼容版本 `24.13.0`；CLI 固�
 3. 完成 Python 适配器、内部 Agent 链路、处理回执、会话隔离、发送确认和启停收尾。
 4. 完成插件默认展示、机器人新类型与授权状态界面。
 5. 运行相关单元与构建检查，安排独立需求/规范复审，修复后重新验证失败项。
-6. 提交并推送需求分支；通过 `gh workflow run` 指定同一个固定 Core SHA 远程构建 Mac 与 Windows。
-7. 用 `gh run watch/view` 等待结果，失败读取日志并回到需求分支修复；成功后 `gh run download` 取回安装包及对应构建记录、源码。
-8. 直接交付 DMG 和 EXE，不进行界面操作、真实员工账号授权或业务消息代发。目标租户和真实收发由用户验收。
+6. 提交并推送需求分支，以固定 Core SHA 构建 macOS arm64 DMG；可以按已授权的本地构建流程执行，保留资源、源码洁净与签名门禁。
+7. 构建失败读取日志并回到需求分支修复；成功核对安装包摘要、构建记录、固定源码提交与对应源码归档。
+8. 仅交付 DMG，不进行界面操作、真实员工账号授权或业务消息代发。目标租户的实际扫码和收发由用户验收。
 
 验收重点：默认插件与新类型可见；授权身份真实且固定；私聊和群 @员工进入同一内部 Agent；同会话有连续上下文、不同账号/话题隔离；重启不回复历史基线；重复消息和回声不重复触发；发送失败不重新执行工具；授权失效提示重新授权；停用后不再回复；重新启用不重复连接；无系统 Node/CLI 的 Mac、Windows 均可通过安装包使用。
 
@@ -157,7 +160,7 @@ Node 建议固定为当前桌面构建使用的兼容版本 `24.13.0`；CLI 固�
 
 - 飞书应用后台权限、企业管理员策略和外部/跨租户会话限制仍约束实际收发。公开 API 支持用户身份并不等于任意好友、外部群均可直接操作；限制透明显示，不切换身份。
 - 搜索不是有严格实时保证的增量事件流；轮询与恢复范围会在界面和说明中如实描述。
-- 建议使用 HaulBot 专用应用，避免与系统 CLI 复用相同 App ID + 员工凭据。接入真实账号时再确认实际应用和允许聊天范围；本轮实现不需要真实 Secret 或员工 Token。
+- 应用由扫码初始化；接入真实账号时由员工本人同意权限并选择自动处理的聊天范围。本轮编码与测试不需要真实 Secret 或员工 Token。
 - 本期先验收文本、富文本/引用及图片、文件的员工消息闭环。语音/视频等能力按 HaulBot 配置与跨平台可用组件提供，不把原项目的 Mac 专属命令作为 Windows 默认依赖。
 - 用户已授权源码移植和实施；上述限制不是重复索取源码授权或暂停工作的理由。
 
@@ -168,9 +171,11 @@ Node 建议固定为当前桌面构建使用的兼容版本 `24.13.0`；CLI 固�
 插件名 `haulbot_feishu_employee`，平台类型 `feishu_employee`。私有 worker 入口为插件目录内的 `worker/main.mjs`；生成的可执行文件位于同插件的 `runtime/`，不提交二进制。
 
 - 请求为 `{id, method, params}`；响应为 `{id, ok, result}` 或 `{id, ok:false, error:{code,message}}`；通知为 `{event, data}`。一行一个 JSON；stdout 只承载协议，stderr 为日志。
-- 方法为 `configure`、`auth.start`、`auth.status`、`start`、`stop`、`send`、`complete`、`shutdown`。`auth.start` 返回验证 URL/用户码/期限，device-code 保持在 worker 内；后台继续授权，`auth.status` 查询进展。
-- `configure` 接收受宿主控制的 `cli_path`、`data_dir`、`app_id`、`app_secret`、`profile`、`allowed_chat_ids`、`allow_all_chats` 和内部检查间隔 `poll_interval_ms`。凭据不经 argv。默认间隔 30000 毫秒。
-- 状态结果包含 `status`、`account`、`scope`、`last_error`。状态采用 `unauthorized`、`authorizing`、`authorized`、`running`、`stopped`、`error`；`account` 包含实际 `open_id`、`tenant_key` 和可用的 `name`。
+- 方法为 `configure`、`app.configure`、`auth.start`、`auth.status`、`start`、`stop`、`send`、`complete`、`shutdown`。`auth.start` 返回验证 URL/用户码/期限，员工 device-code 保持在 worker 内；后台继续授权，`auth.status` 查询进展。
+- `configure` 仅接收受宿主控制的 `cli_path`、`data_dir`、`profile`、`allowed_chat_ids`、`allow_all_chats` 和内部检查间隔 `poll_interval_ms`；默认间隔 30000 毫秒。尚无应用时返回 `unauthorized`、`app_ready:false`，允许先保存并启用连接。
+- `app.configure` 仅接收后端扫码获得的 `app_id`、`app_secret`，用于安全初始化；界面不得调用此内部方法或获得其凭据。
+- 状态结果包含 `status`、`app_ready`、`account`、`scope`、`last_error`。状态采用 `unauthorized`、`authorizing`、`authorized`、`running`、`stopped`、`error`；`account` 包含实际 `open_id`、`tenant_key` 和可用的 `name`。
+- 已鉴权的插件 API `GET /haulbot_feishu_employee/<bot_id>/status` 和 `POST /haulbot_feishu_employee/<bot_id>/authorize` 使用相同安全状态结构，额外包含 `authorization:null` 或 `{stage,verification_url,user_code,expires_in}`。`stage` 为 `application` 或 `employee`；两个二维码阶段均为 `authorizing`。仅允许官方飞书 HTTPS 验证 URL，后端轮询推进阶段，不向 WebUI 暴露 device-code 或凭据。
 - `inbound` 通知的 data 包含原始 `message_id`、`chat_id`、`chat_type`、`message_type`、`content`、`sender_id`、`sender_name`、`create_time`、`self_id`、`tenant_key`、`thread_id`、`parent_id`、`root_id`、`mentions:[{id,name}]`、`attachments:[{type,path,name}]`；缺失的可选字段为空。`content` 保留飞书消息正文 JSON 字符串。引用消息可读取时附带 `reply:{message_id,sender_id,sender_name,content,message_type}`，映射成真实 `Reply` 组件；无权限或已撤回时不伪造引用正文。
 - `send` 接收 `kind`（text/image/file）、`chat_id`、可选的 `thread_id`、`reply_to`、`inbound_id`、`idempotency_key` 以及 `text` 或 `path`。响应返回实际飞书 `message_id` 与 `identity:user`。发送目标必须属于该实例允许范围。
 - `complete` 接收 `message_id`、`outcome`（completed/failed/cancelled）和可选错误摘要。只有宿主实际处理结束才确认；已有发送结果失败时重试发送，不重新运行 Agent。

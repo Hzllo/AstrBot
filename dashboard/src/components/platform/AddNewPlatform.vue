@@ -308,6 +308,12 @@
                     />
                   </div>
 
+                  <FeishuEmployeeSettings
+                    v-else-if="isFeishuEmployeePlatform"
+                    v-model="selectedPlatformConfig"
+                    class="mt-4"
+                  />
+
                   <div v-else class="mt-2">
                     <div class="platform-action-row">
                       <v-btn
@@ -350,6 +356,11 @@
                     >
                       {{ tm("workspace.platformUnavailable") }}
                     </v-alert>
+                    <FeishuEmployeeSettings
+                      v-else-if="updatingPlatformConfig.type === 'feishu_employee'"
+                      :model-value="updatingPlatformConfig"
+                      @update:model-value="Object.assign(updatingPlatformConfig, $event)"
+                    />
                     <AstrBotConfig
                       v-else
                       :iterable="updatingPlatformConfig"
@@ -711,7 +722,9 @@
           v-if="!updatingMode"
           @click="newPlatform"
           :loading="loading"
-          >{{ tm("dialog.save") }}</v-btn
+          >{{
+            tm(isFeishuEmployeePlatform ? "employee.saveAndConnect" : "dialog.save")
+          }}</v-btn
         >
         <v-btn
           :disabled="!selectedAbConfId"
@@ -807,6 +820,7 @@ import AstrBotConfig from "@/components/shared/AstrBotConfig.vue";
 import AstrBotCoreConfigWrapper from "@/components/config/AstrBotCoreConfigWrapper.vue";
 import ConfigProfileDrawer from "@/components/config/ConfigProfileDrawer.vue";
 import PlatformRegistrationAction from "@/components/platform/PlatformRegistrationAction.vue";
+import FeishuEmployeeSettings from "@/components/platform/FeishuEmployeeSettings.vue";
 import UmoSelector from "@/components/shared/UmoSelector.vue";
 import { VCard, VDialog } from "vuetify/components";
 
@@ -819,6 +833,7 @@ export default {
     AstrBotCoreConfigWrapper,
     ConfigProfileDrawer,
     PlatformRegistrationAction,
+    FeishuEmployeeSettings,
     UmoSelector,
   },
   emits: ["update:show", "update:busy", "show-toast", "refresh-config"],
@@ -1064,6 +1079,9 @@ export default {
     isLarkPlatform() {
       return this.selectedPlatformConfig?.type === "lark";
     },
+    isFeishuEmployeePlatform() {
+      return this.selectedPlatformConfig?.type === "feishu_employee";
+    },
     isWeixinOcPlatform() {
       return this.selectedPlatformConfig?.type === "weixin_oc";
     },
@@ -1095,6 +1113,8 @@ export default {
         this.selectedPlatformConfig = JSON.parse(
           JSON.stringify(this.platformTemplates[newType]),
         );
+        if (this.isFeishuEmployeePlatform)
+          this.selectedPlatformConfig.enable = true;
         this.larkCreationMode = "";
         this.dingtalkCreationMode = "";
         this.qqOfficialCreationMode = "";
@@ -1374,6 +1394,7 @@ export default {
 
       try {
         const createdPlatformId = this.selectedPlatformConfig.id;
+        const connectEmployee = this.isFeishuEmployeePlatform;
         // 先保存平台配置
         const res = await botApi.create(this.selectedPlatformConfig);
 
@@ -1388,6 +1409,12 @@ export default {
           res.data.message ||
             this.tm(this.embedded ? "messages.addSuccess" : "messages.addSuccessWithConfig"),
         );
+        if (connectEmployee && this.$route.path !== "/platforms") {
+          await this.$router.push({
+            path: "/platforms",
+            query: { bot: createdPlatformId },
+          });
+        }
       } catch (err) {
         this.loading = false;
         this.showError(err.response?.data?.message || err.message);

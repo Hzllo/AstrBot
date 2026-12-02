@@ -87,6 +87,10 @@
         <v-alert v-if="!platformAvailable" type="warning" variant="tonal">
           {{ tm("workspace.platformUnavailable") }}
         </v-alert>
+        <FeishuEmployeeSettings
+          v-else-if="draft.type === 'feishu_employee'"
+          v-model="draft"
+        />
         <AstrBotConfig
           v-else
           :iterable="draft"
@@ -100,6 +104,10 @@
         v-if="draft.type === 'feishu_employee' && platformAvailable"
         :bot-id="originalPlatformId"
         :disabled="!props.platform.enable || isModified || saving"
+        :replies-enabled="
+          props.platform.allow_all_chats === true ||
+          Boolean(props.platform.allowed_chat_ids?.length)
+        "
       />
 
       <v-divider />
@@ -421,6 +429,7 @@ import { useModuleI18n } from "@/i18n/composables";
 import { getPlatformIcon, getTutorialLink } from "@/utils/platformUtils";
 import { hasPlatformTemplate } from "@/utils/platformTemplates.mjs";
 import FeishuEmployeeAuthorization from "./FeishuEmployeeAuthorization.vue";
+import FeishuEmployeeSettings from "./FeishuEmployeeSettings.vue";
 
 const SYSTEM_DEFAULT_CONFIG = "__astrbot_system_default__";
 
