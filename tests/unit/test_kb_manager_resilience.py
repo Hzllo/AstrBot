@@ -10,6 +10,7 @@ These tests use lazy imports and mocks to avoid circular import issues
 in the astrbot core module chain.
 """
 
+import asyncio
 import sys
 import types
 from pathlib import Path
@@ -108,6 +109,8 @@ async def test_update_kb_preserves_old_instance_when_reinit_fails(
 
     # Create KBHelper using __new__ to avoid __init__ side effects
     old_helper = KBHelper.__new__(KBHelper)
+    old_helper._write_lock = asyncio.Lock()
+    old_helper._closed = False
     old_helper.kb = mock_knowledge_base
     old_helper.prov_mgr = mock_provider_manager
     old_helper.kb_db = mock_kb_db
@@ -171,6 +174,8 @@ async def test_update_kb_switches_instance_only_after_new_reinit_success(
     mock_provider_manager.get_provider_by_id.return_value = mock_embedding_provider
 
     old_helper = KBHelper.__new__(KBHelper)
+    old_helper._write_lock = asyncio.Lock()
+    old_helper._closed = False
     old_helper.kb = mock_knowledge_base
     old_helper.prov_mgr = mock_provider_manager
     old_helper.kb_db = mock_kb_db

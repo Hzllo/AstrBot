@@ -3,6 +3,7 @@ import json
 import re
 import time
 import uuid
+from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -31,6 +32,19 @@ from .prompts import TEXT_REPAIR_SYSTEM_PROMPT
 
 if TYPE_CHECKING:
     from astrbot.core.db.vec_db.faiss_impl.vec_db import FaissVecDB
+
+
+def _serialized_write(operation):
+    """Keep one helper's complete multi-store mutation under its KB owner lock."""
+
+    @wraps(operation)
+    async def write(self, *args, **kwargs):
+        async with self._write_lock:
+            if self._closed:
+                raise RuntimeError("The knowledge base is closed.")
+            return await operation(self, *args, **kwargs)
+
+    return write
 
 
 class RateLimiter:
@@ -132,12 +146,15 @@ class KBHelper:
         provider_manager: ProviderManager,
         kb_root_dir: str,
         chunker: BaseChunker,
+        write_lock: asyncio.Lock | None = None,
     ) -> None:
         self.kb_db = kb_db
         self.kb = kb
         self.prov_mgr = provider_manager
         self.kb_root_dir = kb_root_dir
         self.chunker = chunker
+        self._write_lock = write_lock or asyncio.Lock()
+        self._closed = False
         self.init_error = None
 
         self.kb_dir = Path(self.kb_root_dir) / self.kb.kb_id
@@ -188,6 +205,13 @@ class KBHelper:
                 f"知识库 {self.kb.kb_name}({self.kb.kb_id}) 初始化重排序能力失败，将跳过重排序: {e}",
             )
 
+        current = getattr(self, "vec_db", None)
+        if current is not None and current.document_storage.engine is not None:
+            current.embedding_provider = ep
+            current.rerank_provider = rp
+            self.init_error = None
+            return current
+
         from astrbot.core.db.vec_db.faiss_impl.vec_db import FaissVecDB
 
         vec_db = FaissVecDB(
@@ -202,8 +226,13 @@ class KBHelper:
         self.init_error = None
         return vec_db
 
+    @_serialized_write
     async def delete_vec_db(self) -> None:
         """删除知识库的向量数据库和所有相关文件"""
+        await self._delete_vec_db_unlocked()
+
+    async def _delete_vec_db_unlocked(self) -> None:
+        """Clear storage while the manager or public caller owns the write lock."""
         import shutil
 
         await self.terminate()
@@ -211,9 +240,11 @@ class KBHelper:
             shutil.rmtree(self.kb_dir)
 
     async def terminate(self) -> None:
+        self._closed = True
         if hasattr(self, "vec_db") and self.vec_db:
             await self.vec_db.close()
 
+    @_serialized_write
     async def upload_document(
         self,
         file_name: str,
@@ -226,6 +257,7 @@ class KBHelper:
         max_retries: int = 3,
         progress_callback=None,
         pre_chunked_text: list[str] | None = None,
+        doc_id: str | None = None,
     ) -> KBDocument:
         """Upload and process a document with compensating cleanup on failure.
 
@@ -243,13 +275,24 @@ class KBHelper:
         document.
 
         Args:
+            doc_id: Optional stable UUID for a content-specific import. An existing
+                committed document with this ID is reused only within this KB.
             progress_callback: Progress callback ``(stage, current, total)``.
                 - stage: Current stage (``parsing``, ``chunking``, ``embedding``)
                 - current: Current progress
                 - total: Total units
         """
         await self._ensure_vec_db()
-        doc_id = str(uuid.uuid4())
+        if doc_id is not None:
+            uuid.UUID(doc_id)
+            existing = await self.get_document(doc_id)
+            if existing is not None:
+                if existing.kb_id != self.kb.kb_id:
+                    raise ValueError(
+                        "The document ID belongs to another knowledge base."
+                    )
+                return existing
+        doc_id = doc_id or str(uuid.uuid4())
         media_paths: list[Path] = []
         file_size = 0
         # Only roll back chunks/vectors/media when metadata has not been
@@ -494,10 +537,10 @@ class KBHelper:
                     details={"file_name": file_name, "doc_id": doc_id},
                 ) from exc
             return doc
-        except Exception as e:
+        except (Exception, asyncio.CancelledError) as e:
             if isinstance(e, KnowledgeBaseUploadError):
                 logger.warning(f"上传文档失败: {e}", extra={"details": e.details})
-            else:
+            elif not isinstance(e, asyncio.CancelledError):
                 logger.error(f"上传文档失败: {e}", exc_info=True)
 
             if not metadata_committed:
@@ -617,6 +660,7 @@ class KBHelper:
         doc = await self.kb_db.get_document_by_id(doc_id)
         return doc
 
+    @_serialized_write
     async def delete_document(self, doc_id: str) -> None:
         """删除单个文档及其相关数据"""
         await self.kb_db.delete_document_by_id(
@@ -629,6 +673,7 @@ class KBHelper:
         )
         await self.refresh_kb()
 
+    @_serialized_write
     async def delete_chunk(self, chunk_id: str, doc_id: str) -> None:
         """删除单个文本块及其相关数据"""
         vec_db: FaissVecDB = self.vec_db  # type: ignore
@@ -637,6 +682,13 @@ class KBHelper:
             kb_id=self.kb.kb_id,
             vec_db=self.vec_db,  # type: ignore
         )
+        await self.refresh_kb()
+        await self.refresh_document(doc_id)
+
+    @_serialized_write
+    async def finalize_document(self, doc_id: str) -> None:
+        """Refresh committed upload metadata without racing writes or helper retirement."""
+        await self.kb_db.update_kb_stats(kb_id=self.kb.kb_id, vec_db=self.vec_db)
         await self.refresh_kb()
         await self.refresh_document(doc_id)
 

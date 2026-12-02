@@ -14,6 +14,7 @@ import issues in the astrbot core module chain (same pattern as
 test_kb_manager_resilience.py).
 """
 
+import asyncio
 import sys
 import types
 from contextlib import asynccontextmanager
@@ -286,6 +287,8 @@ async def test_upload_document_cleans_up_on_storage_failure(
     KBHelper = _import_kb_helper()
 
     helper = KBHelper.__new__(KBHelper)
+    helper._write_lock = asyncio.Lock()
+    helper._closed = False
     helper.kb = KnowledgeBase(
         kb_name="Test KB",
         description="",
@@ -371,6 +374,8 @@ async def test_upload_document_preserves_markdown_heading_paths(
     KBHelper = _import_kb_helper()
 
     helper = KBHelper.__new__(KBHelper)
+    helper._write_lock = asyncio.Lock()
+    helper._closed = False
     helper.kb = KnowledgeBase(
         kb_name="Test KB",
         description="",
@@ -427,6 +432,8 @@ async def test_upload_document_cleans_up_on_metadata_failure(
     KBHelper = _import_kb_helper()
 
     helper = KBHelper.__new__(KBHelper)
+    helper._write_lock = asyncio.Lock()
+    helper._closed = False
     helper.kb = KnowledgeBase(
         kb_name="Test KB",
         description="",
@@ -473,6 +480,8 @@ async def test_upload_document_skips_rollback_after_metadata_commit(
     KBHelper = _import_kb_helper()
 
     helper = KBHelper.__new__(KBHelper)
+    helper._write_lock = asyncio.Lock()
+    helper._closed = False
     helper.kb = KnowledgeBase(
         kb_name="Test KB",
         description="",
@@ -515,6 +524,8 @@ async def test_upload_document_skips_rollback_when_refresh_fails_after_commit(
     KBHelper = _import_kb_helper()
 
     helper = KBHelper.__new__(KBHelper)
+    helper._write_lock = asyncio.Lock()
+    helper._closed = False
     helper.kb = KnowledgeBase(
         kb_name="Test KB",
         description="",
@@ -556,6 +567,8 @@ async def test_cleanup_failed_upload_deletes_vectors_before_metadata(
     KBHelper = _import_kb_helper()
 
     helper = KBHelper.__new__(KBHelper)
+    helper._write_lock = asyncio.Lock()
+    helper._closed = False
     helper.vec_db = AsyncMock()
     helper.kb_db = MagicMock()
     helper.kb_medias_dir = tmp_path / "medias"
@@ -600,6 +613,8 @@ async def test_cleanup_failed_upload_is_best_effort(
     KBHelper = _import_kb_helper()
 
     helper = KBHelper.__new__(KBHelper)
+    helper._write_lock = asyncio.Lock()
+    helper._closed = False
     helper.kb_db = MagicMock()
     helper.vec_db = AsyncMock()
     helper.vec_db.delete_documents.side_effect = RuntimeError("vec delete failed")
@@ -641,6 +656,8 @@ async def test_cleanup_failed_upload_real_vec_db_by_kb_doc_id(
     assert await vec_db.count_documents(metadata_filter={"kb_doc_id": kb_doc_id}) == 2
 
     helper = KBHelper.__new__(KBHelper)
+    helper._write_lock = asyncio.Lock()
+    helper._closed = False
     helper.vec_db = vec_db
     helper.kb_db = MagicMock()
     helper.kb_medias_dir = tmp_path / "medias"

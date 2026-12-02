@@ -20,6 +20,9 @@ An explicit `ASTRBOT_SOURCE_DIR` in Desktop is a deliberate local-source overrid
 
 Keep the technical `astrbot` Python namespace, plugin declarations, API routes, configuration keys and Desktop Bridge contracts unless a requirement explicitly changes them. Product-facing labels use HaulBot; attribution and license references keep the original project names. Packaged data lives in `~/.haulbot` without automatic migration of official `~/.astrbot` data.
 
+The [bundled official knowledge base](official-knowledge-base.md) defines its source location,
+background import, managed-document update/deletion rules and Desktop manifest contract.
+
 ## Verification and review
 
 Run unit tests for changed behavior, then affected regression checks. Review the final diff independently for the requirement and coding standards, fix failures on the requirement branch, then repeat affected checks. Do not describe untested model accounts, plugin installs, OS versions or installers as accepted.

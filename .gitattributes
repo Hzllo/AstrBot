@@ -1,0 +1,2 @@
+# Official knowledge assets are byte-preserved data, including Markdown formatting.
+astrbot/core/knowledge_base/official_documents/** -text -whitespace

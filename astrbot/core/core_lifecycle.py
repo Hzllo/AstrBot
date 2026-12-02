@@ -30,6 +30,7 @@ from astrbot.core.conversation_mgr import ConversationManager
 from astrbot.core.cron import CronJobManager
 from astrbot.core.db import BaseDatabase
 from astrbot.core.knowledge_base.kb_mgr import KnowledgeBaseManager
+from astrbot.core.knowledge_base.official import OfficialKnowledgeBase
 from astrbot.core.memory import MemoryManager
 from astrbot.core.persona_mgr import PersonaManager
 from astrbot.core.pipeline.scheduler import PipelineContext, PipelineScheduler
@@ -75,6 +76,7 @@ class AstrBotCoreLifecycle:
         self.cron_manager: CronJobManager | None = None
         self.temp_dir_cleaner: TempDirCleaner | None = None
         self.memory_manager: MemoryManager | None = None
+        self.official_kb: OfficialKnowledgeBase | None = None
         self._default_chat_provider_warning_emitted = False
 
         # 设置代理
@@ -270,6 +272,7 @@ class AstrBotCoreLifecycle:
         self._warn_about_unset_default_chat_provider()
 
         await self.kb_manager.initialize()
+        self.official_kb = OfficialKnowledgeBase(self.kb_manager, self.db)
         self.memory_manager = MemoryManager(
             self.star_context, self.astrbot_config_mgr, self.provider_manager, self.db
         )
@@ -395,6 +398,9 @@ class AstrBotCoreLifecycle:
             except BaseException:
                 logger.error(traceback.format_exc())
 
+        if self.official_kb is not None:
+            self.official_kb.start()
+
         # 同时运行curr_tasks中的所有任务
         await asyncio.gather(*self.curr_tasks, return_exceptions=True)
 
@@ -428,6 +434,8 @@ class AstrBotCoreLifecycle:
                     f"插件 {plugin.name} 未被正常终止 {e!s}, 可能会导致资源泄露等问题。",
                 )
 
+        if self.official_kb is not None:
+            await self.official_kb.close()
         if self.memory_manager is not None:
             await self.memory_manager.close()
         await self.provider_manager.terminate()
@@ -465,6 +473,8 @@ class AstrBotCoreLifecycle:
             await context.agent.close()
         if self.subagents is not None:
             await self.subagents.close()
+        if self.official_kb is not None:
+            await self.official_kb.close()
         if self.memory_manager is not None:
             await self.memory_manager.close()
         await self.provider_manager.terminate()

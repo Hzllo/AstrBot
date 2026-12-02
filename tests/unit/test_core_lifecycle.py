@@ -784,6 +784,13 @@ class TestAstrBotCoreLifecycleStopAdditional:
 
         lifecycle.curr_tasks = []
 
+        lifecycle.official_kb = MagicMock(close=AsyncMock())
+
+        async def stop_provider():
+            lifecycle.official_kb.close.assert_awaited_once()
+
+        lifecycle.provider_manager.terminate.side_effect = stop_provider
+
         await lifecycle.stop()
 
         # Verify all managers were terminated
@@ -857,6 +864,13 @@ class TestAstrBotCoreLifecycleRestart:
         lifecycle.dashboard_shutdown_event = asyncio.Event()
 
         lifecycle.astrbot_updater = MagicMock()
+
+        lifecycle.official_kb = MagicMock(close=AsyncMock())
+
+        async def stop_provider():
+            lifecycle.official_kb.close.assert_awaited_once()
+
+        lifecycle.provider_manager.terminate.side_effect = stop_provider
 
         # Replace only this module's reference; patching threading.Thread also
         # disables the executor worker used by asyncio.to_thread during shutdown.
