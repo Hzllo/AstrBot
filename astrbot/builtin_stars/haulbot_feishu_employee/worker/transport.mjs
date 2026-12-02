@@ -953,6 +953,7 @@ export class FeishuWorker {
     this.state.set("initialized", true);
     this.drain();
     await this.retryDeliveries();
+    return window.endMs < now;
   }
 
   drain() {
@@ -979,13 +980,13 @@ export class FeishuWorker {
     }
   }
 
-  schedule(generation, failures = 0) {
+  schedule(generation, failures = 0, catchingUp = false) {
     if (!this.running || generation !== this.generation) return;
     this.timer = setTimeout(
       async () => {
         try {
-          await this.poll(generation);
-          this.schedule(generation);
+          const catchingUp = await this.poll(generation);
+          this.schedule(generation, 0, catchingUp);
         } catch (error) {
           if (!this.running || generation !== this.generation) return;
           this.lastError = errorMessage(error);
@@ -1008,6 +1009,8 @@ export class FeishuWorker {
         ? pollFailureDelayMs(new Error(this.lastError), failures, {
             baseIntervalMs: this.config.poll_interval_ms,
           })
+        : catchingUp
+        ? 0
         : this.config.poll_interval_ms,
     );
   }
@@ -1037,8 +1040,12 @@ export class FeishuWorker {
       throw fail("AUTH_REQUIRED", "Authorize the employee first");
     this.running = true;
     const generation = ++this.generation;
+    let catchingUp;
     try {
-      await this.poll(generation, !this.state.get("initialized", false));
+      catchingUp = await this.poll(
+        generation,
+        !this.state.get("initialized", false),
+      );
       if (!this.running || generation !== this.generation)
         throw fail("NOT_RUNNING", "Employee account stopped during startup");
     } catch (error) {
@@ -1049,7 +1056,7 @@ export class FeishuWorker {
     if (this.state.uncertain())
       this.lastError =
         "Previous processing or delivery is uncertain; manual review is required";
-    this.schedule(generation);
+    this.schedule(generation, 0, catchingUp);
     return this.status();
   }
 

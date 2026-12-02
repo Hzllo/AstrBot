@@ -33,73 +33,76 @@
               tm("createDialog.step1Hint")
             }}</small>
             <div>
-              <v-text-field
-                v-model="botName"
-                name="bot_name"
-                :label="`${tm('identity.nameLabel')}${!updatingMode && isFeishuEmployeePlatform ? ' *' : ''}`"
-                :hint="tm('identity.nameHint')"
-                :required="!updatingMode && isFeishuEmployeePlatform"
-                maxlength="100"
-                variant="outlined"
-                density="compact"
-                persistent-hint
-                class="mt-4 mb-4"
-              />
-              <div v-if="!updatingMode">
-                <v-select
-                  v-model="selectedPlatformType"
-                  :items="platformTypeItems"
-                  item-title="title"
-                  item-value="value"
-                  :label="tm('createDialog.platformTypeLabel')"
-                  variant="outlined"
-                  density="compact"
-                  hide-details
-                  :class="{ 'mt-6': !embedded }"
-                  :style="embedded ? { width: '100%' } : { maxWidth: '30%', minWidth: '300px' }"
-                >
-                  <template v-slot:item="{ props: itemProps, item }">
-                    <v-list-item v-bind="itemProps">
-                      <template v-slot:prepend>
-                        <img
-                          :src="
-                            getPlatformIcon(
-                              platformTemplates[item.raw.value].type,
+              <v-row no-gutters>
+                <v-col cols="12" :sm="embedded ? 12 : 6">
+                  <v-text-field
+                    v-model="botName"
+                    name="bot_name"
+                    :label="`${tm('identity.nameLabel')}${!updatingMode && isFeishuEmployeePlatform ? ' *' : ''}`"
+                    :hint="tm('identity.nameHint')"
+                    :required="!updatingMode && isFeishuEmployeePlatform"
+                    maxlength="100"
+                    variant="outlined"
+                    density="compact"
+                    persistent-hint
+                    class="mt-4 mb-4"
+                  />
+                  <v-select
+                    v-if="!updatingMode"
+                    v-model="selectedPlatformType"
+                    :items="platformTypeItems"
+                    item-title="title"
+                    item-value="value"
+                    :label="tm('createDialog.platformTypeLabel')"
+                    variant="outlined"
+                    density="compact"
+                    hide-details
+                  >
+                    <template v-slot:item="{ props: itemProps, item }">
+                      <v-list-item v-bind="itemProps">
+                        <template v-slot:prepend>
+                          <img
+                            :src="
+                              getPlatformIcon(
+                                platformTemplates[item.raw.value].type,
+                              )
+                            "
+                            style="
+                              width: 32px;
+                              height: 32px;
+                              object-fit: contain;
+                              margin-right: 16px;
+                            "
+                            alt=""
+                          />
+                        </template>
+                        <v-tooltip
+                          v-if="
+                            [
+                              'qq_official',
+                              'qq_official_webhook',
+                              'aiocqhttp',
+                              'weixin_oc',
+                            ].includes(platformTemplates[item.raw.value].type)
+                          "
+                          activator="parent"
+                          :text="
+                            tm(
+                              `createDialog.platformTooltips.${
+                                platformTemplates[item.raw.value].type
+                              }`,
                             )
                           "
-                          style="
-                            width: 32px;
-                            height: 32px;
-                            object-fit: contain;
-                            margin-right: 16px;
-                          "
-                          alt=""
+                          location="end"
+                          max-width="360"
+                          open-delay="50"
                         />
-                      </template>
-                      <v-tooltip
-                        v-if="
-                          [
-                            'qq_official',
-                            'qq_official_webhook',
-                            'aiocqhttp',
-                            'weixin_oc',
-                          ].includes(platformTemplates[item.raw.value].type)
-                        "
-                        activator="parent"
-                        :text="
-                          tm(
-                            `createDialog.platformTooltips.${
-                              platformTemplates[item.raw.value].type
-                            }`,
-                          )
-                        "
-                        location="end"
-                        max-width="360"
-                        open-delay="50"
-                      />
-                    </v-list-item>
-                  </template>
-                </v-select>
+                      </v-list-item>
+                    </template>
+                  </v-select>
+                </v-col>
+              </v-row>
+              <div v-if="!updatingMode">
                 <div class="mt-3" v-if="selectedPlatformConfig">
                   <div v-if="isLarkPlatform">
                     <div class="creation-mode-title mt-4 mb-1">

@@ -13,6 +13,8 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { FeishuWorker, REQUIRED_SCOPES } from "./transport.mjs";
 
 const main = fileURLToPath(new URL("./main.mjs", import.meta.url));
 const scopes =
@@ -24,6 +26,280 @@ const defaultRoutes = [
     private_user_ids: ["ou_friend"],
   },
 ];
+
+async function pollingSession(t) {
+  const dir = await mkdtemp(join(tmpdir(), "haulbot-poll-delay-"));
+  const cli = join(dir, "fake-cli");
+  await writeFile(cli, "fake CLI is implemented by the injected runner");
+  await mkdir(join(dir, "cli"));
+  await writeFile(
+    join(dir, "cli", "config.json"),
+    JSON.stringify({
+      apps: [
+        {
+          name: "employee-test",
+          appId: "cli_1234567890abcdef",
+          appSecret: "fake-secret",
+        },
+      ],
+    }),
+  );
+  const state = {
+    now: Date.parse("2026-12-02T06:13:12.501Z"),
+    messages: [],
+    calls: [],
+    searches: [],
+    events: [],
+    onSearch: () => {},
+  };
+  const worker = new FeishuWorker(
+    (event, data) => state.events.push({ event, data, at: Date.now() }),
+    async (_command, args) => {
+      state.calls.push(args);
+      const value = (flag) => args[args.indexOf(flag) + 1];
+      const ok = (data) => ({ ok: true, identity: "user", data });
+      let result;
+      if (args.includes("status")) {
+        result = {
+          appId: "cli_1234567890abcdef",
+          identities: {
+            user: {
+              available: true,
+              openId: "ou_owner",
+              scope: REQUIRED_SCOPES.join(" "),
+            },
+          },
+        };
+      } else if (args.includes("/open-apis/authen/v1/user_info")) {
+        result = ok({
+          open_id: "ou_owner",
+          tenant_key: "tenant_test",
+          name: "Employee",
+        });
+      } else if (args.includes("+messages-search")) {
+        const start = Date.parse(value("--start"));
+        const end = Date.parse(value("--end"));
+        state.searches.push({ start, end, at: Date.now() });
+        await state.onSearch();
+        result = ok({
+          messages: state.messages.filter((message) => {
+            const created = Number(message.create_time);
+            return (
+              created <= Date.now() &&
+              created >= start &&
+              created < end &&
+              message.chat_type === value("--chat-type") &&
+              (args.includes("--chat-id")
+                ? value("--chat-id").split(",").includes(message.chat_id)
+                : value("--sender").split(",").includes(message.sender.id))
+            );
+          }),
+          has_more: false,
+        });
+      } else {
+        const path = args.find((arg) =>
+          arg.startsWith("/open-apis/im/v1/messages/"),
+        );
+        assert.ok(
+          path,
+          `Unexpected fake CLI arguments: ${JSON.stringify(args)}`,
+        );
+        result = ok({
+          items: state.messages.filter(
+            (message) => message.message_id === path.split("/").pop(),
+          ),
+        });
+      }
+      return { stdout: JSON.stringify(result), stderr: "" };
+    },
+  );
+  t.after(async () => {
+    await worker.dispatch("stop");
+    worker.state?.close();
+    t.mock.timers.reset();
+    await rm(dir, { recursive: true, force: true });
+  });
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: state.now });
+  t.mock.method(Math, "random", () => 0);
+  await worker.configure({
+    cli_path: cli,
+    data_dir: dir,
+    profile: "employee-test",
+    routes: [
+      {
+        bot_id: "bot_private",
+        group_chat_ids: [],
+        private_user_ids: ["ou_friend"],
+      },
+    ],
+    poll_interval_ms: 30_000,
+  });
+  worker.state.set("initialized", true);
+  worker.state.set("cursor", state.now);
+  state.worker = worker;
+  state.tick = async (elapsedMs = 0) => {
+    t.mock.timers.tick(elapsedMs);
+    await nextTurn();
+    for (let turns = 0; turns < 150; turns += 1) {
+      const calls = state.calls.length;
+      t.mock.timers.tick(0);
+      await nextTurn();
+      if (state.calls.length === calls) return;
+    }
+    assert.fail("Polling did not settle within the supported catchup window");
+  };
+  return state;
+}
+
+function pollingMessage(messageId, createdAt, peerId = "ou_friend") {
+  return {
+    message_id: messageId,
+    chat_id: `oc_${peerId.slice(3)}`,
+    chat_type: "p2p",
+    msg_type: "text",
+    create_time: String(createdAt),
+    sender: { id: peerId, sender_type: "user" },
+    body: { content: JSON.stringify({ text: messageId }) },
+  };
+}
+
+for (const cursorAgeMs of [0, 3 * 60 * 60_000]) {
+  test(`polling a ${
+    cursorAgeMs / 60_000
+  }-minute-old saved cursor delivers a newly enabled private peer within one interval`, async (t) => {
+    const s = await pollingSession(t);
+    const createdAt = s.now + 27_471;
+    s.messages = [pollingMessage("om_new_private", createdAt)];
+    s.worker.state.set("cursor", s.now - cursorAgeMs);
+    await s.worker.start();
+    await s.tick();
+    for (let polls = 0; polls < 30; polls += 1) {
+      await s.tick(30_000);
+      if (s.events.some(({ event }) => event === "inbound")) break;
+    }
+    const inbound = s.events.find(({ event }) => event === "inbound");
+    assert.ok(
+      inbound,
+      "The post-activation private message must reach the Agent",
+    );
+    assert.equal(inbound.data.message_id, "om_new_private");
+    assert.ok(
+      inbound.at - createdAt <= 30_000,
+      `Private message waited ${inbound.at - createdAt}ms across ${
+        s.searches.length
+      } search windows; expected at most 30000ms`,
+    );
+  });
+}
+
+test("polling a completed current window waits normally despite elapsed CLI time", async (t) => {
+  const s = await pollingSession(t);
+  s.onSearch = () => t.mock.timers.setTime(Date.now() + 1_000);
+  await s.worker.start();
+  await s.tick();
+  assert.equal(s.searches.length, 1);
+  await s.tick(29_999);
+  assert.equal(s.searches.length, 1);
+  await s.tick(1);
+  assert.equal(s.searches.length, 2);
+  assert.equal(s.searches[1].at - s.searches[0].at, 31_000);
+});
+
+test("polling a failed catchup window retains its cursor and backs off before retrying", async (t) => {
+  const s = await pollingSession(t);
+  s.worker.state.set("cursor", s.now - 3 * 60 * 60_000);
+  s.onSearch = () => {
+    if (s.searches.length === 2) throw new Error("Temporary fake CLI failure");
+  };
+  await s.worker.start();
+  const cursor = s.worker.state.get("cursor");
+  await s.tick();
+  assert.equal(s.searches.length, 2);
+  assert.equal(s.worker.state.get("cursor"), cursor);
+  assert.ok(s.events.some(({ event }) => event === "status"));
+  await s.tick(29_999);
+  assert.equal(s.searches.length, 2);
+  await s.tick(1);
+  assert.ok(s.searches.length > 2);
+  assert.equal(s.searches[2].at - s.searches[1].at, 30_000);
+  assert.equal(s.searches[2].start, s.searches[1].start);
+});
+
+test("polling catchup preserves chronological history and excludes messages before a peer's activation", async (t) => {
+  const s = await pollingSession(t);
+  t.mock.timers.setTime(s.now + 3 * 60 * 60_000);
+  s.worker.configureRoutes({
+    routes: [
+      {
+        bot_id: "bot_private",
+        group_chat_ids: [],
+        private_user_ids: ["ou_friend", "ou_new"],
+      },
+    ],
+  });
+  s.messages = [
+    pollingMessage("om_recent", Date.now() - 60_000),
+    pollingMessage("om_old_second", s.now + 20 * 60_000),
+    pollingMessage("om_old_first", s.now + 10 * 60_000),
+    pollingMessage("om_before_activation", s.now + 30 * 60_000, "ou_new"),
+    pollingMessage("om_new_peer", Date.now() + 27_471, "ou_new"),
+  ];
+  await s.worker.start();
+  await s.tick();
+  const inboundIds = () =>
+    s.events
+      .filter(({ event }) => event === "inbound")
+      .map(({ data }) => data.message_id);
+  assert.deepEqual(inboundIds(), ["om_old_first"]);
+  for (const messageId of ["om_old_first", "om_old_second", "om_recent"]) {
+    assert.equal(s.worker.state.inboundStatus(messageId), "dispatched");
+    await s.worker.dispatch("complete", {
+      bot_id: "bot_private",
+      message_id: messageId,
+      outcome: "completed",
+    });
+  }
+  assert.deepEqual(inboundIds(), [
+    "om_old_first",
+    "om_old_second",
+    "om_recent",
+  ]);
+  assert.equal(
+    s.worker.state.inboundStatus("om_before_activation"),
+    "completed",
+  );
+  await s.tick(30_000);
+  assert.deepEqual(inboundIds(), [
+    "om_old_first",
+    "om_old_second",
+    "om_recent",
+    "om_new_peer",
+  ]);
+});
+
+for (const reason of ["stopped", "superseded"]) {
+  test(`polling catchup launches no further searches after its generation is ${reason}`, async (t) => {
+    const s = await pollingSession(t);
+    s.worker.state.set("cursor", s.now - 3 * 60 * 60_000);
+    await s.worker.start();
+    if (reason === "stopped") await s.worker.dispatch("stop");
+    else s.worker.generation += 1;
+    await s.tick();
+    await s.tick(60_000);
+    assert.equal(s.searches.length, 1);
+  });
+}
+
+test("polling retains the manual review guard for a gap greater than 24 hours", async (t) => {
+  const s = await pollingSession(t);
+  const cursor = s.now - 86_400_001;
+  s.worker.state.set("cursor", cursor);
+  await assert.rejects(s.worker.start(), { code: "POLL_GAP" });
+  assert.equal(s.worker.running, false);
+  assert.equal(s.worker.state.get("cursor"), cursor);
+  await s.tick(60_000);
+  assert.equal(s.searches.length, 0);
+});
 
 async function session(t, initial = {}) {
   const dir = await mkdtemp(join(tmpdir(), "haulbot-feishu-worker-"));
