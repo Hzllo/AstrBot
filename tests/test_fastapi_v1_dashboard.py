@@ -2577,7 +2577,13 @@ async def test_v1_plugins_accept_api_key(
 async def test_v1_plugin_enabled_patch_calls_service(
     asgi_client: httpx.AsyncClient,
     fake_core_lifecycle,
+    monkeypatch,
 ):
+    context = fake_core_lifecycle.plugin_manager.context
+    plugin = context.get_all_stars()[0]
+    monkeypatch.setattr(
+        context, "get_registered_star", lambda name: plugin, raising=False
+    )
     response = await asgi_client.patch(
         "/api/v1/plugins/astrbot_plugin_demo/enabled",
         json={"enabled": False},
@@ -2590,6 +2596,48 @@ async def test_v1_plugin_enabled_patch_calls_service(
     assert data["message"] == "停用成功。"
     plugin = fake_core_lifecycle.plugin_manager.context.get_all_stars()[0]
     assert plugin.activated is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path", "payload"),
+    [
+        ("PATCH", "/api/v1/plugins/astrbot_plugin_demo/enabled", {"enabled": False}),
+        (
+            "PATCH",
+            "/api/v1/plugins/enabled",
+            {"plugin_id": "astrbot_plugin_demo", "enabled": False},
+        ),
+        ("POST", "/api/plugin/off", {"name": "astrbot_plugin_demo"}),
+        ("DELETE", "/api/v1/plugins/astrbot_plugin_demo", {}),
+        ("DELETE", "/api/v1/plugins/by-id?plugin_id=astrbot_plugin_demo", {}),
+        ("POST", "/api/plugin/uninstall", {"name": "astrbot_plugin_demo"}),
+    ],
+)
+async def test_reserved_plugin_rejects_delete_and_disable_through_all_routes(
+    asgi_client, fake_core_lifecycle, monkeypatch, method, path, payload
+):
+    manager = fake_core_lifecycle.plugin_manager
+    plugin = manager.context.get_all_stars()[0]
+    plugin.reserved = True
+    monkeypatch.setattr(
+        manager.context, "get_registered_star", lambda name: plugin, raising=False
+    )
+    disable = AsyncMock()
+    uninstall = AsyncMock()
+    monkeypatch.setattr(manager, "turn_off_plugin", disable)
+    monkeypatch.setattr(manager, "uninstall_plugin", uninstall, raising=False)
+
+    response = await asgi_client.request(
+        method, path, json=payload, headers=_jwt_headers()
+    )
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "error"
+    assert "无法" in response.json()["message"]
+    disable.assert_not_awaited()
+    uninstall.assert_not_awaited()
+    assert plugin.activated is True
 
 
 @pytest.mark.asyncio

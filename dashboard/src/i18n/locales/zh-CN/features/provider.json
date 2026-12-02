@@ -2,6 +2,8 @@
   "title": "模型提供商",
   "subtitle": "可以在“对话”中配置对话模型。此外，“Agent 执行器”包含了 Dify、Coze、阿里云百炼应用等第三方服务的集成。",
   "providers": {
+    "builtInEmbedding": "内置默认向量模型",
+    "builtInEmbeddingHint": "知识库与长期记忆共享此本地模型，无需填写 API Key。模型随 HaulBot 安装资源提供。",
     "title": "模型提供商",
     "settings": "设置",
     "addProvider": "新增模型提供商",

@@ -55,6 +55,7 @@
               variant="tonal"
               size="small"
               prepend-icon="mdi-select-multiple"
+              :disabled="!selectableMcpServers.length"
               @click="startBatchSelection"
             >
               {{ tm('mcpServers.select') }}
@@ -71,14 +72,14 @@
           <OutlinedActionListItem
           v-for="server in filteredMcpServers"
           :key="server.name"
-          :title="server.name"
+          :title="server.display_name || server.name"
           :class="{ 'mcp-server-list-item--selected': batchSelectionEnabled && selectedMcpServerNames.includes(server.name) }"
-          :clickable="!batchSelectionEnabled"
+          :clickable="!batchSelectionEnabled && !server.builtin"
           @click="editServer(server)"
         >
           <template #title-prepend>
             <v-checkbox-btn
-              v-if="batchSelectionEnabled"
+              v-if="batchSelectionEnabled && !server.builtin"
               v-model="selectedMcpServerNames"
               :value="server.name"
               density="compact"
@@ -98,7 +99,7 @@
               variant="tonal"
             >
               {{
-                server.connected
+                server.builtin ? memoryText(`states.${server.state}`) : server.connected
                   ? tm('mcpServers.status.connected')
                   : tm('mcpServers.status.disconnected')
               }}
@@ -116,6 +117,10 @@
             />
             <span>{{ getServerConfigSummary(server) }}</span>
           </div>
+
+          <p v-if="server.builtin && server.errlogs" class="text-caption text-error mt-2" role="status">
+            {{ server.errlogs }}
+          </p>
 
           <div class="mcp-server-tools text-caption text-medium-emphasis">
             <template v-if="server.tools && server.tools.length > 0">
@@ -174,7 +179,10 @@
           </div>
 
           <template v-if="!batchSelectionEnabled" #actions>
-            <v-tooltip :text="t('core.common.itemCard.delete')" location="top">
+            <v-btn v-if="server.builtin" variant="tonal" size="small" to="/memory" @click.stop>
+              {{ memoryText('mcp.manage') }}
+            </v-btn>
+            <v-tooltip v-else :text="t('core.common.itemCard.delete')" location="top">
               <template #activator="{ props }">
                 <v-btn
                   v-bind="props"
@@ -188,7 +196,7 @@
             </v-tooltip>
           </template>
 
-          <template v-if="!batchSelectionEnabled" #control>
+          <template v-if="!batchSelectionEnabled && !server.builtin" #control>
             <v-progress-circular
               v-if="mcpServerUpdateLoaders[server.name]"
               indeterminate
@@ -383,8 +391,9 @@ export default {
   setup() {
     const { t } = useI18n();
     const { tm } = useModuleI18n('features/tooluse');
+    const { tm: memoryText } = useModuleI18n('features/memory');
     const confirmDialog = useConfirmDialog();
-    return { t, tm, confirmDialog };
+    return { t, tm, memoryText, confirmDialog };
   },
   data() {
     return {
@@ -419,18 +428,22 @@ export default {
       return this.mcpServers.filter((server) => {
         const args = Array.isArray(server.args) ? server.args.join(' ') : '';
         const tools = Array.isArray(server.tools) ? server.tools.join(' ') : '';
-        return [server.name, server.transport, server.command, args, tools].some(
+        return [server.name, server.display_name, server.transport, server.command, args, tools].some(
           (field) => matchesText(field, query),
         );
       });
     },
+    selectableMcpServers() {
+      return this.filteredMcpServers.filter(server => !server.builtin);
+    },
     allMcpServersSelected() {
-      return this.filteredMcpServers.length > 0 && this.filteredMcpServers.every(
+      return this.selectableMcpServers.length > 0 && this.selectableMcpServers.every(
         server => this.selectedMcpServerNames.includes(server.name)
       );
     },
     getServerConfigSummary() {
       return (server) => {
+        if (server.builtin) return this.memoryText('mcp.builtin');
         if (server.transport) {
           return String(server.transport).trim();
         }
@@ -449,6 +462,7 @@ export default {
     },
     getServerConfigIcon() {
       return (server) => {
+        if (server.builtin) return 'mdi-brain';
         const transport = String(server.transport || '').toLowerCase();
         if (transport === 'streamable_http' || (!transport && server.url)) {
           return 'mdi-web';
@@ -478,7 +492,7 @@ export default {
   watch: {
     filteredMcpServers(visibleServers) {
       if (!this.batchSelectionEnabled) return;
-      const visibleNames = new Set(visibleServers.map(server => server.name));
+      const visibleNames = new Set(visibleServers.filter(server => !server.builtin).map(server => server.name));
       this.selectedMcpServerNames = this.selectedMcpServerNames.filter(name => visibleNames.has(name));
     }
   },
@@ -495,7 +509,7 @@ export default {
             return;
           }
           this.mcpServers = response.data.data || [];
-          const availableNames = new Set(this.mcpServers.map(server => server.name));
+          const availableNames = new Set(this.mcpServers.filter(server => !server.builtin).map(server => server.name));
           this.selectedMcpServerNames = this.selectedMcpServerNames.filter(name => availableNames.has(name));
           if (this.batchSelectionEnabled && availableNames.size === 0) {
             this.cancelBatchSelection();
@@ -513,6 +527,7 @@ export default {
         });
     },
     openServerDialog(server = null) {
+      if (server?.builtin) return;
       this.editingServer = server;
       this.serverTestMessage = null;
       this.showMcpServerDialog = true;
@@ -542,6 +557,7 @@ export default {
       }
     },
     async deleteServer(server) {
+      if (server?.builtin) return;
       const serverName = server.name || server;
       const message = this.tm('dialogs.confirmDelete', { name: serverName });
       if (!(await askForConfirmationDialog(message, this.confirmDialog))) {
@@ -574,11 +590,11 @@ export default {
         this.selectedMcpServerNames = [];
         return;
       }
-      this.selectedMcpServerNames = this.filteredMcpServers.map(server => server.name);
+      this.selectedMcpServerNames = this.selectableMcpServers.map(server => server.name);
     },
     confirmBatchDelete() {
       this.batchDeleteTargets = this.selectedMcpServerNames.filter(name =>
-        this.filteredMcpServers.some(server => server.name === name)
+        this.selectableMcpServers.some(server => server.name === name)
       );
       if (this.batchDeleteTargets.length === 0) return;
       this.batchDeleteDialog = true;
@@ -625,9 +641,11 @@ export default {
       }
     },
     editServer(server) {
+      if (server.builtin) return;
       this.openServerDialog(server);
     },
     updateServerStatus(server) {
+      if (server.builtin) return;
       this.mcpServerUpdateLoaders[server.name] = true;
       const previousActive = server.active;
       server.active = !server.connected;

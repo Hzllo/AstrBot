@@ -30,6 +30,7 @@ from astrbot.core.conversation_mgr import ConversationManager
 from astrbot.core.cron import CronJobManager
 from astrbot.core.db import BaseDatabase
 from astrbot.core.knowledge_base.kb_mgr import KnowledgeBaseManager
+from astrbot.core.memory import MemoryManager
 from astrbot.core.persona_mgr import PersonaManager
 from astrbot.core.pipeline.scheduler import PipelineContext, PipelineScheduler
 from astrbot.core.platform.button_interaction import (
@@ -73,6 +74,7 @@ class AstrBotCoreLifecycle:
         self.agent_runtimes: dict[str, AgentRuntime] = {}
         self.cron_manager: CronJobManager | None = None
         self.temp_dir_cleaner: TempDirCleaner | None = None
+        self.memory_manager: MemoryManager | None = None
         self._default_chat_provider_warning_emitted = False
 
         # 设置代理
@@ -268,6 +270,11 @@ class AstrBotCoreLifecycle:
         self._warn_about_unset_default_chat_provider()
 
         await self.kb_manager.initialize()
+        self.memory_manager = MemoryManager(
+            self.star_context, self.astrbot_config_mgr, self.provider_manager, self.db
+        )
+        self.star_context.memory_manager = self.memory_manager
+        await self.memory_manager.initialize()
         from astrbot.core.db.migration.migra_session_overrides import (
             migrate_session_overrides,
         )
@@ -421,6 +428,8 @@ class AstrBotCoreLifecycle:
                     f"插件 {plugin.name} 未被正常终止 {e!s}, 可能会导致资源泄露等问题。",
                 )
 
+        if self.memory_manager is not None:
+            await self.memory_manager.close()
         await self.provider_manager.terminate()
         await self.platform_manager.terminate()
         await self.kb_manager.terminate()
@@ -456,6 +465,8 @@ class AstrBotCoreLifecycle:
             await context.agent.close()
         if self.subagents is not None:
             await self.subagents.close()
+        if self.memory_manager is not None:
+            await self.memory_manager.close()
         await self.provider_manager.terminate()
         await self.platform_manager.terminate()
         await self.kb_manager.terminate()

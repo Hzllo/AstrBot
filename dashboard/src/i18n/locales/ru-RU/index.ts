@@ -21,6 +21,7 @@ import ruRUAuth from './features/auth.json';
 import ruRUChart from './features/chart.json';
 import ruRUDashboard from './features/dashboard.json';
 import ruRUCron from './features/cron.json';
+import ruRUMemory from './features/memory.json';
 import ruRUStats from './features/stats.json';
 import ruRUAlkaidIndex from './features/alkaid/index.json';
 import ruRUAlkaidKnowledgeBase from './features/alkaid/knowledge-base.json';
@@ -62,6 +63,7 @@ export default {
       chart: ruRUChart,
       dashboard: ruRUDashboard,
       cron: ruRUCron,
+      memory: ruRUMemory,
       stats: ruRUStats,
       alkaid: {
         index: ruRUAlkaidIndex,

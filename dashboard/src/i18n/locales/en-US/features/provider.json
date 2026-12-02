@@ -2,6 +2,8 @@
   "title": "Providers",
   "subtitle": "Can configure chat models in \"Chat Completion\". Additionally, \"Agent Runner\" includes integrations with third-party services like Dify, Coze, and Alibaba Bailian(DashScope).",
   "providers": {
+    "builtInEmbedding": "Built-in embedding model",
+    "builtInEmbeddingHint": "Knowledge bases and long-term memory share this local model. No API key is required. Model resources are included with HaulBot.",
     "title": "Service Providers",
     "settings": "Settings",
     "addProvider": "Add Provider",

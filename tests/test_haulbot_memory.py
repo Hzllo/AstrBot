@@ -1,0 +1,550 @@
+"""Behavioral contracts for HaulBot's managed native memory integration."""
+
+from __future__ import annotations
+
+import importlib.util
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from mcp.types import CallToolResult, TextContent
+
+from astrbot.core.memory.agent import apply_memory
+from astrbot.core.memory.capture import event_messages, redact, source_session_id
+from astrbot.core.memory.manager import MemoryManager, MemoryOperationError
+from astrbot.core.provider.sources.openai_source import ProviderOpenAIOfficial
+
+
+def manager(tmp_path, database=None):
+    config = {
+        "long_term_memory": {"enabled": True, "profile_id": "default"},
+        "dashboard": {"username": "owner"},
+        "agent": {"runtime": "astrbot", "config": {"model": {"provider_id": "chat"}}},
+    }
+    context = MagicMock()
+    config_manager = SimpleNamespace(default_conf=config, confs={"default": config})
+    providers = SimpleNamespace(inst_map={}, provider_insts=[])
+    result = MemoryManager(context, config_manager, providers, database or MagicMock())
+    result.root = tmp_path
+    result._state = "ready"
+    return result
+
+
+def event(kind, seq, payload, eid=None):
+    return SimpleNamespace(
+        type=kind,
+        seq=seq,
+        payload=payload,
+        event_id=eid or str(seq),
+        created_at=datetime.now(UTC),
+    )
+
+
+def test_capture_preserves_tools_and_omits_temporary_memory():
+    rows = [
+        event(
+            "message.appended",
+            1,
+            {
+                "turn_id": "turn",
+                "message": {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "real user"},
+                        {"type": "text", "text": "recalled secret", "_no_save": True},
+                    ],
+                },
+            },
+        ),
+        event(
+            "message.appended",
+            2,
+            {
+                "turn_id": "turn",
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "tool-1",
+                            "function": {
+                                "name": "read",
+                                "arguments": '{"path":"safe","token":"secret"}',
+                            },
+                        }
+                    ],
+                },
+            },
+        ),
+        event(
+            "message.appended",
+            3,
+            {
+                "turn_id": "turn",
+                "message": {
+                    "role": "tool",
+                    "tool_call_id": "tool-1",
+                    "content": "result",
+                },
+            },
+        ),
+    ]
+    messages = event_messages(rows, "turn", "cancelled")
+    assert len(messages) == 2
+    assert messages[0]["parts"] == [{"type": "text", "text": "real user"}]
+    tool = messages[1]["parts"][0]
+    assert tool["tool_input"] == {"path": "safe", "token": "[redacted]"}
+    assert tool["tool_name"] == "read" and tool["tool_output"] == "result"
+    assert messages[1]["interrupted"] is True
+
+
+def test_secret_redaction_and_stable_source_session():
+    assert redact("Authorization: Bearer abc123") == "Authorization: Bearer [redacted]"
+    assert source_session_id("cid") == source_session_id("cid")
+    assert source_session_id("cid") != source_session_id("other")
+
+
+@pytest.mark.asyncio
+async def test_admission_is_local_owner_only_and_registers_before_start(
+    tmp_path, database
+):
+    memory = manager(tmp_path, database)
+    trigger = MagicMock()
+    trigger.get_platform_name.return_value = "webchat"
+    trigger.get_sender_id.return_value = "owner"
+    trigger.get_group_id.return_value = ""
+    writer = SimpleNamespace(cid="cid", head_seq=7)
+    permission = await memory.capture_permission(trigger, writer)
+    assert permission == {
+        "allowed": True,
+        "owner": "owner",
+        "version": 1,
+        "run_id": memory._run_id,
+    }
+    assert (await database.get_preference("haulbot_memory", "cid", "delivery")).value[
+        "cursor"
+    ] == 7
+    trigger.get_platform_name.return_value = "feishu"
+    assert await memory.capture_permission(trigger, writer) is None
+    trigger.get_platform_name.return_value = "webchat"
+    trigger.get_sender_id.return_value = "another"
+    assert not memory.allows(trigger)
+
+
+@pytest.mark.asyncio
+async def test_delivery_replays_unacknowledged_and_skips_disabled_turn(tmp_path):
+    db = MagicMock()
+    state = {"cursor": 0, "tasks": []}
+    record = SimpleNamespace(scope_id="cid", value=state)
+    db.get_preferences = AsyncMock(return_value=[record])
+    db.insert_preference_or_update = AsyncMock()
+    db.conversation_store.events = AsyncMock(
+        return_value=[
+            event(
+                "turn.started",
+                1,
+                {"trigger": {"haulbot_memory": {"allowed": True}}},
+                "turn",
+            ),
+            event(
+                "message.appended",
+                2,
+                {"turn_id": "turn", "message": {"role": "user", "content": "remember"}},
+            ),
+            event("turn.finished", 3, {"turn_id": "turn", "status": "completed"}),
+            event(
+                "turn.started",
+                4,
+                {"trigger": {"haulbot_memory": {"allowed": False}}},
+                "off",
+            ),
+            event(
+                "message.appended",
+                5,
+                {
+                    "turn_id": "off",
+                    "message": {"role": "user", "content": "never export"},
+                },
+            ),
+            event("turn.finished", 6, {"turn_id": "off", "status": "completed"}),
+        ]
+    )
+    memory = manager(tmp_path, db)
+    memory._model = {"model": "test"}
+    memory.call = AsyncMock(side_effect=[{"task_id": "task"}, {"status": "completed"}])
+    await memory._deliver()
+    assert memory.call.await_count == 2
+    first = memory.call.await_args_list[0]
+    assert (
+        first.args[0] == "ingest_turn"
+        and first.args[1]["messages"][0]["source_id"] == "2"
+    )
+    saved = db.insert_preference_or_update.await_args.args[-1]
+    assert saved == {"cursor": 6, "tasks": []}
+
+
+@pytest.mark.asyncio
+async def test_mcp_is_the_access_boundary_and_returns_real_json(tmp_path):
+    memory = manager(tmp_path)
+    client = SimpleNamespace(
+        call_tool_with_reconnect=AsyncMock(
+            return_value=CallToolResult(
+                content=[
+                    TextContent(
+                        type="text",
+                        text='{"items":[{"uri":"viking://user/owner/memories/item.md"}]}',
+                    )
+                ]
+            )
+        )
+    )
+    memory._client = client
+    result = await memory.call("files.list", {})
+    assert result["items"][0]["uri"].endswith("item.md")
+    assert client.call_tool_with_reconnect.await_args.args[0] == "haulbot_manage"
+    memory._config["enabled"] = False
+    with pytest.raises(ValueError, match="disabled"):
+        await memory.call("files.list", {})
+    assert client.call_tool_with_reconnect.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_recall_is_temporary_and_external_source_loses_memory_tools(tmp_path):
+    memory = manager(tmp_path)
+    memory._state = "ready"
+    memory.raw_tool = AsyncMock(
+        return_value=CallToolResult(
+            content=[TextContent(type="text", text="remembered fact")]
+        )
+    )
+    trigger = MagicMock()
+    trigger.get_platform_name.return_value = "webchat"
+    trigger.get_sender_id.return_value = "owner"
+    trigger.get_group_id.return_value = ""
+    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
+    await apply_memory(trigger, req, SimpleNamespace(memory_manager=memory))
+    assert req.extra_user_content_parts[0]._no_save
+    assert "reference data" in req.extra_user_content_parts[0].text
+    trigger.get_platform_name.return_value = "feishu"
+    req.func_tool = MagicMock()
+    await apply_memory(trigger, req, SimpleNamespace(memory_manager=memory))
+    assert req.func_tool.remove_tool.call_count == 3
+
+
+def test_native_dedup_rejects_changed_content_and_preserves_distinct_parts():
+    path = (
+        Path(__file__).parents[1]
+        / "third_party/openviking/openviking/session/haulbot_delivery.py"
+    )
+    spec = importlib.util.spec_from_file_location("native_delivery", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    one = SimpleNamespace(id="hb_source_digest")
+    assert module.select_new_messages([one], [one]) == []
+    with pytest.raises(ValueError, match="different content"):
+        module.select_new_messages([one], [SimpleNamespace(id="hb_source_changed")])
+    a, b = (
+        SimpleNamespace(id="hb_source_digest_0"),
+        SimpleNamespace(id="hb_source_digest_1"),
+    )
+    assert module.select_new_messages([a], [a, b]) == [b]
+
+
+def test_model_projection_follows_selected_profile_without_mutating_provider(tmp_path):
+    memory = manager(tmp_path)
+    provider = object.__new__(ProviderOpenAIOfficial)
+    provider.provider_config = {
+        "id": "chat",
+        "type": "openai_chat_completion",
+        "model": "test-model",
+        "api_base": "http://127.0.0.1:7777/v1",
+        "key": ["not-a-real-key"],
+    }
+    provider.provider_settings = {}
+    provider.model_name = "test-model"
+    provider.request_headers = {}
+    provider.chosen_api_key = "not-a-real-key"
+    provider.client = SimpleNamespace(api_key="not-a-real-key")
+    memory.provider_manager.inst_map["chat"] = provider
+    vlm, model = memory._project_model()
+    assert vlm["model"] == "test-model" and model["provider_id"] == "chat"
+    assert provider.provider_config["key"] == ["not-a-real-key"]
+
+
+@pytest.mark.asyncio
+async def test_remember_uses_stable_native_delivery_not_random_mcp_session(tmp_path):
+    from astrbot.core.memory.agent import MemoryTool
+
+    memory = manager(tmp_path)
+    memory._state = "ready"
+    memory.allows = lambda _: True
+    memory.call = AsyncMock(return_value={"task_id": "task"})
+    trigger = SimpleNamespace(message_obj=SimpleNamespace(message_id="source-message"))
+    context = SimpleNamespace(
+        context=SimpleNamespace(
+            event=trigger, context=SimpleNamespace(memory_manager=memory)
+        )
+    )
+    tool = MemoryTool("remember")
+    await tool.call(context, content="A stable preference")
+    await tool.call(context, content="A stable preference")
+    assert memory.call.await_args_list[0] == memory.call.await_args_list[1]
+    assert memory.call.await_args.args[0] == "ingest_turn"
+    assert memory.call.await_args.args[1]["messages"][0]["source_id"].startswith(
+        "source-message:remember:"
+    )
+
+
+@pytest.mark.asyncio
+async def test_configuration_switch_waits_for_old_native_tasks(tmp_path):
+    memory = manager(tmp_path)
+    memory.call = AsyncMock(return_value=[])
+    assert await memory._has_active_tasks() is False
+    memory.call.return_value = [{"task_id": "task", "status": "running"}]
+    from unittest.mock import patch
+
+    with patch("astrbot.core.memory.manager.asyncio.sleep", new=AsyncMock()):
+        assert await memory._has_active_tasks() is True
+    assert memory.call.await_args.args[0] == "tasks.list"
+
+
+@pytest.mark.asyncio
+async def test_failed_delivery_does_not_advance_ack(tmp_path):
+    memory = manager(tmp_path)
+    memory._model = {"model": "test"}
+    memory.db.get_preferences = AsyncMock(
+        return_value=[SimpleNamespace(scope_id="cid", value={"cursor": 0, "tasks": []})]
+    )
+    memory.db.conversation_store.events = AsyncMock(
+        return_value=[
+            event(
+                "turn.started",
+                1,
+                {"trigger": {"haulbot_memory": {"allowed": True}}},
+                "turn",
+            ),
+            event(
+                "message.appended",
+                2,
+                {
+                    "turn_id": "turn",
+                    "message": {"role": "user", "content": "persist this"},
+                },
+            ),
+            event("turn.finished", 3, {"turn_id": "turn", "status": "completed"}),
+        ]
+    )
+    memory.db.insert_preference_or_update = AsyncMock()
+    memory.call = AsyncMock(side_effect=TimeoutError("Response was lost"))
+    with pytest.raises(TimeoutError):
+        await memory._deliver()
+    memory.db.insert_preference_or_update.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_native_error_codes_have_safe_messages(tmp_path):
+    memory = manager(tmp_path)
+    memory._client = SimpleNamespace(
+        call_tool_with_reconnect=AsyncMock(
+            return_value=CallToolResult(
+                content=[TextContent(type="text", text="secret upstream endpoint")],
+                isError=True,
+                structuredContent={
+                    "error": {"code": "CONFLICT", "message": "secret upstream endpoint"}
+                },
+            )
+        )
+    )
+    with pytest.raises(MemoryOperationError, match="Reload") as error:
+        await memory.call("files.write", {})
+    assert error.value.code == "CONFLICT"
+    assert "secret" not in str(error.value)
+
+
+def test_rebase_preserves_current_input_without_exporting_historical_context():
+    rows = [
+        event(
+            "turn.started",
+            1,
+            {
+                "trigger": {
+                    "haulbot_memory": {"allowed": True, "input": "current user input"}
+                }
+            },
+            "turn",
+        ),
+        event(
+            "context.rebased",
+            2,
+            {
+                "turn_id": "turn",
+                "messages": [
+                    {
+                        "id": "old",
+                        "message": {
+                            "role": "user",
+                            "content": "disabled historical data",
+                        },
+                    }
+                ],
+            },
+        ),
+        event(
+            "message.appended",
+            3,
+            {
+                "turn_id": "turn",
+                "message": {"role": "assistant", "content": "current response"},
+            },
+        ),
+    ]
+    messages = event_messages(rows, "turn", "completed")
+    assert messages[0]["source_id"] == "turn"
+    assert messages[0]["parts"][0]["text"] == "current user input"
+    assert "disabled historical data" not in str(messages)
+
+
+def test_tool_status_uses_observed_executor_result_not_message_text():
+    rows = [
+        event(
+            "plugin.haulbot_memory.tool",
+            1,
+            {
+                "turn_id": "turn",
+                "call_id": "tool",
+                "name": "read",
+                "arguments": {"path": "actual"},
+            },
+        ),
+        event(
+            "plugin.haulbot_memory.tool",
+            2,
+            {"turn_id": "turn", "call_id": "tool", "status": "failed"},
+        ),
+        event(
+            "message.appended",
+            3,
+            {
+                "turn_id": "turn",
+                "message": {
+                    "role": "tool",
+                    "tool_call_id": "tool",
+                    "content": "result",
+                },
+            },
+        ),
+    ]
+    part = event_messages(rows, "turn", "completed")[0]["parts"][0]
+    assert part["tool_status"] == "failed"
+    assert part["tool_input"] == {"path": "actual"}
+
+
+@pytest.mark.asyncio
+async def test_observed_tool_event_is_persisted_with_turn_identity(tmp_path):
+    from astrbot.core.agent.events import ToolFinished
+    from astrbot.core.agent.runtime import TurnStatus
+
+    memory = manager(tmp_path)
+    writer = SimpleNamespace(turn_id="turn", append=AsyncMock())
+    await memory.record_tool(
+        writer,
+        ToolFinished(
+            execution_id="execution", call_id="call", status=TurnStatus.CANCELLED
+        ),
+    )
+    writer.append.assert_awaited_once_with(
+        "plugin.haulbot_memory.tool",
+        {"turn_id": "turn", "call_id": "call", "status": "cancelled"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_interleaved_turns_only_advance_a_complete_boundary(tmp_path):
+    memory = manager(tmp_path)
+    memory._model = {"model": "test"}
+    row = SimpleNamespace(scope_id="cid", value={"cursor": 0, "tasks": []})
+    memory.db.get_preferences = AsyncMock(return_value=[row])
+    a = event(
+        "turn.started", 1, {"trigger": {"haulbot_memory": {"allowed": True}}}, "a"
+    )
+    b = event(
+        "turn.started", 3, {"trigger": {"haulbot_memory": {"allowed": True}}}, "b"
+    )
+    rows = [
+        a,
+        event(
+            "message.appended",
+            2,
+            {"turn_id": "a", "message": {"role": "user", "content": "a"}},
+        ),
+        b,
+        event(
+            "message.appended",
+            4,
+            {"turn_id": "b", "message": {"role": "user", "content": "b"}},
+        ),
+        event("turn.finished", 5, {"turn_id": "b", "status": "completed"}),
+    ]
+    memory.db.conversation_store.events = AsyncMock(return_value=rows)
+    memory.db.insert_preference_or_update = AsyncMock()
+    memory.call = AsyncMock(return_value={})
+    await memory._deliver()
+    memory.call.assert_not_awaited()
+    memory.db.insert_preference_or_update.assert_not_awaited()
+    rows.append(event("turn.finished", 6, {"turn_id": "a", "status": "completed"}))
+    await memory._deliver()
+    assert memory.call.await_count == 2
+    assert memory.db.insert_preference_or_update.await_args.args[-1]["cursor"] == 6
+    assert {
+        call.args[1]["messages"][0]["source_id"] for call in memory.call.await_args_list
+    } == {"2", "4"}
+
+
+@pytest.mark.asyncio
+async def test_unconfigured_transition_closes_old_client_and_disables_tools(tmp_path):
+    from unittest.mock import patch
+
+    memory = manager(tmp_path)
+    memory._client = object()
+    memory._project_model = lambda: ({}, None)
+    memory._has_active_tasks = AsyncMock(return_value=False)
+    tool = SimpleNamespace(active=True)
+    memory._tools = [tool]
+
+    async def stop():
+        memory._client = None
+        memory._closed = True
+
+    memory._stop = AsyncMock(side_effect=stop)
+    with patch("astrbot.core.memory.manager.asyncio.sleep", new=AsyncMock()):
+        await memory._run()
+    assert memory._client is None and tool.active is False
+    assert memory.status()["state"] == "pending_configuration"
+
+
+def test_windows_worker_preserves_explicit_ca_and_loads_private_dll_paths(
+    tmp_path, monkeypatch
+):
+    import os
+    import ssl
+
+    import certifi
+
+    from astrbot.core.memory import worker
+
+    for directory in ("win32/lib", "Pythonwin", "pywin32_system32"):
+        (tmp_path / directory).mkdir(parents=True)
+    original = MagicMock()
+    monkeypatch.setattr(ssl, "create_default_context", original)
+    monkeypatch.setattr(worker.sys, "platform", "win32")
+    monkeypatch.setattr(worker.sys, "path", list(worker.sys.path))
+    add_dll = MagicMock(return_value="private-dll-handle")
+    monkeypatch.setattr(os, "add_dll_directory", add_dll, raising=False)
+    assert worker.configure_windows_runtime(tmp_path) == ["private-dll-handle"]
+    ssl.create_default_context()
+    assert original.call_args.kwargs["cafile"] == certifi.where()
+    ssl.create_default_context(cafile="explicit.pem")
+    assert original.call_args.kwargs["cafile"] == "explicit.pem"
+    assert str(tmp_path / "win32/lib") in worker.sys.path

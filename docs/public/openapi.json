@@ -7645,7 +7645,8 @@
             "type": "string"
           },
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "User-facing bot name, independent of the immutable internal id."
           },
           "type": {
             "type": "string",

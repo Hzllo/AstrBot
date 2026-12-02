@@ -1621,9 +1621,13 @@ class ProviderConfigService:
         for provider in provider_registry:
             if provider.default_config_tmpl:
                 provider_default_tmpl[provider.type] = provider.default_config_tmpl
+        from astrbot.core.provider.sources.local_embedding_source import (
+            LOCAL_EMBEDDING_CONFIG,
+        )
+
         providers = [
             copy.deepcopy(provider)
-            for provider in self.config.get("provider", [])
+            for provider in [LOCAL_EMBEDDING_CONFIG, *self.config.get("provider", [])]
             if provider.get("provider_type") != "agent_runner"
         ]
         from astrbot.core.utils.llm_metadata import LLM_METADATAS
@@ -1890,7 +1894,14 @@ class ProviderConfigService:
             source["id"]: source.get("provider_type", "chat_completion")
             for source in self.provider_manager.provider_sources_config
         }
-        for provider in self.provider_manager.providers_config:
+        from astrbot.core.provider.sources.local_embedding_source import (
+            LOCAL_EMBEDDING_CONFIG,
+        )
+
+        for provider in [
+            LOCAL_EMBEDDING_CONFIG,
+            *self.provider_manager.providers_config,
+        ]:
             if provider.get("provider_type") == "agent_runner":
                 continue
             if source_id and provider.get("provider_source_id") != source_id:

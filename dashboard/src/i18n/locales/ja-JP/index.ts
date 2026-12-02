@@ -21,6 +21,7 @@ import jaJPAuth from './features/auth.json';
 import jaJPChart from './features/chart.json';
 import jaJPDashboard from './features/dashboard.json';
 import jaJPCron from './features/cron.json';
+import jaJPMemory from './features/memory.json';
 import jaJPStats from './features/stats.json';
 import jaJPAlkaidIndex from './features/alkaid/index.json';
 import jaJPAlkaidKnowledgeBase from './features/alkaid/knowledge-base.json';
@@ -62,6 +63,7 @@ export default {
       chart: jaJPChart,
       dashboard: jaJPDashboard,
       cron: jaJPCron,
+      memory: jaJPMemory,
       stats: jaJPStats,
       alkaid: {
         index: jaJPAlkaidIndex,

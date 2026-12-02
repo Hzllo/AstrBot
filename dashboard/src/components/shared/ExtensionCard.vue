@@ -86,7 +86,7 @@ const canUpdateExtension = computed(() => {
 });
 
 const canChangePluginSource = computed(() => {
-  return hasUsableRepo.value;
+  return !props.extension?.reserved && hasUsableRepo.value;
 });
 
 const showUninstallDialog = ref(false);
@@ -149,6 +149,7 @@ const changePluginSource = () => {
 };
 
 const uninstallExtension = async () => {
+  if (props.extension.reserved) return;
   showUninstallDialog.value = true;
 };
 
@@ -156,10 +157,12 @@ const handleUninstallConfirm = (options: {
   deleteConfig: boolean;
   deleteData: boolean;
 }) => {
+  if (props.extension.reserved) return;
   emit("uninstall", props.extension, options);
 };
 
 const toggleActivation = () => {
+  if (props.extension.reserved) return;
   emit("toggle-activation", props.extension);
 };
 
@@ -277,7 +280,10 @@ const openView = () => {
             </p>
 
             <template v-if="!marketMode">
-              <v-tooltip location="left">
+              <v-chip v-if="extension.reserved" color="success" size="small">
+                {{ tm("status.enabled") }}
+              </v-chip>
+              <v-tooltip v-else location="left">
                 <template v-slot:activator="{ props: tooltipProps }">
                   <div class="extension-switch-wrap" @click.stop>
                     <div
@@ -449,6 +455,7 @@ const openView = () => {
           </v-list-item>
 
           <v-tooltip
+            v-if="!extension.reserved"
             location="left"
             :disabled="canUpdateExtension"
             :text="updateDisabledReason"
@@ -474,6 +481,7 @@ const openView = () => {
           </v-tooltip>
 
           <v-tooltip
+            v-if="!extension.reserved"
             location="left"
             :disabled="canChangePluginSource"
             :text="tm('messages.changeSourceDisabled')"
@@ -495,6 +503,7 @@ const openView = () => {
           </v-tooltip>
 
           <v-list-item
+            v-if="!extension.reserved"
             class="styled-menu-item"
             prepend-icon="mdi-delete"
             @click.stop="uninstallExtension"

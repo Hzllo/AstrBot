@@ -111,7 +111,7 @@
 
         <div class="provider-source-item__content">
           <div class="provider-source-item__title">
-            {{ getSourceDisplayName(source) }}
+            {{ source.builtin ? tm('providers.builtInEmbedding') : getSourceDisplayName(source) }}
           </div>
           <div class="provider-source-item__subtitle">
             {{ source.api_base || sourceBadge(source) }}
@@ -120,7 +120,7 @@
 
         <div class="provider-source-item__actions">
           <v-btn
-            v-if="!source.isPlaceholder"
+            v-if="!source.isPlaceholder && !source.builtin"
             icon="mdi-delete-outline"
             variant="text"
             size="small"
@@ -204,7 +204,7 @@ const emit = defineEmits([
 
 const selectedId = computed(() => props.selectedProviderSource?.id || null)
 const canDeleteSelectedSource = computed(() =>
-  Boolean(props.selectedProviderSource && !props.selectedProviderSource.isPlaceholder)
+  Boolean(props.selectedProviderSource && !props.selectedProviderSource.isPlaceholder && !props.selectedProviderSource.builtin)
 )
 
 const isActive = (source) => {
@@ -212,7 +212,9 @@ const isActive = (source) => {
   return selectedId.value !== null && selectedId.value === source.id
 }
 
-const sourceBadge = (source) => source.provider || source.templateKey || 'source'
+const sourceBadge = (source) => source.builtin
+  ? source.embedding_model || source.model || props.tm('providers.builtInEmbedding')
+  : source.provider || source.templateKey || 'source'
 
 const sourceValue = (source) => (
   source.isPlaceholder ? `template:${source.templateKey}` : `source:${source.id}`
@@ -220,7 +222,7 @@ const sourceValue = (source) => (
 
 const sourceOptions = computed(() =>
   props.displayedProviderSources.map((source) => ({
-    title: props.getSourceDisplayName(source),
+    title: source.builtin ? props.tm('providers.builtInEmbedding') : props.getSourceDisplayName(source),
     subtitle: source.api_base || sourceBadge(source),
     value: sourceValue(source),
     source

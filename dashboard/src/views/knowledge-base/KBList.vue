@@ -166,7 +166,7 @@
               :placeholder="t('create.descriptionPlaceholder')" variant="outlined" rows="3" class="mb-4" />
 
             <v-select v-model="formData.embedding_provider_id" :items="embeddingProviders"
-              :item-title="item => item.embedding_model || item.id" :item-value="'id'"
+              :item-title="item => item.id === 'haulbot_local_embedding' ? t('create.builtInEmbedding') : item.embedding_model || item.id" :item-value="'id'"
               :label="t('create.embeddingModelLabel')" variant="outlined" class="mb-4" :disabled="editingKB !== null"
               :rules="[v => editingKB !== null || !!v || t('create.embeddingModelRequired')]" required
               :hint="t('create.embeddingLockedHint')" persistent-hint>
@@ -239,10 +239,6 @@
       {{ snackbar.text }}
     </v-snackbar>
 
-    <div class="position-absolute" style="bottom: 0px; right: 16px;">
-      <small @click="router.push('/alkaid/knowledge-base')"><a style="text-decoration: underline; cursor: pointer;">{{ t('list.switchLegacy') }}</a></small>
-    </div>
-
   </div>
 </template>
 
@@ -268,10 +264,6 @@ const pageSize = ref(20)
 const total = ref(0)
 const embeddingProviders = ref<any[]>([])
 const rerankProviders = ref<any[]>([])
-const originalEmbeddingProvider = ref<string | null>(null)
-const showEmbeddingWarning = ref(false)
-const embeddingChangeDialog = ref(false)
-const pendingEmbeddingProvider = ref<string | null>(null)
 
 // 对话框
 const showCreateDialog = ref(false)
@@ -292,7 +284,7 @@ const formData = ref({
   kb_name: '',
   description: '',
   emoji: '📚',
-  embedding_provider_id: null,
+  embedding_provider_id: 'haulbot_local_embedding',
   rerank_provider_id: null
 })
 
@@ -352,7 +344,6 @@ const navigateToDetail = (kbId: string) => {
 // 编辑知识库
 const editKB = (kb: any) => {
   editingKB.value = kb
-  originalEmbeddingProvider.value = kb.embedding_provider_id
   formData.value = {
     kb_name: kb.kb_name,
     description: kb.description || '',
@@ -448,17 +439,14 @@ const submitForm = async () => {
 const closeCreateDialog = () => {
   showCreateDialog.value = false
   editingKB.value = null
-  originalEmbeddingProvider.value = null
-  showEmbeddingWarning.value = false
-  pendingEmbeddingProvider.value = null
   formData.value = {
     kb_name: '',
     description: '',
     emoji: '📚',
-    embedding_provider_id: null,
+    embedding_provider_id: 'haulbot_local_embedding',
     rerank_provider_id: null
   }
-  formRef.value?.reset()
+  formRef.value?.resetValidation()
 }
 
 // 显示通知

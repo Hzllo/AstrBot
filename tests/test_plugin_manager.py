@@ -2513,6 +2513,33 @@ async def test_uninstall_failed_plugin_without_plugin_id_in_record(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["turn_off_plugin", "uninstall_plugin"])
+async def test_reserved_plugin_lifecycle_rejects_before_side_effects(
+    plugin_manager_pm: PluginManager, monkeypatch, resource_preferences, operation
+):
+    plugin = star_manager_module.StarMetadata(
+        name="system_sample",
+        root_dir_name="system_sample",
+        module_path="astrbot.builtin_stars.system_sample.main",
+        reserved=True,
+    )
+    monkeypatch.setattr(plugin_manager_pm.context, "stars", [plugin])
+    terminate = AsyncMock()
+    monkeypatch.setattr(plugin_manager_pm, "_terminate_plugin", terminate)
+    await resource_preferences.global_put("inactivated_plugins", ["external.main"])
+
+    with pytest.raises(Exception, match="无法停用|无法卸载"):
+        await getattr(plugin_manager_pm, operation)(plugin.name)
+
+    terminate.assert_not_awaited()
+    assert plugin.activated is True
+    assert await resource_preferences.global_get("inactivated_plugins") == [
+        "external.main"
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reserved", [False, True])
 @pytest.mark.parametrize(
     ("stored_disabled", "migrated_disabled", "previous_enabled", "expected_activated"),
     [
@@ -2531,11 +2558,14 @@ async def test_load_syncs_existing_metadata_activation_from_preferences(
     migrated_disabled: bool | None,
     previous_enabled: bool | None,
     expected_activated: bool,
+    reserved: bool,
 ):
-    """Existing plugin metadata activation follows persisted preferences."""
+    """Persisted switches apply to external plugins; built-ins remain enabled."""
     _clear_star_runtime_state()
     plugin_name = "demo_plugin"
-    module_path = f"data.plugins.{plugin_name}.main"
+    prefix = "astrbot.builtin_stars" if reserved else "data.plugins"
+    module_path = f"{prefix}.{plugin_name}.main"
+    expected_activated = reserved or expected_activated
     metadata = star_manager_module.StarMetadata(
         name=plugin_name,
         author="AstrBot Team",
@@ -2544,6 +2574,7 @@ async def test_load_syncs_existing_metadata_activation_from_preferences(
         root_dir_name=plugin_name,
         module_path=module_path,
         activated=False,
+        reserved=reserved,
     )
     star_manager_module.star_map[module_path] = metadata
     star_manager_module.star_registry.append(metadata)
@@ -2584,7 +2615,7 @@ async def test_load_syncs_existing_metadata_activation_from_preferences(
     monkeypatch.setattr(
         plugin_manager_pm,
         "_get_plugin_modules",
-        lambda: [{"pname": plugin_name, "module": "main"}],
+        lambda: [{"pname": plugin_name, "module": "main", "reserved": reserved}],
     )
     monkeypatch.setattr(
         plugin_manager_pm,

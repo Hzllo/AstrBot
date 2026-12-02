@@ -5741,6 +5741,489 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
       x-astrbot-scope: chat
+  /api/v1/memory/status:
+    get:
+      tags:
+      - Long-term Memory
+      summary: Status
+      operationId: getMemoryStatus
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/memory/settings:
+    put:
+      tags:
+      - Long-term Memory
+      summary: Settings
+      operationId: updateMemorySettings
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemorySettingsRequest'
+        required: true
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/memory/files:
+    get:
+      tags:
+      - Long-term Memory
+      summary: Files
+      operationId: listMemoryFiles
+      parameters:
+      - name: uri
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 2048
+          default: viking://~
+          title: Uri
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/memory/file:
+    get:
+      tags:
+      - Long-term Memory
+      summary: File
+      operationId: readMemoryFile
+      parameters:
+      - name: uri
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 2048
+          title: Uri
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+    put:
+      tags:
+      - Long-term Memory
+      summary: Write File
+      operationId: writeMemoryFile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryFileWriteRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+    delete:
+      tags:
+      - Long-term Memory
+      summary: Delete File
+      operationId: deleteMemoryFile
+      parameters:
+      - name: uri
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 2048
+          title: Uri
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/memory/import:
+    post:
+      tags:
+      - Long-term Memory
+      summary: Import File
+      operationId: importMemoryFile
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required:
+              - file
+              properties:
+                file:
+                  type: string
+                  format: binary
+  /api/v1/memory/search:
+    post:
+      tags:
+      - Long-term Memory
+      summary: Search
+      operationId: searchMemory
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemorySearchRequest'
+        required: true
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/memory/sources:
+    get:
+      tags:
+      - Long-term Memory
+      summary: Sources
+      operationId: listMemorySources
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+    post:
+      tags:
+      - Long-term Memory
+      summary: Save Source
+      operationId: saveMemorySource
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemorySourceRequest'
+        required: true
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/memory/sources/validate:
+    post:
+      tags:
+      - Long-term Memory
+      summary: Validate Source
+      operationId: validateMemorySource
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemorySourceRequest'
+        required: true
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/memory/sources/{name}:
+    delete:
+      tags:
+      - Long-term Memory
+      summary: Delete Source
+      operationId: deleteMemorySource
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/memory/sources/{name}/sync:
+    post:
+      tags:
+      - Long-term Memory
+      summary: Sync Source
+      operationId: syncMemorySource
+      parameters:
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Name
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/memory/mounts:
+    get:
+      tags:
+      - Long-term Memory
+      summary: Mounts
+      operationId: listMemoryMounts
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+    post:
+      tags:
+      - Long-term Memory
+      summary: Mount
+      operationId: mountMemoryContext
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryMountRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+    delete:
+      tags:
+      - Long-term Memory
+      summary: Unmount
+      operationId: unmountMemoryContext
+      parameters:
+      - name: uri
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 2048
+          title: Uri
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/memory/experiences:
+    get:
+      tags:
+      - Long-term Memory
+      summary: Experiences
+      operationId: listMemoryExperiences
+      parameters:
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 200
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/memory/experience:
+    get:
+      tags:
+      - Long-term Memory
+      summary: Experience
+      operationId: readMemoryExperience
+      parameters:
+      - name: uri
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 2048
+          title: Uri
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/memory/stats:
+    get:
+      tags:
+      - Long-term Memory
+      summary: Memory Statistics
+      operationId: getMemoryStats
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/memory/retrieval:
+    post:
+      tags:
+      - Long-term Memory
+      summary: Retrieve Memory
+      operationId: retrieveMemory
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemoryRetrievalRequest'
+        required: true
 components:
   securitySchemes:
     ApiKeyAuth:
@@ -5969,6 +6452,157 @@ components:
         type: string
 
   schemas:
+    MemoryFileWriteRequest:
+      properties:
+        uri:
+          type: string
+          maxLength: 2048
+          minLength: 1
+          title: Uri
+        content:
+          type: string
+          maxLength: 1048576
+          title: Content
+        expected_revision:
+          anyOf:
+          - type: string
+            pattern: ^[a-f0-9]{64}$
+          - type: 'null'
+          title: Expected Revision
+      additionalProperties: false
+      type: object
+      required:
+      - uri
+      - content
+      title: MemoryFileWriteRequest
+    MemoryMountRequest:
+      properties:
+        node_uri:
+          type: string
+          maxLength: 2048
+          minLength: 1
+          title: Node Uri
+        tool_uri:
+          type: string
+          maxLength: 2048
+          minLength: 1
+          title: Tool Uri
+        arguments:
+          additionalProperties: true
+          type: object
+          title: Arguments
+        title:
+          type: string
+          maxLength: 256
+          minLength: 1
+          title: Title
+          default: Context
+      additionalProperties: false
+      type: object
+      required:
+      - node_uri
+      - tool_uri
+      title: MemoryMountRequest
+    MemorySearchRequest:
+      properties:
+        query:
+          type: string
+          maxLength: 4096
+          minLength: 1
+          title: Query
+      additionalProperties: false
+      type: object
+      required:
+      - query
+      title: MemorySearchRequest
+    MemorySettingsRequest:
+      properties:
+        enabled:
+          type: boolean
+          title: Enabled
+        profile_id:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Profile Id
+          default: default
+      additionalProperties: false
+      type: object
+      required:
+      - enabled
+      title: MemorySettingsRequest
+    MemorySourceRequest:
+      properties:
+        name:
+          type: string
+          maxLength: 64
+          minLength: 1
+          pattern: ^[\w-]+$
+          title: Name
+        url:
+          type: string
+          maxLength: 2048
+          minLength: 1
+          title: Url
+        headers:
+          additionalProperties:
+            type: string
+          type: object
+          maxProperties: 32
+          title: Headers
+      additionalProperties: false
+      type: object
+      required:
+      - name
+      - url
+      title: MemorySourceRequest
+    MemoryRetrievalRequest:
+      additionalProperties: false
+      properties:
+        mode:
+          default: find
+          enum:
+          - find
+          - search
+          - grep
+          - glob
+          title: Mode
+          type: string
+        query:
+          maxLength: 4096
+          minLength: 1
+          title: Query
+          type: string
+        uri:
+          anyOf:
+          - maxLength: 2048
+            minLength: 1
+            type: string
+          - type: 'null'
+          default: null
+          title: Uri
+        context_type:
+          default: all
+          enum:
+          - all
+          - memory
+          - resource
+          title: Context Type
+          type: string
+        limit:
+          default: 10
+          maximum: 100
+          minimum: 1
+          title: Limit
+          type: integer
+        case_insensitive:
+          default: false
+          title: Case Insensitive
+          type: boolean
+      required:
+      - query
+      title: MemoryRetrievalRequest
+      type: object
     HTTPValidationError:
       properties:
         detail:

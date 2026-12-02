@@ -11,6 +11,7 @@ from astrbot.core import DEMO_MODE, LogBroker
 from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
 from astrbot.core.db import BaseDatabase
 from astrbot.core.log import LogManager
+from astrbot.core.memory.manager import MemoryOperationError
 from astrbot.dashboard.responses import ApiError, error
 from astrbot.dashboard.services.agent_config_service import AgentConfigService
 from astrbot.dashboard.services.api_key_service import ApiKeyService
@@ -33,6 +34,7 @@ from astrbot.dashboard.services.file_service import FileService
 from astrbot.dashboard.services.knowledge_base_service import KnowledgeBaseService
 from astrbot.dashboard.services.live_chat_service import LiveChatService
 from astrbot.dashboard.services.log_service import LogService
+from astrbot.dashboard.services.memory_service import MemoryService
 from astrbot.dashboard.services.open_api_service import OpenApiService
 from astrbot.dashboard.services.persona_service import PersonaService
 from astrbot.dashboard.services.platform_service import PlatformService
@@ -81,6 +83,18 @@ from .updates import legacy_router as legacy_updates_router
 CLEAR_SITE_DATA_HEADERS = {"Clear-Site-Data": '"cache"'}
 
 
+async def memory_operation_error_handler(_request: Request, exc: MemoryOperationError):
+    status_code = {
+        "INVALID_ARGUMENT": 400,
+        "PERMISSION_DENIED": 403,
+        "NOT_FOUND": 404,
+        "CONFLICT": 409,
+        "FAILED_PRECONDITION": 409,
+        "RESOURCE_EXHAUSTED": 429,
+    }.get(exc.code, 502)
+    return JSONResponse(error(str(exc)), status_code=status_code)
+
+
 def create_dashboard_asgi_app(
     *,
     core_lifecycle: AstrBotCoreLifecycle,
@@ -125,6 +139,7 @@ def create_dashboard_asgi_app(
         cron=CronService(core_lifecycle),
         files=FileService(),
         knowledge_bases=KnowledgeBaseService(core_lifecycle),
+        memory=MemoryService(core_lifecycle),
         live_chat=LiveChatService(db, core_lifecycle, chat_service),
         logs=LogService(
             log_broker,
@@ -169,6 +184,8 @@ def create_dashboard_asgi_app(
             error(exc.message, exc.data),
             status_code=exc.status_code,
         )
+
+    app.add_exception_handler(MemoryOperationError, memory_operation_error_handler)
 
     @app.exception_handler(ValueError)
     async def value_error_handler(_request: Request, exc: ValueError):

@@ -19,6 +19,11 @@ const MainRoutes = {
   component: () => import('@/layouts/full/FullLayout.vue'),
   children: [
     {
+      name: 'LongTermMemory',
+      path: '/memory',
+      component: () => import('@/views/memory/LongTermMemory.vue'),
+    },
+    {
       name: 'MainPage',
       path: '/',
       component: () => import('@/views/WelcomePage.vue')

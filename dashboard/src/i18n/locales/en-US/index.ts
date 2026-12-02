@@ -21,6 +21,7 @@ import enUSAuth from './features/auth.json';
 import enUSChart from './features/chart.json';
 import enUSDashboard from './features/dashboard.json';
 import enUSCron from './features/cron.json';
+import enUSMemory from './features/memory.json';
 import enUSStats from './features/stats.json';
 import enUSAlkaidIndex from './features/alkaid/index.json';
 import enUSAlkaidKnowledgeBase from './features/alkaid/knowledge-base.json';
@@ -62,6 +63,7 @@ export default {
       chart: enUSChart,
       dashboard: enUSDashboard,
       cron: enUSCron,
+      memory: enUSMemory,
       stats: enUSStats,
       alkaid: {
         index: enUSAlkaidIndex,

@@ -403,6 +403,51 @@ export type McpServerConfig = {
 
 export type transport = 'stdio' | 'sse' | 'streamable_http';
 
+export type MemoryFileWriteRequest = {
+    uri: string;
+    content: string;
+    expected_revision?: (string | null);
+};
+
+export type MemoryMountRequest = {
+    node_uri: string;
+    tool_uri: string;
+    arguments?: {
+        [key: string]: unknown;
+    };
+    title?: string;
+};
+
+export type MemoryRetrievalRequest = {
+    mode?: 'find' | 'search' | 'grep' | 'glob';
+    query: string;
+    uri?: (string | null);
+    context_type?: 'all' | 'memory' | 'resource';
+    limit?: number;
+    case_insensitive?: boolean;
+};
+
+export type mode = 'find' | 'search' | 'grep' | 'glob';
+
+export type context_type = 'all' | 'memory' | 'resource';
+
+export type MemorySearchRequest = {
+    query: string;
+};
+
+export type MemorySettingsRequest = {
+    enabled: boolean;
+    profile_id?: string;
+};
+
+export type MemorySourceRequest = {
+    name: string;
+    url: string;
+    headers?: {
+        [key: string]: (string);
+    };
+};
+
 export type MessagePart = {
     type: 'text' | 'plain' | 'image' | 'file' | 'audio' | 'record' | 'video' | 'reply';
     text?: string;
@@ -4174,3 +4219,168 @@ export type GetChatViewActionApiV1ChatViewsViewIdActionsInteractionIdGetData = {
 export type GetChatViewActionApiV1ChatViewsViewIdActionsInteractionIdGetResponse = (unknown);
 
 export type GetChatViewActionApiV1ChatViewsViewIdActionsInteractionIdGetError = (HTTPValidationError);
+
+export type GetMemoryStatusResponse = (SuccessEnvelope);
+
+export type GetMemoryStatusError = (ErrorEnvelope);
+
+export type UpdateMemorySettingsData = {
+    body: MemorySettingsRequest;
+};
+
+export type UpdateMemorySettingsResponse = (SuccessEnvelope);
+
+export type UpdateMemorySettingsError = (ErrorEnvelope | HTTPValidationError);
+
+export type ListMemoryFilesData = {
+    query?: {
+        limit?: number;
+        offset?: number;
+        uri?: string;
+    };
+};
+
+export type ListMemoryFilesResponse = (SuccessEnvelope);
+
+export type ListMemoryFilesError = (ErrorEnvelope | HTTPValidationError);
+
+export type ReadMemoryFileData = {
+    query: {
+        uri: string;
+    };
+};
+
+export type ReadMemoryFileResponse = (SuccessEnvelope);
+
+export type ReadMemoryFileError = (ErrorEnvelope | HTTPValidationError);
+
+export type WriteMemoryFileData = {
+    body: MemoryFileWriteRequest;
+};
+
+export type WriteMemoryFileResponse = (SuccessEnvelope);
+
+export type WriteMemoryFileError = (ErrorEnvelope | HTTPValidationError);
+
+export type DeleteMemoryFileData = {
+    query: {
+        uri: string;
+    };
+};
+
+export type DeleteMemoryFileResponse = (SuccessEnvelope);
+
+export type DeleteMemoryFileError = (ErrorEnvelope | HTTPValidationError);
+
+export type ImportMemoryFileData = {
+    body: {
+        file: (Blob | File);
+    };
+};
+
+export type ImportMemoryFileResponse = (SuccessEnvelope);
+
+export type ImportMemoryFileError = (ErrorEnvelope);
+
+export type SearchMemoryData = {
+    body: MemorySearchRequest;
+};
+
+export type SearchMemoryResponse = (SuccessEnvelope);
+
+export type SearchMemoryError = (ErrorEnvelope | HTTPValidationError);
+
+export type ListMemorySourcesResponse = (SuccessEnvelope);
+
+export type ListMemorySourcesError = (ErrorEnvelope);
+
+export type SaveMemorySourceData = {
+    body: MemorySourceRequest;
+};
+
+export type SaveMemorySourceResponse = (SuccessEnvelope);
+
+export type SaveMemorySourceError = (ErrorEnvelope | HTTPValidationError);
+
+export type ValidateMemorySourceData = {
+    body: MemorySourceRequest;
+};
+
+export type ValidateMemorySourceResponse = (SuccessEnvelope);
+
+export type ValidateMemorySourceError = (ErrorEnvelope | HTTPValidationError);
+
+export type DeleteMemorySourceData = {
+    path: {
+        name: string;
+    };
+};
+
+export type DeleteMemorySourceResponse = (SuccessEnvelope);
+
+export type DeleteMemorySourceError = (ErrorEnvelope | HTTPValidationError);
+
+export type SyncMemorySourceData = {
+    path: {
+        name: string;
+    };
+};
+
+export type SyncMemorySourceResponse = (SuccessEnvelope);
+
+export type SyncMemorySourceError = (ErrorEnvelope | HTTPValidationError);
+
+export type ListMemoryMountsResponse = (SuccessEnvelope);
+
+export type ListMemoryMountsError = (ErrorEnvelope);
+
+export type MountMemoryContextData = {
+    body: MemoryMountRequest;
+};
+
+export type MountMemoryContextResponse = (SuccessEnvelope);
+
+export type MountMemoryContextError = (ErrorEnvelope | HTTPValidationError);
+
+export type UnmountMemoryContextData = {
+    query: {
+        uri: string;
+    };
+};
+
+export type UnmountMemoryContextResponse = (SuccessEnvelope);
+
+export type UnmountMemoryContextError = (ErrorEnvelope | HTTPValidationError);
+
+export type ListMemoryExperiencesData = {
+    query?: {
+        limit?: number;
+        offset?: number;
+    };
+};
+
+export type ListMemoryExperiencesResponse = (SuccessEnvelope);
+
+export type ListMemoryExperiencesError = (ErrorEnvelope | HTTPValidationError);
+
+export type ReadMemoryExperienceData = {
+    query: {
+        uri: string;
+    };
+};
+
+export type ReadMemoryExperienceResponse = (SuccessEnvelope);
+
+export type ReadMemoryExperienceError = (ErrorEnvelope | HTTPValidationError);
+
+export type GetMemoryStatsResponse = (SuccessEnvelope);
+
+export type GetMemoryStatsError = (ErrorEnvelope);
+
+export type RetrieveMemoryData = {
+    body: MemoryRetrievalRequest;
+};
+
+export type RetrieveMemoryResponse = (SuccessEnvelope);
+
+export type RetrieveMemoryError = (ErrorEnvelope);

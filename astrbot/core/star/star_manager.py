@@ -1126,16 +1126,20 @@ class PluginManager:
             }
         inactivated_plugins = set(stored_inactive_plugins or recovered_plugins or [])
 
-        def is_plugin_disabled(path: str, plugin_id: str) -> bool:
+        def is_plugin_disabled(path: str, plugin_id: str, *, reserved: bool) -> bool:
             """Apply a previous build's plugin switch before instantiating it.
 
             Args:
                 path: Module path used by the original plugin switch list.
                 plugin_id: Plugin identifier used by the previous build.
+                reserved: Whether this is a built-in plugin that must stay enabled.
 
             Returns:
                 Whether the plugin should remain disabled.
             """
+            if reserved:
+                inactivated_plugins.discard(path)
+                return False
             enabled = recovered_switches.get(plugin_id)
             if enabled is True:
                 inactivated_plugins.discard(path)
@@ -1273,7 +1277,9 @@ class PluginManager:
                     plugin_logger.info(metadata)
                     metadata.config = plugin_config
                     plugin_id = metadata.plugin_id
-                    plugin_disabled = is_plugin_disabled(path, plugin_id)
+                    plugin_disabled = is_plugin_disabled(
+                        path, plugin_id, reserved=reserved
+                    )
 
                     # inject class attributes before instantiation so __init__ can read them
                     if metadata.star_cls_type:
@@ -1419,7 +1425,9 @@ class PluginManager:
                     metadata = self._load_plugin_metadata(plugin_path=plugin_dir_path)
                     if metadata is None:
                         raise Exception(f"无法找到插件 {plugin_dir_path} 的元数据。")
-                    plugin_disabled = is_plugin_disabled(path, metadata.plugin_id)
+                    plugin_disabled = is_plugin_disabled(
+                        path, metadata.plugin_id, reserved=reserved
+                    )
 
                     if not plugin_disabled:
                         # 只有没有禁用插件时才实例化插件类
@@ -1561,7 +1569,11 @@ class PluginManager:
                 self._cleanup_plugin_state(root_dir_name, reserved)
 
         if not specified_module_path and not specified_dir_name:
-            if recovered_plugins is not None or recovered_switches:
+            if (
+                recovered_plugins is not None
+                or recovered_switches
+                or inactivated_plugins != set(stored_inactive_plugins or [])
+            ):
                 await sp.global_put("inactivated_plugins", sorted(inactivated_plugins))
             inactivated_llm_tools = (
                 await self._migrate_legacy_plugin_tool_inactivation_state(
@@ -2026,6 +2038,9 @@ class PluginManager:
             plugin = self.context.get_registered_star(plugin_name)
             if not plugin:
                 raise Exception("插件不存在。")
+
+            if plugin.reserved:
+                raise ValueError(format_plugin_error("reserved_plugin_cannot_disable"))
 
             # 调用插件的终止方法
             await self._terminate_plugin(plugin)

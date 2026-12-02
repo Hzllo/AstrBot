@@ -4,6 +4,7 @@ import asyncio
 from contextlib import aclosing
 from typing import TYPE_CHECKING
 
+from astrbot.core import logger
 from astrbot.core.agent.events import (
     ContextUsage,
     ExecutionMetrics,
@@ -113,7 +114,7 @@ async def create_native_runner(
 
 
 async def execute_native_loop(
-    runner: AgentRunner, turn: AgentTurn, max_steps: int
+    runner: AgentRunner, turn: AgentTurn, max_steps: int, *, memory_writer=None
 ) -> TurnResult:
     """Publish native outputs while keeping loop completion inside the runtime.
 
@@ -136,6 +137,20 @@ async def execute_native_loop(
     try:
         async with aclosing(runner.step_until_done(max_steps)) as responses:
             async for payload in responses:
+                memory = getattr(
+                    runner.run_context.context.context, "memory_manager", None
+                )
+                if (
+                    memory is not None
+                    and event.get_extra("haulbot_memory_admitted") is True
+                ):
+                    try:
+                        await memory.record_tool(memory_writer, payload)
+                    except Exception as exc:
+                        logger.warning(
+                            "Memory tool observation unavailable error_type=%s",
+                            type(exc).__name__,
+                        )
                 if isinstance(payload, RequestStarted):
                     active_requests.add(payload.request_id)
                     if usage.source == "unknown":

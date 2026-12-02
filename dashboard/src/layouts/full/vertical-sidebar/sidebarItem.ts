@@ -1,6 +1,7 @@
 import { markRaw, type Component } from 'vue';
 import {
   BookSearch,
+  Brain,
   Bot,
   Box,
   Clock3,
@@ -96,6 +97,11 @@ const sidebarItem: menu[] = [
     title: 'core.navigation.cron',
     icon: markRaw(Clock3),
     to: '/cron'
+  },
+  {
+    title: 'core.navigation.memory',
+    icon: markRaw(Brain),
+    to: '/memory',
   },
 ];
 

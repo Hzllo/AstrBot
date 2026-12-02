@@ -13,8 +13,7 @@
     "sessionConfig": "会话配置",
     "initError": "初始化失败",
     "retry": "重试",
-    "noDescription": "暂无描述",
-    "switchLegacy": "切换到旧版知识库"
+    "noDescription": "暂无描述"
   },
   "card": {
     "edit": "编辑",
@@ -24,6 +23,7 @@
     "chunkCount": "{count} 个分块"
   },
   "create": {
+    "builtInEmbedding": "内置默认 · 本地 · 512维",
     "title": "创建知识库",
     "nameLabel": "知识库名称",
     "namePlaceholder": "为知识库起个名字",

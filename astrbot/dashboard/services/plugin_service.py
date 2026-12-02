@@ -28,6 +28,7 @@ from astrbot.core.repository import (
     parse_repository_url,
 )
 from astrbot.core.skills.skill_manager import SkillManager
+from astrbot.core.star.error_messages import format_plugin_error
 from astrbot.core.star.filter.command import CommandFilter
 from astrbot.core.star.filter.command_group import CommandGroupFilter
 from astrbot.core.star.filter.permission import PermissionTypeFilter
@@ -1832,6 +1833,10 @@ class PluginService:
         delete_data = payload.get("delete_data", False)
         logger.info(f"Uninstalling plugin {plugin_name}")
         plugin = self.find_plugin_by_name(plugin_name)
+        if plugin and plugin.reserved:
+            raise PluginServiceError(
+                format_plugin_error("reserved_plugin_cannot_uninstall")
+            )
         root_dir_name = plugin.root_dir_name if plugin else None
         await self.plugin_manager.uninstall_plugin(
             plugin_name,
@@ -1977,6 +1982,11 @@ class PluginService:
             message = "启用成功。"
             log_action = "Enabled"
         else:
+            plugin = self.find_plugin_by_name(plugin_name)
+            if plugin and plugin.reserved:
+                raise PluginServiceError(
+                    format_plugin_error("reserved_plugin_cannot_disable")
+                )
             await self.plugin_manager.turn_off_plugin(plugin_name)
             message = "停用成功。"
             log_action = "Disabled"

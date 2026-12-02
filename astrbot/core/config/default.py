@@ -141,6 +141,7 @@ DEFAULT_CONFIG = {
     },
     "provider_sources": [],  # provider sources
     "provider": [],  # models from provider_sources
+    "long_term_memory": {"enabled": True, "profile_id": "default"},
     "provider_settings": {
         "enable": True,
         "default_image_caption_provider_id": "",

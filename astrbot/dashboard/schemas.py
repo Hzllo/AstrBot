@@ -42,6 +42,49 @@ class EnabledPatch(BaseModel):
     enabled: bool
 
 
+class MemorySettingsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+    profile_id: str = Field(default="default", min_length=1, max_length=128)
+
+
+class MemoryFileWriteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    uri: str = Field(min_length=1, max_length=2048)
+    content: str = Field(max_length=1024 * 1024)
+    expected_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+class MemorySearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(min_length=1, max_length=4096)
+
+
+class MemorySourceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=64, pattern=r"^[\w-]+$")
+    url: str = Field(min_length=1, max_length=2048)
+    headers: dict[str, str] = Field(default_factory=dict, max_length=32)
+
+
+class MemoryRetrievalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["find", "search", "grep", "glob"] = "find"
+    query: str = Field(min_length=1, max_length=4096)
+    uri: str | None = Field(default=None, min_length=1, max_length=2048)
+    context_type: Literal["all", "memory", "resource"] = "all"
+    limit: int = Field(default=10, ge=1, le=100)
+    case_insensitive: bool = False
+
+
+class MemoryMountRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    node_uri: str = Field(min_length=1, max_length=2048)
+    tool_uri: str = Field(min_length=1, max_length=2048)
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    title: str = Field(default="Context", min_length=1, max_length=256)
+
+
 class ApiKeyCreateRequest(OpenModel):
     name: str | None = None
     scopes: list[str] | None = None

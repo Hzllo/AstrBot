@@ -2,6 +2,8 @@
   "title": "モデルプロバイダー",
   "subtitle": "「チャット」で会話モデルを設定できます。「Agent Runner」では、Dify、Coze、Alibaba Cloud Bailian アプリケーションなどのサードパーティーサービスと連携できます。",
   "providers": {
+    "builtInEmbedding": "内蔵の埋め込みモデル",
+    "builtInEmbeddingHint": "ナレッジベースと長期メモリでローカルモデルを共有します。API キーは不要です。モデルは HaulBot に同梱されます。",
     "title": "モデルプロバイダー",
     "settings": "設定",
     "addProvider": "モデルプロバイダーを追加",

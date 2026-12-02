@@ -1,0 +1,217 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
+import { parse } from "vue/compiler-sfc";
+
+const stateSource = fs.readFileSync(
+  new URL("../src/views/memory/memoryState.ts", import.meta.url),
+  "utf8",
+);
+const compiled = ts.transpileModule(stateSource, {
+  compilerOptions: {
+    module: ts.ModuleKind.CommonJS,
+    target: ts.ScriptTarget.ES2022,
+  },
+}).outputText;
+const context = {
+  exports: {},
+  AbortController,
+  require: () => ({ isAxiosError: (error) => Boolean(error?.isAxiosError) }),
+};
+vm.runInNewContext(compiled, context);
+const { createMemoryRequest, parseMemoryObject, memoryData, memoryError } =
+  context.exports;
+
+test("superseded and cancelled reads cannot replace the current file selection", () => {
+  const requests = createMemoryRequest();
+  const first = requests.start();
+  const second = requests.start();
+  assert.equal(first.aborted, true);
+  assert.equal(requests.current(first), false);
+  assert.equal(requests.current(second), true);
+  requests.cancel();
+  assert.equal(requests.current(second), false);
+});
+
+test("tool arguments accept JSON objects and reject arrays, null and malformed input", () => {
+  assert.equal(parseMemoryObject('{"city":"Shanghai","limit":3}').limit, 3);
+  for (const value of ["null", "[]", '"value"', "3", "{"])
+    assert.throws(() => parseMemoryObject(value));
+});
+
+test("backend failures remain failures and preserve safe response messages", () => {
+  assert.deepEqual(
+    memoryData({ data: { status: "ok", data: { pending: 2 } } }),
+    { pending: 2 },
+  );
+  assert.throws(
+    () =>
+      memoryData({ data: { status: "error", message: "Memory unavailable" } }),
+    /Memory unavailable/,
+  );
+  assert.equal(
+    memoryError(
+      { isAxiosError: true, response: { data: { message: "Source denied" } } },
+      "Retry",
+    ),
+    "Source denied",
+  );
+  assert.equal(
+    memoryError(
+      { isAxiosError: true, message: "Contains request details" },
+      "Retry",
+    ),
+    "Retry",
+  );
+});
+
+test("the memory entry follows future tasks and all locales expose the complete workspace", () => {
+  const sidebar = fs.readFileSync(
+    new URL(
+      "../src/layouts/full/vertical-sidebar/sidebarItem.ts",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.ok(sidebar.indexOf("to: '/memory'") > sidebar.indexOf("to: '/cron'"));
+  const route = fs.readFileSync(
+    new URL("../src/router/MainRoutes.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(route, /path: '\/memory'/);
+  for (const locale of ["zh-CN", "en-US", "ja-JP", "ru-RU"]) {
+    const values = JSON.parse(
+      fs.readFileSync(
+        new URL(
+          `../src/i18n/locales/${locale}/features/memory.json`,
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    );
+    assert.ok(
+      values.tabs.files && values.tabs.arranger && values.tabs.experiences,
+    );
+    assert.ok(
+      values.files.deleteConfirm &&
+        values.arranger.httpOnly &&
+        values.experiences.noOutcomes,
+    );
+  }
+});
+
+test("new knowledge bases preselect the local provider while editing retains its bound provider", () => {
+  const page = fs.readFileSync(
+    new URL("../src/views/knowledge-base/KBList.vue", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /embedding_provider_id: 'haulbot_local_embedding'/);
+  assert.match(page, /embedding_provider_id: kb.embedding_provider_id/);
+  assert.match(page, /:disabled="editingKB !== null"/);
+});
+
+function fileEditorSave({ editable = true, fail = false } = {}) {
+  const source = fs.readFileSync(
+    new URL("../src/views/memory/MemoryFiles.vue", import.meta.url),
+    "utf8",
+  );
+  const { descriptor } = parse(source);
+  const ast = ts.createSourceFile(
+    "MemoryFiles.ts",
+    descriptor.scriptSetup.content,
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const save = ast.statements.find(
+    (statement) =>
+      ts.isFunctionDeclaration(statement) && statement.name?.text === "save",
+  );
+  const calls = [];
+  const scope = {
+    editable: { value: editable },
+    editorLoadFailed: { value: false },
+    busy: { value: false },
+    fileUri: { value: "viking://resources/example.md" },
+    content: { value: "changed body" },
+    original: { value: "original body" },
+    revision: { value: "source-sha256" },
+    dialog: { value: true },
+    editorError: { value: "" },
+    notice: { value: "" },
+    active: true,
+    t: (key) => key,
+    memoryData,
+    memoryError,
+    load: async () => {},
+    memoryApi: {
+      writeFile: async (payload) => {
+        calls.push(payload);
+        if (fail)
+          throw {
+            isAxiosError: true,
+            response: { data: { message: "File changed; reopen it" } },
+          };
+        return { data: { status: "ok", data: {} } };
+      },
+    },
+  };
+  vm.createContext(scope);
+  vm.runInContext(
+    ts.transpileModule(save.getText(ast), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText,
+    scope,
+  );
+  return { scope, calls };
+}
+
+test("editing sends the loaded revision and never writes a read-only projection", async () => {
+  const readOnly = fileEditorSave({ editable: false });
+  await readOnly.scope.save();
+  assert.equal(readOnly.calls.length, 0);
+  const writable = fileEditorSave();
+  await writable.scope.save();
+  assert.equal(writable.calls[0].expected_revision, "source-sha256");
+  assert.equal(writable.calls[0].content, "changed body");
+  assert.equal(writable.scope.dialog.value, false);
+});
+
+test("a concurrent-file conflict preserves the draft and restores the save action", async () => {
+  const editor = fileEditorSave({ fail: true });
+  await editor.scope.save();
+  assert.equal(editor.scope.editorError.value, "File changed; reopen it");
+  assert.equal(editor.scope.content.value, "changed body");
+  assert.equal(editor.scope.original.value, "original body");
+  assert.equal(editor.scope.dialog.value, true);
+  assert.equal(editor.scope.busy.value, false);
+});
+
+test("appending list pages keeps prior rows and updates repeated URIs without duplicates", () => {
+  const merged = context.exports.appendMemoryPage(
+    [{ uri: "first", name: "old" }],
+    [
+      { uri: "first", name: "new" },
+      { uri: "second", name: "next" },
+    ],
+  );
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].name, "new");
+  assert.equal(context.exports.appendMemoryPage(merged, []).length, 2);
+});
+
+test("activity data distinguishes a recorded zero from a missing date", () => {
+  const cells = context.exports.memoryActivityCells({
+    start_date: "2026-12-01",
+    end_date: "2026-12-03",
+    items: [
+      { date: "2026-12-01", count: 0 },
+      { date: "2026-12-03", count: 7 },
+    ],
+  });
+  assert.equal(cells.length, 3);
+  assert.equal(cells[0].count, 0);
+  assert.equal(cells[1].count, null);
+  assert.equal(cells[2].count, 7);
+});

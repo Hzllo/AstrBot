@@ -1,0 +1,24 @@
+{
+  "repository": "https://github.com/volcengine/OpenViking",
+  "revision": "585e854831b689f44afa8510bfc671617912838f",
+  "version": "0.5.7",
+  "archive_sha256": "00e81a90cf35f89f1d21f8bdbbb6c70ec3941d16659df292996f86835856e18e",
+  "license": "AGPL-3.0",
+  "components": [
+    "openviking",
+    "openviking_cli",
+    "openviking_gateway",
+    "src",
+    "third_party",
+    "crates",
+    "scripts/build_support",
+    "sdk/python",
+    "pyproject.toml",
+    "setup.py",
+    "MANIFEST.in",
+    "Cargo.toml",
+    "Cargo.lock",
+    "LICENSE",
+    "README.md"
+  ]
+}

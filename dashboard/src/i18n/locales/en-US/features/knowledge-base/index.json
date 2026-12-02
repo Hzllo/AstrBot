@@ -13,8 +13,7 @@
     "sessionConfig": "Session Config",
     "initError": "Initialization Failed",
     "retry": "Retry",
-    "noDescription": "No description",
-    "switchLegacy": "Switch to legacy knowledge base"
+    "noDescription": "No description"
   },
   "card": {
     "edit": "Edit",
@@ -24,6 +23,7 @@
     "chunkCount": "{count} Chunks"
   },
   "create": {
+    "builtInEmbedding": "Built-in default · Local · 512 dimensions",
     "title": "Create Knowledge Base",
     "nameLabel": "Name",
     "namePlaceholder": "Enter knowledge base name",

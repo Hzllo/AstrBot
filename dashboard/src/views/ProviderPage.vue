@@ -162,7 +162,12 @@
             </template>
 
             <template v-else>
-            <div v-if="selectedLegacyProvider" class="provider-config-shell">
+            <v-card v-if="selectedLegacyProvider?.builtin" variant="outlined" class="ma-4 pa-6 rounded-lg">
+              <h3 class="text-h4 mb-3">{{ tm('providers.builtInEmbedding') }}</h3>
+              <p class="text-body-1 mb-2">{{ selectedLegacyProvider.embedding_model }} · {{ memoryText('dimensions', { count: selectedLegacyProvider.embedding_dimensions }) }}</p>
+              <p class="text-body-2 text-medium-emphasis">{{ tm('providers.builtInEmbeddingHint') }}</p>
+            </v-card>
+            <div v-else-if="selectedLegacyProvider" class="provider-config-shell">
               <div class="provider-config-header">
                 <div class="provider-config-headline">
                   <div class="provider-config-title">
@@ -347,6 +352,7 @@ const props = defineProps({
 })
 
 const { tm } = useModuleI18n('features/provider')
+const { tm: memoryText } = useModuleI18n('features/memory')
 
 const snackbar = ref({
   show: false,
@@ -560,8 +566,14 @@ watch(selectedProviderType, () => {
   })
 })
 
+watch([displayedLegacyProviders, selectedProviderType], () => {
+  if (selectedProviderType.value !== 'embedding' || selectedLegacyProvider.value) return
+  const builtin = displayedLegacyProviders.value.find((provider) => provider.builtin)
+  if (builtin) selectLegacyProvider(builtin)
+}, { immediate: true, flush: 'post' })
+
 watch(newSelectedProviderConfig, (config) => {
-  if (suppressLegacyProviderWatch || !selectedLegacyProvider.value) return
+  if (suppressLegacyProviderWatch || !selectedLegacyProvider.value || selectedLegacyProvider.value.builtin) return
 
   isLegacyProviderModified.value = true
   if (selectedLegacyProvider.value[unsavedLegacyProviderMarker]) {
@@ -608,6 +620,11 @@ function addLegacyProvider(name) {
 
 function selectLegacyProvider(provider) {
   selectedLegacyProvider.value = provider
+  if (provider.builtin) {
+    newSelectedProviderConfig.value = {}
+    isLegacyProviderModified.value = false
+    return
+  }
   newProviderOriginalId.value = provider[unsavedLegacyProviderMarker]
     ? ''
     : provider.id
@@ -673,7 +690,7 @@ function selectLegacyProvider(provider) {
 }
 
 async function saveLegacyProvider() {
-  if (!selectedLegacyProvider.value) return
+  if (!selectedLegacyProvider.value || selectedLegacyProvider.value.builtin) return
 
   loading.value = true
   const wasUpdating = updatingMode.value
@@ -714,6 +731,7 @@ async function saveLegacyProvider() {
 }
 
 async function deleteLegacyProvider(provider) {
+  if (provider.builtin) return
   if (provider[unsavedLegacyProviderMarker]) {
     legacyProviderDrafts.value = legacyProviderDrafts.value.filter(
       (draft) => draft !== provider

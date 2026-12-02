@@ -26,14 +26,41 @@ These paths use the current default sidebar with a fixed menu order. Extension i
 | System Settings → Appearance → Customize Sidebar | Removed; the sidebar uses the default menu layout |
 | Custom Rules / Session Management | Config → Manage session mappings; old links redirect automatically |
 | Future Tasks / SubAgents | Future Tasks remains under Extensions; subagents are under Config → AI → Capabilities → Subagents |
+| New Long-term Memory entry | Extensions → Long-term Memory, below Future Tasks and above System Settings |
 
 Old log, trace, conversation, and statistics URLs still redirect to the corresponding tabs. Agent runners are now saved in each profile; they are no longer created as model providers. See [Agent Execution Mode](./agent-runner.md) for the setup steps.
+
+## Long-term Memory
+
+The local capability uses the OpenViking core source copied into `third_party/openviking`, together with HaulBot integration changes. HaulBot manages the runtime; a separate Studio installation is not required.
+
+Select **Long-term Memory** below **Future Tasks** in the sidebar. It uses your existing HaulBot login; no separate OpenViking account is needed. The header shows status, the enable switch, model profile, extraction model and the embedding model shared with knowledge bases.
+
+![Long-term Memory status, model settings and statistics](images/long-term-memory.jpg)
+
+1. Select the **Model profile** to follow. Extraction uses its default model; temporary model changes within a chat do not change this selection.
+2. Turn on **Enable long-term memory** and wait for **Ready**. If it shows **Needs configuration** or **Error**, follow the displayed error to check your default model and local resources, then select **Refresh**. A running service alone does not mean extraction is available.
+3. **Statistics** opens by default with recorded context counts, today's token usage and retrievals, a 14-day token trend and activity over the past year. Dates use the displayed timezone. Disabled statistics or missing records show an empty state. Expand the data table below the trend for exact values.
+4. In **Filesystem**, browse directories by path or search memories and resources. Open a file to view, edit and save it; read-only content can only be viewed. If another operation has changed the file, saving preserves your draft and reports a conflict. Reopen the file and merge your changes. **New file** accepts a destination path and content; **Import file** uploads only the selected file. A successful submission can still have indexing running in the background. Deletion requires confirmation and includes a directory’s children.
+5. In **Arranger**, select **Add source**, enter a name, Streamable HTTP MCP URL and any required headers, then **Test connection** and **Save**. Credentials are never displayed in the source list. Sync the source to refresh its tools, then **Add node** to choose a tool, a node path ending in `.md` and fixed JSON arguments. Expand the input schema when needed. Use the preview icon beside a node to read its actual tool result. Reading or previewing a node can execute an external tool action, so use trusted sources.
+6. In **Retrieval**, select `find`, `search`, `grep` or `glob`. The first two use semantic retrieval; `grep` matches content with a regular expression and `glob` matches paths with a wildcard pattern. Set an optional scope path, content type and result limit of 1–100. Results show abstracts, scores or matching lines; select a result to read its content without editing.
+7. In **Agent Experience**, select an item to read its content, related task outcomes and application trajectories. Open a trajectory to inspect its source. Missing execution or actual read evidence remains an empty state; search hits are not counted as applications. Not every conversation turn produces experience.
+
+Turning memory off stops new capture and recall while retaining saved data. Knowledge bases continue using the shared embedding model. File drafts remain when switching tabs; save or confirm discarding changes before leaving the page.
+
+For longer file and experience lists, select **Load more** at the bottom to continue browsing.
+
+**Extensions → MCP Servers** shows the built-in OpenViking service's actual status and three memory tools. Select **Manage long-term memory** to return here. HaulBot manages its connection; control its switch on this page.
+
+New knowledge bases preselect **Built-in default · Local · 512 dimensions**. Enter a name to continue creating a base without an extra embedding API key, or explicitly select another configured model. Existing bases keep their bound models; editing does not change their vector space. View the built-in model under **Providers → Embedding**.
+
+The Knowledge Bases page no longer has the top-right introduction link or the bottom legacy-view link. Continue managing data in the current list.
 
 ## Documentation Navigation
 
 Under **Bots → Create bot**, select the message platform first. Feishu employee bots then ask for a recognizable name and support renaming without changing identifiers, routes or history. Other platforms retain their existing setup forms.
 
-Employee account integration is under **Bots → Create bot → 飞书数字员工**. Scan to authorize the shared employee account before saving, then select this bot's groups or direct-message contacts by name. Multiple named bots share one employee account. Internal identifiers are generated automatically; ordinary settings need no identifiers or application credentials. The original **Feishu (Lark)** integration remains independent. The system plugin switch is under **Extensions → Installed**. See [Feishu employee](./feishu-employee.md) for permissions and setup.
+Employee account integration is under **Bots → Create bot → 飞书数字员工**. Scan to authorize the shared employee account before saving, then select this bot's groups or direct-message contacts by name. Multiple named bots share one employee account. Internal identifiers are generated automatically; ordinary settings need no identifiers or application credentials. The original **Feishu (Lark)** integration remains independent. The Feishu employee system plugin stays enabled; control individual bots on the Bots page. See [Feishu employee](./feishu-employee.md) for permissions and setup.
 
 The **Usage → Plugins** documentation group contains Plugins, MCP, and Skills. **Usage → AstrBot Built-in AI** contains Agent Sandbox, SubAgent Orchestration, Proactive Capabilities, Web Search, Knowledge Base, and Context Compression. Their URLs remain unchanged.
 
@@ -170,6 +197,8 @@ Backups under `Maintenance` include session aliases, model usage statistics, Ope
 Select `Extensions` in the sidebar. The top tabs are `Plugins`, `Skills`, `MCP Servers`, and `Handlers`. Within `Plugins`, switch between `Installed` and `AstrBot Plugin Market` to view local and market plugins.
 
 On either plugin list, you can also click `Install Plugin` (+) in the bottom right corner to manually install plugins via URL or file upload.
+
+HaulBot, built-in commands, and Feishu employee are system plugins that stay enabled. Their cards omit disable, delete, reinstall, and change-source actions; details, configuration, and reload remain available. Third-party plugins keep their existing management actions.
 
 > Due to the plugin update mechanism, the AstrBot Team cannot fully guarantee the security of plugins in the plugin market. Please carefully verify them. The AstrBot Team is not responsible for any losses caused by plugins.
 

@@ -24,6 +24,10 @@ from .provider import (
     TTSProvider,
 )
 from .register import llm_tools, provider_cls_map
+from .sources.local_embedding_source import (
+    DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID,
+    LOCAL_EMBEDDING_CONFIG,
+)
 
 if TYPE_CHECKING:
     from ..persona_mgr import PersonaManager
@@ -344,6 +348,7 @@ class ProviderManager:
         return self._resolve_using_provider(provider_type, umo)
 
     async def initialize(self) -> None:
+        await self.load_provider(LOCAL_EMBEDDING_CONFIG)
         # 逐个初始化提供商
         for provider_config in self.providers_config:
             try:
@@ -443,6 +448,10 @@ class ProviderManager:
             ImportError: 如果提供商类型未知或无法导入对应模块，则抛出异常。
         """
         match type:
+            case "haulbot_local_embedding":
+                from .sources.local_embedding_source import (
+                    LocalEmbeddingProvider as LocalEmbeddingProvider,
+                )
             case "openai_chat_completion":
                 from .sources.openai_source import (
                     ProviderOpenAIOfficial as ProviderOpenAIOfficial,
@@ -669,6 +678,8 @@ class ProviderManager:
             provider_id: Provider id to resolve.
             merged: Whether to merge provider_source config into the provider config.
         """
+        if provider_id == DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID:
+            return copy.deepcopy(LOCAL_EMBEDDING_CONFIG)
         for provider_config in self.providers_config:
             if provider_config.get("id") != provider_id:
                 continue
@@ -892,7 +903,10 @@ class ProviderManager:
             # 和配置文件保持同步
             self.providers_config = astrbot_config["provider"]
             self.provider_sources_config = astrbot_config.get("provider_sources", [])
-            config_ids = [provider["id"] for provider in self.providers_config]
+            config_ids = [
+                DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID,
+                *(provider["id"] for provider in self.providers_config),
+            ]
             logger.info(f"providers in user's config: {config_ids}")
             for key in list(self.inst_map.keys()):
                 if key not in config_ids:
@@ -991,6 +1005,8 @@ class ProviderManager:
         self, provider_id: str | None = None, provider_source_id: str | None = None
     ) -> None:
         """Delete provider and/or provider source from config and terminate the instances. Config will be saved after deletion."""
+        if provider_id == DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID:
+            raise ValueError("The bundled embedding provider is managed by HaulBot.")
         async with self.resource_lock:
             # delete from config
             target_prov_ids = []
@@ -1013,6 +1029,11 @@ class ProviderManager:
 
     async def update_provider(self, origin_provider_id: str, new_config: dict) -> None:
         """Update provider config and reload the instance. Config will be saved after update."""
+        if DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID in {
+            origin_provider_id,
+            new_config.get("id"),
+        }:
+            raise ValueError("The bundled embedding provider is managed by HaulBot.")
         async with self.resource_lock:
             npid = new_config.get("id", None)
             if not npid:
@@ -1037,6 +1058,8 @@ class ProviderManager:
 
     async def create_provider(self, new_config: dict) -> None:
         """Add and load a provider, saving config only after it loads successfully."""
+        if new_config.get("id") == DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID:
+            raise ValueError("The bundled embedding provider is managed by HaulBot.")
         async with self.resource_lock:
             npid = new_config.get("id", None)
             if not npid:
@@ -1068,6 +1091,8 @@ class ProviderManager:
         for provider_inst in [*self.provider_insts, *self.decision_provider_insts]:
             if hasattr(provider_inst, "terminate"):
                 await provider_inst.terminate()  # type: ignore
+        if local_embedding := self.inst_map.get(DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID):
+            await local_embedding.terminate()
         try:
             await self.llm_tools.disable_mcp_server()
         except Exception:

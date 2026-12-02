@@ -147,6 +147,22 @@ class NativeAgentSession(AgentSession):
                     trigger.update(kind=event.source)
                     if event.source_id is not None:
                         trigger["source_id"] = event.source_id
+                memory = getattr(self.runtime.context, "memory_manager", None)
+                if memory is not None and self.is_main:
+                    try:
+                        permission = await memory.capture_permission(
+                            event, writer, prompt=req.prompt
+                        )
+                        if permission is not None:
+                            trigger["haulbot_memory"] = permission
+                            event.set_extra(
+                                "haulbot_memory_admitted", permission["allowed"]
+                            )
+                    except Exception as exc:
+                        logger.warning(
+                            "Memory admission unavailable error_type=%s",
+                            type(exc).__name__,
+                        )
                 turn_id = event.get_extra("turn_id")
                 await writer.start_turn(
                     trigger, event_id=turn_id if isinstance(turn_id, str) else None
@@ -174,7 +190,9 @@ class NativeAgentSession(AgentSession):
                     ) + parts
                 else:
                     messages.append(Message(role="user", content=parts))
-            outcome = await execute_native_loop(runner, turn, config.max_steps)
+            outcome = await execute_native_loop(
+                runner, turn, config.max_steps, memory_writer=writer
+            )
             status = outcome.status
             return outcome
         except asyncio.CancelledError:

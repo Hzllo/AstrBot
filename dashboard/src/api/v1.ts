@@ -1944,3 +1944,114 @@ export const changelogApi = {
     );
   },
 };
+
+
+export interface MemoryStatus {
+  enabled: boolean;
+  profile_id: string;
+  state: 'disabled' | 'starting' | 'pending_configuration' | 'ready' | 'error';
+  model: { provider_id?: string | null; model?: string | null; ready: boolean };
+  embedding: { provider_id: string; model: string; dimension: number; ready: boolean; state?: string; error?: string | null };
+  pending_count: number;
+  failed_count: number;
+  error?: string | null;
+}
+export interface MemoryFile { uri: string; name: string; is_dir: boolean; size?: number }
+export interface MemoryFileContent { uri: string; content: string; revision: string; editable: boolean }
+export interface MemoryFileWriteInput { uri: string; content: string; expected_revision?: string }
+export interface MemoryTool { uri: string; name: string; description?: string; input_schema?: Record<string, unknown> }
+export interface MemorySource { name: string; url: string; status?: string; tools: MemoryTool[] }
+export interface MemorySourceInput { name: string; url: string; headers?: Record<string, string> }
+export interface MemoryMount { node_uri: string; tool_uri: string; title?: string; arguments: Record<string, unknown> }
+export interface MemoryExperience { uri: string; name: string; description?: string; updated_at?: string }
+export interface MemoryExperienceDetail extends MemoryFileContent {
+  trajectories: { uri: string; name: string; status?: string }[];
+  outcomes?: Record<string, number> | null;
+}
+export interface MemoryUsageDay { date: string; vlm_input: number; vlm_output: number; embedding_input: number }
+export interface MemoryStats {
+  enabled: boolean;
+  timezone: string;
+  summary: {
+    context_counts: { files: number; skills: number; memories: number; total: number };
+    today_tokens: { vlm_input: number; vlm_output: number; embedding_input: number; total: number };
+    today_retrievals: { find: number; search: number; total: number };
+  } | null;
+  daily_usage: { start_date: string; end_date: string; items: MemoryUsageDay[] };
+  activity: { start_date: string; end_date: string; items: { date: string; count: number }[] };
+}
+export interface MemoryRetrievalInput {
+  mode: 'find' | 'search' | 'grep' | 'glob';
+  query: string;
+  uri?: string;
+  context_type: 'all' | 'memory' | 'resource';
+  limit: number;
+  case_insensitive?: boolean;
+}
+export interface MemoryRetrievalItem {
+  uri: string; name: string; context_type: 'memory' | 'resource';
+  abstract?: string; score?: number; line?: number; match?: string;
+}
+
+export const memoryApi = {
+  status(signal?: AbortSignal) {
+    return typed<MemoryStatus>(openApiV1.getMemoryStatus({ signal }));
+  },
+  stats(signal?: AbortSignal) {
+    return typed<MemoryStats>(openApiV1.getMemoryStats({ signal }));
+  },
+  retrieve(body: MemoryRetrievalInput, signal?: AbortSignal) {
+    return typed<{ mode: MemoryRetrievalInput['mode']; items: MemoryRetrievalItem[]; total: number }>(openApiV1.retrieveMemory({ body, signal }));
+  },
+  settings(body: { enabled: boolean; profile_id: string }) {
+    return typed<MemoryStatus>(openApiV1.updateMemorySettings({ body }));
+  },
+  files(uri: string, signal?: AbortSignal, offset = 0) {
+    return typed<{ uri: string; items: MemoryFile[]; has_more: boolean }>(openApiV1.listMemoryFiles({ query: { uri, offset, limit: 50 }, signal }));
+  },
+  file(uri: string, signal?: AbortSignal) {
+    return typed<MemoryFileContent>(openApiV1.readMemoryFile({ query: { uri }, signal }));
+  },
+  writeFile(body: MemoryFileWriteInput) {
+    return typed<unknown>(openApiV1.writeMemoryFile({ body }));
+  },
+  deleteFile(uri: string) {
+    return typed<unknown>(openApiV1.deleteMemoryFile({ query: { uri } }));
+  },
+  importFile(file: File) {
+    return typed<unknown>(openApiV1.importMemoryFile({ body: { file } }));
+  },
+  search(query: string, signal?: AbortSignal) {
+    return typed<{ items: MemoryFile[] }>(openApiV1.searchMemory({ body: { query }, signal }));
+  },
+  sources(signal?: AbortSignal) {
+    return typed<{ items: MemorySource[] }>(openApiV1.listMemorySources({ signal }));
+  },
+  validateSource(body: MemorySourceInput) {
+    return typed<unknown>(openApiV1.validateMemorySource({ body }));
+  },
+  addSource(body: MemorySourceInput) {
+    return typed<unknown>(openApiV1.saveMemorySource({ body }));
+  },
+  deleteSource(name: string) {
+    return typed<unknown>(openApiV1.deleteMemorySource({ path: { name } }));
+  },
+  syncSource(name: string) {
+    return typed<unknown>(openApiV1.syncMemorySource({ path: { name } }));
+  },
+  mounts(signal?: AbortSignal) {
+    return typed<{ items: MemoryMount[] }>(openApiV1.listMemoryMounts({ signal }));
+  },
+  addMount(body: MemoryMount) {
+    return typed<unknown>(openApiV1.mountMemoryContext({ body }));
+  },
+  deleteMount(uri: string) {
+    return typed<unknown>(openApiV1.unmountMemoryContext({ query: { uri } }));
+  },
+  experiences(signal?: AbortSignal, offset = 0) {
+    return typed<{ items: MemoryExperience[]; has_more: boolean }>(openApiV1.listMemoryExperiences({ query: { offset, limit: 50 }, signal }));
+  },
+  experience(uri: string, signal?: AbortSignal) {
+    return typed<MemoryExperienceDetail>(openApiV1.readMemoryExperience({ query: { uri }, signal }));
+  },
+};

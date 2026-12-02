@@ -17,6 +17,8 @@ from astrbot.core.resource_settings import (
 )
 from astrbot.core.star import star_map
 
+MANAGED_MEMORY_MCP_NAME = "haulbot_memory"
+
 
 class ToolsServiceError(Exception):
     pass
@@ -43,6 +45,7 @@ def extract_mcp_server_config(mcp_servers_value: object) -> dict:
 
 class ToolsService:
     def __init__(self, core_lifecycle: AstrBotCoreLifecycle) -> None:
+        self.core_lifecycle = core_lifecycle
         self.tool_mgr = core_lifecycle.provider_manager.llm_tools
         self._tool_settings_lock = asyncio.Lock()
 
@@ -61,6 +64,24 @@ class ToolsService:
         try:
             config = self.tool_mgr.load_mcp_config()
             servers = []
+            memory = getattr(self.core_lifecycle, "memory_manager", None)
+            if memory is not None:
+                state = memory.status()
+                servers.append(
+                    {
+                        "name": MANAGED_MEMORY_MCP_NAME,
+                        "display_name": "OpenViking",
+                        "builtin": True,
+                        "active": state["enabled"],
+                        "connected": state["state"] == "ready",
+                        "state": state["state"],
+                        "tools": [
+                            f"haulbot_memory_{operation}"
+                            for operation in ("search", "read", "remember")
+                        ],
+                        "errlogs": state.get("last_error") or "",
+                    }
+                )
             mcp_servers = config.get("mcpServers", {})
 
             if not isinstance(mcp_servers, dict):
@@ -101,6 +122,8 @@ class ToolsService:
             raise ToolsServiceError(f"Failed to get MCP server list: {exc!s}") from exc
 
     def get_mcp_server_config(self, name: str) -> dict | None:
+        if name == MANAGED_MEMORY_MCP_NAME:
+            return None
         config = self.tool_mgr.load_mcp_config()
         mcp_servers = config.get("mcpServers", {})
         if not isinstance(mcp_servers, dict):
@@ -116,6 +139,8 @@ class ToolsService:
             name = server_data.get("name", "")
             if not name:
                 raise ToolsServiceError("Server name cannot be empty")
+            if name == MANAGED_MEMORY_MCP_NAME:
+                raise ToolsServiceError("OpenViking is a built-in managed MCP server.")
 
             has_valid_config, server_config = self._build_server_config(server_data)
             if not has_valid_config:
@@ -158,6 +183,9 @@ class ToolsService:
         try:
             name = server_data.get("name", "")
             old_name = server_data.get("oldName") or name
+
+            if MANAGED_MEMORY_MCP_NAME in {name, old_name}:
+                raise ToolsServiceError("Manage OpenViking in Long-term Memory.")
 
             if not name:
                 raise ToolsServiceError("Server name cannot be empty")
@@ -220,6 +248,11 @@ class ToolsService:
     async def delete_mcp_server(self, server_data: Any) -> str:
         try:
             name = server_data.get("name", "")
+
+            if name == MANAGED_MEMORY_MCP_NAME:
+                raise ToolsServiceError(
+                    "The built-in OpenViking MCP server cannot be deleted."
+                )
 
             if not name:
                 raise ToolsServiceError("Server name cannot be empty")

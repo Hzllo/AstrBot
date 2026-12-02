@@ -21,6 +21,7 @@ import zhCNAuth from './features/auth.json';
 import zhCNChart from './features/chart.json';
 import zhCNDashboard from './features/dashboard.json';
 import zhCNCron from './features/cron.json';
+import zhCNMemory from './features/memory.json';
 import zhCNStats from './features/stats.json';
 import zhCNAlkaidIndex from './features/alkaid/index.json';
 import zhCNAlkaidKnowledgeBase from './features/alkaid/knowledge-base.json';
@@ -62,6 +63,7 @@ export default {
       chart: zhCNChart,
       dashboard: zhCNDashboard,
       cron: zhCNCron,
+      memory: zhCNMemory,
       stats: zhCNStats,
       alkaid: {
         index: zhCNAlkaidIndex,
