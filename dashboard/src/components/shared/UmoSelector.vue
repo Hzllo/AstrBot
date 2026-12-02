@@ -4,7 +4,7 @@
       <v-text-field
         :model-value="selectionText"
         :label="label || t('core.common.umoSelector.title')"
-        :title="selectedValues.join('\n')"
+        :title="employeeBotName ? selectionText : selectedValues.join('\n')"
         :disabled="disabled"
         readonly
         hide-details
@@ -36,10 +36,10 @@
         }}</v-card-title>
         <v-card-text class="pt-4">
           <p class="text-body-2 text-medium-emphasis mb-4">
-            {{ t("core.common.umoSelector.hint") }}
+            {{ t(employeeBotName ? "core.common.umoSelector.employee.hint" : "core.common.umoSelector.hint") }}
           </p>
           <v-chip v-if="platformId" size="small" variant="tonal" class="mb-4">{{
-            platformId
+            employeeBotName || platformId
           }}</v-chip>
           <v-row>
             <v-col cols="12" md="5">
@@ -64,21 +64,25 @@
                 <v-list-item v-for="umo in draft" :key="umo" class="py-2">
                   <UmoDisplay
                     :umo="umo"
+                    :platform="employeeBotName"
                     :platform-type="botTypes[umo.split(':')[0]] || ''"
-                    :auto-name="infos[umo]?.auto_name || ''"
-                    :user-alias="infos[umo]?.user_alias || ''"
+                    :auto-name="employeeBotName ? '' : infos[umo]?.auto_name || ''"
+                    :user-alias="employeeBotName ? '' : infos[umo]?.user_alias || ''"
+                    :custom-name="employeeBotName ? sessionName(umo) : ''"
                     :show-platform="umo.includes(':')"
+                    :show-meta="!employeeBotName"
+                    :show-raw-title="!employeeBotName"
                     compact
                     two-line-title
                     :show-info="false"
                   />
                   <template #append>
-                    <HoverCopyButton :text="umo" />
+                    <HoverCopyButton v-if="!employeeBotName" :text="umo" />
                     <v-btn
                       icon="mdi-close"
                       variant="text"
                       size="x-small"
-                      :aria-label="t('core.common.umoSelector.remove', { umo })"
+                      :aria-label="t('core.common.umoSelector.remove', { umo: employeeBotName ? sessionName(umo) : umo })"
                       @click="draft = draft.filter((value) => value !== umo)"
                     />
                   </template>
@@ -108,7 +112,7 @@
               <div v-if="mode === 'known'">
                 <v-text-field
                   v-model="search"
-                  :label="t('core.common.umoSelector.search')"
+                  :label="t(employeeBotName ? 'core.common.umoSelector.employee.search' : 'core.common.umoSelector.search')"
                   prepend-inner-icon="mdi-magnify"
                   variant="outlined"
                   density="compact"
@@ -141,7 +145,7 @@
                   density="compact"
                   class="mt-3"
                 >
-                  {{ t("core.common.umoSelector.loadError") }}
+                  {{ t(employeeBotName ? "core.common.umoSelector.employee.loadError" : "core.common.umoSelector.loadError") }}
                   <v-btn variant="text" size="small" @click="loadUmos">{{
                     t("core.common.reload")
                   }}</v-btn>
@@ -164,7 +168,7 @@
                       <v-checkbox-btn
                         v-if="multiple"
                         :model-value="draft.includes(umo)"
-                        :aria-label="umo"
+                        :aria-label="employeeBotName ? sessionName(umo) : umo"
                         color="primary"
                         @click.stop="toggleUmo(umo)"
                       />
@@ -182,14 +186,18 @@
                     </template>
                     <UmoDisplay
                       :umo="umo"
+                      :platform="employeeBotName"
                       :platform-type="botTypes[umo.split(':')[0]] || ''"
-                      :auto-name="infos[umo]?.auto_name || ''"
-                      :user-alias="infos[umo]?.user_alias || ''"
+                      :auto-name="employeeBotName ? '' : infos[umo]?.auto_name || ''"
+                      :user-alias="employeeBotName ? '' : infos[umo]?.user_alias || ''"
+                      :custom-name="employeeBotName ? sessionName(umo) : ''"
+                      :show-meta="!employeeBotName"
+                      :show-raw-title="!employeeBotName"
                       compact
                       :show-info="false"
                     />
                     <template #append>
-                      <HoverCopyButton :text="umo" />
+                      <HoverCopyButton v-if="!employeeBotName" :text="umo" />
                     </template>
                   </v-list-item>
                   <v-btn
@@ -205,7 +213,7 @@
                   v-else-if="!loading && !failed"
                   class="text-body-2 text-medium-emphasis py-6 text-center"
                 >
-                  {{ t("core.common.umoSelector.empty") }}
+                  {{ t(employeeBotName ? "core.common.umoSelector.employee.empty" : "core.common.umoSelector.empty") }}
                 </p>
               </div>
               <div v-else>
@@ -262,6 +270,7 @@ const props = defineProps({
   multiple: { type: Boolean, default: false },
   label: { type: String, default: "" },
   platformId: { type: String, default: "" },
+  employeeBotName: { type: String, default: "" },
   excludedUmos: { type: Array, default: () => [] },
   items: { type: Array, default: null },
   allowManual: { type: Boolean, default: true },
@@ -314,13 +323,15 @@ const selectedValues = computed(() =>
     .filter(Boolean),
 );
 const selectionText = computed(() =>
-  selectedValues.value
-    .map(
-      (umo) =>
-        infos.value[umo]?.user_alias || infos.value[umo]?.auto_name || umo,
-    )
-    .join(", "),
+  selectedValues.value.map(sessionName).join(", "),
 );
+
+function sessionName(umo) {
+  return (
+    infos.value[umo]?.user_alias || infos.value[umo]?.auto_name ||
+    (props.employeeBotName ? t("core.common.umoSelector.employee.unknown") : umo)
+  );
+}
 const filteredUmos = computed(() => {
   const query = (search.value || "").toLowerCase().trim();
   const excluded = new Set(props.excludedUmos);

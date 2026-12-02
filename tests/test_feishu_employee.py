@@ -148,6 +148,207 @@ async def test_reply_uses_bound_target_and_stable_keys(adapter):
 
 
 @pytest.mark.asyncio
+async def test_employee_text_reply_renders_markdown_without_mutating_chain(adapter):
+    from astrbot.core.provider.entities import LLMResponse
+
+    original = "今天是 **星期三**，计算 2 * 3，代码 `**literal**`。"
+    chain = MessageChain([Plain(original)])
+    response = LLMResponse(
+        role="assistant", completion_text=original, result_chain=chain
+    )
+    event = adapter.create_inbound_event(inbound())
+
+    await adapter.send_chain(response.result_chain, event.target, event)
+
+    method, params = adapter.worker.request.await_args.args
+    assert method == "send"
+    assert params["kind"] == "text"
+    assert params["text"] == "今天是 星期三，计算 2 * 3，代码 **literal**。"
+    assert chain.chain[0].text == original
+    assert response.completion_text == original
+    assert response.result_chain.chain[0].text == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("**星期三**，*天气* _晴朗_，~~旧安排~~", "星期三，天气 晴朗，旧安排"),
+        (
+            '```python\nvalue = "**literal**"\nresult = 2 * 3\n```',
+            'value = "**literal**"\nresult = 2 * 3',
+        ),
+    ],
+    ids=["inline-formatting", "fenced-code"],
+)
+async def test_employee_text_keeps_content_when_removing_formatting(
+    adapter, source, expected
+):
+    event = adapter.create_inbound_event(inbound())
+
+    await adapter.send_chain(MessageChain([Plain(source)]), event.target)
+
+    assert adapter.worker.request.await_args.args[1]["text"].strip() == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "😀 [官网](https://example.com/a) 与 [文档](https://example.com/b?q=1#part)",
+            "😀 官网 (https://example.com/a) 与 文档 (https://example.com/b?q=1#part)",
+        ),
+        (
+            "网址 https://example.com/report 与 [https://example.com/help](https://example.com/help)",
+            "网址 https://example.com/report 与 https://example.com/help",
+        ),
+    ],
+    ids=["emoji-and-multiple-links", "bare-and-self-label-urls"],
+)
+async def test_employee_text_preserves_link_labels_and_destinations(
+    adapter, source, expected
+):
+    event = adapter.create_inbound_event(inbound())
+
+    await adapter.send_chain(MessageChain([Plain(source)]), event.target)
+
+    assert adapter.worker.request.await_args.args[1]["text"] == expected
+
+
+@pytest.mark.asyncio
+async def test_employee_text_keeps_paragraphs_lists_and_table_values_readable(adapter):
+    source = (
+        "# 工作安排\n\n第一段：**交付**。\n\n第二段：*复核*。\n\n"
+        "- 仓库：A\n- 件数：2\n\n"
+        "| 项目 | 数量 |\n| --- | --- |\n| 苹果 | 3 |\n| 梨 | 5 |"
+    )
+    event = adapter.create_inbound_event(inbound())
+
+    await adapter.send_chain(MessageChain([Plain(source)]), event.target)
+
+    text = adapter.worker.request.await_args.args[1]["text"]
+    assert text.splitlines()[0] == "工作安排"
+    assert "第一段：交付。\n\n第二段：复核。" in text
+    assert all(
+        value in text
+        for value in ["仓库：A", "件数：2", "项目", "数量", "苹果", "3", "梨", "5"]
+    )
+    assert "**" not in text
+    assert "| --- | --- |" not in text
+
+
+@pytest.mark.asyncio
+async def test_employee_text_does_not_change_shared_markdown_config(
+    adapter, monkeypatch
+):
+    from telegramify_markdown.config import get_runtime_config
+
+    symbols = get_runtime_config().markdown_symbol
+    monkeypatch.setattr(symbols, "heading_level_2", "CUSTOM-TG-HEADING")
+    event = adapter.create_inbound_event(inbound())
+
+    await adapter.send_chain(MessageChain([Plain("## 标题")]), event.target)
+
+    assert adapter.worker.request.await_args.args[1]["text"] == "标题"
+    assert symbols.heading_level_2 == "CUSTOM-TG-HEADING"
+    assert get_runtime_config().markdown_symbol.heading_level_2 == "CUSTOM-TG-HEADING"
+
+
+@pytest.mark.asyncio
+async def test_employee_streaming_joins_markdown_and_preserves_original_chunks(adapter):
+    event = adapter.create_inbound_event(inbound())
+    chunks = [
+        MessageChain([Plain("今天是 **星")]),
+        MessageChain([Plain("期三**，请看 [文")]),
+        MessageChain([Plain("档](https://example.com/help)。")]),
+    ]
+    originals = [chunk.chain[0].text for chunk in chunks]
+
+    async def stream():
+        yield MessageChain([Plain("private reasoning")], type="reasoning")
+        for chunk in chunks:
+            yield chunk
+
+    await event.send_streaming(stream())
+
+    adapter.worker.request.assert_awaited_once()
+    text = adapter.worker.request.await_args.args[1]["text"]
+    assert text == "今天是 星期三，请看 文档 (https://example.com/help)。"
+    assert [chunk.chain[0].text for chunk in chunks] == originals
+
+
+@pytest.mark.asyncio
+async def test_employee_proactive_send_uses_the_same_plain_text_projection(adapter):
+    from astrbot.core.platform.message_session import MessageSession
+
+    event = adapter.create_inbound_event(inbound())
+    session = MessageSession.from_str(event.unified_msg_origin)
+    chain = MessageChain(
+        [Plain("**主动"), Plain("提醒**：[文档](https://example.com/help)")]
+    )
+
+    await adapter.send_by_session(session, chain)
+
+    method, params = adapter.worker.request.await_args.args
+    assert method == "send"
+    assert params["text"] == "主动提醒：文档 (https://example.com/help)"
+    assert params["chat_id"] == "oc_chat"
+    assert params["thread_id"] == "thread"
+    assert [part.text for part in chain.chain] == [
+        "**主动",
+        "提醒**：[文档](https://example.com/help)",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_employee_text_projection_keeps_media_and_stable_delivery_keys(
+    adapter, tmp_path
+):
+    image = tmp_path / "result.png"
+    image.write_bytes(b"image payload")
+    document = tmp_path / "result.txt"
+    document.write_text("document")
+    chain = MessageChain(
+        [
+            Plain("**附"),
+            Plain("件**"),
+            Image.fromFileSystem(str(image)),
+            File(name="result", file=str(document)),
+        ]
+    )
+
+    for _ in range(2):
+        event = adapter.create_inbound_event(inbound())
+        await adapter.send_chain(chain, event.target, event)
+
+    sent = [call.args[1] for call in adapter.worker.request.await_args_list]
+    assert [part["kind"] for part in sent[:3]] == ["text", "image", "file"]
+    assert sent[0]["text"] == "附件"
+    assert sent[1]["path"] == str(image)
+    assert sent[2]["path"] == str(document)
+    keys = [part["idempotency_key"] for part in sent]
+    assert len(set(keys[:3])) == 3
+    assert keys[:3] == keys[3:]
+    assert all(part["inbound_id"] == "incoming" for part in sent)
+
+
+@pytest.mark.asyncio
+async def test_employee_formatting_only_text_does_not_block_media(adapter, tmp_path):
+    image = tmp_path / "result.png"
+    image.write_bytes(b"image payload")
+    event = adapter.create_inbound_event(inbound())
+
+    await adapter.send_chain(
+        MessageChain([Plain("```\n```"), Image.fromFileSystem(str(image))]),
+        event.target,
+    )
+
+    adapter.worker.request.assert_awaited_once()
+    assert adapter.worker.request.await_args.args[1]["kind"] == "image"
+
+
+@pytest.mark.asyncio
 async def test_processing_receipt_acknowledges_silent_pipeline_end(adapter):
     task = asyncio.create_task(adapter.handle_inbound(inbound()))
     event = await adapter._event_queue.get()

@@ -47,21 +47,45 @@ class EmployeeTransport(Platform):
         self.stopped.set()
 
     def meta(self):
-        return PlatformMetadata("test_employee", "Employee", self.config["id"])
+        return PlatformMetadata(
+            self.config.get("type", "test_employee"), "Employee", self.config["id"]
+        )
 
 
-def test_platform_stats_keep_bot_name_separate_from_adapter_type():
-    config = {"id": "immutable-owner", "name": "Group A", "enable": True}
+@pytest.mark.parametrize("platform_type", ["feishu_employee", "webchat"])
+def test_platform_stats_only_expose_employee_bot_name(platform_type):
+    config = {
+        "id": "immutable-owner",
+        "type": platform_type,
+        "name": "Group A",
+        "enable": True,
+    }
     platform = EmployeeTransport(config, {}, asyncio.Queue())
     original = platform.get_stats()
     assert original["id"] == "immutable-owner"
-    assert original["name"] == "Group A"
-    assert original["type"] == "test_employee"
-    assert original["meta"]["name"] == "test_employee"
+    assert original["type"] == platform_type
+    assert original["meta"]["name"] == platform_type
     config["name"] = "Group B"
     renamed = platform.get_stats()
-    assert renamed["name"] == "Group B"
+    if platform_type == "feishu_employee":
+        assert original["name"] == "Group A"
+        assert renamed["name"] == "Group B"
+    else:
+        assert "name" not in original
+        assert "name" not in renamed
+        assert set(original) == {
+            "id",
+            "type",
+            "display_name",
+            "status",
+            "started_at",
+            "error_count",
+            "last_error",
+            "unified_webhook",
+            "meta",
+        }
     assert renamed["id"] == original["id"]
+    assert renamed["type"] == original["type"]
     assert renamed["meta"] == original["meta"]
 
 

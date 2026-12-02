@@ -1,7 +1,7 @@
 export function platformTypeOptions(templates, displayNames = {}) {
   return Object.keys(templates || {}).map((value) => ({
     value,
-    title: displayNames[value] || value,
+    title: value === "feishu_employee" ? displayNames[value] || value : value,
   }));
 }
 
@@ -16,37 +16,19 @@ export function hasPlatformTemplate(platform, templates) {
 }
 
 export function platformLabel(platform, employeeLabel = "Feishu employee") {
+  if (platform?.type !== "feishu_employee") return platform?.id || "";
   const name = typeof platform?.name === "string" ? platform.name.trim() : "";
-  return (
-    name ||
-    (platform?.type === "feishu_employee" ? employeeLabel : platform?.id) ||
-    ""
-  );
+  return name || employeeLabel;
 }
 
 export function createPlatformConfig(template, name = "") {
-  const config = { ...JSON.parse(JSON.stringify(template)), name };
+  const config = JSON.parse(JSON.stringify(template));
   if (config.type === "feishu_employee") {
     config.id = `feishu_employee-${crypto.randomUUID()}`;
+    config.name = name;
     config.enable = true;
   }
   return config;
-}
-
-export function platformFormMetadata(metadata, editing = false) {
-  const platform = metadata?.platform || {};
-  const items = platform.items || {};
-  return {
-    ...metadata,
-    platform: {
-      ...platform,
-      items: {
-        ...items,
-        name: { ...items.name, invisible: true },
-        id: editing ? { ...items.id, readonly: true } : items.id,
-      },
-    },
-  };
 }
 
 export function safeAuthorizationUrl(value) {

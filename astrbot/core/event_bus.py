@@ -69,8 +69,9 @@ class EventBus:
                 )
             ):
                 event.trace.record("pipeline_end", status="cancelled")
-                event.cleanup_temporary_local_files()
-                event.resolve_processing_receipt(cancelled=True)
+                if event._processing_receipt is not None:
+                    event.cleanup_temporary_local_files()
+                    event.resolve_processing_receipt(cancelled=True)
                 continue
             original_umo = event.unified_msg_origin
             conf_info = self.astrbot_config_mgr.get_conf_info(original_umo)
@@ -95,10 +96,11 @@ class EventBus:
                 event.trace.record(
                     "pipeline_end", status="error", error=_MISSING_SCHEDULER_TRACE_ERROR
                 )
-                event.cleanup_temporary_local_files()
-                event.resolve_processing_receipt(
-                    error=RuntimeError(_MISSING_SCHEDULER_TRACE_ERROR)
-                )
+                if event._processing_receipt is not None:
+                    event.cleanup_temporary_local_files()
+                    event.resolve_processing_receipt(
+                        error=RuntimeError(_MISSING_SCHEDULER_TRACE_ERROR)
+                    )
                 continue
             with event.trace.context():
                 self._print_event(event, conf_name)
@@ -117,11 +119,17 @@ class EventBus:
     async def close(self) -> None:
         """Stop dispatching and let active message pipelines finish cancellation."""
         self._closed = True
+        retained = []
         while not self.event_queue.empty():
             event = self.event_queue.get_nowait()
-            event.trace.record("pipeline_end", status="cancelled")
-            event.cleanup_temporary_local_files()
-            event.resolve_processing_receipt(cancelled=True)
+            if event._processing_receipt is not None:
+                event.trace.record("pipeline_end", status="cancelled")
+                event.cleanup_temporary_local_files()
+                event.resolve_processing_receipt(cancelled=True)
+            else:
+                retained.append(event)
+        for event in retained:
+            self.event_queue.put_nowait(event)
         tasks = list(self._pending_tasks)
         for task in tasks:
             task.cancel()
@@ -139,8 +147,9 @@ class EventBus:
             event = self.event_queue.get_nowait()
             if event.get_platform_id() == platform_id:
                 event.trace.record("pipeline_end", status="cancelled")
-                event.cleanup_temporary_local_files()
-                event.resolve_processing_receipt(cancelled=True)
+                if event._processing_receipt is not None:
+                    event.cleanup_temporary_local_files()
+                    event.resolve_processing_receipt(cancelled=True)
             else:
                 retained.append(event)
         for event in retained:

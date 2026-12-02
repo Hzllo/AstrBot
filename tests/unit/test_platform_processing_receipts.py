@@ -15,7 +15,7 @@ from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
 
 
-def make_event(platform_id="employee"):
+def make_event(platform_id="employee", platform_type="feishu_employee"):
     message = AstrBotMessage()
     message.type = MessageType.FRIEND_MESSAGE
     message.self_id = "employee-open-id"
@@ -24,7 +24,7 @@ def make_event(platform_id="employee"):
     return AstrMessageEvent(
         "hello",
         message,
-        PlatformMetadata("feishu_employee", "Employee", platform_id),
+        PlatformMetadata(platform_type, "Employee", platform_id),
         "chat",
     )
 
@@ -180,6 +180,69 @@ async def test_bus_close_cancels_waiting_receipt():
     await bus.close()
 
     assert receipt.cancelled()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("discard", ["stopped", "missing_scheduler", "stop_platform"])
+async def test_discarding_without_receipt_keeps_original_attachment(discard, tmp_path):
+    async def process(_event):
+        raise AssertionError("Discarded messages must not execute")
+
+    bus = make_bus(process)
+    event = make_event("webchat-main", "webchat")
+    attachment = tmp_path / "attachment.txt"
+    attachment.write_text("original attachment")
+    event.track_temporary_local_file(str(attachment))
+    await bus.event_queue.put(event)
+    dispatch = None
+    try:
+        if discard == "stop_platform":
+            await bus.stop_platform("webchat-main")
+        else:
+            if discard == "stopped":
+                bus.stopped_platforms.add("webchat-main")
+            else:
+                bus.pipeline_scheduler_mapping.clear()
+            dispatch = asyncio.create_task(bus.dispatch())
+            await asyncio.sleep(0)
+        assert attachment.read_text() == "original attachment"
+    finally:
+        await bus.close()
+        if dispatch is not None:
+            dispatch.cancel()
+            with suppress(asyncio.CancelledError):
+                await dispatch
+
+
+@pytest.mark.asyncio
+async def test_bus_close_retains_nonreceipt_queue_order_and_cleans_only_receipt(
+    tmp_path,
+):
+    async def process(_event):
+        raise AssertionError("Closed bus must not dispatch waiting messages")
+
+    bus = make_bus(process)
+    first = make_event("webchat-first", "webchat")
+    receipt_event = make_event()
+    last = make_event("webchat-last", "webchat")
+    attachments = []
+    for index, event in enumerate([first, receipt_event, last]):
+        attachment = tmp_path / f"attachment-{index}.txt"
+        attachment.write_text("downloaded attachment")
+        event.track_temporary_local_file(str(attachment))
+        attachments.append(attachment)
+        await bus.event_queue.put(event)
+    receipt = receipt_event.request_processing_receipt()
+
+    await bus.close()
+
+    assert receipt.cancelled()
+    assert bus.event_queue.qsize() == 2
+    assert bus.event_queue.get_nowait() is first
+    assert bus.event_queue.get_nowait() is last
+    assert attachments[0].exists()
+    assert not attachments[1].exists()
+    assert attachments[2].exists()
 
 
 @pytest.mark.asyncio

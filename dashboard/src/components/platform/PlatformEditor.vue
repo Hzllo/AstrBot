@@ -4,7 +4,7 @@
       <div class="bot-editor__headline">
         <img :src="platformIcon" class="bot-editor__icon" alt="bot logo" />
         <div class="bot-editor__headline-copy">
-          <div class="bot-editor__title" :title="platform.id">
+          <div class="bot-editor__title" :title="platformLabel(draft, tm('identity.employeeDefaultName'))">
             {{ platformLabel(draft, tm('identity.employeeDefaultName')) }}
           </div>
           <div class="bot-editor__subtitle">
@@ -87,6 +87,7 @@
         </div>
 
         <v-text-field
+          v-if="draft.type === 'feishu_employee'"
           v-model="draft.name"
           name="bot_name"
           :label="tm('identity.nameLabel')"
@@ -203,6 +204,7 @@
               v-if="originalPlatformId"
               v-model="pendingSessionUmo"
               :platform-id="originalPlatformId"
+              :employee-bot-name="draft.type === 'feishu_employee' ? platformLabel(draft, tm('identity.employeeDefaultName')) : ''"
               :excluded-umos="[...boundSessionSet]"
               :allow-manual="false"
               :label="tm('workspace.routes.sessionLabel')"
@@ -276,7 +278,7 @@
               <UmoDisplay
                 v-bind="getSessionDisplayProps(binding.umo)"
                 :show-info="false"
-                :show-platform="false"
+                :show-platform="draft.type === 'feishu_employee'"
                 :show-meta="false"
                 :show-raw-title="false"
               />
@@ -323,7 +325,7 @@
           <span>{{ tm("workspace.routes.noBindings") }}</span>
         </div>
 
-        <v-expansion-panels variant="accordion" class="route-advanced">
+        <v-expansion-panels v-if="draft.type !== 'feishu_employee'" variant="accordion" class="route-advanced">
           <v-expansion-panel elevation="0">
             <v-expansion-panel-title>
               <div class="route-advanced__title">
@@ -411,7 +413,10 @@
     </div>
   </div>
   <ConfigProfileDrawer v-model="configDrawerOpen" :config-id="configDrawerId" />
-  <SessionMappingsDialog v-model="mappingsDialogOpen" />
+  <SessionMappingsDialog
+    v-model="mappingsDialogOpen"
+    :employee-bot="draft.type === 'feishu_employee' ? { id: originalPlatformId, name: platformLabel(draft, tm('identity.employeeDefaultName')) } : undefined"
+  />
 </template>
 
 <script setup>
@@ -434,7 +439,6 @@ import { useModuleI18n } from "@/i18n/composables";
 import { getPlatformIcon, getTutorialLink } from "@/utils/platformUtils";
 import {
   hasPlatformTemplate,
-  platformFormMetadata,
   platformLabel,
 } from "@/utils/platformTemplates.mjs";
 import FeishuEmployeeSettings from "./FeishuEmployeeSettings.vue";
@@ -510,7 +514,7 @@ const platformAvailable = computed(() =>
   hasPlatformTemplate(draft.value, platformTemplates.value),
 );
 const platformMetadata = computed(() =>
-  platformFormMetadata(props.metadata["platform_group"]?.metadata, true),
+  props.metadata["platform_group"]?.metadata,
 );
 
 const platformIcon = computed(() => {
@@ -868,13 +872,17 @@ function getSessionDisplayProps(umo) {
   }
   return {
     umo,
-    platform: info.platform || parsed.platform || "",
+    platform: draft.value.type === "feishu_employee"
+      ? platformLabel(draft.value, tm("identity.employeeDefaultName"))
+      : info.platform || parsed.platform || "",
     messageType,
     sessionId,
     autoName: info.auto_name || "",
     userAlias: info.user_alias || "",
     customName:
-      info.auto_name || info.user_alias ? "" : `${sessionType} · ${sessionId}`,
+      info.auto_name || info.user_alias ? "" : draft.value.type === "feishu_employee"
+        ? sessionType
+        : `${sessionType} · ${sessionId}`,
   };
 }
 

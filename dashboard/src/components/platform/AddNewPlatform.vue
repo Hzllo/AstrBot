@@ -33,20 +33,8 @@
               tm("createDialog.step1Hint")
             }}</small>
             <div>
-              <v-row no-gutters>
-                <v-col cols="12" :sm="embedded ? 12 : 6">
-                  <v-text-field
-                    v-model="botName"
-                    name="bot_name"
-                    :label="`${tm('identity.nameLabel')}${!updatingMode && isFeishuEmployeePlatform ? ' *' : ''}`"
-                    :hint="tm('identity.nameHint')"
-                    :required="!updatingMode && isFeishuEmployeePlatform"
-                    maxlength="100"
-                    variant="outlined"
-                    density="compact"
-                    persistent-hint
-                    class="mt-4 mb-4"
-                  />
+              <v-row v-if="!updatingMode || isFeishuEmployeePlatform" no-gutters>
+                <v-col cols="12" :sm="isFeishuEmployeePlatform && !embedded ? 6 : 12">
                   <v-select
                     v-if="!updatingMode"
                     v-model="selectedPlatformType"
@@ -57,6 +45,8 @@
                     variant="outlined"
                     density="compact"
                     hide-details
+                    :class="{ 'mt-6': !embedded }"
+                    :style="embedded || isFeishuEmployeePlatform ? {} : { maxWidth: '30%', minWidth: '300px' }"
                   >
                     <template v-slot:item="{ props: itemProps, item }">
                       <v-list-item v-bind="itemProps">
@@ -100,6 +90,19 @@
                       </v-list-item>
                     </template>
                   </v-select>
+                  <v-text-field
+                    v-if="isFeishuEmployeePlatform"
+                    v-model="botName"
+                    name="bot_name"
+                    :label="`${tm('identity.nameLabel')}${!updatingMode ? ' *' : ''}`"
+                    :hint="tm('identity.nameHint')"
+                    :required="!updatingMode"
+                    maxlength="100"
+                    variant="outlined"
+                    density="compact"
+                    persistent-hint
+                    class="mt-4 mb-4"
+                  />
                 </v-col>
               </v-row>
               <div v-if="!updatingMode">
@@ -821,7 +824,6 @@
 import {
   createPlatformConfig,
   hasPlatformTemplate,
-  platformFormMetadata,
   platformLabel,
   platformTypeOptions,
 } from "@/utils/platformTemplates.mjs";
@@ -949,6 +951,7 @@ export default {
           : this.newPlatformName;
       },
       set(value) {
+        if (!this.isFeishuEmployeePlatform) return;
         if (this.updatingMode) {
           this.updatingPlatformConfig.name = value;
         } else {
@@ -958,10 +961,7 @@ export default {
       },
     },
     platformMetadata() {
-      return platformFormMetadata(
-        this.metadata["platform_group"]?.metadata,
-        this.updatingMode,
-      );
+      return this.metadata["platform_group"]?.metadata;
     },
     updatingPlatformAvailable() {
       return hasPlatformTemplate(
@@ -1126,7 +1126,8 @@ export default {
       return this.selectedPlatformConfig?.type === "lark";
     },
     isFeishuEmployeePlatform() {
-      return this.selectedPlatformConfig?.type === "feishu_employee";
+      return (this.updatingMode ? this.updatingPlatformConfig : this.selectedPlatformConfig)
+        ?.type === "feishu_employee";
     },
     isWeixinOcPlatform() {
       return this.selectedPlatformConfig?.type === "weixin_oc";

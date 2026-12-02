@@ -31,9 +31,9 @@ Old log, trace, conversation, and statistics URLs still redirect to the correspo
 
 ## Documentation Navigation
 
-Under **Bots → Create bot**, you can enter a name to distinguish the bot. Feishu employee bots require a name; other platforms can leave it blank and keep displaying their internal identifier. You can also rename an existing bot without changing internal identifiers, configuration routes or history.
+Under **Bots → Create bot**, select the message platform first. Feishu employee bots then ask for a recognizable name and support renaming without changing identifiers, routes or history. Other platforms retain their existing setup forms.
 
-Employee account integration is under **Bots → Create bot → 飞书数字员工（员工账号）**. Scan to authorize the shared employee account before saving, then select this bot's groups or direct-message contacts by name. Multiple named bots share one employee account. Internal identifiers are generated automatically; ordinary settings need no identifiers or application credentials. The original **Feishu (Lark)** integration remains independent. The system plugin switch is under **Extensions → Installed**. See [Feishu employee](./feishu-employee.md) for permissions and setup.
+Employee account integration is under **Bots → Create bot → 飞书数字员工**. Scan to authorize the shared employee account before saving, then select this bot's groups or direct-message contacts by name. Multiple named bots share one employee account. Internal identifiers are generated automatically; ordinary settings need no identifiers or application credentials. The original **Feishu (Lark)** integration remains independent. The system plugin switch is under **Extensions → Installed**. See [Feishu employee](./feishu-employee.md) for permissions and setup.
 
 The **Usage → Plugins** documentation group contains Plugins, MCP, and Skills. **Usage → AstrBot Built-in AI** contains Agent Sandbox, SubAgent Orchestration, Proactive Capabilities, Web Search, Knowledge Base, and Context Compression. Their URLs remain unchanged.
 

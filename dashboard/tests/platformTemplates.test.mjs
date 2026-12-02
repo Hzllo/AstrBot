@@ -9,10 +9,11 @@ import {
 test("dynamic display names do not become persisted bot settings", () => {
   const templates = {
     feishu_employee: { type: "feishu_employee", group_targets: [], private_targets: [] },
+    lark: { type: "lark" },
   };
   assert.deepEqual(
-    platformTypeOptions(templates, { feishu_employee: "Employee account" }),
-    [{ value: "feishu_employee", title: "Employee account" }],
+    platformTypeOptions(templates, { feishu_employee: "飞书数字员工", lark: "Feishu" }),
+    [{ value: "feishu_employee", title: "飞书数字员工" }, { value: "lark", title: "lark" }],
   );
   assert.equal(templates.feishu_employee.display_name, undefined);
 });

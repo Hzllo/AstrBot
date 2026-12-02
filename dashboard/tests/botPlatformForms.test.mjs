@@ -91,10 +91,10 @@ function addForm({ validate = async (config) => ({ data: {
   };
 }
 
-test("typing a name before platform selection and renaming preserve one generated identity", () => {
+test("selecting employee then naming and renaming preserves one generated identity", () => {
   const { app, select } = addForm();
-  app.botName = "助手 A";
   select("feishu_employee");
+  app.botName = "助手 A";
   const id = app.selectedPlatformConfig.id;
   app.botName = "助手 B";
   assert.equal(app.selectedPlatformConfig.name, "助手 B");
@@ -111,8 +111,8 @@ for (const editing of [false, true]) {
         status: rejected ? "error" : "ok", message: "This group already belongs to A",
         data: { config: canonicalConfig(config) },
       } }) });
-      form.app.botName = " 助手 B ";
       form.select("feishu_employee");
+      form.app.botName = " 助手 B ";
       form.app.selectedPlatformConfig.group_targets = [{ id: "oc_group", name: "Group" }];
       form.app.selectedPlatformConfig.temporary = "Discard this field";
       const config = structuredClone(form.app.selectedPlatformConfig);
@@ -140,17 +140,20 @@ for (const editing of [false, true]) {
   });
 }
 
-test("original Lark creation accepts an omitted name and leaves its platform setup unchanged", async () => {
-  for (const name of ["", "Existing integration"]) {
+test("original Lark creation ignores employee names and leaves its platform setup and ID form unchanged", async () => {
+  for (const name of ["", "Employee name"]) {
     const form = addForm({ validate: () => { throw new Error("Unexpected employee call"); } });
+    form.select("feishu_employee");
     form.app.botName = name;
     form.select("lark");
+    form.app.botName = "Ignored";
     form.app.larkCreationMode = "manual";
     assert.equal(form.app.canSave, true);
     await form.app.savePlatform();
     const creation = form.calls.find(([method]) => method === "create");
     assert.equal(creation[1].id, "custom-lark");
-    assert.equal(creation[1].name, name);
+    assert.deepEqual(creation[1], { id: "custom-lark", type: "lark", enable: false });
+    assert.equal(form.app.platformMetadata, form.app.metadata.platform_group.metadata);
     assert.equal(form.calls.some(([method]) => method === "validate"), false);
   }
 });
@@ -272,4 +275,48 @@ test("onboarding validates its independent existing-bot save and uses the canoni
     }
     assert.equal(context.saving.value, false);
   }
+});
+
+test("saving an employee default profile preserves hidden advanced rules and other bots' routes", async () => {
+  const program = componentScript("../src/components/platform/PlatformEditor.vue");
+  const functions = new Set(["save", "parseUmo", "hasGlob", "isExactSessionPattern", "rewritePatternPlatform"]);
+  const script = program.statements.filter((node) =>
+    ts.isFunctionDeclaration(node) && functions.has(node.name?.text))
+    .map((node) => node.getText(program)).join("\n");
+  const bot = { id: "employee-1", type: "feishu_employee", name: "Bot", enable: true,
+    group_targets: [], private_targets: [] };
+  const advanced = [{ pattern: "employee-1:GroupMessage:oc_*", configId: "group-profile" }];
+  const routes = { simpleBindings: [], advancedRoutes: advanced };
+  const replacements = [];
+  const context = withValidation({
+    canSave: { value: true }, saving: { value: false }, draft: { value: bot },
+    originalPlatformId: { value: bot.id }, initialConfigSnapshot: { value: "" },
+    initialRouteSnapshot: { value: JSON.stringify({ ...routes, fallbackConfigId: "system" }) },
+    currentRouteSnapshot: { value: JSON.stringify({ ...routes, fallbackConfigId: "new-profile" }) },
+    routesReady: { value: true }, boundSessionSet: { value: new Set() },
+    simpleBindings: { value: [] }, savedSessionBindings: { value: {} },
+    advancedRoutes: { value: advanced }, fallbackConfigId: { value: "new-profile" },
+    SYSTEM_DEFAULT_CONFIG: "system",
+    fullRoutingTable: { value: { "employee-1:GroupMessage:oc_*": "group-profile", "other:*:*": "other-profile" } },
+    pluginExtensionApi: { post: async (_path, config) => ({ data: {
+      status: "ok", data: { config: canonicalConfig(config) },
+    } }) },
+    botApi: { update: async (id) => {
+      assert.equal(id, bot.id);
+      return { data: { status: "ok" } };
+    } },
+    configRouteApi: { replace: async (request) => {
+      replacements.push(JSON.parse(JSON.stringify(request)));
+      return { data: { status: "ok" } };
+    } },
+    showError: (error) => assert.fail(error.message), showSuccess: () => {}, emit: () => {},
+    tm: (key) => key,
+  });
+  vm.runInContext(`${script}\nglobalThis.save = save;`, context);
+  await context.save();
+  assert.deepEqual(replacements, [{ routing: {
+    "employee-1:GroupMessage:oc_*": "group-profile",
+    "employee-1:*:*": "new-profile",
+    "other:*:*": "other-profile",
+  } }]);
 });

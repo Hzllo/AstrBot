@@ -98,6 +98,13 @@
   "umoSelector": {
     "group": "Group chat",
     "private": "Private chat",
+    "employee": {
+      "hint": "Search by group, contact or conversation alias, then choose a conversation to configure.",
+      "search": "Search groups, contacts or aliases",
+      "unknown": "Unnamed conversation",
+      "empty": "No matching conversations. Start a conversation with this bot first.",
+      "loadError": "Could not load conversations. Please retry."
+    },
     "title": "Select session sources",
     "hint": "A session source (UMO) uniquely identifies the bot and group or private chat a message comes from. Search and select by group name, nickname, alias or UMO. Use the /sid command with the bot to get the current session’s UMO.",
     "selected": "Selected ({count})",

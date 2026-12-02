@@ -1477,7 +1477,7 @@ async def test_conversation_workspace_filters_and_options(
     )
     assert options_response.status_code == 200
     assert options_response.json()["data"]["bots"] == [
-        {"id": "webchat-main", "name": "", "type": "webchat"}
+        {"id": "webchat-main", "type": "webchat"}
     ]
 
     list_response = await asgi_client.get(
@@ -2255,13 +2255,33 @@ async def test_v1_safe_provider_routes_accept_slash_ids(
     assert source_providers_response.json()["data"]["providers"][0]["id"] == provider_id
 
 
+@pytest.fixture
+def employee_bot_config(monkeypatch: pytest.MonkeyPatch):
+    from astrbot.builtin_stars.haulbot_feishu_employee.adapter import (
+        FeishuEmployeeAdapter,
+    )
+
+    monkeypatch.setitem(
+        config_service.platform_cls_map, "feishu_employee", FeishuEmployeeAdapter
+    )
+    return {
+        "id": "named-bot",
+        "type": "feishu_employee",
+        "name": "  Support A  ",
+        "enable": True,
+        "group_targets": [{"id": "oc_support", "name": "Support"}],
+        "private_targets": [],
+    }
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("nested", [False, True])
-async def test_bot_display_name_round_trip_preserves_internal_identity(
+async def test_employee_bot_display_name_round_trip_preserves_internal_identity(
     asgi_client: httpx.AsyncClient,
     fake_core_lifecycle,
     fake_db: FakeDb,
     monkeypatch: pytest.MonkeyPatch,
+    employee_bot_config,
     nested: bool,
 ):
     monkeypatch.setattr(config_service, "save_config", lambda *_args, **_kwargs: None)
@@ -2269,7 +2289,7 @@ async def test_bot_display_name_round_trip_preserves_internal_identity(
     monkeypatch.setattr(
         fake_db, "get_conversation_platform_ids", AsyncMock(return_value=[bot_id])
     )
-    config = {"id": bot_id, "type": "webchat", "name": "  Support A  ", "enable": True}
+    config = employee_bot_config
     headers = _jwt_headers()
     created = await asgi_client.post(
         "/api/v1/bots", json={"config": config} if nested else config, headers=headers
@@ -2293,28 +2313,81 @@ async def test_bot_display_name_round_trip_preserves_internal_identity(
     options = await asgi_client.get(
         "/api/v1/conversations/filter-options", headers=headers
     )
-    assert {"id": bot_id, "name": "Support B", "type": "webchat"} in options.json()[
-        "data"
-    ]["bots"]
+    assert {
+        "id": bot_id,
+        "name": "Support B",
+        "type": "feishu_employee",
+    } in options.json()["data"]["bots"]
     assert fake_core_lifecycle.platform_reload_configs[-1]["id"] == bot_id
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name", [None, 123, True, {"value": "wrong"}])
-async def test_bot_config_rejects_invalid_nested_name_before_persistence(
+async def test_employee_bot_config_rejects_invalid_nested_name_before_persistence(
     asgi_client: httpx.AsyncClient,
     fake_core_lifecycle,
+    employee_bot_config,
     name,
 ):
     before = copy.deepcopy(fake_core_lifecycle.astrbot_config["platform"])
     response = await asgi_client.post(
         "/api/v1/bots",
-        json={"config": {"id": "invalid-name", "type": "webchat", "name": name}},
+        json={"config": {**employee_bot_config, "name": name}},
         headers=_jwt_headers(),
     )
     assert response.status_code == 400
     assert response.json()["message"] == "Bot name must be a string"
     assert fake_core_lifecycle.astrbot_config["platform"] == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name", ["  Plugin defined name  ", {"label": "plugin-defined"}]
+)
+async def test_nonemployee_bot_names_and_validation_keep_existing_contract(
+    asgi_client: httpx.AsyncClient,
+    fake_core_lifecycle,
+    monkeypatch: pytest.MonkeyPatch,
+    name,
+):
+    validator = Mock(side_effect=AssertionError("Employee validator must not run"))
+    monkeypatch.setitem(
+        config_service.platform_cls_map,
+        "third_party",
+        SimpleNamespace(validate_config=validator),
+    )
+    monkeypatch.setattr(config_service, "save_config", lambda *_args, **_kwargs: None)
+    config = {
+        "id": "third-party-bot",
+        "type": "third_party",
+        "name": name,
+        "enable": True,
+        "settings": {"name": "  Nested plugin name  "},
+    }
+    headers = _jwt_headers()
+
+    created = await asgi_client.post(
+        "/api/v1/bots",
+        json={"config": config, "name": "Ignored create override"},
+        headers=headers,
+    )
+    assert created.status_code == 200
+    assert fake_core_lifecycle.astrbot_config["platform"][-1] == config
+
+    updated = {**config, "settings": {"name": {"plugin": "value"}}}
+    renamed = await asgi_client.put(
+        "/api/v1/bots/by-id",
+        json={
+            "bot_id": config["id"],
+            "config": updated,
+            "name": "Ignored update override",
+        },
+        headers=headers,
+    )
+    assert renamed.status_code == 200
+    assert fake_core_lifecycle.astrbot_config["platform"][-1] == updated
+    assert fake_core_lifecycle.platform_reload_configs[-1] == updated
+    validator.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -3941,21 +4014,23 @@ async def test_v1_token_file_is_public(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cached_token_state", ["valid", "expired", "consumed"])
+@pytest.mark.parametrize("platform_name", ["logo-test", "feishu_employee"])
 async def test_v1_platform_logo_refreshes_stale_tokens_and_supports_repeated_reads(
     asgi_client: httpx.AsyncClient,
     asgi_app,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     cached_token_state: str,
+    platform_name: str,
 ):
     """Exercise real config and image routes with reusable and stale logo tokens."""
     logo_file = tmp_path / "logo.png"
     PILImage.new("RGB", (1, 1), "red").save(logo_file)
     platform = SimpleNamespace(
-        name="logo-test",
-        adapter_display_name="Test platform",
+        name=platform_name,
+        adapter_display_name="飞书数字员工",
         logo_path=logo_file.name,
-        default_config_tmpl={"type": "logo-test"},
+        default_config_tmpl={"type": platform_name},
         config_metadata=None,
     )
     monkeypatch.setattr(file_token_service, "staged_files", {})
@@ -3985,7 +4060,9 @@ async def test_v1_platform_logo_refreshes_stale_tokens_and_supports_repeated_rea
     platform_metadata = config_response.json()["data"]["metadata"]["platform_group"][
         "metadata"
     ]["platform"]
-    assert platform_metadata["display_names"][platform.name] == "Test platform"
+    assert platform_metadata["display_names"] == (
+        {platform_name: "飞书数字员工"} if platform_name == "feishu_employee" else {}
+    )
     token = platform_metadata["config_template"][platform.name]["logo_token"]
     if cached_token is not None:
         assert token != cached_token

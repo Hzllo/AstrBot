@@ -61,6 +61,7 @@
               clearable
             />
             <v-btn
+              v-if="!employeeBot"
               variant="text"
               :disabled="loading || saving"
               @click="groupDialog = true"
@@ -94,14 +95,26 @@
           >
             <template #item.target="{ item }">
               <div class="py-3 mapping-target">
-                <div>{{ item.display_name || item.target }}</div>
-                <div class="text-caption text-medium-emphasis">
-                  {{
-                    item.target_type === "umop"
-                      ? tm("routeOrder", { order: item.order + 1 })
-                      : item.target
-                  }}
-                </div>
+                <UmoDisplay
+                  v-if="employeeBot"
+                  :umo="item.target"
+                  :platform="employeeBot.name"
+                  :custom-name="sessionLabel(item.target)"
+                  :show-meta="false"
+                  :show-info="false"
+                  :show-raw-title="false"
+                  compact
+                />
+                <template v-else>
+                  <div>{{ item.display_name || item.target }}</div>
+                  <div class="text-caption text-medium-emphasis">
+                    {{
+                      item.target_type === "umop"
+                        ? tm("routeOrder", { order: item.order + 1 })
+                        : item.target
+                    }}
+                  </div>
+                </template>
               </div>
             </template>
             <template #item.profile="{ item }">
@@ -114,7 +127,7 @@
                 >{{
                   item.profile_id == null
                     ? tm("follows", { name: item.profile?.name || "" })
-                    : item.profile?.name || item.profile_id
+                    : item.profile?.name || (employeeBot ? tm('profile') : item.profile_id)
                 }}</v-btn
               >
             </template>
@@ -145,7 +158,7 @@
                 variant="text"
                 size="small"
                 :aria-label="
-                  tm('remove', { name: item.display_name || item.target })
+                  tm('remove', { name: employeeBot ? sessionLabel(item.target) : item.display_name || item.target })
                 "
                 :disabled="busy"
                 @click="remove(item)"
@@ -162,12 +175,22 @@
             <UmoSelector
               :model-value="selectedUmos"
               multiple
+              :platform-id="employeeBot?.id || ''"
+              :employee-bot-name="employeeBot?.name || ''"
+              :allow-manual="!employeeBot"
               :disabled="busy"
               @loaded="sessionInfos = $event"
               @update:model-value="changeSelection('umo', $event)"
             >
               <template #activator="{ open }">
-                <v-menu>
+                <v-btn
+                  v-if="employeeBot"
+                  variant="tonal"
+                  prepend-icon="mdi-plus"
+                  :disabled="busy"
+                  @click="open"
+                >{{ tm("chooseSession") }}</v-btn>
+                <v-menu v-else>
                   <template #activator="{ props: menuProps }">
                     <v-btn
                       v-bind="menuProps"
@@ -224,12 +247,16 @@
               <v-list-item v-for="umo in selectedUmos" :key="umo">
                 <UmoDisplay
                   :umo="umo"
-                  :auto-name="sessionNames[umo]?.auto_name || ''"
+                  :platform="employeeBot?.name || ''"
+                  :auto-name="employeeBot ? '' : sessionNames[umo]?.auto_name || ''"
                   :user-alias="
-                    sessionNames[umo]?.user_alias ||
+                    employeeBot ? '' : sessionNames[umo]?.user_alias ||
                     sessionNames[umo]?.display_name ||
                     ''
                   "
+                  :custom-name="employeeBot ? sessionLabel(umo) : ''"
+                  :show-meta="!employeeBot"
+                  :show-raw-title="!employeeBot"
                   compact
                   two-line-title
                   :show-info="false"
@@ -242,7 +269,7 @@
                     :disabled="busy"
                     :aria-label="
                       tm('removeTarget', {
-                        name: sessionNames[umo]?.display_name || umo,
+                        name: employeeBot ? sessionLabel(umo) : sessionNames[umo]?.display_name || umo,
                       })
                     "
                     @click="
@@ -405,9 +432,13 @@ import SessionOverrides from "./SessionOverrides.vue";
 import SessionGroupsDialog from "./SessionGroupsDialog.vue";
 import { useModuleI18n } from "@/i18n/composables";
 import { askForConfirmation, useConfirmDialog } from "@/utils/confirmDialog";
-const props = defineProps<{ modelValue: boolean }>();
+const props = defineProps<{
+  modelValue: boolean;
+  employeeBot?: { id: string; name: string };
+}>();
 const emit = defineEmits<{ "update:modelValue": [value: boolean] }>();
 const { tm: configTm } = useModuleI18n("features.config");
+const { tm: commonTm } = useModuleI18n("core/common");
 const tm = (key: string, params?: Record<string, any>) =>
   configTm(`mappings.${key}`, params);
 const confirmDialog = useConfirmDialog();
@@ -448,7 +479,12 @@ const targets = computed<string[]>(() => [
   ]),
 ]);
 const headers = computed(() => [
-  { title: tm("source"), key: "target", sortable: false, width: "40%" },
+  {
+    title: tm(props.employeeBot ? "session" : "source"),
+    key: "target",
+    sortable: false,
+    width: "40%",
+  },
   { title: tm("profile"), key: "profile", sortable: false, width: "32%" },
   { title: tm("overrides"), key: "overrides", sortable: false, width: "20%" },
   { title: "", key: "actions", sortable: false, width: 48 },
@@ -459,12 +495,21 @@ const profileOptions = computed(() => [
 ]);
 const filteredRows = computed(() => {
   const q = (search.value || "").toLowerCase();
-  return rows.value.filter((r) =>
-    `${r.target} ${r.display_name} ${r.profile?.name || ""}`
+  return rows.value.filter((r) => {
+    if (props.employeeBot && (
+      r.target_type !== "umo" || r.target.split(":")[0] !== props.employeeBot.id
+    )) return false;
+    return `${r.target} ${r.display_name} ${r.profile?.name || ""}`
       .toLowerCase()
-      .includes(q),
-  );
+      .includes(q);
+  });
 });
+function sessionLabel(umo: string) {
+  const info = sessionNames.value[umo] || {};
+  return (
+    info.user_alias || info.auto_name || commonTm("umoSelector.employee.unknown")
+  );
+}
 async function load() {
   loading.value = true;
   error.value = "";
@@ -578,7 +623,7 @@ async function changeDestination(value: unknown) {
 function edit(item: any, kind: "profile" | "overrides") {
   editTargets.value = [item.target];
   editingRoute.value = item.target_type === "umop";
-  targetLabel.value = item.display_name || item.target;
+  targetLabel.value = props.employeeBot ? sessionLabel(item.target) : item.display_name || item.target;
   destination.value = kind;
   profileChoice.value = item.profile_id ?? "";
   originalProfile.value = profileChoice.value;
@@ -625,7 +670,7 @@ async function saveProfile() {
             profile_id: profileChoice.value || null,
           });
       if (response.data.status !== "ok")
-        throw new Error(`${target}: ${response.data.message || tm("error")}`);
+        throw new Error(`${props.employeeBot ? sessionLabel(target) : target}: ${response.data.message || tm("error")}`);
     }
     originalProfile.value = profileChoice.value;
     await saved();
@@ -638,7 +683,7 @@ async function saveProfile() {
 async function remove(item: any) {
   if (
     !(await askForConfirmation(
-      tm("removeConfirm", { name: item.display_name || item.target }),
+      tm("removeConfirm", { name: props.employeeBot ? sessionLabel(item.target) : item.display_name || item.target }),
       confirmDialog,
     ))
   )

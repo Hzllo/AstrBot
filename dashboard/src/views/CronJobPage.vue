@@ -207,9 +207,9 @@
                   class="platform-list-item"
                 >
                   <div class="platform-name">
-                    {{ platformLabel(platform, platformTm('identity.employeeDefaultName')) }}
+                    {{ platform.type === 'feishu_employee' ? platformLabel(platform, platformTm('identity.employeeDefaultName')) : platform.display_name || platform.name }}
                   </div>
-                  <div class="platform-id">{{ platform.display_name || platform.type }}</div>
+                  <div class="platform-id">{{ platform.type === 'feishu_employee' ? platform.display_name || platform.type : platform.id }}</div>
                 </div>
               </div>
               <div v-else class="dashboard-empty platform-dialog-empty">
@@ -700,7 +700,9 @@ async function loadPlatforms() {
         .filter((p: any) => p?.meta?.support_proactive_message)
         .map((p: any) => ({
           id: p?.id || p?.meta?.id || "unknown",
-          name: p?.name,
+          name: (p?.meta?.name || p?.type) === "feishu_employee"
+            ? p?.name
+            : p?.meta?.name || p?.type || "",
           type: p?.meta?.name || p?.type || "",
           display_name: p?.meta?.display_name || p?.display_name,
         }));

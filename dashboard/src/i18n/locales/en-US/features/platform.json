@@ -7,7 +7,7 @@
   "identity": {
     "nameLabel": "Bot name",
     "nameHint": "Choose a name to identify this bot. You can change it later.",
-    "employeeDefaultName": "Feishu employee account"
+    "employeeDefaultName": "Feishu employee"
   },
   "workspace": {
     "listTitle": "Bots",

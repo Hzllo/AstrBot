@@ -955,6 +955,7 @@ class ConfigDisplayService:
         metadata["platform_group"]["metadata"]["platform"]["display_names"] = {
             platform.name: platform.adapter_display_name or platform.name
             for platform in platform_registry
+            if platform.name == "feishu_employee"
         }
         logo_registration_tasks = []
 
@@ -1461,7 +1462,7 @@ class BotConfigService:
         raise ValueError(f"Bot {bot_id} not found")
 
     def _validate_bot_config(self, config: dict) -> dict:
-        """Run a registered adapter's config validator before persistence.
+        """Validate employee settings without changing other adapter contracts.
 
         Args:
             config: Proposed platform instance configuration.
@@ -1469,15 +1470,14 @@ class BotConfigService:
         Returns:
             Validated settings, or unchanged settings for other adapter types.
         """
-        adapter = platform_cls_map.get(config.get("type"))
-        if config.get("type") == "feishu_employee" and adapter is None:
+        if config.get("type") != "feishu_employee":
+            return config
+        adapter = platform_cls_map.get("feishu_employee")
+        if adapter is None:
             raise ValueError(
                 "Enable the Feishu employee plugin before editing its bots."
             )
-        validator = getattr(adapter, "validate_config", None)
-        return (
-            validator(config, self.config.get("platform", [])) if validator else config
-        )
+        return adapter.validate_config(config, self.config.get("platform", []))
 
     async def set_bot_enabled(self, bot_id: str, enabled: bool) -> None:
         bot = self._find_bot(bot_id)

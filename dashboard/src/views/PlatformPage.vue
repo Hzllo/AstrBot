@@ -99,7 +99,7 @@
                       alt="bot logo"
                     />
                     <div class="bot-list-item__copy">
-                      <div class="bot-list-item__title" :title="platform.id">
+                      <div class="bot-list-item__title" :title="platformLabel(platform, tm('identity.employeeDefaultName'))">
                         {{ platformLabel(platform, tm('identity.employeeDefaultName')) }}
                       </div>
                       <div class="bot-list-item__subtitle">

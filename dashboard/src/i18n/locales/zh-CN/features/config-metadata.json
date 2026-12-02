@@ -729,8 +729,8 @@
         "hint": "启用后，机器人可以接收到频道的私聊消息。"
       },
       "id": {
-        "description": "机器人 ID",
-        "hint": "创建后不可修改的内部标识"
+        "description": "机器人名称",
+        "hint": "机器人名称"
       },
       "is_sandbox": {
         "description": "沙箱模式"

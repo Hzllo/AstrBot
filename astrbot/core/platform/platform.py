@@ -102,7 +102,11 @@ class Platform(abc.ABC):
         }
         return {
             "id": meta.id or self.config.get("id"),
-            "name": str(self.config.get("name") or ""),
+            **(
+                {"name": str(self.config.get("name") or "")}
+                if meta.name == "feishu_employee"
+                else {}
+            ),
             "type": meta.name,
             "display_name": meta.adapter_display_name or meta.name,
             "status": self._status.value,

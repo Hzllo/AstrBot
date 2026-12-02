@@ -22,7 +22,8 @@
           <article v-for="bot in issues" :key="bot.id" class="bot-issue">
             <div class="d-flex align-center flex-wrap ga-2 mb-2">
               <v-icon color="error" size="20">mdi-alert-circle-outline</v-icon>
-              <strong :title="bot.id">{{ platformLabel(bot, platformTm('identity.employeeDefaultName')) }}</strong>
+              <strong v-if="bot.type === 'feishu_employee'">{{ platformLabel(bot, platformTm('identity.employeeDefaultName')) }}</strong>
+              <strong v-else>{{ bot.display_name || bot.type }} · {{ bot.id }}</strong>
               <v-chip size="small" color="error" variant="tonal">
                 {{ tm('health.errorCount', { count: bot.error_count || 1 }) }}
               </v-chip>

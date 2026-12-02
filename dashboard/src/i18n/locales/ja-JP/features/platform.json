@@ -7,7 +7,7 @@
   "identity": {
     "nameLabel": "ボット名",
     "nameHint": "区別しやすい名前を付けてください。後から変更できます。",
-    "employeeDefaultName": "飛書の従業員アカウント"
+    "employeeDefaultName": "飛書デジタル従業員"
   },
   "workspace": {
     "listTitle": "ボット",

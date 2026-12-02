@@ -3,9 +3,12 @@
 import asyncio
 import hashlib
 import json
+from copy import deepcopy
 from pathlib import Path
 from urllib.parse import quote, unquote
 from uuid import uuid4
+
+from telegramify_markdown import RenderConfig, convert
 
 from astrbot.api.message_components import At, File, Image, Plain, Reply
 from astrbot.api.platform import (
@@ -79,7 +82,7 @@ def register_adapter(connection: EmployeeConnection) -> None:
             TYPE,
             "Feishu employee account",
             DEFAULT_CONFIG.copy(),
-            adapter_display_name="飞书数字员工（员工账号）",
+            adapter_display_name="飞书数字员工",
             config_metadata=SCHEMA,
             support_streaming_message=True,
         )(FeishuEmployeeAdapter)
@@ -112,7 +115,6 @@ class EmployeeMessageEvent(AstrMessageEvent):
             if part.type in {"reasoning", "tool_call", "agent_stats", "break"}:
                 continue
             chain.chain.extend(part.chain)
-        chain.squash_plain()
         if chain.chain:
             await self.send(chain)
 
@@ -159,7 +161,7 @@ class FeishuEmployeeAdapter(Platform):
             TYPE,
             "Feishu employee account",
             str(self.config["id"]),
-            adapter_display_name="飞书数字员工（员工账号）",
+            adapter_display_name="飞书数字员工",
             support_streaming_message=True,
         )
 
@@ -352,7 +354,26 @@ class FeishuEmployeeAdapter(Platform):
         parts = []
         text = "".join(part.text for part in chain.chain if isinstance(part, Plain))
         if text.strip():
-            parts.append({"kind": "text", "text": text})
+            format_config = deepcopy(RenderConfig())
+            for level in range(1, 7):
+                setattr(format_config.markdown_symbol, f"heading_level_{level}", "")
+            text, entities = convert(text, latex_escape=False, config=format_config)
+            encoded = text.encode("utf-16-le")
+            links = (item for item in entities if item.type == "text_link" and item.url)
+            # Entity offsets use UTF-16 units; insert from the end to keep them stable.
+            for link in sorted(
+                links, key=lambda item: item.offset + item.length, reverse=True
+            ):
+                start, end = link.offset * 2, (link.offset + link.length) * 2
+                if encoded[start:end].decode("utf-16-le") != link.url:
+                    encoded = (
+                        encoded[:end]
+                        + f" ({link.url})".encode("utf-16-le")
+                        + encoded[end:]
+                    )
+            text = encoded.decode("utf-16-le")
+            if text.strip():
+                parts.append({"kind": "text", "text": text})
         for part in chain.chain:
             if isinstance(part, Image):
                 parts.append(
