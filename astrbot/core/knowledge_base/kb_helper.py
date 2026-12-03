@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import re
 import time
@@ -8,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import aiofiles
+from sqlalchemy import text
 
 from astrbot.core import logger
 from astrbot.core.db.vec_db.base import BaseVecDB
@@ -20,6 +22,7 @@ from astrbot.core.provider.provider import (
 from astrbot.core.provider.provider import (
     Provider as LLMProvider,
 )
+from astrbot.core.utils.asyncio_utils import finish_owned
 
 from .chunking.base import BaseChunker
 from .chunking.markdown import MarkdownChunker
@@ -550,6 +553,195 @@ class KBHelper:
 
             raise
 
+    @_serialized_write
+    async def upload_documents(
+        self,
+        documents: list[dict],
+        *,
+        batch_size: int = 32,
+        tasks_limit: int = 3,
+        max_retries: int = 3,
+    ) -> dict[str, KBDocument | Exception]:
+        """Import at most 32 pre-chunked documents with shared embedding/storage.
+
+        Each input contains ``doc_id``, ``file_name``, ``file_type`` and
+        ``pre_chunked_text``. IDs must be unique UUIDs, and the whole batch is
+        limited to 262144 input characters. Invalid batch identities/limits
+        raise before any write; other failures are returned by document ID.
+        Existing IDs are reused only when all imported content matches.
+
+        Embedding remains cancellable. Once local writes start, finish or
+        compensate that bounded commit before propagating cancellation, so a
+        retry can reconcile committed documents by their stable IDs. Metadata
+        savepoints isolate individual failures; successful documents and prior
+        batches are never removed because a later document or stats refresh fails.
+        """
+        if not isinstance(documents, list) or len(documents) > 32:
+            raise ValueError("A document batch must contain at most 32 documents.")
+        identifiers = []
+        character_count = 0
+        for item in documents:
+            if not isinstance(item, dict) or not isinstance(item.get("doc_id"), str):
+                raise ValueError("Each batch document requires a stable UUID.")
+            uuid.UUID(item["doc_id"])
+            identifiers.append(item["doc_id"])
+            chunks = item.get("pre_chunked_text")
+            if isinstance(chunks, list):
+                character_count += sum(
+                    len(chunk) for chunk in chunks if isinstance(chunk, str)
+                )
+        if len(set(identifiers)) != len(identifiers):
+            raise ValueError("A batch cannot repeat a document ID.")
+        if character_count > 262144:
+            raise ValueError("A document batch exceeds 262144 input characters.")
+        if not documents:
+            return {}
+        try:
+            vec_db = await self._ensure_vec_db()
+        except Exception as exc:
+            return dict.fromkeys(identifiers, exc)
+
+        results: dict[str, KBDocument | Exception] = {}
+        prepared: list[KBDocument] = []
+        contents, metadatas, embedding_contents = [], [], []
+        for item in documents:
+            doc_id = item["doc_id"]
+            try:
+                name, file_type = item.get("file_name"), item.get("file_type")
+                chunks = item.get("pre_chunked_text")
+                if (
+                    not isinstance(name, str)
+                    or not name.strip()
+                    or len(name) > 255
+                    or not isinstance(file_type, str)
+                    or not file_type.strip()
+                    or len(file_type) > 20
+                    or not isinstance(chunks, list)
+                    or any(not isinstance(chunk, str) for chunk in chunks)
+                ):
+                    raise ValueError("Invalid pre-chunked document fields.")
+                chunks = _compact_chunks(chunks)
+                if not chunks:
+                    raise ValueError("A document requires nonempty text chunks.")
+                file_size = sum(map(len, chunks))
+                existing = await self.get_document(doc_id)
+                if existing is not None:
+                    if (
+                        existing.kb_id != self.kb.kb_id
+                        or existing.doc_name != name
+                        or existing.file_type != file_type
+                        or existing.file_size != file_size
+                        or existing.chunk_count != len(chunks)
+                        or existing.media_count != 0
+                    ):
+                        raise ValueError(
+                            "The existing document differs from this import."
+                        )
+                    stored = await self.get_chunks_by_doc_id(
+                        doc_id, limit=len(chunks) + 1
+                    )
+                    stored.sort(key=lambda chunk: chunk["chunk_index"])
+                    if [chunk["content"] for chunk in stored] != chunks:
+                        raise ValueError(
+                            "The existing document differs from this import."
+                        )
+                    results[doc_id] = existing
+                    continue
+                doc = KBDocument(
+                    doc_id=doc_id,
+                    kb_id=self.kb.kb_id,
+                    doc_name=name,
+                    file_type=file_type,
+                    file_size=file_size,
+                    file_path="",
+                    chunk_count=len(chunks),
+                    media_count=0,
+                )
+                prepared.append(doc)
+                title = Path(name).stem.strip()
+                for index, chunk in enumerate(chunks):
+                    contents.append(chunk)
+                    metadatas.append(
+                        {
+                            "kb_id": self.kb.kb_id,
+                            "kb_doc_id": doc_id,
+                            "chunk_index": index,
+                        }
+                    )
+                    embedding_contents.append(f"{title}\n\n{chunk}" if title else chunk)
+            except Exception as exc:
+                results[doc_id] = exc
+
+        vectors = None
+        if prepared:
+            try:
+                vectors = await vec_db.embedding_provider.get_embeddings_batch(
+                    embedding_contents,
+                    batch_size=batch_size,
+                    tasks_limit=tasks_limit,
+                    max_retries=max_retries,
+                )
+            except Exception as exc:
+                results.update((doc.doc_id, exc) for doc in prepared)
+                prepared.clear()
+
+        async def commit() -> None:
+            if prepared:
+                try:
+                    # A failed prior attempt may have chunks but no committed document.
+                    for doc in prepared:
+                        if await vec_db.count_documents({"kb_doc_id": doc.doc_id}):
+                            await vec_db.delete_documents({"kb_doc_id": doc.doc_id})
+                    await vec_db.insert_batch(
+                        contents=contents,
+                        metadatas=metadatas,
+                        embeddings=vectors,
+                    )
+                    async with self.kb_db.get_db() as session, session.begin():
+                        # SQLite's legacy mode does not start a transaction for SAVEPOINT.
+                        await session.execute(text("BEGIN"))
+                        for doc in prepared:
+                            try:
+                                async with session.begin_nested():
+                                    session.add(doc)
+                                    await session.flush()
+                            except Exception as exc:
+                                results[doc.doc_id] = exc
+                            else:
+                                results[doc.doc_id] = doc
+                except (Exception, asyncio.CancelledError) as exc:
+                    for doc in prepared:
+                        results[doc.doc_id] = exc
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
+                finally:
+                    for doc in prepared:
+                        if isinstance(results.get(doc.doc_id), KBDocument):
+                            continue
+                        # Check the durable row after an uncertain commit acknowledgement.
+                        try:
+                            if await self.get_document(doc.doc_id) is None:
+                                await self._cleanup_failed_upload(doc.doc_id, [])
+                        except Exception as exc:
+                            results[doc.doc_id] = exc
+                            logger.warning(
+                                "KB bulk cleanup deferred doc_id=%s error_type=%s",
+                                doc.doc_id,
+                                type(exc).__name__,
+                            )
+            if any(isinstance(result, KBDocument) for result in results.values()):
+                try:
+                    await self.kb_db.update_kb_stats(self.kb.kb_id, vec_db)
+                    await self.refresh_kb()
+                except Exception as exc:
+                    for doc_id, result in list(results.items()):
+                        if isinstance(result, KBDocument):
+                            results[doc_id] = exc
+
+        writing = asyncio.create_task(commit())
+        await finish_owned(writing)
+        return results
+
     async def _cleanup_failed_upload(
         self,
         doc_id: str,
@@ -661,17 +853,71 @@ class KBHelper:
         return doc
 
     @_serialized_write
+    async def document_fingerprint(self, doc_id: str) -> str | None:
+        """Read a consistent document identity while its KB mutation lock is held."""
+        return await self._document_fingerprint_unlocked(doc_id)
+
+    async def _document_fingerprint_unlocked(self, doc_id: str) -> str | None:
+        document = await self.get_document(doc_id)
+        if document is None:
+            return None
+        if document.kb_id != self.kb.kb_id:
+            raise ValueError("The document belongs to another knowledge base.")
+        chunks = []
+        offset = 0
+        while True:
+            page = await self.get_chunks_by_doc_id(doc_id, offset=offset, limit=100)
+            chunks.extend(page)
+            if len(page) < 100:
+                break
+            offset += len(page)
+        value = {
+            "doc_name": document.doc_name,
+            "file_type": document.file_type,
+            "chunks": [
+                chunk["content"]
+                for chunk in sorted(chunks, key=lambda chunk: chunk["chunk_index"])
+            ],
+        }
+        return hashlib.sha256(
+            json.dumps(value, ensure_ascii=False, sort_keys=True).encode()
+        ).hexdigest()
+
+    @_serialized_write
+    async def delete_document_if_unchanged(
+        self, doc_id: str, expected_hash: str
+    ) -> bool:
+        """Delete an unchanged document atomically; missing documents are complete."""
+        if not isinstance(expected_hash, str) or not re.fullmatch(
+            r"[a-f0-9]{64}", expected_hash
+        ):
+            raise ValueError("A valid document fingerprint is required.")
+        current = await self._document_fingerprint_unlocked(doc_id)
+        if current is None:
+            return True
+        if current != expected_hash:
+            return False
+        await self._delete_document_unlocked(doc_id)
+        return True
+
+    @_serialized_write
     async def delete_document(self, doc_id: str) -> None:
         """删除单个文档及其相关数据"""
-        await self.kb_db.delete_document_by_id(
-            doc_id=doc_id,
-            vec_db=self.vec_db,  # type: ignore
-        )
-        await self.kb_db.update_kb_stats(
-            kb_id=self.kb.kb_id,
-            vec_db=self.vec_db,  # type: ignore
-        )
-        await self.refresh_kb()
+        await self._delete_document_unlocked(doc_id)
+
+    async def _delete_document_unlocked(self, doc_id: str) -> None:
+        async def delete() -> None:
+            await self.kb_db.delete_document_by_id(
+                doc_id=doc_id,
+                vec_db=self.vec_db,  # type: ignore
+            )
+            await self.kb_db.update_kb_stats(
+                kb_id=self.kb.kb_id,
+                vec_db=self.vec_db,  # type: ignore
+            )
+            await self.refresh_kb()
+
+        await finish_owned(asyncio.create_task(delete()))
 
     @_serialized_write
     async def delete_chunk(self, chunk_id: str, doc_id: str) -> None:

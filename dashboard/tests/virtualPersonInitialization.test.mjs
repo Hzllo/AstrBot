@@ -26,7 +26,7 @@ vm.runInNewContext(
   }).outputText,
   scope,
 );
-const { createVirtualPersonState, virtualPersonEvidenceUrl } = scope.exports;
+const { createVirtualPersonState, virtualPersonEvidenceUrl, virtualPersonHasOutputs } = scope.exports;
 
 function task(overrides = {}) {
   return {
@@ -42,6 +42,9 @@ function task(overrides = {}) {
         kind,
         { discovered: 3, fetched: 2, skipped: 1, failed: 0 },
       ]),
+    ),
+    progress: Object.fromEntries(
+      ["analysis", "merge", "knowledge_base", "memory"].map(kind => [kind, { completed: 0, total: null }]),
     ),
     issues: [{ source: "documents", code: "SOURCE_UNAVAILABLE", count: 1 }],
     draft: {
@@ -126,6 +129,56 @@ test("refreshing an unchanged draft retains the user's persona edits and explici
   assert.equal(model.state.personaPrompt, "My reviewed wording, kept while status refreshes.");
   assert.deepEqual(Array.from(model.state.memoryFactIds), ["fact-2"]);
   assert.equal(model.state.selectedProviderId, "model-2");
+});
+
+test("saving displays all output states immediately, including before any parallel output starts", () => {
+  assert.equal(virtualPersonHasOutputs(task({ status: "applying" })), true);
+  assert.equal(virtualPersonHasOutputs(task()), false);
+  assert.equal(virtualPersonHasOutputs(null), false);
+  const partial = task({ status: "partial" });
+  partial.outputs.memory.status = "failed";
+  assert.equal(virtualPersonHasOutputs(partial), true);
+  const analyzing = task({ status: "analyzing" });
+  analyzing.outputs.knowledge_base.status = "processing";
+  assert.equal(virtualPersonHasOutputs(analyzing), true);
+});
+
+test("parallel output polling retains each output's progress and failure without completing the whole run", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const initial = task({ status: "applying", stage: "applying", can_apply: false });
+  const progressed = task({
+    ...initial,
+    progress: {
+      analysis: { completed: 45, total: 45 },
+      merge: { completed: 44, total: 44 },
+      knowledge_base: { completed: 120, total: 191 },
+      memory: { completed: 40, total: 80 },
+    },
+    outputs: {
+      persona: { status: "completed", completed: 1, failed: 0, id: "persona-1", error: null },
+      knowledge_base: { status: "processing", completed: 120, failed: 1, id: "kb-1", error: null },
+      memory: { status: "processing", completed: 40, failed: 0, id: "memory-1", error: null },
+    },
+  });
+  let reads = 0;
+  const model = createVirtualPersonState({
+    status: async () => ok(status(initial)),
+    task: async () => { reads++; return ok(progressed); },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal(model.state.task.stage, "applying");
+  assert.equal(model.state.task.outputs.persona.status, "completed");
+  assert.equal(model.state.task.outputs.knowledge_base.status, "processing");
+  assert.equal(model.state.task.outputs.knowledge_base.failed, 1);
+  assert.equal(model.state.task.progress.knowledge_base.completed, 120);
+  assert.equal(model.state.task.progress.memory.completed, 40);
+  assert.equal(model.state.task.status, "applying");
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal(reads, 2);
 });
 
 test("the API facade sends only provider_id for starting and using collected materials", async () => {

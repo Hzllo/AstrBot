@@ -44,6 +44,8 @@ Use **Overview → below Quick Onboarding → Initialize my virtual persona** to
 
 Later memory extraction retains the model selection on the Long-term Memory page. **Cancel this run** stops future work and retains saved results and source materials; submitted memory extraction may still finish. Cancellation does not undo it. Leaving the page or hiding the window keeps work running; fully quitting pauses it until the next launch resumes saved progress. Closing the review dialog keeps edits on this page.
 
+The processing area shows completed and total batches separately for **Batch analysis** and **Summary merging**. When a total has not been calculated, it shows the completed count and says so, without estimating a percentage. Finishing a stage does not mean the entire run is complete. **Persona, Work knowledge base, Long-term memory** have separate states and failure counts. Document indexing and memory extraction also show their own progress; a failure in one output does not stop the others. With **Generate and save collected data**, the knowledge base can start indexing during analysis, while the persona and memory wait for its results. The normal review flow still writes only after approval. Memory counts refer to processed summaries, not newly created memory entries. You may leave the page while work continues; cancellation or exit retains saved progress.
+
 ## Long-term Memory
 
 The local capability uses the OpenViking core source copied into `third_party/openviking`, together with HaulBot integration changes. HaulBot manages the runtime; a separate Studio installation is not required.

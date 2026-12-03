@@ -17,6 +17,10 @@ export function virtualPersonCanApply(task: VirtualPersonTask | null, providerId
   return Boolean(task?.can_apply && task.review === null && task.provider_id === providerId);
 }
 
+export function virtualPersonHasOutputs(task: VirtualPersonTask | null) {
+  return Boolean(task && (task.status === 'applying' || Object.values(task.outputs).some(output => output.status !== 'pending')));
+}
+
 export function virtualPersonEvidenceUrl(value: string | null) {
   if (!value) return undefined;
   try {

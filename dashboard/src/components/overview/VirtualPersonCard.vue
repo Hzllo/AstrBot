@@ -74,6 +74,11 @@
         </div>
         <p v-if="state.task.can_use_collected || state.task.use_collected" id="virtual-person-use-collected-hint" class="text-body-2 text-medium-emphasis mt-2">{{ t('useCollectedHint') }}</p>
         <p v-if="state.task.can_retry" id="virtual-person-retry-hint" class="text-caption text-medium-emphasis mt-2">{{ t(state.task.use_collected ? 'retryCollectedHint' : 'retryHint') }}</p>
+        <div class="virtual-person-analysis-progress mt-4">
+          <VirtualPersonProgress v-for="kind in analysisKinds" :key="kind" :label="t(`progressStages.${kind}`)"
+            unit="batches" :progress="state.task.progress[kind]" />
+        </div>
+        <p class="text-caption text-medium-emphasis mt-2">{{ t('phaseProgressHint') }}</p>
         <div class="virtual-person-table-scroll mt-3">
           <table class="virtual-person-table">
             <caption>{{ t('coverage') }}</caption>
@@ -98,10 +103,13 @@
           <div v-for="kind in outputKinds" :key="kind" class="virtual-person-output">
             <strong>{{ t(`outputs.${kind}`) }}</strong>
             <span>{{ t(`outputStates.${state.task.outputs[kind].status}`) }}</span>
-            <span class="text-caption text-medium-emphasis">{{ t('outputCounts', { completed: formatCount(state.task.outputs[kind].completed), failed: formatCount(state.task.outputs[kind].failed) }) }}</span>
+            <VirtualPersonProgress v-if="kind !== 'persona'" :label="t(`progressStages.${kind}`)"
+              :unit="kind === 'knowledge_base' ? 'documents' : 'summaries'" :progress="state.task.progress[kind]" />
+            <span class="text-caption text-medium-emphasis">{{ t(kind === 'persona' ? 'outputCounts' : 'outputFailures', { completed: formatCount(state.task.outputs[kind].completed), failed: formatCount(state.task.outputs[kind].failed) }) }}</span>
             <p v-if="state.task.outputs[kind].error" class="text-body-2 text-warning">{{ issueText(state.task.outputs[kind].error!) }}</p>
           </div>
         </div>
+        <p v-if="hasOutputs" class="text-caption text-medium-emphasis mt-2">{{ t('parallelSaveHint') }}</p>
         <div v-if="hasOutputs" class="d-flex flex-wrap ga-2 mt-3">
           <v-btn v-if="state.task.outputs.persona.id" type="button" variant="text" to="/persona">{{ t('openPersona') }}</v-btn>
           <v-btn v-if="state.task.outputs.knowledge_base.id" type="button" variant="text" :to="`/knowledge-base/${encodeURIComponent(state.task.outputs.knowledge_base.id)}`">{{ t('openKnowledge') }}</v-btn>
@@ -176,7 +184,8 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { virtualPersonApi } from '@/api/v1';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { askForConfirmation as askForConfirmationDialog, useConfirmDialog } from '@/utils/confirmDialog';
-import { createVirtualPersonState, virtualPersonCanApply, virtualPersonEvidenceUrl, virtualPersonRunning } from './virtualPersonState';
+import { createVirtualPersonState, virtualPersonCanApply, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonRunning } from './virtualPersonState';
+import VirtualPersonProgress from './VirtualPersonProgress.vue';
 
 const { tm, getRaw } = useModuleI18n('features/welcome');
 const { locale } = useI18n();
@@ -188,6 +197,7 @@ const reviewForm = ref<{ validate(): Promise<{ valid: boolean }> } | null>(null)
 const sources = ['messages', 'documents', 'meetings'] as const;
 const countKinds = ['discovered', 'fetched', 'skipped', 'failed'] as const;
 const outputKinds = ['persona', 'knowledge_base', 'memory'] as const;
+const analysisKinds = ['analysis', 'merge'] as const;
 const summaryKinds = ['responsibilities', 'capabilities', 'work_topics'] as const;
 const running = computed(() => virtualPersonRunning(state.task));
 const canApply = computed(() => virtualPersonCanApply(state.task, state.selectedProviderId));
@@ -197,7 +207,7 @@ const taskProvider = computed(() => state.data?.providers.find(provider => provi
 const providerOptions = computed(() => state.data?.providers.map(provider => ({ title: `${provider.name} · ${provider.model}`, value: provider.id })) || []);
 const canStart = computed(() => state.data?.account.authorized && selectedProvider.value && !locked.value && !state.busy && !state.loading);
 const canCancel = computed(() => state.task && ['collecting', 'analyzing', 'applying', 'ready', 'paused'].includes(state.task.status));
-const hasOutputs = computed(() => state.task && outputKinds.some(kind => state.task!.outputs[kind].status !== 'pending'));
+const hasOutputs = computed(() => virtualPersonHasOutputs(state.task));
 const stageLabel = computed(() => {
   if (!state.task) return '';
   const stages = getRaw('virtualPerson.stages') as Record<string, unknown> | null;
@@ -252,6 +262,7 @@ onUnmounted(model.dispose);
 .virtual-person-details summary { cursor: pointer; font-size: 14px; font-weight: 500; width: fit-content; }
 .virtual-person-issues, .virtual-person-summary ul { padding-inline-start: 20px; font-size: 14px; line-height: 1.8; }
 .virtual-person-outputs, .virtual-person-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.virtual-person-analysis-progress { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
 .virtual-person-output { display: flex; flex-direction: column; gap: 5px; font-size: 14px; }
 .virtual-person-facts { border: 0; padding: 0; min-inline-size: 0; }
 .virtual-person-fact-source { margin-inline-start: 40px; }
@@ -259,5 +270,5 @@ onUnmounted(model.dispose);
 .virtual-person-evidence { border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); padding-block-start: 14px; overflow-wrap: anywhere; }
 .virtual-person-evidence p { white-space: pre-wrap; }
 @media (max-width: 960px) { .virtual-person-setup { grid-template-columns: 1fr; gap: 12px; } .virtual-person-start { justify-self: start; } }
-@media (max-width: 600px) { .virtual-person-card { padding: 18px; } .virtual-person-header { flex-wrap: wrap; } .virtual-person-outputs, .virtual-person-summary { grid-template-columns: 1fr; gap: 16px; } .virtual-person-table th, .virtual-person-table td { padding-inline: 8px; } }
+@media (max-width: 600px) { .virtual-person-card { padding: 18px; } .virtual-person-header { flex-wrap: wrap; } .virtual-person-outputs, .virtual-person-summary, .virtual-person-analysis-progress { grid-template-columns: 1fr; gap: 16px; } .virtual-person-table th, .virtual-person-table td { padding-inline: 8px; } }
 </style>

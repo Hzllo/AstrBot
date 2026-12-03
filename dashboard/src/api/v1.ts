@@ -64,7 +64,7 @@ import {
 import { apiV1Client, fetchWithAuth, httpClient } from './http';
 import type { VirtualPersonApi, VirtualPersonStatus, VirtualPersonTask } from './virtualPerson';
 
-export type { VirtualPersonApply, VirtualPersonCounts, VirtualPersonDraft, VirtualPersonOutput, VirtualPersonSource, VirtualPersonStatus, VirtualPersonTask } from './virtualPerson';
+export type { VirtualPersonApply, VirtualPersonCounts, VirtualPersonDraft, VirtualPersonOutput, VirtualPersonProgress, VirtualPersonProgressCount, VirtualPersonSource, VirtualPersonStatus, VirtualPersonTask } from './virtualPerson';
 
 openApiV1Client.setConfig({
   axios: httpClient,

@@ -11,8 +11,6 @@ HAULGO LOGISTICS maintains HaulBot based on AstrBot and AstrBot Desktop. The fir
 
 Data lives in `~/.haulbot`: `data/` holds configuration, plugins, conversations, and knowledge bases; `logs/` holds logs. Installation does not migrate `~/.astrbot`. The WebUI listens on `127.0.0.1:6185` by default; avoid running another app on that port at the same time.
 
-![HaulBot overview](./images/haulbot-overview-en.jpg)
-
 ## Initialize my virtual persona {#virtual-person-initialization}
 
 Open **Overview → below Quick Onboarding → Initialize my virtual persona**. Use your connected Feishu employee's existing authorization to gather chats, documents and meeting notes. Select an **Analysis model** directly from configured model providers to create persona, work knowledge base and long-term memory resources. Each bot chooses the persona and knowledge base in its existing configuration; initialization does not bind them automatically.

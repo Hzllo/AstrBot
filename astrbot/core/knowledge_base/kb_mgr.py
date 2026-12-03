@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 
 from sqlalchemy.exc import IntegrityError  # type: ignore
@@ -117,22 +118,53 @@ class KnowledgeBaseManager:
             top_k_sparse=top_k_sparse if top_k_sparse is not None else 50,
             top_m_final=top_m_final if top_m_final is not None else 5,
         )
-        try:
-            async with self.kb_db.get_db() as session:
-                session.add(kb)
-                await session.flush()
+        cancelled = False
 
-                kb_helper = KBHelper(
-                    kb_db=self.kb_db,
-                    kb=kb,
-                    provider_manager=self.provider_manager,
-                    kb_root_dir=FILES_PATH,
-                    chunker=CHUNKER,
-                )
-                await kb_helper.initialize()
-                await session.commit()
-                self.kb_insts[kb.kb_id] = kb_helper
-                return kb_helper
+        async def create() -> KBHelper:
+            kb_helper = None
+            try:
+                async with self.kb_db.get_db() as session:
+                    try:
+                        session.add(kb)
+                        await session.flush()
+                        if cancelled:
+                            raise asyncio.CancelledError
+                        kb_helper = KBHelper(
+                            kb_db=self.kb_db,
+                            kb=kb,
+                            provider_manager=self.provider_manager,
+                            kb_root_dir=FILES_PATH,
+                            chunker=CHUNKER,
+                        )
+                        await kb_helper.initialize()
+                        if cancelled:
+                            raise asyncio.CancelledError
+                        await session.commit()
+                    except BaseException:
+                        await session.rollback()
+                        raise
+                    self.kb_insts[kb.kb_id] = kb_helper
+                    return kb_helper
+            except BaseException:
+                if kb_helper is not None and kb.kb_id not in self.kb_insts:
+                    await kb_helper.terminate()
+                raise
+
+        creating = asyncio.create_task(create())
+        try:
+            return await asyncio.shield(creating)
+        except asyncio.CancelledError:
+            cancelled = True
+            # Drain SQLite work even if shutdown delivers cancellation again.
+            while not creating.done():
+                try:
+                    await asyncio.shield(creating)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            await asyncio.gather(creating, return_exceptions=True)
+            raise
         except IntegrityError as e:
             logger.exception("创建知识库失败：唯一约束冲突")
             raise ValueError(f"知识库名称 '{kb_name}' 已存在") from e

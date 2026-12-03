@@ -4,8 +4,10 @@ import asyncio
 import copy
 import json
 import threading
+import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
 import pytest_asyncio
 from mcp.types import CallToolResult, TextContent
@@ -18,9 +20,11 @@ from astrbot.core.memory.manager import MemoryManager
 from astrbot.core.persona_mgr import PersonaManager
 from astrbot.core.platform.register import platform_cls_map
 from astrbot.core.provider.entities import LLMResponse
+from astrbot.core.provider.sources import request_retry
 from astrbot.core.umop_config_router import UmopConfigRouter
 from astrbot.core.utils.shared_preferences import SharedPreferences
 from astrbot.dashboard.responses import ApiError
+from astrbot.dashboard.services import virtual_person_analysis as analysis_module
 from astrbot.dashboard.services import virtual_person_service as module
 from astrbot.dashboard.services.virtual_person_service import VirtualPersonService
 
@@ -321,8 +325,10 @@ async def settled(
     service,
     task_id,
     statuses=("ready", "completed", "partial", "failed", "paused", "cancelled"),
+    *,
+    timeout=10,
 ):
-    async with asyncio.timeout(10):
+    async with asyncio.timeout(timeout):
         while True:
             task = await service.task(task_id)
             if task["status"] in statuses:
@@ -434,7 +440,9 @@ async def test_use_collected_can_change_the_model_without_recollecting(host, sta
         key: copy.deepcopy(record[key]) for key in ("_materials", "_sources", "counts")
     }
     calls = len(host.employee.calls), len(host.model.calls)
-    previous_hashes = {note["_input_hash"] for note in record["_analysis"]}
+    previous_hashes = {
+        note["_input_hash"] for note in record["_analysis"] if note is not None
+    }
     selected = ModelFixture()
     selected.provider_config = {"id": "selected-model", "enable": True}
     host.core.provider_manager.provider_insts.append(selected)
@@ -445,8 +453,170 @@ async def test_use_collected_can_change_the_model_without_recollecting(host, sta
     assert (len(host.employee.calls), len(host.model.calls)) == calls
     assert {key: record[key] for key in sources} == sources
     assert not previous_hashes.intersection(
-        note["_input_hash"] for note in record["_analysis"]
+        note["_input_hash"] for note in record["_analysis"] if note is not None
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interruption", ["failure", "cancel"])
+async def test_approved_kb_import_overlaps_analysis_and_is_reused_after_interruption(
+    host, monkeypatch, interruption
+):
+    remote = enable_memory(host)
+    remote.finish.set()
+    host.model.block = asyncio.Event()
+    original_model = host.model.text_chat
+    embedding = await host.core.provider_manager.get_provider_by_id(
+        "haulbot_local_embedding"
+    )
+    original_embed = embedding.get_embeddings_batch
+    embedding_calls = 0
+    fail = interruption == "failure"
+
+    async def embed(texts, **kwargs):
+        nonlocal embedding_calls
+        embedding_calls += 1
+        return await original_embed(texts, **kwargs)
+
+    async def summarize(**kwargs):
+        response = await original_model(**kwargs)
+        if fail:
+            response.completion_text = "invalid-json"
+        return response
+
+    monkeypatch.setattr(embedding, "get_embeddings_batch", embed)
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    try:
+        await asyncio.wait_for(host.model.started.wait(), 5)
+        assert not await host.knowledge.list_kbs()
+        assert embedding_calls == 0 and not remote.calls
+        assert len(await host.persona.get_all_personas()) == 1
+        await host.service.use_collected(task["id"], "fixture")
+        async with asyncio.timeout(5):
+            while True:
+                current = await host.service.task(task["id"])
+                if current["outputs"]["knowledge_base"]["status"] == "completed":
+                    break
+                assert current["status"] not in {"failed", "cancelled"}, current
+                await asyncio.sleep(0.01)
+        assert not host.model.block.is_set()
+        assert current["draft"] is None and current["status"] == "analyzing"
+        assert current["progress"]["knowledge_base"] == {"completed": 3, "total": 3}
+        assert embedding_calls > 0
+        completed_embedding_calls = embedding_calls
+        collection_calls = copy.deepcopy(host.employee.calls)
+        kb = await host.knowledge.get_kb(current["outputs"]["knowledge_base"]["id"])
+        assert len(await kb.list_documents()) == 3
+        if interruption == "failure":
+            host.model.block.set()
+            stopped = await settled(host.service, task["id"], ("failed",))
+            assert stopped["stage"] == "INVALID_ANALYSIS"
+        else:
+            stopped = await host.service.cancel(task["id"])
+            assert stopped["status"] == "cancelled"
+        assert stopped["outputs"]["knowledge_base"]["status"] == "completed"
+        fail = False
+        host.model.block.set()
+        await host.service.retry(task["id"])
+        result = await settled(
+            host.service, task["id"], ("completed", "partial", "failed")
+        )
+        assert all(
+            output["status"] == "completed" for output in result["outputs"].values()
+        ), result
+        assert embedding_calls == completed_embedding_calls
+        assert host.employee.calls == collection_calls
+        assert len(await kb.list_documents()) == 3
+    finally:
+        host.model.block.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["documents", "characters", "single_document"])
+async def test_approved_kb_import_groups_sources_with_bounded_checkpoints(
+    host, monkeypatch, limit
+):
+    count = 65 if limit == "documents" else 3
+    char_budget = 262144 if limit == "documents" else 1400
+    monkeypatch.setattr(module, "KNOWLEDGE_BATCH_CHARS", char_budget)
+    host.employee.pages["messages"] = [
+        page(
+            [
+                material(
+                    f"messages:bulk-{index}",
+                    "x" * (6000 if limit == "single_document" and index == 1 else 200),
+                )
+                for index in range(count)
+            ]
+        )
+    ]
+    host.employee.pages["documents"] = [page()]
+    host.model.block = asyncio.Event()
+    bulk, single = [], []
+    owner_writes = 0
+    upload_bulk = kb_mgr.KBHelper.upload_documents
+    upload_single = kb_mgr.KBHelper.upload_document
+    persist = host.db.insert_preference_or_update
+
+    async def upload_documents(kb, documents, **kwargs):
+        bulk.append(copy.deepcopy(documents))
+        return await upload_bulk(kb, documents, **kwargs)
+
+    async def upload_document(kb, *args, **kwargs):
+        single.append(kwargs["doc_id"])
+        return await upload_single(kb, *args, **kwargs)
+
+    async def save(scope, scope_id, key, value):
+        nonlocal owner_writes
+        if scope == "virtual_person" and key == "owner":
+            owner_writes += 1
+        return await persist(scope, scope_id, key, value)
+
+    monkeypatch.setattr(kb_mgr.KBHelper, "upload_documents", upload_documents)
+    monkeypatch.setattr(kb_mgr.KBHelper, "upload_document", upload_document)
+    monkeypatch.setattr(host.db, "insert_preference_or_update", save)
+    task = await host.service.start("fixture")
+    try:
+        await asyncio.wait_for(host.model.started.wait(), 5)
+        assert not await host.knowledge.list_kbs()
+        await host.service.use_collected(task["id"], "fixture")
+        async with asyncio.timeout(5):
+            while True:
+                current = await host.service.task(task["id"])
+                if current["outputs"]["knowledge_base"]["status"] == "completed":
+                    break
+                assert current["status"] not in {"failed", "cancelled"}, current
+                await asyncio.sleep(0.01)
+        expected = {
+            "documents": [32, 32, 1],
+            "characters": [2, 1],
+            "single_document": [1, 1],
+        }
+        assert [len(batch) for batch in bulk] == expected[limit]
+        assert len(single) == (limit == "single_document")
+        assert all(
+            sum(
+                len(chunk)
+                for document in batch
+                for chunk in document["pre_chunked_text"]
+            )
+            <= char_budget
+            for batch in bulk
+        )
+        ids = [document["doc_id"] for batch in bulk for document in batch] + single
+        kb = await host.knowledge.get_kb(current["outputs"]["knowledge_base"]["id"])
+        assert len(set(ids)) == count
+        assert {document.doc_id for document in await kb.list_documents()} == set(ids)
+        assert current["progress"]["knowledge_base"] == {
+            "completed": count,
+            "total": count,
+        }
+        assert owner_writes <= 5 + 3 * (len(bulk) + len(single))
+        assert not host.model.block.is_set()
+    finally:
+        await host.service.cancel(task["id"])
+        host.model.block.set()
 
 
 @pytest.mark.asyncio
@@ -525,6 +695,138 @@ async def test_collection_keeps_partial_sources_and_owner_attribution_before_pre
 
 
 @pytest.mark.asyncio
+async def test_concurrent_sources_checkpoint_all_inflight_pages_before_use_collected(
+    host,
+):
+    remote = enable_memory(host)
+    remote.finish.set()
+    sources = ("messages", "documents", "meetings")
+    host.employee.pages = {
+        source: [
+            page(
+                [
+                    material(
+                        f"{source}:{index}", "Synthetic source evidence", kind=source
+                    )
+                ],
+                cursor={"page": index + 1},
+            )
+            for index in range(3)
+        ]
+        for source in sources
+    }
+    entered = [asyncio.Event(), asyncio.Event()]
+    release = [asyncio.Event(), asyncio.Event()]
+    arrivals, active, calls = [set(), set()], set(), []
+    original = host.employee.collect_initialization_page
+
+    async def fetch(source, cursor=None, *, end_time):
+        index = (cursor or {}).get("page", 0)
+        assert index < 2, "A new page started after use-collected approval"
+        assert source not in active, "Pagination within one source must stay sequential"
+        active.add(source)
+        arrivals[index].add(source)
+        calls.append((source, index))
+        if len(arrivals[index]) == 3:
+            entered[index].set()
+        try:
+            await release[index].wait()
+            return await original(source, cursor, end_time=end_time)
+        finally:
+            active.remove(source)
+
+    async def summarize(**kwargs):
+        return bounded_analysis_response(json.loads(kwargs["prompt"]))
+
+    host.employee.collect_initialization_page = fetch
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    approving = None
+    try:
+        await asyncio.wait_for(entered[0].wait(), 5)
+        assert active == set(sources)
+        release[0].set()
+        await asyncio.wait_for(entered[1].wait(), 5)
+        approving = asyncio.create_task(
+            host.service.use_collected(task["id"], "fixture")
+        )
+        async with asyncio.timeout(5):
+            while True:
+                if (await host.service.task(task["id"]))["use_collected"]:
+                    break
+                await asyncio.sleep(0.01)
+        release[1].set()
+        await asyncio.wait_for(approving, 5)
+        result = await settled(
+            host.service, task["id"], ("completed", "partial", "failed")
+        )
+        assert all(
+            output["status"] == "completed" for output in result["outputs"].values()
+        ), result
+        assert not active and sorted(calls) == sorted(
+            (source, index) for source in sources for index in range(2)
+        )
+        record = host.service._tasks[task["id"]]
+        assert set(record["_materials"]) == {
+            f"{source}:{index}" for source in sources for index in range(2)
+        }
+        stored = (
+            await host.db.get_preference("virtual_person", task["id"], "task")
+        ).value
+        assert stored["_materials"] == record["_materials"]
+        assert all(result["counts"][source]["fetched"] == 2 for source in sources)
+    finally:
+        for event in release:
+            event.set()
+        if approving is not None:
+            await asyncio.gather(approving, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_public_progress_exposes_unknown_totals_and_completed_work(host):
+    remote = enable_memory(host)
+    remote.finish.set()
+    host.employee.block = asyncio.Event()
+    host.model.block = asyncio.Event()
+    task = await host.service.start("fixture")
+    try:
+        collecting = await host.service.task(task["id"])
+        assert json.loads(json.dumps(collecting))["progress"] == {
+            name: {"completed": 0, "total": None}
+            for name in ("analysis", "merge", "knowledge_base", "memory")
+        }
+        host.employee.block.set()
+        await asyncio.wait_for(host.model.started.wait(), 5)
+        analyzing = await host.service.task(task["id"])
+        assert analyzing["progress"]["analysis"] == {"completed": 0, "total": 1}
+        assert analyzing["progress"]["merge"] == {"completed": 0, "total": 0}
+        host.model.block.set()
+        ready = await settled(host.service, task["id"])
+        assert ready["progress"]["analysis"] == {"completed": 1, "total": 1}
+        assert ready["progress"]["knowledge_base"] == {"completed": 0, "total": 3}
+        assert ready["progress"]["memory"] == {"completed": 0, "total": None}
+        await host.service.use_collected(task["id"], "fixture")
+        applied = await settled(
+            host.service, task["id"], ("completed", "partial", "failed")
+        )
+        assert applied["progress"]["knowledge_base"] == {"completed": 3, "total": 3}
+        assert applied["progress"]["memory"] == {"completed": 1, "total": 1}
+        for snapshot in (collecting, analyzing, ready, applied):
+            for progress in snapshot["progress"].values():
+                assert (
+                    isinstance(progress["completed"], int)
+                    and progress["completed"] >= 0
+                )
+                assert (
+                    progress["total"] is None
+                    or 0 <= progress["completed"] <= progress["total"]
+                )
+    finally:
+        host.employee.block.set()
+        host.model.block.set()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["ready", "cancelled", "paused", "failed"])
 async def test_use_collected_generates_and_applies_saved_materials_once(host, status):
     remote = enable_memory(host)
@@ -587,7 +889,10 @@ async def test_use_collected_stops_after_the_inflight_page_is_saved(host):
     result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
     assert result["status"] == "partial", result
     assert result["counts"]["messages"]["fetched"] == 4
-    assert host.employee.calls == [("messages", None), ("messages", {"page": 1})]
+    assert [call for call in host.employee.calls if call[0] == "messages"] == [
+        ("messages", None),
+        ("messages", {"page": 1}),
+    ]
     assert host.service._tasks[task["id"]]["_sources"]["messages"]["cursor"] == {
         "page": 2
     }
@@ -602,17 +907,23 @@ async def test_use_collected_does_not_start_a_page_after_its_identity_check(host
         copy.deepcopy(host.employee.pages["messages"][1]["items"]), cursor={"page": 1}
     )
     original = host.employee.initialization_identity
+    original_page = host.employee.collect_initialization_page
     entered, release = asyncio.Event(), asyncio.Event()
+    collector = None
+
+    async def fetch(source, cursor=None, *, end_time):
+        nonlocal collector
+        if source == "messages" and cursor is None:
+            collector = asyncio.current_task()
+        return await original_page(source, cursor, end_time=end_time)
 
     async def identity():
-        if (
-            asyncio.current_task().get_name().startswith("virtual-person-")
-            and len(host.employee.calls) == 1
-        ):
+        if asyncio.current_task() is collector:
             entered.set()
             await release.wait()
         return await original()
 
+    host.employee.collect_initialization_page = fetch
     host.employee.initialization_identity = identity
     task = await host.service.start("fixture")
     await asyncio.wait_for(entered.wait(), 5)
@@ -620,7 +931,9 @@ async def test_use_collected_does_not_start_a_page_after_its_identity_check(host
     release.set()
     result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
     assert result["status"] == "partial", result
-    assert host.employee.calls == [("messages", None)]
+    assert [call for call in host.employee.calls if call[0] == "messages"] == [
+        ("messages", None)
+    ]
 
 
 @pytest.mark.asyncio
@@ -716,7 +1029,7 @@ async def test_restart_applies_an_approved_ready_checkpoint_without_manual_revie
     await settled(host.service, task["id"])
     await host.service.close()
     record = host.service._tasks[task["id"]]
-    record["use_collected"] = True
+    record.update(status="ready", stage="ready", use_collected=True)
     await host.service._save(record)
     stored = await host.db.get_preference("virtual_person", task["id"], "task")
     assert stored.value["status"] == "ready" and stored.value["use_collected"]
@@ -806,17 +1119,18 @@ async def test_direct_approval_save_failure_preserves_the_latest_page_without_wr
     assert not stored.value["use_collected"]
     assert {key: stored.value[key] for key in checkpoint} == checkpoint
     assert await host.knowledge.list_kbs() == [] and remote.calls == []
+    collection_calls = copy.deepcopy(host.employee.calls)
     await host.service.close()
     resumed = VirtualPersonService(host.core, host.db)
     try:
         await resumed.initialize()
         await asyncio.sleep(0.01)
         assert (await resumed.task(task["id"]))["status"] == "failed"
-        assert host.employee.calls == [("messages", None), ("messages", {"page": 1})]
+        assert host.employee.calls == collection_calls
         await resumed.use_collected(task["id"], "fixture")
         result = await settled(resumed, task["id"], ("completed", "partial", "failed"))
         assert result["status"] == "partial", result
-        assert host.employee.calls == [("messages", None), ("messages", {"page": 1})]
+        assert host.employee.calls == collection_calls
     finally:
         await resumed.close()
 
@@ -969,6 +1283,349 @@ async def test_apply_uses_real_persona_kb_without_changing_bot_settings(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failed_branch", [None, "persona", "knowledge_base", "memory"])
+async def test_output_branches_enter_together_and_retry_only_the_failed_branch(
+    host, monkeypatch, failed_branch
+):
+    remote = enable_memory(host)
+    remote.finish.set()
+    arrivals, calls = set(), {"persona": 0, "knowledge_base": 0, "memory": 0}
+    entered, release = asyncio.Event(), asyncio.Event()
+    fail = failed_branch
+
+    async def boundary(branch, operation, *args, **kwargs):
+        calls[branch] += 1
+        arrivals.add(branch)
+        if len(arrivals) == 3:
+            entered.set()
+        await release.wait()
+        if fail == branch:
+            raise ValueError("Synthetic permanent output failure")
+        return await operation(*args, **kwargs)
+
+    create_persona = host.persona.create_persona
+    create_kb = host.knowledge.create_kb
+    call = remote.call_tool_with_reconnect
+
+    async def persona(**kwargs):
+        return await boundary("persona", create_persona, **kwargs)
+
+    async def knowledge(**kwargs):
+        return await boundary("knowledge_base", create_kb, **kwargs)
+
+    async def memory(name, arguments, timeout):
+        if arguments["operation"] == "ingest_turn":
+            return await boundary("memory", call, name, arguments, timeout)
+        return await call(name, arguments, timeout)
+
+    monkeypatch.setattr(host.persona, "create_persona", persona)
+    monkeypatch.setattr(host.knowledge, "create_kb", knowledge)
+    monkeypatch.setattr(remote, "call_tool_with_reconnect", memory)
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    try:
+        await host.service.use_collected(task["id"], "fixture")
+        await asyncio.wait_for(entered.wait(), 5)
+        assert calls == {"persona": 1, "knowledge_base": 1, "memory": 1}
+    finally:
+        release.set()
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["status"] == "partial", result
+    for branch, output in result["outputs"].items():
+        assert output["status"] == ("failed" if branch == fail else "completed")
+    if failed_branch is not None:
+        before = dict(calls)
+        fail = None
+        await host.service.retry(task["id"])
+        result = await settled(
+            host.service, task["id"], ("completed", "partial", "failed")
+        )
+        assert all(
+            output["status"] == "completed" for output in result["outputs"].values()
+        )
+        assert calls == {
+            branch: amount + (branch == failed_branch)
+            for branch, amount in before.items()
+        }
+    assert len(await host.persona.get_all_personas()) == 2
+    kb = await host.knowledge.get_kb(result["outputs"]["knowledge_base"]["id"])
+    assert len(await kb.list_documents()) == 3 and len(remote.sources) == 1
+    assert result["progress"]["knowledge_base"] == {"completed": 3, "total": 3}
+    assert result["progress"]["memory"] == {"completed": 1, "total": 1}
+
+
+@pytest.mark.asyncio
+async def test_retry_waits_for_a_collected_terminal_checkpoint(host, monkeypatch):
+    remote = enable_memory(host)
+    remote.finish.set()
+    create_kb = host.knowledge.create_kb
+    persist = host.db.insert_preference_or_update
+    entered, release = asyncio.Event(), asyncio.Event()
+    fail, held = True, False
+
+    async def create(**kwargs):
+        if fail:
+            raise ValueError("Synthetic knowledge creation failure")
+        return await create_kb(**kwargs)
+
+    async def save(scope, scope_id, key, value):
+        nonlocal held
+        if (
+            scope == "virtual_person"
+            and key == "task"
+            and value["status"] == "partial"
+            and value["outputs"]["knowledge_base"]["status"] == "failed"
+            and not held
+        ):
+            held = True
+            entered.set()
+            await release.wait()
+        return await persist(scope, scope_id, key, value)
+
+    monkeypatch.setattr(host.knowledge, "create_kb", create)
+    monkeypatch.setattr(host.db, "insert_preference_or_update", save)
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    retrying = None
+    try:
+        await host.service.use_collected(task["id"], "fixture")
+        await asyncio.wait_for(entered.wait(), 5)
+        partial = await host.service.task(task["id"])
+        assert partial["status"] == "partial" and partial["can_retry"]
+        fail = False
+        retrying = asyncio.create_task(host.service.retry(task["id"]))
+        done, _ = await asyncio.wait([retrying], timeout=0.05)
+        assert not done, "A retry must wait for the terminal checkpoint to finish"
+        release.set()
+        await asyncio.wait_for(retrying, 5)
+        result = await settled(
+            host.service, task["id"], ("completed", "partial", "failed")
+        )
+        assert all(
+            output["status"] == "completed" for output in result["outputs"].values()
+        ), result
+    finally:
+        release.set()
+        if retrying is not None:
+            await asyncio.gather(retrying, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interruption", ["cancel", "account_change"])
+async def test_stopping_output_work_drains_all_three_branches(
+    host, monkeypatch, interruption
+):
+    remote = enable_memory(host)
+    entered, release = asyncio.Event(), asyncio.Event()
+    memory_release = asyncio.Event()
+    others_stopped = asyncio.Event()
+    active, arrived = set(), set()
+
+    async def boundary(branch):
+        active.add(branch)
+        arrived.add(branch)
+        if len(arrived) == 3:
+            entered.set()
+        try:
+            await (memory_release if branch == "memory" else release).wait()
+        finally:
+            active.remove(branch)
+            if branch != "persona" and not active.intersection(
+                {"knowledge_base", "memory"}
+            ):
+                others_stopped.set()
+
+    async def persona(**kwargs):
+        await boundary("persona")
+
+    async def knowledge(**kwargs):
+        await boundary("knowledge_base")
+
+    call = remote.call_tool_with_reconnect
+
+    async def memory(name, arguments, timeout):
+        if arguments["operation"] == "ingest_turn":
+            await boundary("memory")
+        return await call(name, arguments, timeout)
+
+    monkeypatch.setattr(host.persona, "create_persona", persona)
+    monkeypatch.setattr(host.knowledge, "create_kb", knowledge)
+    monkeypatch.setattr(remote, "call_tool_with_reconnect", memory)
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    stopping = None
+    try:
+        await host.service.use_collected(task["id"], "fixture")
+        await asyncio.wait_for(entered.wait(), 5)
+        if interruption == "cancel":
+            stopping = asyncio.create_task(host.service.cancel(task["id"]))
+        else:
+            host.employee.identity["open_id"] = "different-employee"
+            memory_release.set()
+            stopping = asyncio.create_task(
+                settled(host.service, task["id"], ("paused", "failed"))
+            )
+        await asyncio.wait_for(others_stopped.wait(), 5)
+        assert active == {"persona"} and not stopping.done()
+        release.set()
+        stopped = await asyncio.wait_for(stopping, 5)
+        if interruption == "cancel":
+            assert stopped["status"] == "cancelled"
+            assert not remote.calls
+        else:
+            assert (
+                stopped["status"] == "paused" and stopped["stage"] == "ACCOUNT_CHANGED"
+            )
+            assert len(remote.calls) == 1
+        assert not active and len(arrived) == 3
+        assert len(await host.persona.get_all_personas()) == 1
+        assert not await host.knowledge.list_kbs()
+    finally:
+        release.set()
+        memory_release.set()
+        if stopping is not None:
+            await asyncio.gather(stopping, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("facts_per_analysis, padding", [(50, 0), (2, 3800)])
+async def test_memory_batches_use_two_bounded_calls(
+    host, monkeypatch, facts_per_analysis, padding
+):
+    monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 18000)
+    host.employee.pages["messages"] = [
+        page(
+            [
+                material(f"messages:facts-{index}", str(index) * 6000)
+                for index in range(6)
+            ]
+        )
+    ]
+    host.employee.pages["documents"] = [page()]
+    remote = enable_memory(host)
+    remote.finish.set()
+    call = remote.call_tool_with_reconnect
+    entered, release = asyncio.Event(), asyncio.Event()
+    active = maximum = submissions = 0
+
+    async def summarize(**kwargs):
+        payload = json.loads(kwargs["prompt"])
+        response = bounded_analysis_response(payload)
+        if "materials" not in payload:
+            return response
+        source_id = payload["materials"][0]["source_id"]
+        value = json.loads(response.completion_text)
+        value["facts"] = [
+            {
+                "text": f"Synthetic fact {source_id}:{index}" + "x" * padding,
+                "source_ids": [source_id],
+                "supported": True,
+            }
+            for index in range(facts_per_analysis)
+        ]
+        response.completion_text = json.dumps(value)
+        return response
+
+    async def memory(name, arguments, timeout):
+        nonlocal active, maximum, submissions
+        if arguments["operation"] != "ingest_turn":
+            return await call(name, arguments, timeout)
+        submissions += 1
+        active += 1
+        maximum = max(maximum, active)
+        if active == 2:
+            entered.set()
+        try:
+            await release.wait()
+            return await call(name, arguments, timeout)
+        finally:
+            active -= 1
+
+    host.model.text_chat = summarize
+    remote.call_tool_with_reconnect = memory
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    assert ready["status"] == "ready", ready
+    fact_count = 3 * facts_per_analysis
+    assert len(ready["draft"]["facts"]) == fact_count
+    try:
+        await host.service.use_collected(task["id"], "fixture")
+        await asyncio.wait_for(entered.wait(), 5)
+        assert submissions == 2
+    finally:
+        release.set()
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["memory"]["status"] == "completed", result
+    batches = host.service._tasks[task["id"]]["_application"]["memory"]
+    assert submissions == len(batches) >= 2 and maximum == 2 and active == 0
+    if facts_per_analysis == 50:
+        assert len(batches) >= 3
+    assert all(len(batch["arguments"]["messages"]) <= 50 for batch in batches)
+    assert all(
+        sum(
+            len(json.dumps(message, ensure_ascii=False))
+            for message in batch["arguments"]["messages"]
+        )
+        <= 24000
+        for batch in batches
+    )
+    assert len(remote.sources) == fact_count
+    assert result["progress"]["memory"] == {
+        "completed": fact_count,
+        "total": fact_count,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status_code, recover, attempts",
+    [
+        (None, True, 3),
+        (429, True, 3),
+        (429, False, 3),
+        (400, False, 1),
+        (401, False, 1),
+    ],
+)
+async def test_memory_delivery_has_a_finite_transient_retry_budget(
+    host, monkeypatch, status_code, recover, attempts
+):
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MIN_S", 0)
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MAX_S", 0)
+    remote = enable_memory(host)
+    remote.finish.set()
+    call = remote.call_tool_with_reconnect
+    submissions = []
+
+    async def memory(name, arguments, timeout):
+        if arguments["operation"] == "ingest_turn":
+            submissions.append(copy.deepcopy(arguments["arguments"]))
+            if not recover or len(submissions) < attempts:
+                if status_code is None:
+                    raise ConnectionError("Synthetic memory transport failure")
+                request = httpx.Request("POST", "https://example.com/memory")
+                raise httpx.HTTPStatusError(
+                    "Synthetic memory HTTP failure",
+                    request=request,
+                    response=httpx.Response(status_code, request=request),
+                )
+        return await call(name, arguments, timeout)
+
+    remote.call_tool_with_reconnect = memory
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    await host.service.use_collected(task["id"], "fixture")
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["memory"]["status"] == (
+        "completed" if recover else "failed"
+    ), result
+    assert len(submissions) == attempts
+    assert all(arguments == submissions[0] for arguments in submissions)
+    assert result["outputs"]["persona"]["status"] == "completed"
+    assert result["outputs"]["knowledge_base"]["status"] == "completed"
+
+
+@pytest.mark.asyncio
 async def test_memory_waits_for_native_receipt_and_preserves_owner_reviewed_selection(
     host,
 ):
@@ -1009,7 +1666,7 @@ async def test_bounded_merge_uses_late_batches_in_the_unified_persona(host):
     host.employee.pages["messages"] = [
         page(
             [
-                material("messages:early", "Earlier work. " * 2600),
+                material("messages:early", "Earlier work. " * 10000),
                 material("messages:late", "I now handle the late project."),
             ]
         )
@@ -1067,7 +1724,11 @@ async def test_bounded_merge_uses_late_batches_in_the_unified_persona(host):
     )
     assert any("analyses" in call for call in calls)
     assert any(fact["text"] == "Late project" for fact in result["draft"]["facts"])
-    assert all(len(json.dumps(call, ensure_ascii=False)) < 30000 for call in calls)
+    assert all(
+        len(json.dumps(call, ensure_ascii=False))
+        <= (64000 if "materials" in call else 30000)
+        for call in calls
+    )
 
 
 @pytest.mark.asyncio
@@ -1160,15 +1821,17 @@ async def test_analysis_stops_after_two_invalid_responses_and_keeps_sources(host
     record = host.service._tasks[task["id"]]
     assert result["status"] == "failed" and result["stage"] == "INVALID_ANALYSIS"
     assert len(host.model.calls) == 2
-    assert len(record["_materials"]) == 3 and not record["_analysis"]
+    assert len(record["_materials"]) == 3 and record["_analysis"] == [None]
     assert all(output["completed"] == 0 for output in result["outputs"].values())
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", [ConnectionError, TimeoutError])
 async def test_analysis_transport_failure_does_not_trigger_content_correction(
-    host, caplog, failure
+    host, monkeypatch, caplog, failure
 ):
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MIN_S", 0)
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MAX_S", 0)
     original = host.model.text_chat
 
     async def summarize(**kwargs):
@@ -1179,9 +1842,60 @@ async def test_analysis_transport_failure_does_not_trigger_content_correction(
     task = await host.service.start("fixture")
     result = await settled(host.service, task["id"])
     assert result["status"] == "failed" and result["stage"] == "INITIALIZATION_FAILED"
-    assert len(host.model.calls) == 1
-    assert host.service._tasks[task["id"]]["_analysis"] == []
+    assert len(host.model.calls) == 3
+    assert len({call["system_prompt"] for call in host.model.calls}) == 1
+    assert all(call["request_max_retries"] == 1 for call in host.model.calls)
+    assert host.service._tasks[task["id"]]["_analysis"] == [None]
     assert "Virtual-person analysis rejected" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status_code, attempts", [(429, 3), (400, 1), (401, 1)])
+async def test_analysis_retries_only_transient_http_errors(
+    host, monkeypatch, caplog, status_code, attempts
+):
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MIN_S", 0)
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MAX_S", 0)
+
+    async def summarize(**kwargs):
+        host.model.calls.append(kwargs)
+        request = httpx.Request("POST", "https://example.com/model")
+        raise httpx.HTTPStatusError(
+            "token=fixture-private-error",
+            request=request,
+            response=httpx.Response(status_code, request=request),
+        )
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    result = await settled(host.service, task["id"])
+    assert result["status"] == "failed"
+    assert len(host.model.calls) == attempts
+    assert len({call["system_prompt"] for call in host.model.calls}) == 1
+    assert "fixture-private-error" not in caplog.text
+    assert "Virtual-person analysis rejected" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_analysis_can_recover_inside_its_finite_transport_budget(
+    host, monkeypatch
+):
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MIN_S", 0)
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MAX_S", 0)
+    original = host.model.text_chat
+
+    async def summarize(**kwargs):
+        response = await original(**kwargs)
+        if len(host.model.calls) < 3:
+            raise ConnectionError("Synthetic network interruption")
+        return response
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    assert ready["status"] == "ready", ready
+    assert len(host.model.calls) == 3
+    assert len({call["system_prompt"] for call in host.model.calls}) == 1
 
 
 def bounded_analysis_response(payload):
@@ -1216,8 +1930,213 @@ def bounded_analysis_response(payload):
     )
 
 
+def synthetic_batch_response(payload):
+    response = bounded_analysis_response(payload)
+    value = json.loads(response.completion_text)
+    marker = (
+        payload["materials"][0]["text"][:6]
+        if "materials" in payload
+        else payload["analyses"][0]["persona_prompt"].removeprefix("Summary ")
+    )
+    value["persona_prompt"] = "Summary " + marker
+    value["facts"][0]["text"] = "Synthetic fact " + marker
+    value["facts"][0]["source_ids"] = value["facts"][0]["source_ids"][:1]
+    response.completion_text = json.dumps(value)
+    return response
+
+
 @pytest.mark.asyncio
-async def test_analysis_retry_keeps_completed_batches_without_collecting_again(host):
+async def test_synthetic_initialization_performance_acceptance(host, monkeypatch):
+    remote = enable_memory(host)
+    remote.finish.set()
+    delay, runs = 0.005, []
+    text = "".join(f"{index:06d}" + "x" * 5994 for index in range(480))
+    host.employee.pages["documents"] = [page()]
+    group_notes = analysis_module.merge_groups
+
+    def pair_groups(notes, *, budget):
+        return [notes[offset : offset + 2] for offset in range(0, len(notes), 2)]
+
+    for label, concurrency, budget, expected_batches, expected_calls in (
+        ("baseline", 1, 18000, 240, 479),
+        ("optimized", 6, 64000, 48, 55),
+    ):
+        monkeypatch.setattr(module, "ANALYSIS_CONCURRENCY", concurrency)
+        monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", budget)
+        monkeypatch.setattr(
+            module, "merge_groups", pair_groups if label == "baseline" else group_notes
+        )
+        host.employee.pages["messages"] = [
+            page([material(f"messages:benchmark-{concurrency}", text)])
+        ]
+        active = maximum = model_calls = 0
+
+        async def summarize(**kwargs):
+            nonlocal active, maximum, model_calls
+            model_calls += 1
+            active += 1
+            maximum = max(maximum, active)
+            try:
+                await asyncio.sleep(delay)
+                payload = json.loads(kwargs["prompt"])
+                response = synthetic_batch_response(payload)
+                if "materials" in payload:
+                    value = json.loads(response.completion_text)
+                    value["facts"] = [
+                        {
+                            "text": "Synthetic fact " + item["text"][:6],
+                            "source_ids": [item["source_id"]],
+                            "supported": True,
+                        }
+                        for item in payload["materials"]
+                    ]
+                    response.completion_text = json.dumps(value)
+                return response
+            finally:
+                active -= 1
+
+        host.model.text_chat = summarize
+        began = time.perf_counter()
+        task = await host.service.start("fixture")
+        ready = await settled(host.service, task["id"], timeout=30)
+        analysis_seconds = time.perf_counter() - began
+        assert ready["status"] == "ready", ready
+        assert ready["progress"]["analysis"] == {
+            "completed": expected_batches,
+            "total": expected_batches,
+        }
+        assert len(ready["draft"]["facts"]) == 480
+        await host.service.use_collected(task["id"], "fixture")
+        applied = await settled(
+            host.service, task["id"], ("completed", "partial", "failed"), timeout=30
+        )
+        total_seconds = time.perf_counter() - began
+        assert all(
+            output["status"] == "completed" for output in applied["outputs"].values()
+        ), applied
+        assert applied["outputs"]["memory"]["completed"] == 480
+        kb = await host.knowledge.get_kb(applied["outputs"]["knowledge_base"]["id"])
+        document = next(
+            document
+            for document in await kb.list_documents()
+            if document.doc_name == f"messages:benchmark-{concurrency}.md"
+        )
+        assert document.chunk_count == 2400
+        assert maximum == concurrency and active == 0
+        assert model_calls == expected_calls
+        runs.append(
+            {
+                "mode": label,
+                "concurrency": concurrency,
+                "input_budget_chars": budget,
+                "batches": expected_batches,
+                "model_delay_seconds": delay,
+                "analysis_seconds": round(analysis_seconds, 4),
+                "total_seconds": round(total_seconds, 4),
+                "max_active": maximum,
+                "model_calls": model_calls,
+                "memory_facts": applied["outputs"]["memory"]["completed"],
+                "knowledge_chunks": document.chunk_count,
+            }
+        )
+        await host.service.cancel(task["id"])
+    assert runs[1]["model_calls"] < runs[0]["model_calls"]
+    print(
+        json.dumps(
+            {
+                "benchmark": "virtual_person_initialization",
+                "source_chars": len(text),
+                "runs": runs,
+            }
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_thousand_analysis_batches_keep_scheduling_bounded(host, monkeypatch):
+    monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 7000)
+    batch_count = 1000
+    text = "".join(f"{index:06d}" + "x" * 5994 for index in range(batch_count))
+    host.employee.pages["messages"] = [page([material("messages:scale", text)])]
+    host.employee.pages["documents"] = [page()]
+    active = maximum = model_calls = 0
+
+    async def summarize(**kwargs):
+        nonlocal active, maximum, model_calls
+        model_calls += 1
+        active += 1
+        maximum = max(maximum, active)
+        try:
+            await asyncio.sleep(0)
+            return synthetic_batch_response(json.loads(kwargs["prompt"]))
+        finally:
+            active -= 1
+
+    host.model.text_chat = summarize
+    began = time.perf_counter()
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"], timeout=45)
+    assert ready["status"] == "ready", ready
+    assert ready["progress"]["analysis"] == {
+        "completed": batch_count,
+        "total": batch_count,
+    }
+    assert maximum == 6 and active == 0
+    assert model_calls == 1144
+    print(
+        json.dumps(
+            {
+                "benchmark": "virtual_person_scheduling_scale",
+                "batches": batch_count,
+                "seconds": round(time.perf_counter() - began, 4),
+                "max_active": maximum,
+                "model_calls": model_calls,
+            }
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_analysis_batches_use_six_bounded_model_calls(host, monkeypatch):
+    monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 18000)
+    host.employee.pages["messages"] = [
+        page(
+            [
+                material(f"messages:parallel-{index}", str(index % 10) * 6000)
+                for index in range(12)
+            ]
+        )
+    ]
+    host.employee.pages["documents"] = [page()]
+    active = maximum = batches = 0
+
+    async def summarize(**kwargs):
+        nonlocal active, maximum, batches
+        payload = json.loads(kwargs["prompt"])
+        if "materials" in payload:
+            batches += 1
+            active += 1
+            maximum = max(maximum, active)
+            try:
+                await asyncio.sleep(0.01)
+            finally:
+                active -= 1
+        return bounded_analysis_response(payload)
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    assert ready["status"] == "ready", ready
+    assert batches == 6
+    assert maximum == 6
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interruption", ["failure", "cancel"])
+async def test_analysis_retry_keeps_completed_batches_without_collecting_again(
+    host, monkeypatch, interruption
+):
+    monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 18000)
     host.employee.pages["messages"] = [
         page(
             [
@@ -1229,46 +2148,183 @@ async def test_analysis_retry_keeps_completed_batches_without_collecting_again(h
     host.employee.pages["documents"] = [page()]
     calls = []
     fail = True
+    entered, release = asyncio.Event(), asyncio.Event()
+    active = 0
 
     async def summarize(**kwargs):
+        nonlocal active
         payload = json.loads(kwargs["prompt"])
-        calls.append(copy.deepcopy(payload))
-        if (
-            fail
-            and "materials" in payload
-            and payload["materials"][0]["source_id"] == "messages:batch-2"
-        ):
-            return LLMResponse(role="assistant", completion_text="invalid-json")
+        if "materials" in payload:
+            source_id = payload["materials"][0]["source_id"]
+            calls.append(source_id)
+            active += 1
+            try:
+                if fail and source_id == "messages:batch-0":
+                    entered.set()
+                    await release.wait()
+                    return LLMResponse(role="assistant", completion_text="invalid-json")
+            finally:
+                active -= 1
         return bounded_analysis_response(payload)
 
     host.model.text_chat = summarize
     task = await host.service.start("fixture")
-    failed = await settled(host.service, task["id"])
     record = host.service._tasks[task["id"]]
-    assert failed["status"] == "failed" and failed["stage"] == "INVALID_ANALYSIS"
-    assert len(calls) == 3
-    completed = copy.deepcopy(record["_analysis"])
-    assert len(completed) == 1
-    retained = {
-        key: copy.deepcopy(record[key]) for key in ("_materials", "_sources", "counts")
-    }
-    collection_calls = copy.deepcopy(host.employee.calls)
-    fail = False
-    await host.service.retry(task["id"])
+    resumed = None
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        async with asyncio.timeout(5):
+            while True:
+                current = await host.service.task(task["id"])
+                assert current["status"] == "analyzing", current
+                if len(record["_analysis"]) == 3 and all(record["_analysis"][1:]):
+                    break
+                await asyncio.sleep(0.01)
+        assert record["_analysis"][0] is None
+        assert current["progress"]["analysis"] == {"completed": 2, "total": 3}
+        completed = copy.deepcopy(record["_analysis"][1:])
+        if interruption == "failure":
+            release.set()
+            failed = await settled(host.service, task["id"])
+            assert failed["status"] == "failed"
+            assert failed["stage"] == "INVALID_ANALYSIS"
+        else:
+            cancelled = await host.service.cancel(task["id"])
+            assert cancelled["status"] == "cancelled"
+        assert active == 0
+        assert record["_analysis"] == [None, *completed]
+        stored = (
+            await host.db.get_preference("virtual_person", task["id"], "task")
+        ).value
+        assert stored["_analysis"] == [None, *completed]
+        retained = {
+            key: copy.deepcopy(record[key])
+            for key in ("_materials", "_sources", "counts")
+        }
+        collection_calls = copy.deepcopy(host.employee.calls)
+        previous_calls = list(calls)
+        await host.service.close()
+        fail = False
+        resumed = VirtualPersonService(host.core, host.db)
+        await resumed.initialize()
+        await resumed.retry(task["id"])
+        ready = await settled(resumed, task["id"])
+        restored = resumed._tasks[task["id"]]
+        assert ready["status"] == "ready", ready
+        assert host.employee.calls == collection_calls
+        assert {key: restored[key] for key in retained} == retained
+        assert restored["_analysis"][1:] == completed
+        assert calls[len(previous_calls) :] == ["messages:batch-0"]
+        assert all(note is not None for note in restored["_analysis"])
+    finally:
+        release.set()
+        if resumed is not None:
+            await resumed.close()
+
+
+@pytest.mark.asyncio
+async def test_saved_analysis_prefix_keeps_its_45_notes_when_missing_work_resumes(
+    host, monkeypatch
+):
+    monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 18000)
+    text = "".join(f"{index:06d}" + "x" * 5994 for index in range(96))
+    host.employee.pages["messages"] = [page([material("messages:saved-prefix", text)])]
+    host.employee.pages["documents"] = [page()]
+    analyzed = []
+
+    async def summarize(**kwargs):
+        payload = json.loads(kwargs["prompt"])
+        if "materials" in payload:
+            analyzed.append(payload["materials"][0]["text"][:6])
+        return synthetic_batch_response(payload)
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     assert ready["status"] == "ready", ready
-    assert host.employee.calls == collection_calls
-    assert {key: record[key] for key in retained} == retained
-    assert record["_analysis"][:1] == completed
-    assert calls[0] not in calls[3:]
-    assert len(record["_analysis"]) == 3
+    record = copy.deepcopy(host.service._tasks[task["id"]])
+    prefix = copy.deepcopy(record["_analysis"][:45])
+    record.update(
+        status="cancelled", stage="cancelled", draft=None, _analysis=prefix, _merges=[]
+    )
+    record.pop("_analysis_total", None)
+    record.pop("_merge_total", None)
+    record.pop("_analysis_plan", None)
+    record.pop("_analysis_budget", None)
+    collection_calls = copy.deepcopy(host.employee.calls)
+    await host.service.close()
+    monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 64000)
+    await host.db.insert_preference_or_update(
+        "virtual_person", task["id"], "task", record
+    )
+    analyzed.clear()
+    resumed = VirtualPersonService(host.core, host.db)
+    try:
+        await resumed.initialize()
+        await resumed.retry(task["id"])
+        restored = await settled(resumed, task["id"])
+        assert restored["status"] == "ready", restored
+        notes = resumed._tasks[task["id"]]["_analysis"]
+        assert notes[:45] == prefix and len(notes) == 46
+        assert analyzed == ["000090"]
+        assert resumed._tasks[task["id"]]["_analysis_plan"] == [2] * 45 + [6]
+        assert host.employee.calls == collection_calls
+        assert restored["progress"]["analysis"] == {"completed": 46, "total": 46}
+    finally:
+        await resumed.close()
+
+
+@pytest.mark.asyncio
+async def test_merge_groups_run_concurrently_after_their_whole_input_level(host):
+    text = "".join(f"{index:06d}" + "x" * 5994 for index in range(480))
+    host.employee.pages["messages"] = [page([material("messages:ordered", text)])]
+    host.employee.pages["documents"] = [page()]
+    active, maximum, finished = {}, {}, []
+
+    async def summarize(**kwargs):
+        payload = json.loads(kwargs["prompt"])
+        if "analyses" in payload:
+            level = 0 if len(payload["analyses"]) == 8 else 1
+            record = host.service._tasks[task["id"]]
+            previous = record["_analysis"] if level == 0 else record["_merges"][0]
+            assert all(note is not None for note in previous)
+            active[level] = active.get(level, 0) + 1
+            maximum[level] = max(maximum.get(level, 0), active[level])
+            try:
+                first = int(
+                    payload["analyses"][0]["persona_prompt"].removeprefix("Summary ")
+                )
+                await asyncio.sleep((480 - first) / 10000)
+                finished.append((level, first))
+            finally:
+                active[level] -= 1
+        return synthetic_batch_response(payload)
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    assert ready["status"] == "ready", ready
+    assert maximum[0] == 6 and not any(active.values())
+    assert [first for level, first in finished if level == 0] == list(
+        range(400, -1, -80)
+    )
+    record = host.service._tasks[task["id"]]
+    assert [note["persona_prompt"] for note in record["_analysis"]] == [
+        f"Summary {index:06d}" for index in range(0, 480, 10)
+    ]
+    assert [note["persona_prompt"] for note in record["_merges"][0]] == [
+        f"Summary {index:06d}" for index in range(0, 480, 80)
+    ]
+    assert ready["progress"]["analysis"] == {"completed": 48, "total": 48}
+    assert ready["progress"]["merge"] == {"completed": 7, "total": 7}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", ["format", "blank_persona"])
 async def test_analysis_merge_corrects_invalid_response_with_the_same_evidence(
-    host, invalid
+    host, monkeypatch, invalid
 ):
+    monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 18000)
     host.employee.pages["messages"] = [
         page(
             [
@@ -1323,7 +2379,7 @@ async def test_analysis_account_change_blocks_retry_and_successful_cache(
     result = await settled(host.service, task["id"])
     assert result["status"] == "paused" and result["stage"] == "ACCOUNT_CHANGED", result
     assert len(host.model.calls) == 1
-    assert host.service._tasks[task["id"]]["_analysis"] == []
+    assert host.service._tasks[task["id"]]["_analysis"] == [None]
 
 
 @pytest.mark.asyncio
@@ -1353,7 +2409,7 @@ async def test_analysis_cancellation_stops_correction_without_caching(host):
         cancelled = await host.service.cancel(task["id"])
         assert cancelled["status"] == "cancelled"
         assert len(host.model.calls) == 2
-        assert host.service._tasks[task["id"]]["_analysis"] == []
+        assert host.service._tasks[task["id"]]["_analysis"] == [None]
     finally:
         release.set()
         waiting.cancel()
@@ -1463,12 +2519,6 @@ async def test_restart_uses_persisted_archive_after_native_task_receipt_expires(
         restored = await settled(
             resumed, task["id"], ("completed", "partial", "failed")
         )
-        if archive_failed:
-            assert restored["outputs"]["memory"]["status"] == "failed", restored
-            await resumed.retry(task["id"])
-            restored = await settled(
-                resumed, task["id"], ("completed", "partial", "failed")
-            )
         assert restored["outputs"]["memory"]["status"] == "completed", restored
         assert restored["outputs"]["memory"]["completed"] == 1
         assert not any(call["operation"] == "ingest_turn" for call in remote.calls)
@@ -1561,9 +2611,13 @@ async def test_source_issue_codes_and_counts_survive_retry_of_a_later_rpc(host):
 
 
 @pytest.mark.asyncio
-async def test_source_failed_rpc_preserves_next_page_and_finishes_other_sources(host):
+async def test_source_failed_rpc_retries_the_current_page_automatically(
+    host, monkeypatch
+):
     from astrbot.builtin_stars.haulbot_feishu_employee.worker_client import WorkerError
 
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MIN_S", 0)
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MAX_S", 0)
     original_page = host.employee.pages["messages"][1]
     host.employee.pages["messages"][0] = page(
         copy.deepcopy(original_page["items"]), cursor={"page": 1}
@@ -1591,20 +2645,68 @@ async def test_source_failed_rpc_preserves_next_page_and_finishes_other_sources(
     host.employee.collect_initialization_page = fetch
     task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
-    assert ready["status"] == "ready" and ready["can_retry"], ready
+    assert ready["status"] == "ready" and not ready["can_retry"], ready
     assert ready["counts"]["documents"]["fetched"] == 1
-    assert ready["counts"]["messages"]["fetched"] == 3
-    assert ready["issues"] == [
-        {"source": "messages", "code": "SOURCE_FAILED", "count": 1}
+    assert ready["issues"] == []
+    assert ready["counts"]["messages"]["fetched"] == 4
+    assert ready["counts"]["messages"]["failed"] == 0
+    assert attempts.count(("messages", None)) == 1
+    assert attempts.count(("messages", {"page": 1})) == 2
+    assert attempts.count(("documents", None)) == 1
+    assert attempts.count(("meetings", None)) == 1
+    assert set(host.employee.end_times) == {task["created_at"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "code, budget", [("SOURCE_FAILED", 3), ("SOURCE_UNAVAILABLE", 1)]
+)
+async def test_exhausted_source_rpc_keeps_its_cursor_for_user_retry(
+    host, monkeypatch, code, budget
+):
+    from astrbot.builtin_stars.haulbot_feishu_employee.worker_client import WorkerError
+
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MIN_S", 0)
+    monkeypatch.setattr(request_retry, "REQUEST_RETRY_WAIT_MAX_S", 0)
+    host.employee.pages["messages"][0] = page(
+        copy.deepcopy(host.employee.pages["messages"][1]["items"]), cursor={"page": 1}
+    )
+    host.employee.pages["messages"][1] = page(
+        [material("messages:later", "A later page.")]
+    )
+    host.employee.pages["documents"] = [
+        page([material("documents:work", "Working document.", kind="documents")])
     ]
+    fetch_page = host.employee.collect_initialization_page
+    attempts = []
+    fail = True
+
+    async def fetch(source, cursor=None, *, end_time):
+        attempts.append((source, copy.deepcopy(cursor)))
+        if fail and source == "messages" and cursor == {"page": 1}:
+            raise WorkerError("Synthetic collection failure", code=code)
+        return await fetch_page(source, cursor, end_time=end_time)
+
+    host.employee.collect_initialization_page = fetch
+    task = await host.service.start("fixture")
+    partial = await settled(host.service, task["id"])
+    assert partial["status"] == "ready" and partial["can_retry"], partial
+    assert partial["counts"]["messages"]["fetched"] == 3
+    assert partial["counts"]["messages"]["failed"] == 1
+    assert partial["counts"]["documents"]["fetched"] == 1
+    assert partial["issues"] == [{"source": "messages", "code": code, "count": 1}]
+    assert attempts.count(("messages", {"page": 1})) == budget
+    assert host.service._tasks[task["id"]]["_sources"]["messages"]["cursor"] == {
+        "page": 1
+    }
+    fail = False
     await host.service.retry(task["id"])
     result = await settled(host.service, task["id"])
     assert result["status"] == "ready" and not result["can_retry"], result
-    assert result["issues"] == []
     assert result["counts"]["messages"]["fetched"] == 4
-    assert result["counts"]["messages"]["failed"] == 0
+    assert result["counts"]["messages"]["failed"] == 0 and result["issues"] == []
+    assert attempts.count(("messages", {"page": 1})) == budget + 1
     assert attempts.count(("messages", None)) == 1
-    assert attempts.count(("messages", {"page": 1})) == 2
     assert attempts.count(("documents", None)) == 1
     assert attempts.count(("meetings", None)) == 1
     assert set(host.employee.end_times) == {task["created_at"]}
@@ -1750,7 +2852,10 @@ async def test_persona_write_acknowledgment_loss_reuses_the_actual_default_value
     await host.service.apply(
         task["id"], persona_prompt="The confirmed employee prompt.", memory_fact_ids=[]
     )
-    failed = await settled(host.service, task["id"], ("failed",))
+    failed = await settled(host.service, task["id"], ("partial", "failed"))
+    assert failed["outputs"]["persona"]["status"] == "failed", failed
+    assert failed["outputs"]["knowledge_base"]["status"] == "completed"
+    assert failed["outputs"]["memory"]["status"] == "completed"
     persona_id = failed["outputs"]["persona"]["id"]
     actual = await host.persona.get_persona(persona_id)
     assert actual.system_prompt == "The confirmed employee prompt."
@@ -1803,6 +2908,8 @@ async def test_repeat_initialization_preserves_manual_persona_edits_and_source_v
     await host.service.apply(manual["id"], memory_fact_ids=[])
     conflict = await settled(host.service, manual["id"], ("partial", "failed"))
     assert conflict["outputs"]["persona"]["status"] == "conflict"
+    assert conflict["outputs"]["knowledge_base"]["status"] == "completed"
+    assert conflict["outputs"]["memory"]["status"] == "completed"
     current = await host.persona.get_persona(persona_id)
     assert current.system_prompt == "A manual revision" and current.tools == []
     assert len(await kb.list_documents()) == 4
@@ -2022,10 +3129,13 @@ async def test_failed_native_extraction_retries_archive_with_its_native_hash(
     task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     await host.service.apply(task["id"])
-    failed = await settled(host.service, task["id"], ("partial", "failed"))
-    assert failed["outputs"]["memory"]["status"] == "failed"
-    await host.service.retry(task["id"])
     result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    if lose_ack:
+        assert result["outputs"]["memory"]["status"] == "failed"
+        await host.service.retry(task["id"])
+        result = await settled(
+            host.service, task["id"], ("completed", "partial", "failed")
+        )
     assert result["outputs"]["memory"]["status"] == "completed", result
     assert result["outputs"]["memory"]["id"] == "memory-retry"
     assert [call["operation"] for call in remote.calls].count("ingest_turn") == (
@@ -2035,6 +3145,49 @@ async def test_failed_native_extraction_retries_archive_with_its_native_hash(
         call["arguments"] for call in remote.calls if call["operation"] == "tasks.retry"
     )
     assert retry["messages_sha256"] == "c" * 64
+
+
+@pytest.mark.asyncio
+async def test_memory_stops_after_one_failed_native_archive_retry(host):
+    remote = enable_memory(host)
+    remote.fail_task = True
+    remote.finish.set()
+    call = remote.call_tool_with_reconnect
+
+    async def never_recovers(name, arguments, timeout):
+        result = await call(name, arguments, timeout)
+        if arguments["operation"] == "tasks.retry":
+            remote.recovered = False
+        return result
+
+    remote.call_tool_with_reconnect = never_recovers
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    await host.service.use_collected(task["id"], "fixture")
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["memory"]["status"] == "failed", result
+    assert [call["operation"] for call in remote.calls].count("tasks.retry") == 1
+    assert [call["operation"] for call in remote.calls].count("ingest_turn") == 1
+    assert result["progress"]["memory"] == {"completed": 0, "total": 1}
+
+
+@pytest.mark.asyncio
+async def test_expired_memory_wait_keeps_its_receipt_for_retry(host, monkeypatch):
+    batch_timeout = module.MEMORY_BATCH_TIMEOUT
+    monkeypatch.setattr(module, "MEMORY_BATCH_TIMEOUT", 0.05)
+    remote = enable_memory(host)
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    await host.service.use_collected(task["id"], "fixture")
+    failed = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert failed["outputs"]["memory"]["status"] == "failed", failed
+    assert failed["outputs"]["memory"]["completed"] == 0
+    monkeypatch.setattr(module, "MEMORY_BATCH_TIMEOUT", batch_timeout)
+    remote.finish.set()
+    await host.service.retry(task["id"])
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["memory"]["status"] == "completed", result
+    assert [call["operation"] for call in remote.calls].count("ingest_turn") == 1
 
 
 @pytest.mark.asyncio

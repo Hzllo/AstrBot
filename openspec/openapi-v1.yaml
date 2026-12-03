@@ -6235,7 +6235,11 @@ paths:
       - BearerAuth: []
       responses:
         '200':
-          $ref: '#/components/responses/Ok'
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VirtualPersonStatusResponse'
         '401':
           $ref: '#/components/responses/Error'
         '409':
@@ -6256,7 +6260,11 @@ paths:
       - BearerAuth: []
       responses:
         '200':
-          $ref: '#/components/responses/Ok'
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VirtualPersonTaskResponse'
         '401':
           $ref: '#/components/responses/Error'
         '409':
@@ -6283,7 +6291,11 @@ paths:
       - BearerAuth: []
       responses:
         '200':
-          $ref: '#/components/responses/Ok'
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VirtualPersonTaskResponse'
         '401':
           $ref: '#/components/responses/Error'
         '409':
@@ -6311,7 +6323,11 @@ paths:
       - BearerAuth: []
       responses:
         '200':
-          $ref: '#/components/responses/Ok'
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VirtualPersonTaskResponse'
         '401':
           $ref: '#/components/responses/Error'
         '409':
@@ -6339,7 +6355,11 @@ paths:
       - BearerAuth: []
       responses:
         '200':
-          $ref: '#/components/responses/Ok'
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VirtualPersonTaskResponse'
         '401':
           $ref: '#/components/responses/Error'
         '409':
@@ -6373,7 +6393,11 @@ paths:
       - BearerAuth: []
       responses:
         '200':
-          $ref: '#/components/responses/Ok'
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VirtualPersonTaskResponse'
         '401':
           $ref: '#/components/responses/Error'
         '409':
@@ -6401,7 +6425,11 @@ paths:
       - BearerAuth: []
       responses:
         '200':
-          $ref: '#/components/responses/Ok'
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VirtualPersonTaskResponse'
         '401':
           $ref: '#/components/responses/Error'
         '409':
@@ -6654,6 +6682,99 @@ components:
         type: string
 
   schemas:
+    VirtualPersonProgress:
+      additionalProperties: false
+      properties:
+        analysis:
+          $ref: '#/components/schemas/VirtualPersonProgressCount'
+        merge:
+          $ref: '#/components/schemas/VirtualPersonProgressCount'
+        knowledge_base:
+          $ref: '#/components/schemas/VirtualPersonProgressCount'
+        memory:
+          $ref: '#/components/schemas/VirtualPersonProgressCount'
+      required:
+      - analysis
+      - merge
+      - knowledge_base
+      - memory
+      title: VirtualPersonProgress
+      type: object
+    VirtualPersonProgressCount:
+      additionalProperties: false
+      properties:
+        completed:
+          minimum: 0
+          title: Completed
+          type: integer
+        total:
+          anyOf:
+          - minimum: 0
+            type: integer
+          - type: 'null'
+          description: Null until this stage's total is calculated.
+          title: Total
+      required:
+      - completed
+      - total
+      title: VirtualPersonProgressCount
+      type: object
+    VirtualPersonTaskResult:
+      additionalProperties: true
+      properties:
+        progress:
+          $ref: '#/components/schemas/VirtualPersonProgress'
+      required:
+      - progress
+      title: VirtualPersonTaskResult
+      type: object
+    VirtualPersonTaskResponse:
+      properties:
+        status:
+          const: ok
+          title: Status
+          type: string
+        message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Message
+        data:
+          $ref: '#/components/schemas/VirtualPersonTaskResult'
+      required:
+      - status
+      - data
+      title: VirtualPersonTaskResponse
+      type: object
+    VirtualPersonStatusResult:
+      additionalProperties: true
+      properties:
+        task:
+          anyOf:
+          - $ref: '#/components/schemas/VirtualPersonTaskResult'
+          - type: 'null'
+      required:
+      - task
+      title: VirtualPersonStatusResult
+      type: object
+    VirtualPersonStatusResponse:
+      properties:
+        status:
+          const: ok
+          title: Status
+          type: string
+        message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Message
+        data:
+          $ref: '#/components/schemas/VirtualPersonStatusResult'
+      required:
+      - status
+      - data
+      title: VirtualPersonStatusResponse
+      type: object
     VirtualPersonStartRequest:
       properties:
         provider_id:

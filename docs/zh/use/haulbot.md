@@ -11,8 +11,6 @@ HaulBot 由 HAULGO LOGISTICS 基于 AstrBot 与 AstrBot Desktop 维护。首次�
 
 默认数据在 `~/.haulbot`，其中 `data/` 保存配置、插件、聊天和知识库，`logs/` 保存日志。安装和更新不会迁移 `~/.astrbot`。默认 WebUI 仅监听本机 `127.0.0.1:6185`；请避免与使用相同端口的其他应用同时启动。
 
-![HaulBot 中文总览](./images/haulbot-overview-zh.jpg)
-
 ## 初始化我的虚拟人 {#virtual-person-initialization}
 
 入口为 **总览 → 快速引导下方 → 初始化我的虚拟人**。完成飞书员工绑定后，使用现有授权尽量整理聊天、文档和纪要。这里只从模型提供商中选择 **分析模型**，生成人格、工作知识库与长期记忆资源；各 Bot 在原有配置中自行启用人格和知识库，不自动绑定配置。

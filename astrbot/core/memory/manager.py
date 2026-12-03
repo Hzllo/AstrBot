@@ -24,6 +24,8 @@ from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 from .capture import event_messages, source_session_id
 
+_RPC_CAPACITY = 4
+
 if TYPE_CHECKING:
     from astrbot.core.agent.conversation_events import ConversationEventWriter
 
@@ -61,7 +63,9 @@ class MemoryManager:
         self._task: asyncio.Task | None = None
         self._closed = False
         self._lock = asyncio.Lock()
-        self._calls = asyncio.Lock()
+        self._calls = asyncio.Semaphore(_RPC_CAPACITY)
+        self._stop_lock = asyncio.Lock()
+        self._stopping = False
         self._state = "starting"
         self._error = ""
         self._model = None
@@ -156,14 +160,16 @@ class MemoryManager:
         if type(enabled) is not bool or profile_id not in self.config_manager.confs:
             raise ValueError("Invalid memory configuration")
         async with self._lock:
+            if self._closed:
+                raise ValueError("Long-term memory is disabled or unavailable")
             self._config = {"enabled": enabled, "profile_id": profile_id}
             config = self.config_manager.default_conf
             config["long_term_memory"] = dict(self._config)
-            await config.save_config_async()
             self._state = "starting" if enabled else "disabled"
             self._error = ""
             for tool in getattr(self, "_tools", []):
                 tool.active = enabled
+            await config.save_config_async()
             if not enabled:
                 await self._stop()
         return self.status()
@@ -215,19 +221,27 @@ class MemoryManager:
             "plugin.haulbot_memory.tool", {"turn_id": writer.turn_id, **data}
         )
 
-    async def call(self, operation: str, arguments: dict):
+    def _check_client(
+        self, client: MCPClient | None, *, allow_unready: bool = False
+    ) -> MCPClient:
         if (
-            not self._config["enabled"]
-            or self._client is None
-            or (
-                self._state != "ready"
-                and operation not in {"task_status", "tasks.list"}
-            )
+            self._closed
+            or self._stopping
+            or not self._config["enabled"]
+            or client is None
+            or client is not self._client
+            or (self._state != "ready" and not allow_unready)
         ):
             raise ValueError("Long-term memory is disabled or unavailable")
+        return client
+
+    async def call(self, operation: str, arguments: dict):
+        allow_unready = operation in {"task_status", "tasks.list"}
+        client = self._check_client(self._client, allow_unready=allow_unready)
         async with self._calls:
+            self._check_client(client, allow_unready=allow_unready)
             async with asyncio.timeout(120):
-                result = await self._client.call_tool_with_reconnect(
+                result = await client.call_tool_with_reconnect(
                     "haulbot_manage",
                     {"operation": operation, "arguments": arguments},
                     timedelta(seconds=115),
@@ -248,16 +262,13 @@ class MemoryManager:
             raise ValueError("Memory returned an invalid result") from exc
 
     async def raw_tool(self, name: str, arguments: dict):
-        if (
-            name not in {"search", "read"}
-            or not self._config["enabled"]
-            or self._client is None
-            or self._state != "ready"
-        ):
+        if name not in {"search", "read"}:
             raise ValueError("Memory tool is unavailable")
+        client = self._check_client(self._client)
         async with self._calls:
+            self._check_client(client)
             async with asyncio.timeout(20):
-                result = await self._client.call_tool_with_reconnect(
+                result = await client.call_tool_with_reconnect(
                     name, arguments, timedelta(seconds=18)
                 )
         if result.isError:
@@ -481,6 +492,7 @@ class MemoryManager:
             await client.cleanup()
             raise
         self._client = client
+        self._stopping = False
 
     async def _write_json(self, path: Path, value: dict) -> None:
         def write():
@@ -666,22 +678,33 @@ class MemoryManager:
                 )
 
     async def _stop(self) -> None:
-        async with self._calls:
-            if self._client is not None:
-                await self._client.cleanup()
-                self._client = None
-            if self._process is not None:
-                process, self._process = self._process, None
-                if process.stdin is not None:
-                    process.stdin.close()
-                try:
-                    await asyncio.wait_for(process.wait(), 12)
-                except TimeoutError:
-                    process.kill()
-                    await process.wait()
-            if self._embedding_server is not None:
-                await self._embedding_server.close()
-                self._embedding_server = None
+        self._stopping = True
+        async with self._stop_lock:
+            acquired = 0
+            try:
+                # Owning every permit proves that all earlier RPCs have drained.
+                for _ in range(_RPC_CAPACITY):
+                    await self._calls.acquire()
+                    acquired += 1
+                if self._client is not None:
+                    await self._client.cleanup()
+                    self._client = None
+                if self._process is not None:
+                    process = self._process
+                    if process.stdin is not None:
+                        process.stdin.close()
+                    try:
+                        await asyncio.wait_for(process.wait(), 12)
+                    except TimeoutError:
+                        process.kill()
+                        await process.wait()
+                    self._process = None
+                if self._embedding_server is not None:
+                    await self._embedding_server.close()
+                    self._embedding_server = None
+            finally:
+                for _ in range(acquired):
+                    self._calls.release()
 
     async def close(self) -> None:
         self._closed = True

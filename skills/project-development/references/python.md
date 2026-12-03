@@ -24,6 +24,8 @@
   rollback and initialization semantics. Test schema changes against temporary databases, including
   existing-data behavior when a released baseline requires migration.
 
+For batch-heavy workflows, measure the existing public operation before optimizing it. Size model input from declared context limits and verified request budgets, retaining all approved evidence when reducing requests through batching. Give independent I/O explicit concurrency and payload limits, preserve input order with indexed checkpoints, and save successful items as they finish so retries schedule only missing work. Keep dependent stages behind their prerequisites while isolating independent output failures; cancellation, identity changes and shutdown must stop and drain owned workers. Report completed work against a known total or `null` while it is unknown, distinguish transient transport retries from content correction, and verify call counts as well as elapsed time so faster execution does not hide duplicate work.
+
 ## Paths, configuration and platform behavior
 
 - Use `pathlib.Path` for new path operations and the root/data/temp helpers in

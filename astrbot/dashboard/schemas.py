@@ -69,6 +69,42 @@ class MemoryFileWriteRequest(BaseModel):
     expected_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
+class VirtualPersonProgressCount(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    completed: int = Field(ge=0)
+    total: int | None = Field(
+        ge=0, description="Null until this stage's total is calculated."
+    )
+
+
+class VirtualPersonProgress(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    analysis: VirtualPersonProgressCount
+    merge: VirtualPersonProgressCount
+    knowledge_base: VirtualPersonProgressCount
+    memory: VirtualPersonProgressCount
+
+
+class VirtualPersonTaskResult(OpenModel):
+    progress: VirtualPersonProgress
+
+
+class VirtualPersonTaskResponse(BaseModel):
+    status: Literal["ok"]
+    message: str | None = None
+    data: VirtualPersonTaskResult
+
+
+class VirtualPersonStatusResult(OpenModel):
+    task: VirtualPersonTaskResult | None
+
+
+class VirtualPersonStatusResponse(BaseModel):
+    status: Literal["ok"]
+    message: str | None = None
+    data: VirtualPersonStatusResult
+
+
 class MemorySearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: str = Field(min_length=1, max_length=4096)

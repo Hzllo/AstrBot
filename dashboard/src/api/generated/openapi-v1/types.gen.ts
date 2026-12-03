@@ -889,8 +889,45 @@ export type VirtualPersonApplyRequest = {
     expected_revision?: (string | null);
 };
 
+export type VirtualPersonProgress = {
+    analysis: VirtualPersonProgressCount;
+    merge: VirtualPersonProgressCount;
+    knowledge_base: VirtualPersonProgressCount;
+    memory: VirtualPersonProgressCount;
+};
+
+export type VirtualPersonProgressCount = {
+    completed: number;
+    /**
+     * Null until this stage's total is calculated.
+     */
+    total: (number | null);
+};
+
 export type VirtualPersonStartRequest = {
     provider_id: string;
+};
+
+export type VirtualPersonStatusResponse = {
+    status: "ok";
+    message?: (string | null);
+    data: VirtualPersonStatusResult;
+};
+
+export type VirtualPersonStatusResult = {
+    task: (VirtualPersonTaskResult | null);
+    [key: string]: unknown;
+};
+
+export type VirtualPersonTaskResponse = {
+    status: "ok";
+    message?: (string | null);
+    data: VirtualPersonTaskResult;
+};
+
+export type VirtualPersonTaskResult = {
+    progress: VirtualPersonProgress;
+    [key: string]: unknown | VirtualPersonProgress;
 };
 
 export type LoginData = {
@@ -4395,7 +4432,7 @@ export type RetrieveMemoryResponse = (SuccessEnvelope);
 
 export type RetrieveMemoryError = (ErrorEnvelope);
 
-export type GetVirtualPersonStatusResponse = (SuccessEnvelope);
+export type GetVirtualPersonStatusResponse = (VirtualPersonStatusResponse);
 
 export type GetVirtualPersonStatusError = (ErrorEnvelope | HTTPValidationError);
 
@@ -4403,7 +4440,7 @@ export type StartVirtualPersonTaskData = {
     body: VirtualPersonStartRequest;
 };
 
-export type StartVirtualPersonTaskResponse = (SuccessEnvelope);
+export type StartVirtualPersonTaskResponse = (VirtualPersonTaskResponse);
 
 export type StartVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);
 
@@ -4413,7 +4450,7 @@ export type GetVirtualPersonTaskData = {
     };
 };
 
-export type GetVirtualPersonTaskResponse = (SuccessEnvelope);
+export type GetVirtualPersonTaskResponse = (VirtualPersonTaskResponse);
 
 export type GetVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);
 
@@ -4423,7 +4460,7 @@ export type CancelVirtualPersonTaskData = {
     };
 };
 
-export type CancelVirtualPersonTaskResponse = (SuccessEnvelope);
+export type CancelVirtualPersonTaskResponse = (VirtualPersonTaskResponse);
 
 export type CancelVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);
 
@@ -4433,7 +4470,7 @@ export type RetryVirtualPersonTaskData = {
     };
 };
 
-export type RetryVirtualPersonTaskResponse = (SuccessEnvelope);
+export type RetryVirtualPersonTaskResponse = (VirtualPersonTaskResponse);
 
 export type RetryVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);
 
@@ -4444,7 +4481,7 @@ export type UseCollectedVirtualPersonTaskData = {
     };
 };
 
-export type UseCollectedVirtualPersonTaskResponse = (SuccessEnvelope);
+export type UseCollectedVirtualPersonTaskResponse = (VirtualPersonTaskResponse);
 
 export type UseCollectedVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);
 
@@ -4455,6 +4492,6 @@ export type ApplyVirtualPersonTaskData = {
     };
 };
 
-export type ApplyVirtualPersonTaskResponse = (SuccessEnvelope);
+export type ApplyVirtualPersonTaskResponse = (VirtualPersonTaskResponse);
 
 export type ApplyVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);

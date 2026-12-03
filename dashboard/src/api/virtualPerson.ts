@@ -1,4 +1,7 @@
 import type { ApiEnvelope } from './v1';
+import type { VirtualPersonProgress, VirtualPersonProgressCount } from './generated/openapi-v1';
+
+export type { VirtualPersonProgress, VirtualPersonProgressCount };
 
 export type VirtualPersonSource = 'messages' | 'documents' | 'meetings';
 export type VirtualPersonTaskStatus = 'collecting' | 'analyzing' | 'ready' | 'applying' | 'completed' | 'partial' | 'failed' | 'cancelled' | 'paused';
@@ -39,6 +42,7 @@ export interface VirtualPersonTask {
   created_at: string;
   updated_at: string;
   counts: Record<VirtualPersonSource, VirtualPersonCounts>;
+  progress: VirtualPersonProgress;
   issues: { source: string; code: string; count: number }[];
   draft: VirtualPersonDraft | null;
   review: { persona_prompt: string; memory_fact_ids: string[] } | null;

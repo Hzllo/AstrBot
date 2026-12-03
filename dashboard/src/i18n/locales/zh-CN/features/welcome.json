@@ -274,7 +274,8 @@
       "apply": "资源保存结果未确认，草稿已保留。请刷新核对结果与差异后重试。",
       "cancel": "取消结果未确认，请刷新查看任务状态。",
       "retry": "未能继续处理，已完成结果会保留，请刷新后重试。",
-      "useCollected": "使用已获取资料的请求未确认，进度已保留。请刷新核对后重试。"
+      "useCollected": "使用已获取资料的请求未确认，进度已保留。请刷新核对后重试。",
+      "PERSONA_WRITE_FAILED": "人格设定未完成保存"
     },
     "issues": {
       "TASK_NOT_FOUND": "本轮任务已不可用，请刷新状态",
@@ -329,6 +330,22 @@
     "manageModels": "管理模型提供商",
     "taskModel": "本轮模型：{model}",
     "resourceHint": "此处只选择本轮分析模型。生成的人格和工作知识库由各 Bot 在原有配置中自行选择使用；长期记忆由本机共享。",
-    "draftModelHint": "当前草稿由本轮模型生成。请选回该模型后审阅保存；要改用当前所选模型，请使用已获取资料重新生成并保存。"
+    "draftModelHint": "当前草稿由本轮模型生成。请选回该模型后审阅保存；要改用当前所选模型，请使用已获取资料重新生成并保存。",
+    "progressStages": {
+      "analysis": "分批归纳",
+      "merge": "汇总合并",
+      "knowledge_base": "文档入库",
+      "memory": "记忆提炼"
+    },
+    "progressUnits": {
+      "batches": "批",
+      "documents": "份文档",
+      "summaries": "条摘要"
+    },
+    "progressKnown": "已完成 {completed} / {total} {unit}",
+    "progressUnknown": "已完成 {completed} {unit}，总数待计算",
+    "phaseProgressHint": "各阶段分别计数；归纳完成后还需保存资源。长期记忆计数为已处理的摘要数。",
+    "parallelSaveHint": "各项资源独立处理并确认结果；单项失败不阻止其他项，可分别查看进度。",
+    "outputFailures": "失败 {failed}"
   }
 }

@@ -1,3 +1,4 @@
+import asyncio
 import time
 import uuid
 
@@ -34,7 +35,32 @@ class FaissVecDB(BaseVecDB):
         self.rerank_provider = rerank_provider
 
     async def initialize(self) -> None:
-        await self.document_storage.initialize()
+        initializing = asyncio.create_task(self.document_storage.initialize())
+        cancelled = False
+        while not initializing.done():
+            try:
+                await asyncio.shield(initializing)
+            except asyncio.CancelledError:
+                cancelled = True
+            except Exception:
+                break
+        failure: BaseException | None = None
+        try:
+            initializing.result()
+        except BaseException as exc:
+            failure = exc
+        if cancelled or failure is not None:
+            closing = asyncio.create_task(self.document_storage.close())
+            while not closing.done():
+                try:
+                    await asyncio.shield(closing)
+                except asyncio.CancelledError:
+                    cancelled = True
+            closing.result()
+            if cancelled:
+                raise asyncio.CancelledError from failure
+            if failure is not None:
+                raise failure
 
     async def insert(
         self,
@@ -66,12 +92,14 @@ class FaissVecDB(BaseVecDB):
         max_retries: int = 3,
         progress_callback=None,
         embedding_contents: list[str] | None = None,
+        embeddings: list[list[float]] | None = None,
     ) -> list[int]:
         """批量插入文本和其对应向量，自动生成 ID 并保持一致性。
 
         Args:
             progress_callback: 进度回调函数，接收参数 (current, total)
             embedding_contents: Optional enriched texts used only for embeddings.
+            embeddings: Optional vectors prepared before a caller's local commit.
 
         """
         metadatas = metadatas or [{} for _ in contents]
@@ -125,13 +153,15 @@ class FaissVecDB(BaseVecDB):
 
         start = time.time()
         logger.debug(f"Generating embeddings for {len(contents)} contents...")
-        vectors = await self.embedding_provider.get_embeddings_batch(
-            embedding_contents,
-            batch_size=batch_size,
-            tasks_limit=tasks_limit,
-            max_retries=max_retries,
-            progress_callback=progress_callback,
-        )
+        vectors = embeddings
+        if vectors is None:
+            vectors = await self.embedding_provider.get_embeddings_batch(
+                embedding_contents,
+                batch_size=batch_size,
+                tasks_limit=tasks_limit,
+                max_retries=max_retries,
+                progress_callback=progress_callback,
+            )
         end = time.time()
         logger.debug(
             f"Generated embeddings for {len(contents)} contents in {end - start:.2f} seconds.",

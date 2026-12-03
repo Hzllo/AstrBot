@@ -9,8 +9,10 @@ import os
 import re
 import tempfile
 import traceback
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -22,15 +24,23 @@ from astrbot.core.platform.register import platform_cls_map
 from astrbot.core.provider.sources.local_embedding_source import (
     DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID,
 )
+from astrbot.core.provider.sources.request_retry import retry_provider_request
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+from astrbot.core.utils.asyncio_utils import finish_owned
+from astrbot.core.utils.network_utils import is_connection_error
 from astrbot.dashboard.responses import ApiError
 
 from .virtual_person_analysis import (
+    MERGE_CHARS,
     SYSTEM_PROMPT,
     AnalysisValidationError,
     analysis_batches,
+    analysis_budget,
+    analysis_parts,
+    analysis_plan,
     combine_analysis,
     digest,
+    merge_groups,
     normalize_material,
     parse_analysis,
 )
@@ -41,12 +51,56 @@ if TYPE_CHECKING:
     )
     from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
     from astrbot.core.db import BaseDatabase
-    from astrbot.core.knowledge_base.kb_helper import KBHelper
     from astrbot.core.memory.manager import MemoryManager
     from astrbot.core.provider.provider import Provider
 
 SOURCES = ("messages", "documents", "meetings")
 ACTIVE = {"collecting", "analyzing", "applying"}
+ANALYSIS_CONCURRENCY = 6
+MEMORY_CONCURRENCY = 2
+MEMORY_BATCH_MESSAGES = 50
+MEMORY_BATCH_CHARS = 24000
+MEMORY_BATCH_TIMEOUT = 600
+KNOWLEDGE_BATCH_DOCUMENTS = 32
+KNOWLEDGE_BATCH_CHARS = 262144
+
+
+async def _parallel[T](
+    items: Iterable[T], action: Callable[[T], Awaitable[None]], limit: int
+) -> None:
+    """Bound live work and retain completed checkpoints when one item fails."""
+    remaining = iter(items)
+    errors: list[Exception] = []
+
+    async def worker() -> None:
+        while not errors:
+            try:
+                item = next(remaining)
+            except StopIteration:
+                return
+            try:
+                await action(item)
+            except ApiError as exc:
+                if exc.data["code"] in {
+                    "ACCOUNT_CHANGED",
+                    "EMPLOYEE_UNAVAILABLE",
+                    "TASK_SUPERSEDED",
+                }:
+                    raise
+                errors.append(exc)
+            except Exception as exc:
+                errors.append(exc)
+
+    workers = [asyncio.create_task(worker()) for _ in range(limit)]
+    try:
+        await asyncio.gather(*workers)
+    finally:
+        for task in workers:
+            if not task.done() and not task.cancelling():
+                task.cancel()
+        await finish_owned(asyncio.gather(*workers, return_exceptions=True))
+    if errors:
+        raise errors[0]
 
 
 def _now() -> str:
@@ -77,6 +131,15 @@ def _report(record: dict, operation: str, exc: Exception) -> None:
         type(exc).__name__,
         frames,
     )
+
+
+def _analysis_key(model: Provider, payload: dict) -> str:
+    config = getattr(model, "provider_config", {})
+    signature = [
+        model.get_model(),
+        {key: config.get(key) for key in ("id", "type", "api_base")},
+    ]
+    return digest([signature, SYSTEM_PROMPT, payload])
 
 
 class VirtualPersonService:
@@ -133,7 +196,7 @@ class VirtualPersonService:
             workers = list(self._workers.values())
             for worker in workers:
                 worker.cancel()
-            await asyncio.gather(*workers, return_exceptions=True)
+            await finish_owned(asyncio.gather(*workers, return_exceptions=True))
             for record in self._tasks.values():
                 if record["status"] in ACTIVE:
                     record.update(status="paused", stage="paused")
@@ -211,6 +274,30 @@ class VirtualPersonService:
             else None
         )
         result["use_collected"] = record.get("use_collected", False)
+        analysis_total = record.get("_analysis_total")
+        application = record.get("_application")
+        result["progress"] = {
+            "analysis": {
+                "completed": sum(note is not None for note in record["_analysis"]),
+                "total": analysis_total,
+            },
+            "merge": {
+                "completed": sum(
+                    note is not None for level in record["_merges"] for note in level
+                ),
+                "total": record.get("_merge_total"),
+            },
+            "knowledge_base": {
+                "completed": record["outputs"]["knowledge_base"]["completed"],
+                "total": len(record["_materials"])
+                if analysis_total is not None
+                else None,
+            },
+            "memory": {
+                "completed": record["outputs"]["memory"]["completed"],
+                "total": len(application["fact_ids"]) if application else None,
+            },
+        }
         result["can_use_collected"] = (
             bool(record["_materials"])
             and application is None
@@ -263,11 +350,7 @@ class VirtualPersonService:
                 )
 
         writing = asyncio.create_task(write())
-        try:
-            await asyncio.shield(writing)
-        except asyncio.CancelledError:
-            await writing
-            raise
+        await finish_owned(writing)
 
     def _get(self, task_id: str) -> dict:
         record = self._tasks.get(task_id)
@@ -301,7 +384,7 @@ class VirtualPersonService:
                 worker.cancel()
             await self._save(record)
             if worker is not None and not worker.done():
-                await asyncio.gather(worker, return_exceptions=True)
+                await finish_owned(asyncio.gather(worker, return_exceptions=True))
             return self._public(record)
 
     async def use_collected(self, task_id: str, provider_id: str) -> dict:
@@ -326,13 +409,14 @@ class VirtualPersonService:
             worker = self._workers.get(task_id)
             changed_model = provider_id != record["provider_id"]
             if (
-                changed_model
-                and record["status"] == "analyzing"
+                record["status"] == "analyzing"
                 and worker is not None
                 and not worker.done()
             ):
+                # Switch the owned workflow at its saved checkpoint so indexing
+                # can start immediately under the newly persisted approval.
                 worker.cancel()
-                await asyncio.gather(worker, return_exceptions=True)
+                await finish_owned(asyncio.gather(worker, return_exceptions=True))
             if (
                 worker is not None
                 and not worker.done()
@@ -349,7 +433,15 @@ class VirtualPersonService:
             async def publish():
                 record["provider_id"] = provider_id
                 if changed_model:
-                    record.update(_analysis=[], _merges=[], draft=None)
+                    record.update(
+                        _analysis=[],
+                        _merges=[],
+                        draft=None,
+                        _analysis_total=None,
+                        _merge_total=None,
+                        _analysis_plan=None,
+                        _analysis_budget=None,
+                    )
                 record["use_collected"] = True
                 if record["status"] == "collecting":
                     record["stage"] = "finishing_collection"
@@ -362,7 +454,9 @@ class VirtualPersonService:
                     worker = self._workers.get(task_id)
                     if worker is not None and not worker.done():
                         worker.cancel()
-                        await asyncio.gather(worker, return_exceptions=True)
+                        await finish_owned(
+                            asyncio.gather(worker, return_exceptions=True)
+                        )
                     record.update(status="failed", stage="INITIALIZATION_FAILED")
                     try:
                         await self._save(record)
@@ -373,11 +467,7 @@ class VirtualPersonService:
                 self._schedule(record)
 
             publishing = asyncio.create_task(publish())
-            try:
-                await asyncio.shield(publishing)
-            except asyncio.CancelledError:
-                await publishing
-                raise
+            await finish_owned(publishing)
             return self._public(record)
 
     async def retry(self, task_id: str) -> dict:
@@ -396,6 +486,7 @@ class VirtualPersonService:
                     record["status"] in ACTIVE
                     or record["stage"] == "waiting_employee"
                     or record.get("use_collected")
+                    and record["status"] == "ready"
                 ):
                     return self._public(record)
                 await asyncio.shield(worker)
@@ -455,6 +546,10 @@ class VirtualPersonService:
                     draft=None,
                     _analysis=[],
                     _merges=[],
+                    _analysis_total=None,
+                    _merge_total=None,
+                    _analysis_plan=None,
+                    _analysis_budget=None,
                     status="collecting",
                     stage="resuming",
                 )
@@ -535,6 +630,7 @@ class VirtualPersonService:
                     await asyncio.shield(worker)
             await self._identity(record)
             identity, owner = await self._owner(record)
+            self._check_owner_task(record, owner)
             candidate = copy.deepcopy(record)
             candidate["_application"] = {
                 "persona_prompt": prompt,
@@ -572,11 +668,7 @@ class VirtualPersonService:
                 self._schedule(candidate)
 
             publishing = asyncio.create_task(publish())
-            try:
-                await asyncio.shield(publishing)
-            except asyncio.CancelledError:
-                await publishing
-                raise
+            await finish_owned(publishing)
             return self._public(candidate)
 
     async def _owner(self, record: dict) -> tuple[str, dict]:
@@ -614,6 +706,13 @@ class VirtualPersonService:
 
     async def _save_owner(self, identity: str, owner: dict) -> None:
         await self._persist(identity, "owner", owner)
+
+    def _check_owner_task(self, record: dict, owner: dict) -> None:
+        task_id = owner.get("application_task_id")
+        if task_id and task_id != record["id"]:
+            current = self._tasks.get(task_id)
+            if current is None or current["created_at"] > record["created_at"]:
+                raise _error("TASK_SUPERSEDED")
 
     @staticmethod
     def _persona_hash(persona) -> str:
@@ -664,12 +763,20 @@ class VirtualPersonService:
         await self._save_owner(identity, owner)
         self._check_work(record)
         if current is None:
-            await self.core.persona_mgr.create_persona(
-                persona_id=owner["persona_id"], system_prompt=prompt
+            await finish_owned(
+                asyncio.create_task(
+                    self.core.persona_mgr.create_persona(
+                        persona_id=owner["persona_id"], system_prompt=prompt
+                    )
+                )
             )
         elif self._persona_hash(current) != expected:
-            await self.core.persona_mgr.update_persona(
-                persona_id=owner["persona_id"], system_prompt=prompt
+            await finish_owned(
+                asyncio.create_task(
+                    self.core.persona_mgr.update_persona(
+                        persona_id=owner["persona_id"], system_prompt=prompt
+                    )
+                )
             )
         owner.update(persona_hash=expected, persona_pending=None)
         await self._save_owner(identity, owner)
@@ -680,6 +787,8 @@ class VirtualPersonService:
         output = record["outputs"]["knowledge_base"]
         output.update(status="processing", failed=0, error=None, completed=0)
         await self._save(record)
+        self._check_work(record)
+        await self._identity(record)
         manager = self.core.kb_manager
         kb = (
             await manager.get_kb(owner["kb_id"])
@@ -693,9 +802,103 @@ class VirtualPersonService:
                 kb_name=owner["kb_name"],
                 embedding_provider_id=DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID,
             )
+        await self._identity(record)
+        self._check_work(record)
         owner["kb_id"] = kb.kb.kb_id
         output["id"] = kb.kb.kb_id
         await self._save_owner(identity, owner)
+        pending = []
+        pending_chars = 0
+
+        def failed(exc: Exception) -> None:
+            if isinstance(exc, ApiError):
+                if exc.data["code"] in {
+                    "ACCOUNT_CHANGED",
+                    "EMPLOYEE_UNAVAILABLE",
+                    "TASK_SUPERSEDED",
+                }:
+                    raise exc
+                output.update(status="conflict", error=exc.data["code"])
+            else:
+                _report(record, "knowledge_import", exc)
+                output["error"] = "KNOWLEDGE_WRITE_FAILED"
+            output["failed"] += 1
+
+        async def flush_batch() -> None:
+            nonlocal pending_chars
+            if not pending:
+                return
+            self._check_work(record)
+            await self._identity(record)
+            self._check_work(record)
+            for source_id, _, entry, _ in pending:
+                owner["documents"][source_id] = entry
+            await self._save_owner(identity, owner)
+            uploads = [upload for _, upload, _, needed in pending if needed]
+            results = {}
+            if uploads:
+                try:
+                    if (
+                        len(uploads) == 1
+                        and sum(map(len, uploads[0]["pre_chunked_text"]))
+                        > KNOWLEDGE_BATCH_CHARS
+                    ):
+                        upload = uploads[0]
+                        current = await kb.get_document(upload["doc_id"])
+                        if current is None:
+                            results[upload["doc_id"]] = await kb.upload_document(
+                                file_content=None, **upload
+                            )
+                        else:
+                            if (
+                                await kb.document_fingerprint(upload["doc_id"])
+                                != pending[0][2]["document_hash"]
+                            ):
+                                raise _error("DOCUMENT_CONFLICT")
+                            await kb.finalize_document(upload["doc_id"])
+                            results[upload["doc_id"]] = current
+                    else:
+                        results = await kb.upload_documents(uploads)
+                except Exception as exc:
+                    results = {upload["doc_id"]: exc for upload in uploads}
+            await self._identity(record)
+            self._check_work(record)
+            for _, upload, entry, needed in pending:
+                result = results.get(upload["doc_id"])
+                if needed and (result is None or isinstance(result, Exception)):
+                    failed(
+                        result
+                        if isinstance(result, Exception)
+                        else RuntimeError("A bulk import returned no document receipt.")
+                    )
+                else:
+                    entry["completed"] = True
+            # Publish durable new versions before deleting any owned old versions.
+            await self._save_owner(identity, owner)
+            cleanup_changed = False
+            for _, _, entry, _ in pending:
+                if not entry["completed"]:
+                    continue
+                try:
+                    for previous in list(entry["cleanup"]):
+                        self._check_work(record)
+                        if not await kb.delete_document_if_unchanged(
+                            previous["doc_id"], previous["document_hash"]
+                        ):
+                            raise _error("DOCUMENT_CONFLICT")
+                        entry["cleanup"].remove(previous)
+                        cleanup_changed = True
+                    output["completed"] += 1
+                except Exception as exc:
+                    failed(exc)
+            await self._identity(record)
+            self._check_work(record)
+            if cleanup_changed:
+                await self._save_owner(identity, owner)
+            await self._save(record)
+            pending.clear()
+            pending_chars = 0
+
         for item in await self._materials(record):
             self._check_work(record)
             content_hash = digest(item)
@@ -738,7 +941,7 @@ class VirtualPersonService:
             try:
                 cleanup = copy.deepcopy(known["cleanup"]) if known else []
                 if known is not None:
-                    fingerprint = await self._document_hash(kb, known["doc_id"])
+                    fingerprint = await kb.document_fingerprint(known["doc_id"])
                     if fingerprint is None and known["completed"]:
                         raise _error("DOCUMENT_REMOVED")
                     if (
@@ -754,7 +957,7 @@ class VirtualPersonService:
                             }
                         )
                 for previous in cleanup:
-                    fingerprint = await self._document_hash(kb, previous["doc_id"])
+                    fingerprint = await kb.document_fingerprint(previous["doc_id"])
                     if (
                         fingerprint is not None
                         and fingerprint != previous["document_hash"]
@@ -763,75 +966,50 @@ class VirtualPersonService:
                 current = await kb.get_document(doc_id)
                 if (
                     current is not None
-                    and await self._document_hash(kb, doc_id) != expected
+                    and await kb.document_fingerprint(doc_id) != expected
                 ):
                     raise _error("DOCUMENT_CONFLICT")
                 entry = {
                     "doc_id": doc_id,
                     "document_hash": expected,
-                    "completed": False,
+                    "completed": current is not None
+                    and bool(known and known.get("completed"))
+                    and known["doc_id"] == doc_id,
                     "cleanup": cleanup,
                 }
-                owner["documents"][item["source_id"]] = entry
-                await self._save_owner(identity, owner)
-                if current is None:
-                    await kb.upload_document(
-                        file_name=file_name,
-                        file_content=None,
-                        file_type="md",
-                        pre_chunked_text=chunks,
-                        doc_id=doc_id,
-                    )
-                elif known and not known.get("completed"):
-                    await kb.finalize_document(doc_id)
-                entry["completed"] = True
-                await self._save_owner(identity, owner)
-                # Publish the new version before removing only unchanged owned versions.
-                for previous in list(entry["cleanup"]):
-                    self._check_work(record)
-                    fingerprint = await self._document_hash(kb, previous["doc_id"])
-                    if fingerprint is not None:
-                        if fingerprint != previous["document_hash"]:
-                            raise _error("DOCUMENT_CONFLICT")
-                        await kb.delete_document(previous["doc_id"])
-                    entry["cleanup"].remove(previous)
-                    await self._save_owner(identity, owner)
-                output["completed"] += 1
-            except ApiError as exc:
-                output.update(status="conflict", error=exc.data["code"])
-                output["failed"] += 1
             except Exception as exc:
-                _report(record, "knowledge_import", exc)
-                output["failed"] += 1
-                output["error"] = "KNOWLEDGE_WRITE_FAILED"
-            await self._save(record)
+                failed(exc)
+                await self._save(record)
+                continue
+            chars = sum(map(len, chunks))
+            if pending and (
+                len(pending) >= KNOWLEDGE_BATCH_DOCUMENTS
+                or pending_chars + chars > KNOWLEDGE_BATCH_CHARS
+            ):
+                await flush_batch()
+            pending.append(
+                (
+                    item["source_id"],
+                    {
+                        "file_name": file_name,
+                        "file_type": "md",
+                        "pre_chunked_text": chunks,
+                        "doc_id": doc_id,
+                    },
+                    entry,
+                    not entry["completed"],
+                )
+            )
+            pending_chars += chars
+            if (
+                len(pending) >= KNOWLEDGE_BATCH_DOCUMENTS
+                or pending_chars >= KNOWLEDGE_BATCH_CHARS
+            ):
+                await flush_batch()
+        await flush_batch()
         if output["status"] != "conflict":
             output["status"] = "failed" if output["failed"] else "completed"
         await self._save(record)
-
-    @staticmethod
-    async def _document_hash(kb: KBHelper, doc_id: str) -> str | None:
-        document = await kb.get_document(doc_id)
-        if document is None:
-            return None
-        chunks = []
-        offset = 0
-        while True:
-            page = await kb.get_chunks_by_doc_id(doc_id, offset=offset, limit=100)
-            chunks.extend(page)
-            if len(page) < 100:
-                break
-            offset += len(page)
-        return digest(
-            {
-                "doc_name": document.doc_name,
-                "file_type": document.file_type,
-                "chunks": [
-                    chunk["content"]
-                    for chunk in sorted(chunks, key=lambda chunk: chunk["chunk_index"])
-                ],
-            }
-        )
 
     async def _write_memory(self, record: dict, identity: str) -> None:
         output = record["outputs"]["memory"]
@@ -894,8 +1072,22 @@ class VirtualPersonService:
                         "created_at": created_at,
                     }
                 )
-            for offset in range(0, len(messages), 20):
-                batch = messages[offset : offset + 20]
+            batches: list[list[dict]] = []
+            batch: list[dict] = []
+            size = 0
+            for message in messages:
+                amount = len(json.dumps(message, ensure_ascii=False))
+                if batch and (
+                    len(batch) >= MEMORY_BATCH_MESSAGES
+                    or size + amount > MEMORY_BATCH_CHARS
+                ):
+                    batches.append(batch)
+                    batch, size = [], 0
+                batch.append(message)
+                size += amount
+            if batch:
+                batches.append(batch)
+            for batch in batches:
                 application["memory"].append(
                     {
                         "arguments": {
@@ -910,48 +1102,98 @@ class VirtualPersonService:
                     }
                 )
             await self._save(record)
-        output.update(status="processing", completed=0, failed=0, error=None)
+        output.update(
+            status="processing",
+            completed=sum(
+                len(item["arguments"]["messages"])
+                for item in application["memory"]
+                if item["completed"]
+            ),
+            failed=0,
+            error=None,
+        )
         await self._save(record)
-        for receipt in application["memory"]:
+
+        async def deliver(receipt: dict) -> None:
             amount = len(receipt["arguments"]["messages"])
-            if receipt["completed"]:
-                output["completed"] += amount
-                continue
             self._check_work(record)
             try:
-                if receipt["failed"]:
-                    await self._retry_memory_archive(record, receipt, manager)
-                if receipt["task_id"] is None:
-                    submitted = await manager.call(
-                        "ingest_turn", copy.deepcopy(receipt["arguments"])
-                    )
-                    if not submitted.get("task_id") or not submitted.get("archive_uri"):
-                        raise _error("MEMORY_INVALID_RECEIPT")
-                    receipt["task_id"] = submitted["task_id"]
-                    receipt["archive_uri"] = submitted["archive_uri"]
-                    output["id"] = receipt["task_id"]
-                    await self._save(record)
-                    if submitted.get("status") in {"failed", "cancelled"}:
-                        receipt["failed"] = True
-                        await self._save(record)
-                        await self._retry_memory_archive(record, receipt, manager)
-                while not receipt["completed"]:
-                    self._check_work(record)
-                    status = await self._memory_archive(receipt, manager)
-                    if status.get("status") == "completed":
-                        receipt["completed"] = True
-                        await self._save(record)
-                    elif status.get("status") in {"failed", "cancelled"}:
-                        receipt["failed"] = True
-                        raise _error("MEMORY_TASK_FAILED")
-                    else:
-                        await asyncio.sleep(0.5)
+                native_retries = 0
+                checked_at = 0.0
+                async with asyncio.timeout(MEMORY_BATCH_TIMEOUT):
+                    while not receipt["completed"]:
+                        self._check_work(record)
+                        if (
+                            receipt["task_id"] is None
+                            or receipt["failed"]
+                            or monotonic() - checked_at >= 5
+                        ):
+                            await self._identity(record)
+                            checked_at = monotonic()
+                        self._check_work(record)
+                        if receipt["failed"]:
+                            if native_retries:
+                                raise _error("MEMORY_TASK_FAILED")
+                            native_retries += 1
+                            await self._retry_memory_archive(record, receipt, manager)
+                            if receipt["completed"]:
+                                break
+                        if receipt["task_id"] is None:
+                            submitted = await retry_provider_request(
+                                "Virtual-person memory submission",
+                                lambda: manager.call(
+                                    "ingest_turn", copy.deepcopy(receipt["arguments"])
+                                ),
+                                max_attempts=3,
+                                log_error_details=False,
+                            )
+                            if not submitted.get("task_id") or not submitted.get(
+                                "archive_uri"
+                            ):
+                                raise _error("MEMORY_INVALID_RECEIPT")
+                            receipt["task_id"] = submitted["task_id"]
+                            receipt["archive_uri"] = submitted["archive_uri"]
+                            output["id"] = receipt["task_id"]
+                            if submitted.get("status") in {"failed", "cancelled"}:
+                                receipt["failed"] = True
+                            await self._save(record)
+                            # Stop every branch before polling under a changed identity.
+                            await self._identity(record)
+                            self._check_work(record)
+                            if receipt["failed"]:
+                                continue
+                        status = await self._memory_archive(receipt, manager)
+                        if status["status"] == "completed":
+                            receipt["completed"] = True
+                        elif status["status"] == "failed":
+                            receipt["failed"] = True
+                            await self._save(record)
+                        else:
+                            await asyncio.sleep(0.5)
+                await self._identity(record)
+                self._check_work(record)
                 output["completed"] += amount
+            except ApiError as exc:
+                if exc.data["code"] in {
+                    "ACCOUNT_CHANGED",
+                    "EMPLOYEE_UNAVAILABLE",
+                    "TASK_SUPERSEDED",
+                }:
+                    raise
+                _report(record, "memory_delivery", exc)
+                output.update(error="MEMORY_WRITE_FAILED")
+                output["failed"] += amount
             except Exception as exc:
                 _report(record, "memory_delivery", exc)
-                output.update(status="failed", error="MEMORY_WRITE_FAILED")
+                output.update(error="MEMORY_WRITE_FAILED")
                 output["failed"] += amount
             await self._save(record)
+
+        await _parallel(
+            (receipt for receipt in application["memory"] if not receipt["completed"]),
+            deliver,
+            MEMORY_CONCURRENCY,
+        )
         output["status"] = "failed" if output["failed"] else "completed"
         await self._save(record)
 
@@ -968,8 +1210,13 @@ class VirtualPersonService:
         )
         if match is None:
             raise _error("MEMORY_INVALID_RECEIPT")
-        archive = await manager.call(
-            "sessions.archive", {"session_id": sid, "archive_id": match[1]}
+        archive = await retry_provider_request(
+            "Virtual-person memory receipt",
+            lambda: manager.call(
+                "sessions.archive", {"session_id": sid, "archive_id": match[1]}
+            ),
+            max_attempts=3,
+            log_error_details=False,
         )
         if (
             archive.get("archive_id") != match[1]
@@ -986,13 +1233,18 @@ class VirtualPersonService:
         if archive["status"] == "completed":
             receipt.update(completed=True, failed=False)
         else:
-            result = await manager.call(
-                "tasks.retry",
-                {
-                    "session_id": receipt["arguments"]["session_id"],
-                    "archive_id": archive["archive_id"],
-                    "messages_sha256": archive["messages_sha256"],
-                },
+            result = await retry_provider_request(
+                "Virtual-person memory retry",
+                lambda: manager.call(
+                    "tasks.retry",
+                    {
+                        "session_id": receipt["arguments"]["session_id"],
+                        "archive_id": archive["archive_id"],
+                        "messages_sha256": archive["messages_sha256"],
+                    },
+                ),
+                max_attempts=3,
+                log_error_details=False,
             )
             receipt.update(
                 task_id=result.get("task_id"),
@@ -1005,28 +1257,84 @@ class VirtualPersonService:
         record["outputs"]["memory"]["id"] = receipt["task_id"]
         await self._save(record)
 
+    async def _write_output(
+        self, record: dict, name: str, operation: Callable[[], Awaitable[None]]
+    ) -> None:
+        if record["outputs"][name]["status"] == "completed":
+            return
+        started = monotonic()
+        self._check_work(record)
+        await self._identity(record)
+        try:
+            await operation()
+        except ApiError as exc:
+            if exc.data["code"] in {
+                "EMPLOYEE_UNAVAILABLE",
+                "ACCOUNT_CHANGED",
+                "TASK_SUPERSEDED",
+            }:
+                raise
+            record["outputs"][name].update(
+                status="conflict", failed=1, error=exc.data["code"]
+            )
+            await self._save(record)
+        except Exception as exc:
+            _report(record, name, exc)
+            record["outputs"][name].update(
+                status="failed",
+                failed=1,
+                error={
+                    "persona": "PERSONA_WRITE_FAILED",
+                    "knowledge_base": "KNOWLEDGE_WRITE_FAILED",
+                    "memory": "MEMORY_WRITE_FAILED",
+                }[name],
+            )
+            await self._save(record)
+        logger.info(
+            "Virtual-person output finished task_id=%s output=%s outcome=%s "
+            "elapsed_seconds=%.3f",
+            record["id"],
+            name,
+            record["outputs"][name]["status"],
+            monotonic() - started,
+        )
+
     async def _apply_outputs(self, record: dict) -> None:
         identity, owner = await self._owner(record)
         if owner["application_task_id"] != record["id"]:
             raise _error("TASK_SUPERSEDED")
-        record.update(status="applying", stage="persona")
+        record.update(status="applying", stage="applying")
         await self._save(record)
+
+        operations = [
+            asyncio.create_task(
+                self._write_output(
+                    record,
+                    "persona",
+                    lambda: self._write_persona(record, identity, owner),
+                )
+            ),
+            asyncio.create_task(
+                self._write_output(
+                    record,
+                    "knowledge_base",
+                    lambda: self._write_knowledge(record, identity, owner),
+                )
+            ),
+            asyncio.create_task(
+                self._write_output(
+                    record, "memory", lambda: self._write_memory(record, identity)
+                )
+            ),
+        ]
         try:
-            await self._write_persona(record, identity, owner)
-            self._check_work(record)
-            record["stage"] = "knowledge_base"
-            await self._write_knowledge(record, identity, owner)
-            self._check_work(record)
-            record["stage"] = "memory"
-            await self._write_memory(record, identity)
-            await self._identity(record)
-        except ApiError as exc:
-            if exc.data["code"] in {"EMPLOYEE_UNAVAILABLE", "ACCOUNT_CHANGED"}:
-                raise
-            output = record["outputs"][
-                "persona" if record["stage"] == "persona" else record["stage"]
-            ]
-            output.update(status="conflict", failed=1, error=exc.data["code"])
+            await asyncio.gather(*operations)
+        finally:
+            for operation in operations:
+                if not operation.done() and not operation.cancelling():
+                    operation.cancel()
+            await finish_owned(asyncio.gather(*operations, return_exceptions=True))
+        await self._identity(record)
         record["status"] = (
             "completed"
             if all(
@@ -1111,6 +1419,10 @@ class VirtualPersonService:
                 "_materials": {},
                 "_analysis": [],
                 "_merges": [],
+                "_analysis_total": None,
+                "_merge_total": None,
+                "_analysis_plan": None,
+                "_analysis_budget": None,
             }
             self._tasks[record["id"]] = record
             await self._save(record)
@@ -1171,45 +1483,67 @@ class VirtualPersonService:
                 Path(temporary).unlink(missing_ok=True)
 
         writing = asyncio.create_task(asyncio.to_thread(write))
-        try:
-            await asyncio.shield(writing)
-        except asyncio.CancelledError:
-            await writing
-            raise
+        await finish_owned(writing)
         return name
 
     async def _materials(self, record: dict) -> list[dict]:
-        result = []
-        for name in record["_materials"].values():
-            path = self.root / record["id"] / name
-            result.append(
-                json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8"))
-            )
-        return result
+        names = list(record["_materials"].values())
+
+        def read() -> list[dict]:
+            return [
+                json.loads(
+                    (self.root / record["id"] / name).read_text(encoding="utf-8")
+                )
+                for name in names
+            ]
+
+        reading = asyncio.create_task(asyncio.to_thread(read))
+        return await finish_owned(reading)
 
     async def _collect(self, record: dict) -> None:
-        record["status"] = "collecting"
-        for source in SOURCES:
+        started = monotonic()
+        record.update(status="collecting", stage="collecting")
+        await self._save(record)
+
+        async def collect(source: str) -> None:
             progress = record["_sources"][source]
             while not progress["done"]:
                 if record.get("use_collected"):
                     return
-                record["stage"] = source
-                await self._save(record)
-                connection = await self._identity(record)
-                if record.get("use_collected"):
-                    return
+
+                async def read_page() -> dict | None:
+                    self._check_work(record)
+                    connection = await self._identity(record)
+                    self._check_work(record)
+                    if record.get("use_collected"):
+                        return None
+                    try:
+                        return await connection.collect_initialization_page(
+                            source,
+                            copy.deepcopy(progress["cursor"]),
+                            end_time=record["created_at"],
+                        )
+                    except Exception as exc:
+                        if getattr(exc, "code", None) == "SOURCE_FAILED":
+                            raise ConnectionError(
+                                "Feishu collection temporarily failed"
+                            ) from exc
+                        raise
+
                 try:
-                    page = await connection.collect_initialization_page(
-                        source,
-                        copy.deepcopy(progress["cursor"]),
-                        end_time=record["created_at"],
+                    page = await retry_provider_request(
+                        "Virtual-person collection",
+                        read_page,
+                        max_attempts=3,
+                        log_error_details=False,
                     )
+                    if page is None:
+                        return
                 except Exception as exc:
                     await self._identity(record)
                     code = (
                         "SOURCE_FAILED"
-                        if getattr(exc, "code", None) == "SOURCE_FAILED"
+                        if is_connection_error(exc)
                         else "SOURCE_UNAVAILABLE"
                     )
                     self._issue(record, source, code)
@@ -1256,7 +1590,17 @@ class VirtualPersonService:
                     progress.update(cursor=next_cursor, done=next_cursor is None)
                 await self._save(record)
 
+        await _parallel(SOURCES, collect, len(SOURCES))
+        logger.info(
+            "Virtual-person collection completed task_id=%s materials=%s "
+            "elapsed_seconds=%.3f",
+            record["id"],
+            len(record["_materials"]),
+            monotonic() - started,
+        )
+
     async def _analyze(self, record: dict) -> None:
+        started = monotonic()
         record.update(status="analyzing", stage="analyzing")
         await self._save(record)
         materials = await self._materials(record)
@@ -1270,15 +1614,49 @@ class VirtualPersonService:
             if previous["_identity"] == record["_identity"]:
                 for notes in [previous["_analysis"], *previous["_merges"]]:
                     for note in notes:
-                        cache[note["_input_hash"]] = note
-        batches = analysis_batches(materials)
-        for batch in batches[len(record["_analysis"]) :]:
+                        if note is not None:
+                            cache[note["_input_hash"]] = note
+        try:
+            budget = analysis_budget(
+                getattr(model, "provider_config", {}).get("max_context_tokens", 0)
+            )
+            plan = record.get("_analysis_plan")
+            if plan is None:
+                if any(note is None for note in record["_analysis"]):
+                    raise ValueError("An indexed analysis checkpoint requires its plan")
+                parts = await asyncio.to_thread(analysis_parts, materials)
+                plan = await asyncio.to_thread(
+                    analysis_plan,
+                    parts,
+                    budget,
+                    completed_prefix=len(record["_analysis"]),
+                )
+            batches = await asyncio.to_thread(
+                analysis_batches, materials, budget, plan=plan
+            )
+        except (ValueError, TypeError) as exc:
+            raise _error("ANALYSIS_LIMIT") from exc
+        record["_analysis_plan"] = plan
+        record["_analysis_budget"] = budget
+        record["_analysis_total"] = len(batches)
+        record["_merge_total"] = 0 if len(batches) == 1 else None
+        record["_analysis"].extend([None] * (len(batches) - len(record["_analysis"])))
+        await self._save(record)
+
+        async def analyze(index: int) -> None:
+            batch = batches[index]
             allowed = {item["source_id"]: item for item in batch}
             note = await self._analysis_note(
                 record, model, {"materials": batch}, allowed, cache
             )
-            record["_analysis"].append(note)
+            record["_analysis"][index] = note
             await self._save(record)
+
+        await _parallel(
+            (index for index, note in enumerate(record["_analysis"]) if note is None),
+            analyze,
+            ANALYSIS_CONCURRENCY,
+        )
         indexed = {item["source_id"]: item for item in materials}
         notes = record["_analysis"]
         level = 0
@@ -1286,10 +1664,23 @@ class VirtualPersonService:
             if len(record["_merges"]) <= level:
                 record["_merges"].append([])
             merged = record["_merges"][level]
-            groups = [notes[offset : offset + 2] for offset in range(0, len(notes), 2)]
-            for group in groups[len(merged) :]:
+            try:
+                groups = merge_groups(notes, budget=min(MERGE_CHARS, budget))
+            except ValueError as exc:
+                raise _error("ANALYSIS_LIMIT") from exc
+            del merged[len(groups) :]
+            merged.extend([None] * (len(groups) - len(merged)))
+
+            async def merge(index: int) -> None:
+                group = groups[index]
                 await self._identity(record)
+                self._check_work(record)
                 if len(group) == 1:
+                    if (
+                        merged[index] is not None
+                        and merged[index]["_input_hash"] == group[0]["_input_hash"]
+                    ):
+                        return
                     combined = copy.deepcopy(group[0])
                 else:
                     payload = {
@@ -1302,6 +1693,10 @@ class VirtualPersonService:
                             for note in group
                         ]
                     }
+                    if merged[index] is not None and merged[index][
+                        "_input_hash"
+                    ] == _analysis_key(model, payload):
+                        return
                     source_ids = list(
                         dict.fromkeys(
                             source_id
@@ -1316,10 +1711,18 @@ class VirtualPersonService:
                         {key: indexed[key] for key in source_ids},
                         cache,
                     )
-                merged.append(combined)
+                merged[index] = combined
                 await self._save(record)
+
+            await _parallel(
+                range(len(groups)),
+                merge,
+                ANALYSIS_CONCURRENCY,
+            )
             notes = merged
             level += 1
+        del record["_merges"][level:]
+        record["_merge_total"] = sum(len(notes) for notes in record["_merges"])
         record["draft"], omitted = combine_analysis(
             record["_analysis"], indexed, notes[0]
         )
@@ -1328,36 +1731,56 @@ class VirtualPersonService:
                 self._issue(record, "analysis", code, count)
         record.update(status="ready", stage="ready")
         await self._save(record)
+        logger.info(
+            "Virtual-person analysis completed task_id=%s batches=%s merge_groups=%s "
+            "concurrency=%s elapsed_seconds=%.3f",
+            record["id"],
+            len(batches),
+            record["_merge_total"],
+            ANALYSIS_CONCURRENCY,
+            monotonic() - started,
+        )
 
     async def _analysis_note(
         self, record: dict, model: Provider, payload: dict, allowed: dict, cache: dict
     ) -> dict:
         self._check_work(record)
-        await self._identity(record)
-        self._check_work(record)
         config = getattr(model, "provider_config", {})
-        signature = [
-            model.get_model(),
-            {key: config.get(key) for key in ("id", "type", "api_base")},
-        ]
-        key = digest([signature, SYSTEM_PROMPT, payload])
+        key = _analysis_key(model, payload)
         if key in cache:
+            await self._identity(record)
+            self._check_work(record)
             return copy.deepcopy(cache[key])
-        prompt = json.dumps(payload, ensure_ascii=False)
-        if len(prompt) >= 30000:
+        prompt = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        budget = record.get("_analysis_budget") or analysis_budget(
+            config.get("max_context_tokens", 0)
+        )
+        if "analyses" in payload:
+            budget = min(MERGE_CHARS, budget)
+        if len(prompt) > budget:
             raise _error("ANALYSIS_LIMIT")
         system_prompt = SYSTEM_PROMPT
         async with asyncio.timeout(120):
             for attempt in range(2):
-                if attempt:
-                    await self._identity(record)
                 self._check_work(record)
-                response = await model.text_chat(
-                    prompt=prompt,
-                    system_prompt=system_prompt,
-                    func_tool=None,
-                    contexts=[],
-                    request_max_retries=1,
+
+                async def request():
+                    self._check_work(record)
+                    await self._identity(record)
+                    self._check_work(record)
+                    return await model.text_chat(
+                        prompt=prompt,
+                        system_prompt=system_prompt,
+                        func_tool=None,
+                        contexts=[],
+                        request_max_retries=1,
+                    )
+
+                response = await retry_provider_request(
+                    "Virtual-person analysis",
+                    request,
+                    max_attempts=3,
+                    log_error_details=False,
                 )
                 self._check_work(record)
                 text = response.completion_text
@@ -1412,7 +1835,46 @@ class VirtualPersonService:
             else:
                 if not record.get("use_collected"):
                     await self._collect(record)
-                await self._analyze(record)
+                if record.get("use_collected"):
+                    # Approval already covers the saved source snapshot, so index it
+                    # while the independent persona/fact analysis is running.
+                    identity, owner = await self._owner(record)
+                    self._check_owner_task(record, owner)
+                    owner["application_task_id"] = record["id"]
+                    await self._save_owner(identity, owner)
+
+                    async def analyze_approved() -> None:
+                        await self._analyze(record)
+                        if (
+                            record["outputs"]["knowledge_base"]["status"]
+                            == "processing"
+                        ):
+                            record.update(status="applying", stage="applying")
+                            await self._save(record)
+
+                    preparations = [
+                        asyncio.create_task(analyze_approved()),
+                        asyncio.create_task(
+                            self._write_output(
+                                record,
+                                "knowledge_base",
+                                lambda: self._write_knowledge(record, identity, owner),
+                            )
+                        ),
+                    ]
+                    try:
+                        await asyncio.gather(*preparations)
+                    finally:
+                        for preparation in preparations:
+                            if not preparation.done() and not preparation.cancelling():
+                                preparation.cancel()
+                        await finish_owned(
+                            asyncio.gather(*preparations, return_exceptions=True)
+                        )
+                    record.update(status="ready", stage="ready")
+                    await self._save(record)
+                else:
+                    await self._analyze(record)
             if record.get("use_collected"):
                 try:
                     await self.apply(record["id"])
