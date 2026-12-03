@@ -66,6 +66,8 @@ function task(overrides = {}) {
     ),
     can_apply: true,
     can_retry: false,
+    can_use_collected: false,
+    use_collected: false,
     ...overrides,
   };
 }
@@ -264,6 +266,113 @@ test("cancel retains completed output receipts and retry acts on the same task",
   await model.retry();
   assert.deepEqual(calls, [["cancel", "initialization-1"], ["retry", "initialization-1"]]);
   assert.equal(model.state.task.outputs.persona.id, "existing-persona");
+});
+
+test("using collected data follows server eligibility and sends one request without another review", async (t) => {
+  const requested = deferred();
+  const calls = [];
+  const current = task({ status: "collecting", stage: "messages", draft: null, can_apply: false });
+  const model = createVirtualPersonState({
+    status: async () => ok(status(current)),
+    async useCollected(...args) {
+      calls.push(args);
+      return requested.promise;
+    },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  await model.useCollected();
+  assert.equal(calls.length, 0);
+  model.state.task.can_use_collected = true;
+  model.state.reviewOpen = true;
+  const first = model.useCollected();
+  const repeated = model.useCollected();
+  assert.equal(model.state.busy, "useCollected");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], current.id);
+  assert.equal(calls[0].length, 2);
+  assert.ok(calls[0][1] instanceof AbortSignal);
+  requested.resolve(ok({ ...current, stage: "finishing_collection", can_use_collected: false, use_collected: true }));
+  await Promise.all([first, repeated]);
+  assert.equal(model.state.reviewOpen, false);
+  assert.equal(model.state.task.use_collected, true);
+  assert.equal(model.state.task.stage, "finishing_collection");
+  assert.deepEqual(JSON.parse(JSON.stringify(model.state.task.issues)), current.issues);
+  assert.equal(model.state.busy, "");
+  await model.useCollected();
+  assert.equal(calls.length, 1);
+});
+
+test("direct processing keeps polling through its ready checkpoint and preserves partial output failures", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let polls = 0;
+  const model = createVirtualPersonState({
+    status: async () => ok(status(task({ status: "ready", use_collected: true, can_apply: false }))),
+    async task() {
+      polls++;
+      return ok(polls === 1
+        ? task({ status: "applying", stage: "memory", use_collected: true, can_apply: false })
+        : task({ status: "partial", stage: "finished", use_collected: true, can_apply: false, can_retry: true,
+          outputs: { ...task().outputs, memory: { status: "failed", id: null, completed: 0, failed: 1, error: "MEMORY_WRITE_FAILED" } } }));
+    },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal(model.state.task.status, "applying");
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal(model.state.task.status, "partial");
+  assert.equal(model.state.task.outputs.memory.error, "MEMORY_WRITE_FAILED");
+  assert.equal(model.state.task.issues.length, 1);
+  assert.equal(model.state.task.can_retry, true);
+  t.mock.timers.tick(20000);
+  await settle();
+  assert.equal(polls, 2);
+});
+
+test("a rejected use-collected request retains material counts and reports the stable error without claiming success", async (t) => {
+  const current = task({ status: "paused", stage: "EMPLOYEE_UNAVAILABLE", draft: null, can_apply: false, can_use_collected: true });
+  const model = createVirtualPersonState({
+    status: async () => ok(status(current)),
+    async useCollected() {
+      throw { isAxiosError: true, response: { data: { data: { code: "EMPLOYEE_UNAVAILABLE" }, message: "Private upstream detail" } } };
+    },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  await model.useCollected();
+  assert.equal(model.state.task.status, "paused");
+  assert.equal(model.state.task.use_collected, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(model.state.task.counts)), current.counts);
+  assert.equal(model.state.error, "useCollected");
+  assert.equal(model.state.errorCode, "EMPLOYEE_UNAVAILABLE");
+  assert.equal(model.state.busy, "");
+});
+
+test("a status read started before use-collected cannot replace its accepted task", async (t) => {
+  const stale = deferred();
+  let reads = 0;
+  let oldSignal;
+  const current = task({ status: "collecting", stage: "messages", draft: null, can_apply: false, can_use_collected: true });
+  const model = createVirtualPersonState({
+    async status(signal) {
+      if (++reads === 1) return ok(status(current));
+      oldSignal = signal;
+      return stale.promise;
+    },
+    useCollected: async () => ok({ ...current, stage: "finishing_collection", can_use_collected: false, use_collected: true }),
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  const oldRead = model.load();
+  await model.useCollected();
+  stale.resolve(ok(status(current)));
+  await oldRead;
+  assert.equal(oldSignal.aborted, true);
+  assert.equal(model.state.task.use_collected, true);
+  assert.equal(model.state.task.stage, "finishing_collection");
 });
 
 test("evidence links allow web URLs without credentials and do not execute imported content", () => {

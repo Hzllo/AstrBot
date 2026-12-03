@@ -62,16 +62,21 @@
           <v-chip size="small" variant="tonal">{{ taskProfile?.name || state.task.profile_id }}</v-chip>
           <span class="text-caption text-medium-emphasis">{{ t('taskAccount', { name: state.task.account_name }) }}</span>
           <v-spacer />
+          <v-btn v-if="state.task.can_use_collected" type="button" variant="tonal" color="primary" :loading="state.busy === 'useCollected'" :disabled="Boolean(state.busy)" aria-describedby="virtual-person-use-collected-hint" @click="model.useCollected">
+            {{ t('useCollected') }}
+          </v-btn>
           <v-btn v-if="state.task.draft" type="button" variant="tonal" color="primary" @click="state.reviewOpen = true">
             {{ t(canApply ? 'reviewApply' : 'viewResult') }}
           </v-btn>
-          <v-btn v-if="state.task.can_retry" type="button" variant="text" :loading="state.busy === 'retry'" :disabled="Boolean(state.busy)" @click="retryReviewed">
+          <v-btn v-if="state.task.can_retry" type="button" variant="text" :loading="state.busy === 'retry'" :disabled="Boolean(state.busy)" aria-describedby="virtual-person-retry-hint" @click="retryReviewed">
             {{ t('retry') }}
           </v-btn>
           <v-btn v-if="canCancel" type="button" variant="text" :loading="state.busy === 'cancel'" :disabled="Boolean(state.busy)" @click="model.cancel">
             {{ t('cancel') }}
           </v-btn>
         </div>
+        <p v-if="state.task.can_use_collected || state.task.use_collected" id="virtual-person-use-collected-hint" class="text-body-2 text-medium-emphasis mt-2">{{ t('useCollectedHint') }}</p>
+        <p v-if="state.task.can_retry" id="virtual-person-retry-hint" class="text-caption text-medium-emphasis mt-2">{{ t(state.task.use_collected ? 'retryCollectedHint' : 'retryHint') }}</p>
         <div class="virtual-person-table-scroll mt-3">
           <table class="virtual-person-table">
             <caption>{{ t('coverage') }}</caption>

@@ -7,7 +7,8 @@ This is the initialization flow of HaulBot's long-term memory capability. Its en
 - Collect as much historical chat, document and meeting text as the current employee authorization permits. Missing source permissions, unavailable artifacts and individual unreadable resources do not block other sources or require another authorization flow.
 - Collection is independent of real-time messaging: no historical inbound events, replies, takeover changes or live cursor updates. Resource-level permission errors must not stop an otherwise authorized employee connection.
 - Show the bound employee and the profile to apply to, defaulting to `default`. Overview has no implicit current Bot. Existing routes and session overrides retain their priority; list affected bots without silently changing their routes.
-- Collect and analyze in the background, then present an editable persona and evidenced facts for review. Nothing is written to the persona, knowledge base or memory before Apply.
+- Collect and analyze in the background, then present an editable persona and evidenced facts for review. The normal flow writes nothing to the persona, knowledge base or memory before Apply.
+- The explicit **Generate and apply collected materials** action approves automatic generation and application of saved materials. It uses the generated persona and supported facts through the same Apply checks and receipts, without a second review. It requires valid saved materials, the same authorized employee and a configured model; it does not enable memory or change authorization.
 - Create a managed personal persona and work knowledge base, keeping pre-existing resources. Preserve model settings, previous knowledge-base choices and the exact persona tools/skills selection semantics, including `None` and empty lists.
 - Send reviewed fact summaries through the existing MemoryManager/MCP interface. Memory stays single-user and shared across admitted bots; selecting one profile does not create a private memory store for it. Disabled memory is not enabled automatically.
 
@@ -42,6 +43,10 @@ The knowledge base stores normalized work text with provenance. The task retains
 ## Progress, recovery and application
 
 Persist source cursors, content identities, analysis results and per-output receipts in the configured data root. A successful page checkpoint can resume after leaving the page or restarting Core. An unknown discovery total uses indeterminate progress. Search IDs or snippets are not counted as fetched full text, and finishing a query does not prove complete account-history coverage.
+
+Historical message search uses the task's fixed `created_at` timestamp as `end_time` on every page and retry. The worker passes this cutoff through the pinned CLI's `--end` option; new messages do not extend the task's search window. Existing source snapshots remain intact.
+
+`POST /api/v1/virtual-person/tasks/{task_id}/use-collected` persists the explicit approval as `use_collected`. Its `can_use_collected` flag allows tasks with saved materials and no frozen application, including cancelled, paused and failed tasks. An in-flight collection page finishes its snapshots, counters and cursor checkpoint before collection stops; the worker starts no further pages. Analysis, restart recovery and automatic application retain that approval, including a saved `ready` checkpoint. Repeated requests do not repeat completed outputs. Cancelling the operation keeps its saved materials; Retry then resumes only analysis or unfinished writes, while the ordinary flow's Retry still resumes unfinished collection. Source failures and untouched cursors remain visible, and early application is marked partial when collection is unfinished.
 
 Use source-version-specific knowledge document IDs and stable memory source/session IDs. Lost acknowledgements and retries reuse the same persisted payload. Repeated initialization handles new or changed sources without treating a transiently missing source as remote deletion. User edits to managed output require conflict handling instead of replacement.
 

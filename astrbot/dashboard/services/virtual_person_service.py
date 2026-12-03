@@ -109,7 +109,12 @@ class VirtualPersonService:
             self._tasks = {row.scope_id: copy.deepcopy(row.value) for row in records}
             self._initialized = True
             for record in self._tasks.values():
-                if record["status"] in ACTIVE or record["status"] == "paused":
+                if (
+                    record["status"] in ACTIVE
+                    or record["status"] == "paused"
+                    or record["status"] == "ready"
+                    and record.get("use_collected")
+                ):
                     self._schedule(record, recovering=True)
 
     async def close(self) -> None:
@@ -229,12 +234,26 @@ class VirtualPersonService:
             if application
             else None
         )
-        result["can_apply"] = bool(record.get("draft")) and record["status"] == "ready"
+        result["use_collected"] = record.get("use_collected", False)
+        result["can_use_collected"] = (
+            bool(record["_materials"])
+            and application is None
+            and not result["use_collected"]
+            and record["stage"] != "TASK_SUPERSEDED"
+            and record["status"]
+            in {"collecting", "analyzing", "cancelled", "paused", "failed", "ready"}
+        )
+        result["can_apply"] = (
+            bool(record.get("draft"))
+            and record["status"] == "ready"
+            and not result["use_collected"]
+        )
         result["can_retry"] = (
             record["stage"] != "TASK_SUPERSEDED"
             and (
                 record["status"] in {"partial", "failed", "paused", "cancelled"}
                 or record["status"] == "ready"
+                and not result["use_collected"]
                 and any(progress["retry"] for progress in record["_sources"].values())
             )
             and (
@@ -257,6 +276,11 @@ class VirtualPersonService:
 
         async def write():
             async with self._save_lock:
+                if key == "task":
+                    # Page checkpoints may have queued before the approval changed.
+                    snapshot["use_collected"] = self._tasks[scope_id].get(
+                        "use_collected", False
+                    )
                 await self.db.insert_preference_or_update(
                     "virtual_person", scope_id, key, snapshot
                 )
@@ -303,6 +327,73 @@ class VirtualPersonService:
                 await asyncio.gather(worker, return_exceptions=True)
             return self._public(record)
 
+    async def use_collected(self, task_id: str) -> dict:
+        """Approve generation and application using the task's saved materials."""
+        await self.initialize()
+        async with self._lock:
+            if self._closed:
+                raise _error("SERVICE_CLOSED", 503)
+            record = self._get(task_id)
+            self._exclusive(task_id)
+            await self._identity(record)
+            if record.get("use_collected"):
+                return self._public(record)
+            if not record["_materials"]:
+                raise _error("NO_MATERIALS")
+            if not self._public(record)["can_use_collected"]:
+                raise _error("TASK_NOT_READY")
+            config = self.core.astrbot_config_mgr.confs.get(record["profile_id"])
+            if config is None:
+                raise _error("PROFILE_UNAVAILABLE")
+            if config.get("agent", {}).get("runtime") != "astrbot":
+                raise _error("UNSUPPORTED_RUNTIME")
+            if await self._provider(config) is None:
+                raise _error("MODEL_UNAVAILABLE")
+            worker = self._workers.get(task_id)
+            if (
+                worker is not None
+                and not worker.done()
+                and record["status"] not in ACTIVE
+                and record["stage"] != "waiting_employee"
+            ):
+                await asyncio.shield(asyncio.gather(worker, return_exceptions=True))
+            record = self._get(task_id)
+            if record.get("use_collected"):
+                return self._public(record)
+            if not self._public(record)["can_use_collected"]:
+                raise _error("TASK_NOT_READY")
+
+            async def publish():
+                record["use_collected"] = True
+                if record["status"] == "collecting":
+                    record["stage"] = "finishing_collection"
+                else:
+                    record.update(status="analyzing", stage="analyzing")
+                try:
+                    await self._save(record)
+                except Exception as exc:
+                    record["use_collected"] = False
+                    worker = self._workers.get(task_id)
+                    if worker is not None and not worker.done():
+                        worker.cancel()
+                        await asyncio.gather(worker, return_exceptions=True)
+                    record.update(status="failed", stage="INITIALIZATION_FAILED")
+                    try:
+                        await self._save(record)
+                    except Exception as checkpoint_error:
+                        _report(record, "direct_approval_checkpoint", checkpoint_error)
+                    _report(record, "direct_approval_publication", exc)
+                    raise _error("INITIALIZATION_FAILED", 503) from exc
+                self._schedule(record)
+
+            publishing = asyncio.create_task(publish())
+            try:
+                await asyncio.shield(publishing)
+            except asyncio.CancelledError:
+                await publishing
+                raise
+            return self._public(record)
+
     async def retry(self, task_id: str) -> dict:
         await self.initialize()
         async with self._lock:
@@ -315,7 +406,11 @@ class VirtualPersonService:
             await self._identity(record)
             worker = self._workers.get(task_id)
             if worker is not None and not worker.done():
-                if record["status"] in ACTIVE or record["stage"] == "waiting_employee":
+                if (
+                    record["status"] in ACTIVE
+                    or record["stage"] == "waiting_employee"
+                    or record.get("use_collected")
+                ):
                     return self._public(record)
                 await asyncio.shield(worker)
             if not self._public(record)["can_retry"]:
@@ -338,6 +433,10 @@ class VirtualPersonService:
                     or issue["code"] != "APPLICATION_PUBLISH_FAILED"
                 ]
                 record.update(status="applying", stage="applying")
+                await self._save(record)
+                self._schedule(record)
+            elif record.get("use_collected"):
+                record.update(status="analyzing", stage="analyzing")
                 await self._save(record)
                 self._schedule(record)
             elif retry_sources:
@@ -439,7 +538,10 @@ class VirtualPersonService:
                 raise _error("TASK_NOT_READY")
             worker = self._workers.get(task_id)
             if worker is not None and not worker.done():
-                await asyncio.shield(worker)
+                if worker is not asyncio.current_task():
+                    if record.get("use_collected"):
+                        raise _error("TASK_BUSY")
+                    await asyncio.shield(worker)
             await self._identity(record)
             if (
                 self.core.astrbot_config_mgr.confs[record["profile_id"]]
@@ -1003,6 +1105,7 @@ class VirtualPersonService:
                 output["status"] == "completed" for output in record["outputs"].values()
             )
             and not record["issues"]
+            and all(progress["done"] for progress in record["_sources"].values())
             else "partial"
         )
         record["stage"] = "finished"
@@ -1061,6 +1164,7 @@ class VirtualPersonService:
                 "account_name": str(identity.get("name") or ""),
                 "created_at": _now(),
                 "updated_at": _now(),
+                "use_collected": False,
                 "counts": {
                     source: dict.fromkeys(
                         ("discovered", "fetched", "skipped", "failed"), 0
@@ -1170,12 +1274,18 @@ class VirtualPersonService:
         for source in SOURCES:
             progress = record["_sources"][source]
             while not progress["done"]:
+                if record.get("use_collected"):
+                    return
                 record["stage"] = source
                 await self._save(record)
                 connection = await self._identity(record)
+                if record.get("use_collected"):
+                    return
                 try:
                     page = await connection.collect_initialization_page(
-                        source, copy.deepcopy(progress["cursor"])
+                        source,
+                        copy.deepcopy(progress["cursor"]),
+                        end_time=record["created_at"],
                     )
                 except Exception as exc:
                     await self._identity(record)
@@ -1356,10 +1466,15 @@ class VirtualPersonService:
             if record["draft"] is not None:
                 record.update(status="ready", stage="ready")
                 await self._save(record)
-                return
-            await self._collect(record)
-            await self._analyze(record)
-            if record.get("_application"):
+            else:
+                if not record.get("use_collected"):
+                    await self._collect(record)
+                await self._analyze(record)
+            if record.get("use_collected"):
+                try:
+                    await self.apply(record["id"])
+                finally:
+                    record = self._get(record["id"])
                 await self._apply_outputs(record)
         except asyncio.CancelledError:
             if record["status"] != "cancelled":

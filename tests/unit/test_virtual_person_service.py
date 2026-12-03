@@ -81,12 +81,14 @@ class EmployeeFixture:
             "meetings": [page()],
         }
         self.calls = []
+        self.end_times = []
         self.block = None
 
     async def initialization_identity(self):
         return copy.deepcopy(self.identity)
 
-    async def collect_initialization_page(self, source, cursor=None):
+    async def collect_initialization_page(self, source, cursor=None, *, end_time):
+        self.end_times.append(end_time)
         self.calls.append((source, copy.deepcopy(cursor)))
         if self.block is not None:
             await self.block.wait()
@@ -376,6 +378,334 @@ async def test_collection_keeps_partial_sources_and_owner_attribution_before_pre
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["ready", "cancelled", "paused", "failed"])
+async def test_use_collected_generates_and_applies_saved_materials_once(host, status):
+    remote = enable_memory(host)
+    remote.finish.set()
+    task = await host.service.start()
+    await settled(host.service, task["id"])
+    record = host.service._tasks[task["id"]]
+    record["status"] = status
+    await host.service._save(record)
+    assert (await host.service.task(task["id"]))["can_use_collected"]
+    calls = copy.deepcopy(host.employee.calls)
+    await host.service.use_collected(task["id"])
+    await host.service.use_collected(task["id"])
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["status"] == "partial", result
+    assert result["use_collected"] and not result["can_use_collected"]
+    assert not result["can_apply"]
+    assert all(output["status"] == "completed" for output in result["outputs"].values())
+    assert result["review"] is not None
+    before = (
+        len(remote.calls),
+        len(await host.persona.get_all_personas()),
+        len(await host.knowledge.list_kbs()),
+    )
+    assert await host.service.use_collected(task["id"]) == result
+    assert host.employee.calls == calls
+    assert before == (
+        len(remote.calls),
+        len(await host.persona.get_all_personas()),
+        len(await host.knowledge.list_kbs()),
+    )
+
+
+@pytest.mark.asyncio
+async def test_use_collected_stops_after_the_inflight_page_is_saved(host):
+    remote = enable_memory(host)
+    remote.finish.set()
+    original = host.employee.collect_initialization_page
+    host.employee.pages["messages"][0] = page(
+        copy.deepcopy(host.employee.pages["messages"][1]["items"]), cursor={"page": 1}
+    )
+    host.employee.pages["messages"][1] = page(
+        [material("messages:last", "The current page is retained.")], cursor={"page": 2}
+    )
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def fetch(source, cursor=None, *, end_time):
+        if source == "messages" and cursor == {"page": 1}:
+            entered.set()
+            await release.wait()
+        return await original(source, cursor, end_time=end_time)
+
+    host.employee.collect_initialization_page = fetch
+    task = await host.service.start()
+    await asyncio.wait_for(entered.wait(), 5)
+    selected = await host.service.use_collected(task["id"])
+    assert selected["use_collected"] and selected["stage"] == "finishing_collection"
+    assert host.model.calls == []
+    release.set()
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["status"] == "partial", result
+    assert result["counts"]["messages"]["fetched"] == 4
+    assert host.employee.calls == [("messages", None), ("messages", {"page": 1})]
+    assert host.service._tasks[task["id"]]["_sources"]["messages"]["cursor"] == {
+        "page": 2
+    }
+    assert all(output["status"] == "completed" for output in result["outputs"].values())
+
+
+@pytest.mark.asyncio
+async def test_use_collected_does_not_start_a_page_after_its_identity_check(host):
+    remote = enable_memory(host)
+    remote.finish.set()
+    host.employee.pages["messages"][0] = page(
+        copy.deepcopy(host.employee.pages["messages"][1]["items"]), cursor={"page": 1}
+    )
+    original = host.employee.initialization_identity
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def identity():
+        if (
+            asyncio.current_task().get_name().startswith("virtual-person-")
+            and len(host.employee.calls) == 1
+        ):
+            entered.set()
+            await release.wait()
+        return await original()
+
+    host.employee.initialization_identity = identity
+    task = await host.service.start()
+    await asyncio.wait_for(entered.wait(), 5)
+    await host.service.use_collected(task["id"])
+    release.set()
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["status"] == "partial", result
+    assert host.employee.calls == [("messages", None)]
+
+
+@pytest.mark.asyncio
+async def test_use_collected_requires_saved_materials_and_current_identity(host):
+    host.employee.block = asyncio.Event()
+    task = await host.service.start()
+    assert not (await host.service.task(task["id"]))["can_use_collected"]
+    with pytest.raises(ApiError) as caught:
+        await host.service.use_collected(task["id"])
+    assert caught.value.data == {"code": "NO_MATERIALS"}
+    host.employee.block.set()
+    await settled(host.service, task["id"])
+    host.employee.identity["open_id"] = "another-employee"
+    with pytest.raises(ApiError) as caught:
+        await host.service.use_collected(task["id"])
+    assert caught.value.data == {"code": "ACCOUNT_CHANGED"}
+    host.employee.identity["authorized"] = False
+    with pytest.raises(ApiError) as caught:
+        await host.service.use_collected(task["id"])
+    assert caught.value.data == {"code": "EMPLOYEE_UNAVAILABLE"}
+    assert not (await host.service.task(task["id"]))["use_collected"]
+    assert await host.knowledge.list_kbs() == []
+
+
+@pytest.mark.asyncio
+async def test_use_collected_survives_restart_without_resuming_collection(host):
+    remote = enable_memory(host)
+    remote.finish.set()
+    original = host.employee.collect_initialization_page
+    host.employee.pages["messages"][0] = page(
+        copy.deepcopy(host.employee.pages["messages"][1]["items"]), cursor={"page": 1}
+    )
+    entered = asyncio.Event()
+
+    async def fetch(source, cursor=None, *, end_time):
+        if source == "messages" and cursor == {"page": 1}:
+            entered.set()
+            await asyncio.Event().wait()
+        return await original(source, cursor, end_time=end_time)
+
+    host.employee.collect_initialization_page = fetch
+    task = await host.service.start()
+    await asyncio.wait_for(entered.wait(), 5)
+    await host.service.use_collected(task["id"])
+    await host.service.close()
+    calls = copy.deepcopy(host.employee.calls)
+    resumed = VirtualPersonService(host.service.core, host.db)
+    try:
+        await resumed.initialize()
+        result = await settled(resumed, task["id"], ("completed", "partial", "failed"))
+        assert result["status"] == "partial", result
+        assert result["use_collected"] and result["review"] is not None
+        assert host.employee.calls == calls
+        assert all(
+            output["status"] == "completed" for output in result["outputs"].values()
+        )
+    finally:
+        await resumed.close()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_direct_analysis_retries_without_fetching_saved_sources(host):
+    remote = enable_memory(host)
+    remote.finish.set()
+    task = await host.service.start()
+    ready = await settled(host.service, task["id"])
+    record = host.service._tasks[task["id"]]
+    record.update(draft=None, _analysis=[], _merges=[], status="failed")
+    await host.service._save(record)
+    host.model.block = asyncio.Event()
+    await host.service.use_collected(task["id"])
+    async with asyncio.timeout(5):
+        while len(host.model.calls) < 2:
+            await asyncio.sleep(0.01)
+    cancelled = await host.service.cancel(task["id"])
+    assert cancelled["status"] == "cancelled" and cancelled["use_collected"]
+    assert (await host.service.use_collected(task["id"]))["status"] == "cancelled"
+    host.model.block = None
+    calls = copy.deepcopy(host.employee.calls)
+    await host.service.retry(task["id"])
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["status"] == "partial", result
+    assert host.employee.calls == calls
+    assert result["draft"]["revision"] == ready["draft"]["revision"]
+
+
+@pytest.mark.asyncio
+async def test_restart_applies_an_approved_ready_checkpoint_without_manual_review(host):
+    remote = enable_memory(host)
+    remote.finish.set()
+    task = await host.service.start()
+    await settled(host.service, task["id"])
+    await host.service.close()
+    record = host.service._tasks[task["id"]]
+    record["use_collected"] = True
+    await host.service._save(record)
+    stored = await host.db.get_preference("virtual_person", task["id"], "task")
+    assert stored.value["status"] == "ready" and stored.value["use_collected"]
+    resumed = VirtualPersonService(host.core, host.db)
+    try:
+        await resumed.initialize()
+        result = await settled(resumed, task["id"], ("completed", "partial", "failed"))
+        assert result["status"] == "partial", result
+        assert result["review"] is not None
+        assert all(
+            output["status"] == "completed" for output in result["outputs"].values()
+        )
+    finally:
+        await resumed.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("after_write", [False, True])
+async def test_direct_approval_save_failure_preserves_the_latest_page_without_writes(
+    host, monkeypatch, after_write
+):
+    remote = enable_memory(host)
+    remote.finish.set()
+    original_page = host.employee.collect_initialization_page
+    host.employee.pages["messages"][0] = page(
+        copy.deepcopy(host.employee.pages["messages"][1]["items"]), cursor={"page": 1}
+    )
+    host.employee.pages["messages"][1] = page(
+        [material("messages:last", "The completed page remains saved.")],
+        cursor={"page": 2},
+    )
+    page_entered, page_release = asyncio.Event(), asyncio.Event()
+    save_entered, save_release = asyncio.Event(), asyncio.Event()
+
+    async def fetch(source, cursor=None, *, end_time):
+        if cursor == {"page": 1}:
+            page_entered.set()
+            await page_release.wait()
+        return await original_page(source, cursor, end_time=end_time)
+
+    host.employee.collect_initialization_page = fetch
+    task = await host.service.start()
+    await asyncio.wait_for(page_entered.wait(), 5)
+    original_save = host.db.insert_preference_or_update
+    failure = [True]
+
+    async def persist(scope, scope_id, key, value):
+        if (
+            scope == "virtual_person"
+            and key == "task"
+            and value.get("use_collected")
+            and failure
+        ):
+            failure.pop()
+            save_entered.set()
+            await save_release.wait()
+            if after_write:
+                await original_save(scope, scope_id, key, value)
+            raise OSError("Fixture approval persistence failure")
+        return await original_save(scope, scope_id, key, value)
+
+    monkeypatch.setattr(host.db, "insert_preference_or_update", persist)
+    request = asyncio.create_task(host.service.use_collected(task["id"]))
+    await asyncio.wait_for(save_entered.wait(), 5)
+    page_release.set()
+    record = host.service._tasks[task["id"]]
+    async with asyncio.timeout(5):
+        while record["counts"]["messages"]["fetched"] != 4:
+            await asyncio.sleep(0.01)
+    checkpoint = copy.deepcopy(
+        {key: record[key] for key in ("_materials", "_sources", "counts")}
+    )
+    save_release.set()
+    with pytest.raises(ApiError) as caught:
+        await request
+    assert caught.value.status_code == 503
+    assert record["status"] == "failed" and not record["use_collected"]
+    assert {key: record[key] for key in checkpoint} == checkpoint
+    stored = await host.db.get_preference("virtual_person", task["id"], "task")
+    assert not stored.value["use_collected"]
+    assert {key: stored.value[key] for key in checkpoint} == checkpoint
+    assert await host.knowledge.list_kbs() == [] and remote.calls == []
+    await host.service.close()
+    resumed = VirtualPersonService(host.core, host.db)
+    try:
+        await resumed.initialize()
+        await asyncio.sleep(0.01)
+        assert (await resumed.task(task["id"]))["status"] == "failed"
+        assert host.employee.calls == [("messages", None), ("messages", {"page": 1})]
+        await resumed.use_collected(task["id"])
+        result = await settled(resumed, task["id"], ("completed", "partial", "failed"))
+        assert result["status"] == "partial", result
+        assert host.employee.calls == [("messages", None), ("messages", {"page": 1})]
+    finally:
+        await resumed.close()
+
+
+@pytest.mark.asyncio
+async def test_direct_approval_publication_drains_after_request_cancellation(
+    host, monkeypatch
+):
+    remote = enable_memory(host)
+    remote.finish.set()
+    task = await host.service.start()
+    await settled(host.service, task["id"])
+    original_save = host.db.insert_preference_or_update
+    entered, release = asyncio.Event(), asyncio.Event()
+    first = [True]
+
+    async def persist(scope, scope_id, key, value):
+        if (
+            scope == "virtual_person"
+            and key == "task"
+            and value.get("use_collected")
+            and first
+        ):
+            first.pop()
+            entered.set()
+            await release.wait()
+        return await original_save(scope, scope_id, key, value)
+
+    monkeypatch.setattr(host.db, "insert_preference_or_update", persist)
+    request = asyncio.create_task(host.service.use_collected(task["id"]))
+    await asyncio.wait_for(entered.wait(), 5)
+    request.cancel()
+    await asyncio.sleep(0)
+    assert not request.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["status"] == "partial" and result["use_collected"], result
+    assert all(output["status"] == "completed" for output in result["outputs"].values())
+    assert await host.service.use_collected(task["id"]) == result
+
+
+@pytest.mark.asyncio
 async def test_close_recovers_after_checkpoint_and_waits_for_same_employee(
     host, monkeypatch
 ):
@@ -385,11 +715,11 @@ async def test_close_recovers_after_checkpoint_and_waits_for_same_employee(
     entered = asyncio.Event()
     collect = host.employee.collect_initialization_page
 
-    async def blocked(source, cursor=None):
+    async def blocked(source, cursor=None, *, end_time):
         if source == "messages" and cursor == {"page": 1}:
             entered.set()
             await asyncio.Event().wait()
-        return await collect(source, cursor)
+        return await collect(source, cursor, end_time=end_time)
 
     host.employee.collect_initialization_page = blocked
     task = await host.service.start()
@@ -723,12 +1053,12 @@ async def test_retry_recovers_transient_source_failure_without_replaying_complet
     original = host.employee.collect_initialization_page
     failed = False
 
-    async def fetch(source, cursor=None):
+    async def fetch(source, cursor=None, *, end_time):
         nonlocal failed
         if source == "messages" and cursor == {"page": 1} and not failed:
             failed = True
             raise RuntimeError("An external failure containing private fixture data")
-        return await original(source, cursor)
+        return await original(source, cursor, end_time=end_time)
 
     host.employee.collect_initialization_page = fetch
     task = await host.service.start()
@@ -761,12 +1091,12 @@ async def test_source_issue_codes_and_counts_survive_retry_of_a_later_rpc(host):
     original = host.employee.collect_initialization_page
     failed = False
 
-    async def fetch(source, cursor=None):
+    async def fetch(source, cursor=None, *, end_time):
         nonlocal failed
         if source == "messages" and cursor == {"page": 1} and not failed:
             failed = True
             raise RuntimeError("A transient external failure")
-        return await original(source, cursor)
+        return await original(source, cursor, end_time=end_time)
 
     host.employee.collect_initialization_page = fetch
     task = await host.service.start()
@@ -803,7 +1133,7 @@ async def test_source_failed_rpc_preserves_next_page_and_finishes_other_sources(
     attempts = []
     failed = False
 
-    async def fetch(source, cursor=None):
+    async def fetch(source, cursor=None, *, end_time):
         nonlocal failed
         attempts.append((source, copy.deepcopy(cursor)))
         if source == "messages" and cursor == {"page": 1} and not failed:
@@ -811,7 +1141,7 @@ async def test_source_failed_rpc_preserves_next_page_and_finishes_other_sources(
             raise WorkerError(
                 "Initialization source temporarily failed", code="SOURCE_FAILED"
             )
-        return await original(source, cursor)
+        return await original(source, cursor, end_time=end_time)
 
     host.employee.collect_initialization_page = fetch
     task = await host.service.start()
@@ -832,6 +1162,7 @@ async def test_source_failed_rpc_preserves_next_page_and_finishes_other_sources(
     assert attempts.count(("messages", {"page": 1})) == 2
     assert attempts.count(("documents", None)) == 1
     assert attempts.count(("meetings", None)) == 1
+    assert set(host.employee.end_times) == {task["created_at"]}
 
 
 @pytest.mark.asyncio
@@ -1251,8 +1582,8 @@ async def test_account_change_pauses_history_and_cannot_be_retried_as_another_em
 ):
     original = host.employee.collect_initialization_page
 
-    async def change_account(source, cursor=None):
-        result = await original(source, cursor)
+    async def change_account(source, cursor=None, *, end_time):
+        result = await original(source, cursor, end_time=end_time)
         host.employee.identity["open_id"] = "different-employee"
         return result
 

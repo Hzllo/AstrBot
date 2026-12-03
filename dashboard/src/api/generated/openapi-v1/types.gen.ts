@@ -4437,6 +4437,16 @@ export type RetryVirtualPersonTaskResponse = (SuccessEnvelope);
 
 export type RetryVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);
 
+export type UseCollectedVirtualPersonTaskData = {
+    path: {
+        task_id: string;
+    };
+};
+
+export type UseCollectedVirtualPersonTaskResponse = (SuccessEnvelope);
+
+export type UseCollectedVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);
+
 export type ApplyVirtualPersonTaskData = {
     body: VirtualPersonApplyRequest;
     path: {

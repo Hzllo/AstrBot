@@ -45,6 +45,8 @@ export interface VirtualPersonTask {
   outputs: Record<'persona' | 'knowledge_base' | 'memory', VirtualPersonOutput>;
   can_apply: boolean;
   can_retry: boolean;
+  can_use_collected: boolean;
+  use_collected: boolean;
 }
 
 export interface VirtualPersonStatus {
@@ -68,5 +70,6 @@ export interface VirtualPersonApi {
   task(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   cancel(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   retry(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
+  useCollected(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   apply(taskId: string, body: VirtualPersonApply, signal?: AbortSignal): Response<VirtualPersonTask>;
 }

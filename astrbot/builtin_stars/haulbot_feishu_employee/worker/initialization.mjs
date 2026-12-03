@@ -1,6 +1,7 @@
 // Read-only collectors for official larksuite/cli 1.0.100; see source.json.
 import { mkdir, readFile, realpath, stat, chmod } from "node:fs/promises";
 import { join, relative, isAbsolute, sep } from "node:path";
+import { toLarkSearchIso } from "./polling.mjs";
 const sources = new Set(["messages", "documents", "meetings"]);
 
 function fail(code, message) {
@@ -691,16 +692,21 @@ export async function initializationIdentity(worker) {
 
 export async function collectInitializationPage(
   worker,
-  { source, cursor = null },
+  { source, cursor = null, end_time },
 ) {
+  const fixedEnd =
+    typeof end_time === "string" && /(?:Z|[+-]\d{2}:\d{2})$/.test(end_time)
+      ? iso(end_time)
+      : null;
   if (
     !sources.has(source) ||
+    !fixedEnd ||
     (cursor !== null &&
       (!cursor || typeof cursor !== "object" || Array.isArray(cursor)))
   )
     throw fail(
       "INVALID_REQUEST",
-      "A valid initialization source and cursor are required",
+      "A valid initialization source, cursor and fixed end time are required",
     );
   const identity = await initializationIdentity(worker);
   if (!identity.authorized)
@@ -718,6 +724,11 @@ export async function collectInitializationPage(
       "IDENTITY_MISMATCH",
       "The initialization cursor belongs to another employee",
     );
+  if (cursor?.end_time && cursor.end_time !== fixedEnd)
+    throw fail(
+      "INVALID_REQUEST",
+      "The initialization end time must remain fixed",
+    );
   const state = cursor
     ? structuredClone(cursor)
     : {
@@ -726,6 +737,7 @@ export async function collectInitializationPage(
         tenant_key: identity.tenant_key,
         page_token: "",
       };
+  state.end_time = fixedEnd;
   const result = page();
   if (source === "documents") return collectDocuments(worker, state);
   if (source === "meetings") return collectMeetings(worker, state);
@@ -735,6 +747,8 @@ export async function collectInitializationPage(
     "+messages-search",
     "--query",
     "",
+    "--end",
+    toLarkSearchIso(new Date(fixedEnd)),
     "--page-size",
     "30",
     "--no-reactions",

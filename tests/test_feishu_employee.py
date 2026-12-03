@@ -1180,7 +1180,10 @@ async def test_worker_initialization_preserves_document_body_above_one_megabyte(
     client = WorkerClient(lambda *_: None)
     await client.open(Path(sys.executable), script)
     try:
-        page = await client.request("initialization.collect", {"source": "documents"})
+        page = await client.request(
+            "initialization.collect",
+            {"source": "documents", "end_time": "2026-12-03T01:00:00+00:00"},
+        )
         assert len(page["items"][0]["text"]) == 2 * 1024 * 1024
     finally:
         await client.close()

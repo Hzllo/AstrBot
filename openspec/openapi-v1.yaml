@@ -6357,6 +6357,34 @@ paths:
         schema:
           type: string
           pattern: ^[a-f0-9]{32}$
+  /api/v1/virtual-person/tasks/{task_id}/use-collected:
+    post:
+      tags:
+      - Virtual Person
+      summary: Generate and apply using saved materials after the current page checkpoint
+      operationId: useCollectedVirtualPersonTask
+      security:
+      - BearerAuth: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-f0-9]{32}$
   /api/v1/virtual-person/tasks/{task_id}/apply:
     post:
       tags:

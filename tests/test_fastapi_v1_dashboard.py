@@ -5495,6 +5495,7 @@ async def test_chat_transcription_requires_auth_and_passes_selected_provider(
         ("GET", "/api/v1/virtual-person/tasks/" + "a" * 32, None),
         ("POST", "/api/v1/virtual-person/tasks/" + "a" * 32 + "/cancel", None),
         ("POST", "/api/v1/virtual-person/tasks/" + "a" * 32 + "/retry", None),
+        ("POST", "/api/v1/virtual-person/tasks/" + "a" * 32 + "/use-collected", None),
         ("POST", "/api/v1/virtual-person/tasks/" + "a" * 32 + "/apply", {}),
     ],
 )
@@ -5516,6 +5517,7 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
         apply=AsyncMock(return_value={**task, "status": "applying"}),
         cancel=AsyncMock(return_value={**task, "status": "cancelled"}),
         retry=AsyncMock(return_value={**task, "status": "collecting"}),
+        use_collected=AsyncMock(return_value={**task, "status": "analyzing", "use_collected": True}),
     )
     asgi_app.state.services.virtual_person = service
     headers = _jwt_headers()
@@ -5543,12 +5545,12 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
     assert response.status_code == 200
     assert response.json()["data"]["status"] == "applying"
     service.apply.assert_awaited_once_with(task_id, **review)
-    for action in ("cancel", "retry"):
+    for action in ("cancel", "retry", "use-collected"):
         response = await asgi_client.post(
             f"/api/v1/virtual-person/tasks/{task_id}/{action}", headers=headers
         )
         assert response.status_code == 200
-        getattr(service, action).assert_awaited_once_with(task_id)
+        getattr(service, action.replace("-", "_")).assert_awaited_once_with(task_id)
 
 
 @pytest.mark.asyncio
@@ -5596,6 +5598,7 @@ def test_virtual_person_runtime_matches_committed_api_contract(asgi_app):
         "/tasks/{task_id}": ("get", "getVirtualPersonTask"),
         "/tasks/{task_id}/cancel": ("post", "cancelVirtualPersonTask"),
         "/tasks/{task_id}/retry": ("post", "retryVirtualPersonTask"),
+        "/tasks/{task_id}/use-collected": ("post", "useCollectedVirtualPersonTask"),
         "/tasks/{task_id}/apply": ("post", "applyVirtualPersonTask"),
     }
     for suffix, (method, operation_id) in expected.items():

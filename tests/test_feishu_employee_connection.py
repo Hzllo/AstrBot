@@ -831,19 +831,31 @@ async def test_initialization_boundary_uses_fixed_readonly_rpc_and_preserves_cur
             "name": "Employee",
         }
         cursor = {"stage": "reading", "page_token": "opaque-saved"}
-        result = await connection.collect_initialization_page("documents", cursor)
+        end_time = "2026-12-03T01:00:00+00:00"
+        result = await connection.collect_initialization_page(
+            "documents", cursor, end_time=end_time
+        )
         assert result["next_cursor"] == {"page_token": "opaque-next"}
         assert result["issues"] == [{"code": "SOURCE_UNAVAILABLE", "count": 1}]
         assert cursor == {"stage": "reading", "page_token": "opaque-saved"}
         worker.request.assert_awaited_with(
             "initialization.collect",
-            {"source": "documents", "cursor": cursor},
+            {"source": "documents", "cursor": cursor, "end_time": end_time},
             timeout=45,
         )
         assert connection.employee_status == before
         assert runtime.registration.await_count == 0
     finally:
         await connection.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end_time", [None, "", "not-a-date", "2026-12-03T01:00:00"])
+async def test_initialization_page_requires_a_fixed_timezone_aware_cutoff(end_time):
+    connection = EmployeeConnection()
+    with pytest.raises(ValueError, match="fixed timezone-aware"):
+        await connection.collect_initialization_page("messages", end_time=end_time)
+    assert connection.worker is None
 
 
 @pytest.mark.asyncio

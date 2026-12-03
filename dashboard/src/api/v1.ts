@@ -93,6 +93,9 @@ export const virtualPersonApi: VirtualPersonApi = {
   retry(taskId, signal) {
     return typed<VirtualPersonTask>(openApiV1.retryVirtualPersonTask({ path: { task_id: taskId }, signal }));
   },
+  useCollected(taskId, signal) {
+    return typed<VirtualPersonTask>(openApiV1.useCollectedVirtualPersonTask({ path: { task_id: taskId }, signal }));
+  },
   apply(taskId, body, signal) {
     return typed<VirtualPersonTask>(openApiV1.applyVirtualPersonTask({ path: { task_id: taskId }, body, signal }));
   },

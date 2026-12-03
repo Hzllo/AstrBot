@@ -1,3 +1,4 @@
+const initializationEnd = "2030-01-01T00:00:00.000Z";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
@@ -1966,6 +1967,7 @@ test("initialization reads old messages one page at a time without activating li
     name: "Employee",
   });
   const first = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "messages",
   });
   assert.equal(first.ok, true);
@@ -1978,6 +1980,7 @@ test("initialization reads old messages one page at a time without activating li
   await s.restart();
   await s.configure({ routes: [] });
   const second = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "messages",
     cursor: first.result.next_cursor,
   });
@@ -2043,11 +2046,13 @@ test("initialization continues past a forbidden document without stopping live r
   await s.ready({ poll_interval_ms: 1000 });
   await s.request("start");
   const discovered = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "documents",
   });
   assert.equal(discovered.ok, true);
   assert.equal(discovered.result.discovered, 2);
   const forbidden = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "documents",
     cursor: discovered.result.next_cursor,
   });
@@ -2058,6 +2063,7 @@ test("initialization continues past a forbidden document without stopping live r
   ]);
   assert.ok(forbidden.result.next_cursor);
   const readable = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "documents",
     cursor: forbidden.result.next_cursor,
   });
@@ -2136,6 +2142,7 @@ test("initialization discovers independent Minutes and Note content without reco
   let cursor = null;
   for (let calls = 0; calls < 20; calls += 1) {
     const response = await s.request("initialization.collect", {
+      end_time: initializationEnd,
       source: "meetings",
       cursor,
     });
@@ -2209,6 +2216,7 @@ test("initialization can discover readable Drive and personal Wiki documents whe
   let cursor = null;
   for (let attempt = 0; attempt < 12; attempt += 1) {
     const response = await s.request("initialization.collect", {
+      end_time: initializationEnd,
       source: "documents",
       cursor,
     });
@@ -2274,6 +2282,7 @@ test("initialization style samples exclude quoted voices and mark only confirmed
     ],
   });
   const response = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "messages",
   });
   assert.equal(response.ok, true);
@@ -2354,6 +2363,7 @@ test("initialization reads complete unified transcript files and rejects outside
   let cursor = null;
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const response = await s.request("initialization.collect", {
+      end_time: initializationEnd,
       source: "meetings",
       cursor,
     });
@@ -2377,6 +2387,7 @@ test("initialization pauses for a truly expired credential instead of treating i
   await s.ready({ poll_interval_ms: 1000 });
   await s.request("start");
   const response = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "documents",
   });
   assert.equal(response.ok, false);
@@ -2411,9 +2422,11 @@ test("initialization never follows a transcript directory symlink outside privat
     process.platform === "win32" ? "junction" : "dir",
   );
   const discovery = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "meetings",
   });
   const result = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "meetings",
     cursor: discovery.result.next_cursor,
   });
@@ -2440,6 +2453,7 @@ test("initialization reports a cycling search cursor instead of repeating histor
   });
   await s.ready({ routes: [] });
   let response = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "messages",
   });
   assert.ok(
@@ -2447,6 +2461,7 @@ test("initialization reports a cycling search cursor instead of repeating histor
   );
   for (let page = 0; page < 2; page += 1)
     response = await s.request("initialization.collect", {
+      end_time: initializationEnd,
       source: "messages",
       cursor: response.result.next_cursor,
     });
@@ -2584,6 +2599,7 @@ test("initialization unions exhausted search, recursive Drive, team Wiki and per
   let cursor = null;
   for (let call = 0; call < 40; call += 1) {
     const response = await s.request("initialization.collect", {
+      end_time: initializationEnd,
       source: "documents",
       cursor,
     });
@@ -2721,6 +2737,7 @@ test("initialization keeps document discovery paths independent after empty or i
       let cursor = null;
       for (let call = 0; call < 25; call += 1) {
         const response = await s.request("initialization.collect", {
+          end_time: initializationEnd,
           source: "documents",
           cursor,
         });
@@ -2784,11 +2801,13 @@ test("initialization replays only a failed message page after explicit retry and
   };
   await s.update({ read_responses: reads });
   const first = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "messages",
   });
   const cursor = structuredClone(first.result.next_cursor);
   assert.equal(first.result.items[0].source_id, "messages:om_before_failure");
   const failed = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "messages",
     cursor,
   });
@@ -2796,9 +2815,11 @@ test("initialization replays only a failed message page after explicit retry and
   assert.equal(failed.error.code, "SOURCE_FAILED");
   assert.equal(JSON.stringify(failed).includes("private detail"), false);
   const discovered = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "documents",
   });
   const document = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "documents",
     cursor: discovered.result.next_cursor,
   });
@@ -2819,6 +2840,7 @@ test("initialization replays only a failed message page after explicit retry and
   };
   await s.update({ read_responses: reads });
   const recovered = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "messages",
     cursor,
   });
@@ -2868,7 +2890,11 @@ test("initialization retries an ID-only message detail failure before advancing 
   });
   await s.ready({ routes: [] });
   const collect = (cursor) =>
-    s.request("initialization.collect", { source: "messages", cursor });
+    s.request("initialization.collect", {
+      end_time: initializationEnd,
+      source: "messages",
+      cursor,
+    });
   const first = await collect(null);
   assert.equal(first.result.items[0].source_id, "messages:om_completed");
   const cursor = structuredClone(first.result.next_cursor);
@@ -2956,7 +2982,11 @@ test("initialization retains a pending document and directory page for explicit 
   const s = await session(t, { read_responses: reads });
   await s.ready({ routes: [] });
   const collect = (cursor) =>
-    s.request("initialization.collect", { source: "documents", cursor });
+    s.request("initialization.collect", {
+      end_time: initializationEnd,
+      source: "documents",
+      cursor,
+    });
   let response = await collect(null);
   response = await collect(response.result.next_cursor);
   assert.equal(response.result.items[0].source_id, "documents:completedDoc");
@@ -3038,7 +3068,11 @@ test("initialization replays failed meeting discovery and embedded artifact erro
   const s = await session(t, { read_responses: reads });
   await s.ready({ routes: [] });
   const collect = (cursor) =>
-    s.request("initialization.collect", { source: "meetings", cursor });
+    s.request("initialization.collect", {
+      end_time: initializationEnd,
+      source: "meetings",
+      cursor,
+    });
   const failedDiscovery = await collect(null);
   assert.equal(failedDiscovery.ok, false);
   assert.equal(failedDiscovery.error.code, "SOURCE_FAILED");
@@ -3105,6 +3139,47 @@ test("initialization replays failed meeting discovery and embedded artifact erro
   );
 });
 
+test("initialization binds every message page to one fixed task end time", async (t) => {
+  const s = await session(t, {
+    pages: {
+      "": { messages: [], has_more: true, page_token: "fixed-next" },
+      "fixed-next": { messages: [], has_more: false },
+    },
+  });
+  await s.ready({ routes: [] });
+  const missing = await s.request("initialization.collect", {
+    source: "messages",
+  });
+  assert.equal(missing.error.code, "INVALID_REQUEST");
+  const first = await s.request("initialization.collect", {
+    source: "messages",
+    end_time: initializationEnd,
+  });
+  assert.equal(first.result.next_cursor.end_time, initializationEnd);
+  const changed = await s.request("initialization.collect", {
+    source: "messages",
+    cursor: first.result.next_cursor,
+    end_time: "2030-01-02T00:00:00.000Z",
+  });
+  assert.equal(changed.error.code, "INVALID_REQUEST");
+  const second = await s.request("initialization.collect", {
+    source: "messages",
+    cursor: first.result.next_cursor,
+    end_time: initializationEnd,
+  });
+  assert.equal(second.result.next_cursor, null);
+  const queries = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse)
+    .filter((args) => args.includes("+messages-search"));
+  assert.equal(queries.length, 2);
+  assert.deepEqual(
+    queries.map((args) => args[args.indexOf("--end") + 1]),
+    ["2030-01-01T08:00:00+08:00", "2030-01-01T08:00:00+08:00"],
+  );
+});
+
 test("initialization skips a missing document without making it a resumable network failure", async (t) => {
   const s = await session(t, {
     read_responses: {
@@ -3128,15 +3203,18 @@ test("initialization skips a missing document without making it a resumable netw
   });
   await s.ready({ routes: [] });
   const discovery = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "documents",
   });
   const missing = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "documents",
     cursor: discovery.result.next_cursor,
   });
   assert.equal(missing.ok, true);
   assert.equal(missing.result.failed, 1);
   const next = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "documents",
     cursor: missing.result.next_cursor,
   });
@@ -3151,6 +3229,7 @@ test("initialization exposes a timed-out CLI page as an explicit retry without a
   });
   await s.ready({ routes: [] });
   const timedOut = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "documents",
   });
   assert.equal(timedOut.ok, false);
@@ -3159,6 +3238,7 @@ test("initialization exposes a timed-out CLI page as an explicit retry without a
     read_responses: { "drive +search": { results: [], has_more: false } },
   });
   const resumed = await s.request("initialization.collect", {
+    end_time: initializationEnd,
     source: "documents",
   });
   assert.equal(resumed.ok, true);

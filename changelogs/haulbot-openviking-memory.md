@@ -8,6 +8,7 @@
 - Removed the Knowledge Bases introduction and legacy-view links.
 - Built-in system plugins stay enabled and cannot be disabled or removed through the UI or API.
 - Reused HaulBot login, components, generated API clients and all four WebUI languages. No second OpenViking login or embedded Studio interface is required.
+- Virtual persona initialization now offers **Generate and apply collected data** beside its existing review flow. It stops further collection, analyzes saved source material and automatically saves evidenced results without another review. Read failures remain visible; retries preserve completed results and do not resume collection after this choice.
 
 | Previous entry | Current entry |
 | --- | --- |

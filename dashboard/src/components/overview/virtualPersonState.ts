@@ -2,7 +2,7 @@ import { reactive } from 'vue';
 import { isAxiosError } from 'axios';
 import type { VirtualPersonApi, VirtualPersonStatus, VirtualPersonTask } from '@/api/virtualPerson';
 
-type Action = 'start' | 'cancel' | 'retry' | 'apply';
+type Action = 'start' | 'cancel' | 'retry' | 'apply' | 'useCollected';
 
 function safeErrorCode(error: unknown) {
   const code = isAxiosError<{ data?: { code?: unknown } }>(error) ? error.response?.data?.data?.code : undefined;
@@ -10,7 +10,7 @@ function safeErrorCode(error: unknown) {
 }
 
 export function virtualPersonRunning(task: VirtualPersonTask | null) {
-  return Boolean(task && (['collecting', 'analyzing', 'applying'].includes(task.status) || task.stage === 'waiting_employee'));
+  return Boolean(task && (['collecting', 'analyzing', 'applying'].includes(task.status) || task.stage === 'waiting_employee' || task.use_collected && task.status === 'ready'));
 }
 
 export function virtualPersonCanApply(task: VirtualPersonTask | null) {
@@ -139,7 +139,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
       if (disposed || !response) return;
       if (response.data.status !== 'ok') throw new Error(action);
       acceptTask(response.data.data);
-      if (state.task?.status === 'completed') state.reviewOpen = false;
+      if (action === 'useCollected' || state.task?.status === 'completed') state.reviewOpen = false;
     } catch (error) {
       if (!disposed) {
         state.error = action;
@@ -177,6 +177,12 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     await perform('cancel', signal => api.cancel(taskId, signal));
   }
 
+  async function useCollected() {
+    if (!state.task?.can_use_collected) return;
+    const taskId = state.task.id;
+    await perform('useCollected', signal => api.useCollected(taskId, signal));
+  }
+
   async function retry(confirmDiscard?: () => Promise<boolean>) {
     if (!state.task?.can_retry) return;
     const taskId = state.task.id;
@@ -197,5 +203,5 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     mutation?.abort();
   }
 
-  return { state, load, start, apply, cancel, retry, dispose };
+  return { state, load, start, apply, cancel, useCollected, retry, dispose };
 }

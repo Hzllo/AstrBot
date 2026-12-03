@@ -59,6 +59,16 @@ async def retry(
     return ok(await service.retry(task_id))
 
 
+@router.post(
+    "/tasks/{task_id}/use-collected", operation_id="useCollectedVirtualPersonTask"
+)
+async def use_collected(
+    task_id: str = Path(pattern=r"^[a-f0-9]{32}$"),
+    service: VirtualPersonService = Depends(get_service),
+):
+    return ok(await service.use_collected(task_id))
+
+
 @router.post("/tasks/{task_id}/apply", operation_id="applyVirtualPersonTask")
 async def apply(
     payload: VirtualPersonApplyRequest,

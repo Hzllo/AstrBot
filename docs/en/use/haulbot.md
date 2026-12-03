@@ -21,12 +21,10 @@ Documents combine search, cloud-space folders, team knowledge spaces and your pe
 
 1. Check the employee account, choose **Apply to configuration**, review the **Analysis model** and **Affected bots**, then select **Start initialization**.
 2. Inspect the actual counts under **Sources covered in this run** and expand **Processing details and recovery**. These counts describe this run, not complete account history.
-3. When the draft is ready, select **Review and apply**. Edit the persona prompt, check sources and speaker attribution, and manually review **Facts to save in long-term memory**. Evidenced facts are selected by default; select **Needs confirmation** items only after checking them yourself. Memory is shared by bots on this device.
-4. Select **Apply reviewed results**, then check **Persona, Work knowledge base, Long-term memory** separately. Memory still processing is not completed memory. Review issues and use **Retry unfinished work** when available. Disabled memory stays disabled while other results can continue.
+3. Once usable material is available, select **Generate and apply collected data** to stop further collection, analyze the retrieved material with the model and automatically save results without another review. A few read failures do not block processing. Alternatively, wait for the draft and select **Review and apply**. Edit the persona prompt, check sources and speaker attribution, review **Facts to save in long-term memory**, then select **Apply reviewed results**. Evidenced facts are selected by default; select **Needs confirmation** items only after checking them yourself. Memory is shared by bots on this device.
+4. Check **Persona, Work knowledge base, Long-term memory** separately. Memory still processing is not completed memory. **Retry unfinished work** resumes unfinished collection or retries failed analysis and saving; after choosing collected data, it does not collect more. Failure details and completed results are retained. Disabled memory stays disabled while other results can continue.
 
 The flow retains existing knowledge bases, tool/skill selections, model settings, bot reply scopes and conversation routing. **Cancel this run** stops future work without undoing saved results or submitted memory extraction. Leaving the page or hiding the window keeps work running; fully quitting pauses it, and the next launch resumes saved progress.
-
-![Virtual persona initialization (Chinese interface, sample data)](./images/virtual-person-initialization.png)
 
 See [WebUI: Initialize my virtual persona](./webui.md#virtual-person-initialization) for the full procedure.
 

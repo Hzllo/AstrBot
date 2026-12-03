@@ -6,6 +6,7 @@ import math
 import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -481,13 +482,14 @@ class EmployeeConnection:
         }
 
     async def collect_initialization_page(
-        self, source: str, cursor: dict | None = None
+        self, source: str, cursor: dict | None = None, *, end_time: str
     ) -> dict:
         """Read one bounded source page independently of live reply state.
 
         Args:
             source: Messages, documents or meetings.
             cursor: The previous worker-owned checkpoint, persisted verbatim.
+            end_time: Fixed task creation time as a timezone-aware ISO timestamp.
 
         Returns:
             Source items, safe coverage issues and an optional next checkpoint.
@@ -500,10 +502,20 @@ class EmployeeConnection:
             cursor is not None and not isinstance(cursor, dict)
         ):
             raise ValueError("A valid initialization source and cursor are required.")
+        try:
+            cutoff = datetime.fromisoformat(end_time.replace("Z", "+00:00"))
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ValueError(
+                "A fixed timezone-aware initialization end time is required."
+            ) from exc
+        if cutoff.tzinfo is None:
+            raise ValueError(
+                "A fixed timezone-aware initialization end time is required."
+            )
         await self.ensure_started()
         return await self.worker.request(
             "initialization.collect",
-            {"source": source, "cursor": cursor},
+            {"source": source, "cursor": cursor, "end_time": end_time},
             timeout=45,
         )
 
