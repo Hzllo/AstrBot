@@ -33,7 +33,7 @@ function task(overrides = {}) {
     id: "initialization-1",
     status: "ready",
     stage: "ready",
-    profile_id: "default",
+    provider_id: "model-1",
     account_name: "Fixture employee",
     created_at: "2026-12-03T08:00:00Z",
     updated_at: "2026-12-03T08:01:00Z",
@@ -75,9 +75,9 @@ function task(overrides = {}) {
 function status(currentTask = task()) {
   return {
     account: { authorized: true, name: "Fixture employee" },
-    profiles: [
-      { id: "default", name: "Default configuration", model: "Fixture model", bot_names: ["Work bot"] },
-      { id: "work", name: "Work configuration", model: "Another model", bot_names: ["Team bot"] },
+    providers: [
+      { id: "model-1", name: "First provider", model: "Fixture model" },
+      { id: "model-2", name: "Second provider", model: "Another model" },
     ],
     memory: { enabled: false, state: "disabled", shared: true },
     task: currentTask,
@@ -106,7 +106,7 @@ test("opening the card restores the server draft and selects only evidenced fact
 
   await model.load();
 
-  assert.equal(model.state.selectedProfileId, "default");
+  assert.equal(model.state.selectedProviderId, "model-1");
   assert.equal(model.state.data.memory.enabled, false);
   assert.equal(model.state.personaPrompt, "Use concise, clear work replies.");
   assert.deepEqual(Array.from(model.state.memoryFactIds), ["fact-1"]);
@@ -119,11 +119,39 @@ test("refreshing an unchanged draft retains the user's persona edits and explici
   await model.load();
   model.state.personaPrompt = "My reviewed wording, kept while status refreshes.";
   model.state.memoryFactIds = ["fact-2"];
+  model.state.selectedProviderId = "model-2";
 
   await model.load();
 
   assert.equal(model.state.personaPrompt, "My reviewed wording, kept while status refreshes.");
   assert.deepEqual(Array.from(model.state.memoryFactIds), ["fact-2"]);
+  assert.equal(model.state.selectedProviderId, "model-2");
+});
+
+test("the API facade sends only provider_id for starting and using collected materials", async () => {
+  const calls = [];
+  const generated = {
+    client: { setConfig() {} },
+    startVirtualPersonTask: (options) => { calls.push(["start", options]); return Promise.resolve(ok(task())); },
+    useCollectedVirtualPersonTask: (options) => { calls.push(["useCollected", options]); return Promise.resolve(ok(task())); },
+  };
+  const facade = { exports: {}, require(name) {
+    if (name === './generated/openapi-v1') return generated;
+    if (name === './http') return { httpClient: {} };
+    throw new Error(`Unexpected facade import: ${name}`);
+  } };
+  vm.runInNewContext(ts.transpileModule(fs.readFileSync(new URL('../src/api/v1.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, facade);
+  const signal = new AbortController().signal;
+  await facade.exports.virtualPersonApi.start('model-2', signal);
+  await facade.exports.virtualPersonApi.useCollected('initialization-1', 'model-1', signal);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ['start', { body: { provider_id: 'model-2' }, signal: {} }],
+    ['useCollected', { path: { task_id: 'initialization-1' }, body: { provider_id: 'model-1' }, signal: {} }],
+  ]);
+  assert.equal(calls[0][1].signal, signal);
+  assert.equal(calls[1][1].signal, signal);
 });
 
 test("applying sends the reviewed prompt, explicit facts and revision while retaining partial results for retry", async (t) => {
@@ -164,6 +192,24 @@ test("applying sends the reviewed prompt, explicit facts and revision while reta
   assert.equal(model.state.task.outputs.memory.status, "unavailable");
   assert.equal(model.state.reviewOpen, true);
   assert.equal(model.state.busy, "");
+});
+
+test("selecting a different model cannot silently save a draft produced by the original model", async (t) => {
+  const calls = [];
+  const model = createVirtualPersonState({
+    status: async () => ok(status()),
+    async apply(id, body) { calls.push([id, body]); return ok(task({status: 'completed', can_apply: false})); },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  model.state.selectedProviderId = 'model-2';
+  await model.apply();
+  assert.deepEqual(calls, []);
+  assert.equal(model.state.task.provider_id, 'model-1');
+  model.state.selectedProviderId = 'model-1';
+  await model.apply();
+  assert.equal(calls.length, 1);
+  assert.equal(model.state.task.status, 'completed');
 });
 
 test("a status read started before apply cannot replace its completed result", async (t) => {
@@ -217,26 +263,26 @@ test("active work polls real task state and stops polling once the draft is read
   assert.equal(requests.length, 2);
 });
 
-test("one click starts the selected existing profile even with memory disabled, and repeated clicks do not duplicate work", async (t) => {
+test("one click starts the selected configured chat model even with memory disabled, and repeated clicks do not duplicate work", async (t) => {
   const started = deferred();
-  const profiles = [];
+  const providers = [];
   const model = createVirtualPersonState({
     status: async () => ok(status(null)),
-    start: async (profileId) => {
-      profiles.push(profileId);
+    start: async (providerId) => {
+      providers.push(providerId);
       return started.promise;
     },
   });
   t.after(() => model.dispose());
   await model.load();
-  model.state.selectedProfileId = "work";
+  model.state.selectedProviderId = "model-2";
 
   const first = model.start();
   const second = model.start();
-  assert.deepEqual(profiles, ["work"]);
-  started.resolve(ok(task({ status: "collecting", profile_id: "work", draft: null, can_apply: false })));
+  assert.deepEqual(providers, ["model-2"]);
+  started.resolve(ok(task({ status: "collecting", provider_id: "model-2", draft: null, can_apply: false })));
   await Promise.all([first, second]);
-  assert.equal(model.state.task.profile_id, "work");
+  assert.equal(model.state.task.provider_id, "model-2");
   assert.equal(model.state.data.memory.enabled, false);
 });
 
@@ -284,23 +330,51 @@ test("using collected data follows server eligibility and sends one request with
   await model.useCollected();
   assert.equal(calls.length, 0);
   model.state.task.can_use_collected = true;
+  model.state.selectedProviderId = "model-2";
   model.state.reviewOpen = true;
   const first = model.useCollected();
   const repeated = model.useCollected();
   assert.equal(model.state.busy, "useCollected");
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], current.id);
-  assert.equal(calls[0].length, 2);
-  assert.ok(calls[0][1] instanceof AbortSignal);
-  requested.resolve(ok({ ...current, stage: "finishing_collection", can_use_collected: false, use_collected: true }));
+  assert.equal(calls[0][1], "model-2");
+  assert.equal(calls[0].length, 3);
+  assert.ok(calls[0][2] instanceof AbortSignal);
+  requested.resolve(ok({ ...current, provider_id: "model-2", stage: "finishing_collection", can_use_collected: false, use_collected: true }));
   await Promise.all([first, repeated]);
   assert.equal(model.state.reviewOpen, false);
   assert.equal(model.state.task.use_collected, true);
   assert.equal(model.state.task.stage, "finishing_collection");
+  assert.equal(model.state.task.provider_id, "model-2");
   assert.deepEqual(JSON.parse(JSON.stringify(model.state.task.issues)), current.issues);
   assert.equal(model.state.busy, "");
   await model.useCollected();
   assert.equal(calls.length, 1);
+});
+
+test("saved materials without a selected model require an explicit configured model before continuing", async (t) => {
+  const calls = [];
+  const current = task({ provider_id: null, status: "paused", stage: "paused", draft: null, can_apply: false, can_use_collected: true });
+  const model = createVirtualPersonState({
+    status: async () => ok(status(current)),
+    async useCollected(id, providerId) {
+      calls.push([id, providerId]);
+      return ok({ ...current, provider_id: providerId, status: "analyzing", stage: "analyzing", can_use_collected: false, use_collected: true });
+    },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  assert.equal(model.state.selectedProviderId, '');
+  await model.useCollected();
+  assert.deepEqual(calls, []);
+  model.state.selectedProviderId = 'removed-model';
+  await model.useCollected();
+  assert.deepEqual(calls, []);
+  model.state.selectedProviderId = 'model-2';
+  await model.useCollected();
+  assert.deepEqual(calls, [[current.id, 'model-2']]);
+  assert.equal(model.state.task.provider_id, 'model-2');
+  assert.deepEqual(JSON.parse(JSON.stringify(model.state.task.counts)), current.counts);
 });
 
 test("direct processing keeps polling through its ready checkpoint and preserves partial output failures", async (t) => {
@@ -578,27 +652,23 @@ test("a superseded application retains its result, stops writes and safe applica
   const expected = {
     "zh-CN": {
       TASK_SUPERSEDED: "本轮已被更新的初始化结果取代，可查看历史结果，不能继续覆盖。",
-      APPLICATION_PUBLISH_FAILED: "本次应用未能开始，请稍后重试。",
+      APPLICATION_PUBLISH_FAILED: "本次资源保存未能开始，请稍后重试。",
       DOCUMENT_CONFLICT: "工作知识文档已被手工修改，原文已保留，请先处理冲突。",
-      UNSUPPORTED_RUNTIME: "所选配置的 Agent 运行方式暂不支持初始化分析。",
     },
     "en-US": {
       TASK_SUPERSEDED: "A newer initialization has superseded this run. Historical results remain available; this run cannot overwrite them.",
-      APPLICATION_PUBLISH_FAILED: "This application could not start. Please try again later.",
+      APPLICATION_PUBLISH_FAILED: "Resource saving could not start. Please retry later.",
       DOCUMENT_CONFLICT: "A work knowledge document was edited manually. Its content is preserved; resolve the conflict before continuing.",
-      UNSUPPORTED_RUNTIME: "The selected configuration's Agent runtime does not support initialization analysis.",
     },
     "ja-JP": {
       TASK_SUPERSEDED: "この処理は新しい初期化結果に置き換えられました。過去の結果は表示できますが、上書きは再開できません。",
-      APPLICATION_PUBLISH_FAILED: "今回の適用を開始できませんでした。しばらくしてから再試行してください。",
+      APPLICATION_PUBLISH_FAILED: "リソースの保存を開始できませんでした。後でもう一度お試しください。",
       DOCUMENT_CONFLICT: "業務ナレッジベースの文書に手動の変更があります。内容は保持されています。先に競合を解消してください。",
-      UNSUPPORTED_RUNTIME: "選択した設定の Agent 実行方式は、初期化の分析に対応していません。",
     },
     "ru-RU": {
       TASK_SUPERSEDED: "Этот запуск заменён более новой инициализацией. Исторические результаты доступны для просмотра; продолжить перезапись нельзя.",
-      APPLICATION_PUBLISH_FAILED: "Не удалось начать применение. Повторите попытку позже.",
+      APPLICATION_PUBLISH_FAILED: "Не удалось начать сохранение ресурсов. Повторите попытку позже.",
       DOCUMENT_CONFLICT: "Рабочий документ базы знаний изменён вручную. Его содержимое сохранено; сначала разрешите конфликт.",
-      UNSUPPORTED_RUNTIME: "Режим выполнения Agent в выбранной конфигурации не поддерживает анализ для инициализации.",
     },
   };
   const localeLoaders = Object.fromEntries(Object.keys(expected).map(locale => [locale, async () => ({

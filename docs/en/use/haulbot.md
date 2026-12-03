@@ -15,18 +15,12 @@ Data lives in `~/.haulbot`: `data/` holds configuration, plugins, conversations,
 
 ## Initialize my virtual persona {#virtual-person-initialization}
 
-New entry: **Overview → below Quick Onboarding → Initialize my virtual persona**. After connecting your Feishu employee account, use its existing authorization to gather accessible chats, documents and meeting notes. An unavailable source does not stop the others; granting additional permissions is not a prerequisite.
+Open **Overview → below Quick Onboarding → Initialize my virtual persona**. Use your connected Feishu employee's existing authorization to gather chats, documents and meeting notes. Select an **Analysis model** directly from configured model providers to create persona, work knowledge base and long-term memory resources. Each bot chooses the persona and knowledge base in its existing configuration; initialization does not bind them automatically.
 
-Documents combine search, cloud-space folders, team knowledge spaces and your personal document library, with duplicates removed before accessible text is read.
-
-1. Check the employee account, choose **Apply to configuration**, review the **Analysis model** and **Affected bots**, then select **Start initialization**.
-2. Inspect the actual counts under **Sources covered in this run** and expand **Processing details and recovery**. These counts describe this run, not complete account history.
-3. Once usable material is available, select **Generate and apply collected data** to stop further collection, analyze the retrieved material with the model and automatically save results without another review. A few read failures do not block processing. Alternatively, wait for the draft and select **Review and apply**. Edit the persona prompt, check sources and speaker attribution, review **Facts to save in long-term memory**, then select **Apply reviewed results**. Evidenced facts are selected by default; select **Needs confirmation** items only after checking them yourself. Memory is shared by bots on this device.
-4. Check **Persona, Work knowledge base, Long-term memory** separately. Memory still processing is not completed memory. **Retry unfinished work** resumes unfinished collection or retries failed analysis and saving; after choosing collected data, it does not collect more. Failure details and completed results are retained. Disabled memory stays disabled while other results can continue.
-
-The flow retains existing knowledge bases, tool/skill selections, model settings, bot reply scopes and conversation routing. **Cancel this run** stops future work without undoing saved results or submitted memory extraction. Leaving the page or hiding the window keeps work running; fully quitting pauses it, and the next launch resumes saved progress.
-
-See [WebUI: Initialize my virtual persona](./webui.md#virtual-person-initialization) for the full procedure.
+1. Check the employee account, choose a configured chat model under **Analysis model**, and select **Start initialization**. Use **Manage model providers** to add a model if needed.
+2. Inspect **Sources covered in this run** and **Processing details and recovery**. A few failures do not block processing; counts do not represent complete account history.
+3. Select **Generate and save collected data** to stop collection, analyze saved materials with the selected model and save automatically without another review. Alternatively, wait for the draft, **Review and save** the persona, evidence and facts, then select **Save reviewed resources**. A draft cannot be saved directly while a different model is selected. Saved tasks without a model require an explicit selection before continuing.
+4. Check **Persona, Work knowledge base, Long-term memory** separately and use their management entries to inspect resources. Each bot then chooses which resources to use. **Retry unfinished work** retains completed results and uses the model for this run to resume unfinished work; it does not collect more after choosing collected data. Memory stays shared on this device and disabled memory is not enabled automatically. See [WebUI: Initialize my virtual persona](./webui.md#virtual-person-initialization) for cancellation, exit and recovery behavior.
 
 ## Long-term memory models
 

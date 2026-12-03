@@ -5444,7 +5444,9 @@ async def test_bot_delete_cleanup_query_is_validated(asgi_app, asgi_client, rout
 
 @pytest.mark.asyncio
 async def test_session_binding_distinguishes_follow_from_omitted_profile(asgi_client, monkeypatch):
-    from astrbot.dashboard.services.session_management_service import SessionManagementService
+    from astrbot.dashboard.services.session_management_service import (
+        SessionManagementService,
+    )
 
     update = AsyncMock(return_value={})
     monkeypatch.setattr(SessionManagementService, "update_session_rule", update)
@@ -5491,11 +5493,15 @@ async def test_chat_transcription_requires_auth_and_passes_selected_provider(
     ("method", "path", "body"),
     [
         ("GET", "/api/v1/virtual-person/status", None),
-        ("POST", "/api/v1/virtual-person/tasks", {"profile_id": "default"}),
+        ("POST", "/api/v1/virtual-person/tasks", {"provider_id": "fixture"}),
         ("GET", "/api/v1/virtual-person/tasks/" + "a" * 32, None),
         ("POST", "/api/v1/virtual-person/tasks/" + "a" * 32 + "/cancel", None),
         ("POST", "/api/v1/virtual-person/tasks/" + "a" * 32 + "/retry", None),
-        ("POST", "/api/v1/virtual-person/tasks/" + "a" * 32 + "/use-collected", None),
+        (
+            "POST",
+            "/api/v1/virtual-person/tasks/" + "a" * 32 + "/use-collected",
+            {"provider_id": "fixture"},
+        ),
         ("POST", "/api/v1/virtual-person/tasks/" + "a" * 32 + "/apply", {}),
     ],
 )
@@ -5509,7 +5515,7 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
     asgi_app, asgi_client
 ):
     task_id = "a" * 32
-    task = {"id": task_id, "status": "ready", "profile_id": "default"}
+    task = {"id": task_id, "status": "ready", "provider_id": "fixture"}
     service = SimpleNamespace(
         status=AsyncMock(return_value={"account": {"authorized": True}, "task": task}),
         start=AsyncMock(return_value=task),
@@ -5517,7 +5523,9 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
         apply=AsyncMock(return_value={**task, "status": "applying"}),
         cancel=AsyncMock(return_value={**task, "status": "cancelled"}),
         retry=AsyncMock(return_value={**task, "status": "collecting"}),
-        use_collected=AsyncMock(return_value={**task, "status": "analyzing", "use_collected": True}),
+        use_collected=AsyncMock(
+            return_value={**task, "status": "analyzing", "use_collected": True}
+        ),
     )
     asgi_app.state.services.virtual_person = service
     headers = _jwt_headers()
@@ -5525,10 +5533,10 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
     assert response.status_code == 200
     assert response.json()["data"]["account"]["authorized"] is True
     response = await asgi_client.post(
-        "/api/v1/virtual-person/tasks", headers=headers, json={"profile_id": "work"}
+        "/api/v1/virtual-person/tasks", headers=headers, json={"provider_id": "work"}
     )
     assert response.json()["data"]["id"] == task_id
-    service.start.assert_awaited_once_with(profile_id="work")
+    service.start.assert_awaited_once_with(provider_id="work")
     response = await asgi_client.get(
         f"/api/v1/virtual-person/tasks/{task_id}", headers=headers
     )
@@ -5547,10 +5555,15 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
     service.apply.assert_awaited_once_with(task_id, **review)
     for action in ("cancel", "retry", "use-collected"):
         response = await asgi_client.post(
-            f"/api/v1/virtual-person/tasks/{task_id}/{action}", headers=headers
+            f"/api/v1/virtual-person/tasks/{task_id}/{action}",
+            headers=headers,
+            json={"provider_id": "work"} if action == "use-collected" else None,
         )
         assert response.status_code == 200
-        getattr(service, action.replace("-", "_")).assert_awaited_once_with(task_id)
+        expected = {"provider_id": "work"} if action == "use-collected" else {}
+        getattr(service, action.replace("-", "_")).assert_awaited_once_with(
+            task_id, **expected
+        )
 
 
 @pytest.mark.asyncio
@@ -5569,6 +5582,29 @@ async def test_virtual_person_apply_rejects_invalid_or_unreviewed_changes(
 ):
     response = await asgi_client.post(
         "/api/v1/virtual-person/tasks/" + "a" * 32 + "/apply",
+        headers=_jwt_headers(),
+        json=payload,
+    )
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["", "/" + "a" * 32 + "/use-collected"])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        None,
+        {},
+        {"provider_id": ""},
+        {"profile_id": "default"},
+        {"provider_id": "fixture", "profile_id": "default"},
+    ],
+)
+async def test_virtual_person_requires_an_explicit_provider_without_profile_aliases(
+    asgi_client, suffix, payload
+):
+    response = await asgi_client.post(
+        "/api/v1/virtual-person/tasks" + suffix,
         headers=_jwt_headers(),
         json=payload,
     )

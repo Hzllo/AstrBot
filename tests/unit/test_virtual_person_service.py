@@ -97,14 +97,21 @@ class EmployeeFixture:
 
 class ModelFixture:
     def __init__(self):
+        self.provider_config = {
+            "id": "fixture",
+            "name": "Fixture provider",
+            "enable": True,
+        }
         self.calls = []
         self.block = None
+        self.started = asyncio.Event()
 
     def get_model(self):
         return "fixture-model"
 
     async def text_chat(self, **kwargs):
         self.calls.append(kwargs)
+        self.started.set()
         if self.block is not None:
             await self.block.wait()
         return LLMResponse(
@@ -280,17 +287,17 @@ async def host(tmp_path, monkeypatch, database):
             else None
         )
 
-    providers = SimpleNamespace(get_provider_by_id=provider)
+    providers = SimpleNamespace(get_provider_by_id=provider, provider_insts=[model])
     knowledge = kb_mgr.KnowledgeBaseManager(providers)
     await knowledge.initialize()
     memory = SimpleNamespace(status=lambda: {"enabled": False, "state": "disabled"})
     core = SimpleNamespace(
+        astrbot_config=config,
         astrbot_config_mgr=acm,
         persona_mgr=persona,
         kb_manager=knowledge,
         provider_manager=providers,
         memory_manager=memory,
-        agent_configs=SimpleNamespace(lock=asyncio.Lock()),
     )
     service = VirtualPersonService(core, database)
     await service.initialize()
@@ -324,6 +331,146 @@ async def settled(
 
 
 @pytest.mark.asyncio
+async def test_initialization_selects_a_global_model_without_a_profile(host):
+    host.acm.default_conf["agent"]["runtime"] = "external"
+    host.acm.default_conf["agent"]["config"]["model"]["provider_id"] = "missing"
+    status = await host.service.status()
+    assert status["providers"] == [
+        {"id": "fixture", "name": "Fixture provider", "model": "fixture-model"}
+    ]
+    assert "profiles" not in status
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    assert ready["status"] == "ready" and ready["provider_id"] == "fixture"
+    assert "profile_id" not in ready
+
+
+@pytest.mark.asyncio
+async def test_generated_resources_keep_all_bot_and_session_configuration(host):
+    await host.persona.update_persona(
+        "default", tools=[], skills=[], custom_error_message="Manual error"
+    )
+    await host.acm.sp.session_put(
+        "employee-bot:FriendMessage:fixture-chat",
+        "config_binding",
+        {
+            "profile_id": None,
+            "overrides": {"agent.config.persona.persona_id": "default"},
+        },
+    )
+    baseline = copy.deepcopy(dict(host.acm.default_conf))
+    bindings = copy.deepcopy(
+        await host.db.get_preferences(scope="umo", key="config_binding")
+    )
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    await host.service.apply(task["id"], memory_fact_ids=[])
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    persona = await host.persona.get_persona(result["outputs"]["persona"]["id"])
+    assert persona.tools is None and persona.skills is None
+    assert persona.begin_dialogs == [] and persona.custom_error_message is None
+    assert dict(host.acm.default_conf) == baseline
+    assert await host.db.get_preferences(scope="umo", key="config_binding") == bindings
+    assert "binding" not in result["stage"]
+
+
+@pytest.mark.asyncio
+async def test_installed_unapplied_task_keeps_materials_until_a_model_is_selected(host):
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    await host.service.cancel(task["id"])
+    record = copy.deepcopy(host.service._tasks[task["id"]])
+    del record["provider_id"]
+    record.update(profile_id="removed-profile", _base_persona="removed-persona")
+    preserved = {
+        key: copy.deepcopy(record[key])
+        for key in ("id", "created_at", "_materials", "_sources", "counts")
+    }
+    snapshots = {
+        name: (host.service.root / task["id"] / name).read_bytes()
+        for name in record["_materials"].values()
+    }
+    collection_calls = copy.deepcopy(host.employee.calls)
+    await host.service.close()
+    await host.db.insert_preference_or_update(
+        "virtual_person", task["id"], "task", record
+    )
+    rebuilt = VirtualPersonService(host.core, host.db)
+    try:
+        await rebuilt.initialize()
+        restored = await rebuilt.task(task["id"])
+        assert restored["provider_id"] is None and restored["status"] == "cancelled"
+        assert restored["can_use_collected"] and not restored["can_retry"]
+        assert not restored["can_apply"] and not rebuilt._workers
+        stored = (
+            await host.db.get_preference("virtual_person", task["id"], "task")
+        ).value
+        assert "profile_id" not in stored and "_base_persona" not in stored
+        assert {key: stored[key] for key in preserved} == preserved
+        await rebuilt.use_collected(task["id"], "fixture")
+        result = await settled(rebuilt, task["id"], ("completed", "partial", "failed"))
+        assert result["outputs"]["persona"]["status"] == "completed", result
+        assert host.employee.calls == collection_calls
+        assert {key: rebuilt._tasks[task["id"]][key] for key in preserved} == preserved
+        assert snapshots == {
+            name: (rebuilt.root / task["id"] / name).read_bytes() for name in snapshots
+        }
+    finally:
+        await rebuilt.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["ready", "analyzing"])
+async def test_use_collected_can_change_the_model_without_recollecting(host, stage):
+    if stage == "analyzing":
+        host.model.block = asyncio.Event()
+    task = await host.service.start("fixture")
+    if stage == "analyzing":
+        await asyncio.wait_for(host.model.started.wait(), 5)
+    else:
+        await settled(host.service, task["id"])
+    record = host.service._tasks[task["id"]]
+    sources = {
+        key: copy.deepcopy(record[key]) for key in ("_materials", "_sources", "counts")
+    }
+    calls = len(host.employee.calls), len(host.model.calls)
+    previous_hashes = {note["_input_hash"] for note in record["_analysis"]}
+    selected = ModelFixture()
+    selected.provider_config = {"id": "selected-model", "enable": True}
+    host.core.provider_manager.provider_insts.append(selected)
+    await host.service.use_collected(task["id"], "selected-model")
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["provider_id"] == "selected-model" and selected.calls
+    assert result["outputs"]["persona"]["status"] == "completed", result
+    assert (len(host.employee.calls), len(host.model.calls)) == calls
+    assert {key: record[key] for key in sources} == sources
+    assert not previous_hashes.intersection(
+        note["_input_hash"] for note in record["_analysis"]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approval", ["reviewed", "collected"])
+async def test_frozen_application_keeps_its_explicit_model(host, approval):
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    if approval == "reviewed":
+        await host.service.apply(task["id"], memory_fact_ids=[])
+    else:
+        await host.service.use_collected(task["id"], "fixture")
+    applied = await settled(
+        host.service, task["id"], ("completed", "partial", "failed")
+    )
+    calls = len(host.employee.calls), len(host.model.calls)
+    assert await host.service.use_collected(task["id"], "fixture") == applied
+    with pytest.raises(ApiError) as caught:
+        await host.service.use_collected(task["id"], "different-model")
+    assert caught.value.data == {"code": "APPLICATION_FROZEN"}
+    assert await host.service.task(task["id"]) == applied
+    assert (len(host.employee.calls), len(host.model.calls)) == calls
+
+
+@pytest.mark.asyncio
 async def test_status_is_available_before_employee_plugin_or_models_load(database):
     service = VirtualPersonService(SimpleNamespace(), database)
     await service.initialize()
@@ -331,7 +478,7 @@ async def test_status_is_available_before_employee_plugin_or_models_load(databas
     status = await service.status()
     assert status == {
         "account": {"authorized": False, "name": None},
-        "profiles": [],
+        "providers": [],
         "memory": {"enabled": False, "state": "unavailable", "shared": True},
         "task": None,
     }
@@ -347,7 +494,7 @@ async def test_collection_keeps_partial_sources_and_owner_attribution_before_pre
         await host.knowledge.list_kbs(),
         copy.deepcopy(dict(host.acm.default_conf)),
     )
-    started = await host.service.start()
+    started = await host.service.start("fixture")
     ready = await settled(host.service, started["id"])
     assert ready["status"] == "ready", ready
     assert ready["counts"]["messages"] == {
@@ -382,15 +529,15 @@ async def test_collection_keeps_partial_sources_and_owner_attribution_before_pre
 async def test_use_collected_generates_and_applies_saved_materials_once(host, status):
     remote = enable_memory(host)
     remote.finish.set()
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     record = host.service._tasks[task["id"]]
     record["status"] = status
     await host.service._save(record)
     assert (await host.service.task(task["id"]))["can_use_collected"]
     calls = copy.deepcopy(host.employee.calls)
-    await host.service.use_collected(task["id"])
-    await host.service.use_collected(task["id"])
+    await host.service.use_collected(task["id"], "fixture")
+    await host.service.use_collected(task["id"], "fixture")
     result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
     assert result["status"] == "partial", result
     assert result["use_collected"] and not result["can_use_collected"]
@@ -402,7 +549,7 @@ async def test_use_collected_generates_and_applies_saved_materials_once(host, st
         len(await host.persona.get_all_personas()),
         len(await host.knowledge.list_kbs()),
     )
-    assert await host.service.use_collected(task["id"]) == result
+    assert await host.service.use_collected(task["id"], "fixture") == result
     assert host.employee.calls == calls
     assert before == (
         len(remote.calls),
@@ -431,9 +578,9 @@ async def test_use_collected_stops_after_the_inflight_page_is_saved(host):
         return await original(source, cursor, end_time=end_time)
 
     host.employee.collect_initialization_page = fetch
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await asyncio.wait_for(entered.wait(), 5)
-    selected = await host.service.use_collected(task["id"])
+    selected = await host.service.use_collected(task["id"], "fixture")
     assert selected["use_collected"] and selected["stage"] == "finishing_collection"
     assert host.model.calls == []
     release.set()
@@ -467,9 +614,9 @@ async def test_use_collected_does_not_start_a_page_after_its_identity_check(host
         return await original()
 
     host.employee.initialization_identity = identity
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await asyncio.wait_for(entered.wait(), 5)
-    await host.service.use_collected(task["id"])
+    await host.service.use_collected(task["id"], "fixture")
     release.set()
     result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
     assert result["status"] == "partial", result
@@ -479,20 +626,20 @@ async def test_use_collected_does_not_start_a_page_after_its_identity_check(host
 @pytest.mark.asyncio
 async def test_use_collected_requires_saved_materials_and_current_identity(host):
     host.employee.block = asyncio.Event()
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     assert not (await host.service.task(task["id"]))["can_use_collected"]
     with pytest.raises(ApiError) as caught:
-        await host.service.use_collected(task["id"])
+        await host.service.use_collected(task["id"], "fixture")
     assert caught.value.data == {"code": "NO_MATERIALS"}
     host.employee.block.set()
     await settled(host.service, task["id"])
     host.employee.identity["open_id"] = "another-employee"
     with pytest.raises(ApiError) as caught:
-        await host.service.use_collected(task["id"])
+        await host.service.use_collected(task["id"], "fixture")
     assert caught.value.data == {"code": "ACCOUNT_CHANGED"}
     host.employee.identity["authorized"] = False
     with pytest.raises(ApiError) as caught:
-        await host.service.use_collected(task["id"])
+        await host.service.use_collected(task["id"], "fixture")
     assert caught.value.data == {"code": "EMPLOYEE_UNAVAILABLE"}
     assert not (await host.service.task(task["id"]))["use_collected"]
     assert await host.knowledge.list_kbs() == []
@@ -515,9 +662,9 @@ async def test_use_collected_survives_restart_without_resuming_collection(host):
         return await original(source, cursor, end_time=end_time)
 
     host.employee.collect_initialization_page = fetch
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await asyncio.wait_for(entered.wait(), 5)
-    await host.service.use_collected(task["id"])
+    await host.service.use_collected(task["id"], "fixture")
     await host.service.close()
     calls = copy.deepcopy(host.employee.calls)
     resumed = VirtualPersonService(host.service.core, host.db)
@@ -538,19 +685,20 @@ async def test_use_collected_survives_restart_without_resuming_collection(host):
 async def test_cancelled_direct_analysis_retries_without_fetching_saved_sources(host):
     remote = enable_memory(host)
     remote.finish.set()
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     record = host.service._tasks[task["id"]]
     record.update(draft=None, _analysis=[], _merges=[], status="failed")
     await host.service._save(record)
     host.model.block = asyncio.Event()
-    await host.service.use_collected(task["id"])
-    async with asyncio.timeout(5):
-        while len(host.model.calls) < 2:
-            await asyncio.sleep(0.01)
+    host.model.started.clear()
+    await host.service.use_collected(task["id"], "fixture")
+    await asyncio.wait_for(host.model.started.wait(), 5)
     cancelled = await host.service.cancel(task["id"])
     assert cancelled["status"] == "cancelled" and cancelled["use_collected"]
-    assert (await host.service.use_collected(task["id"]))["status"] == "cancelled"
+    assert (await host.service.use_collected(task["id"], "fixture"))[
+        "status"
+    ] == "cancelled"
     host.model.block = None
     calls = copy.deepcopy(host.employee.calls)
     await host.service.retry(task["id"])
@@ -564,7 +712,7 @@ async def test_cancelled_direct_analysis_retries_without_fetching_saved_sources(
 async def test_restart_applies_an_approved_ready_checkpoint_without_manual_review(host):
     remote = enable_memory(host)
     remote.finish.set()
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     await host.service.close()
     record = host.service._tasks[task["id"]]
@@ -610,7 +758,7 @@ async def test_direct_approval_save_failure_preserves_the_latest_page_without_wr
         return await original_page(source, cursor, end_time=end_time)
 
     host.employee.collect_initialization_page = fetch
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await asyncio.wait_for(page_entered.wait(), 5)
     original_save = host.db.insert_preference_or_update
     failure = [True]
@@ -631,13 +779,20 @@ async def test_direct_approval_save_failure_preserves_the_latest_page_without_wr
         return await original_save(scope, scope_id, key, value)
 
     monkeypatch.setattr(host.db, "insert_preference_or_update", persist)
-    request = asyncio.create_task(host.service.use_collected(task["id"]))
+    checkpoint_ready = asyncio.Event()
+    original_checkpoint = host.service._save
+
+    async def save_checkpoint(value):
+        if value["counts"]["messages"]["fetched"] == 4:
+            checkpoint_ready.set()
+        await original_checkpoint(value)
+
+    monkeypatch.setattr(host.service, "_save", save_checkpoint)
+    request = asyncio.create_task(host.service.use_collected(task["id"], "fixture"))
     await asyncio.wait_for(save_entered.wait(), 5)
     page_release.set()
     record = host.service._tasks[task["id"]]
-    async with asyncio.timeout(5):
-        while record["counts"]["messages"]["fetched"] != 4:
-            await asyncio.sleep(0.01)
+    await asyncio.wait_for(checkpoint_ready.wait(), 5)
     checkpoint = copy.deepcopy(
         {key: record[key] for key in ("_materials", "_sources", "counts")}
     )
@@ -658,7 +813,7 @@ async def test_direct_approval_save_failure_preserves_the_latest_page_without_wr
         await asyncio.sleep(0.01)
         assert (await resumed.task(task["id"]))["status"] == "failed"
         assert host.employee.calls == [("messages", None), ("messages", {"page": 1})]
-        await resumed.use_collected(task["id"])
+        await resumed.use_collected(task["id"], "fixture")
         result = await settled(resumed, task["id"], ("completed", "partial", "failed"))
         assert result["status"] == "partial", result
         assert host.employee.calls == [("messages", None), ("messages", {"page": 1})]
@@ -672,7 +827,7 @@ async def test_direct_approval_publication_drains_after_request_cancellation(
 ):
     remote = enable_memory(host)
     remote.finish.set()
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     original_save = host.db.insert_preference_or_update
     entered, release = asyncio.Event(), asyncio.Event()
@@ -691,7 +846,7 @@ async def test_direct_approval_publication_drains_after_request_cancellation(
         return await original_save(scope, scope_id, key, value)
 
     monkeypatch.setattr(host.db, "insert_preference_or_update", persist)
-    request = asyncio.create_task(host.service.use_collected(task["id"]))
+    request = asyncio.create_task(host.service.use_collected(task["id"], "fixture"))
     await asyncio.wait_for(entered.wait(), 5)
     request.cancel()
     await asyncio.sleep(0)
@@ -702,7 +857,7 @@ async def test_direct_approval_publication_drains_after_request_cancellation(
     result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
     assert result["status"] == "partial" and result["use_collected"], result
     assert all(output["status"] == "completed" for output in result["outputs"].values())
-    assert await host.service.use_collected(task["id"]) == result
+    assert await host.service.use_collected(task["id"], "fixture") == result
 
 
 @pytest.mark.asyncio
@@ -722,8 +877,8 @@ async def test_close_recovers_after_checkpoint_and_waits_for_same_employee(
         return await collect(source, cursor, end_time=end_time)
 
     host.employee.collect_initialization_page = blocked
-    task = await host.service.start()
-    assert (await host.service.start())["id"] == task["id"]
+    task = await host.service.start("fixture")
+    assert (await host.service.start("fixture"))["id"] == task["id"]
     await asyncio.wait_for(entered.wait(), 5)
     await host.service.close()
     await host.service.close()
@@ -746,7 +901,7 @@ async def test_close_recovers_after_checkpoint_and_waits_for_same_employee(
 
 @pytest.mark.asyncio
 async def test_cancel_stops_future_collection_and_retry_keeps_frozen_draft(host):
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     calls = len(host.model.calls)
     cancelled = await host.service.cancel(task["id"])
@@ -760,7 +915,7 @@ async def test_cancel_stops_future_collection_and_retry_keeps_frozen_draft(host)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tools,skills", [(None, []), ([], None)])
-async def test_apply_uses_real_persona_kb_and_profile_without_changing_other_settings(
+async def test_apply_uses_real_persona_kb_without_changing_bot_settings(
     host, tools, skills
 ):
     await host.persona.update_persona(
@@ -776,7 +931,7 @@ async def test_apply_uses_real_persona_kb_and_profile_without_changing_other_set
         },
     )
     baseline = copy.deepcopy(dict(host.acm.default_conf))
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     await host.service.apply(
         task["id"],
@@ -787,18 +942,18 @@ async def test_apply_uses_real_persona_kb_and_profile_without_changing_other_set
     assert result["outputs"]["persona"]["status"] == "completed", result
     created = await host.persona.get_persona(result["outputs"]["persona"]["id"])
     assert created.system_prompt == "Keep replies brief."
-    assert created.tools == tools and created.skills == skills
-    assert created.custom_error_message == "Manual error"
+    assert created.tools is None and created.skills is None
+    assert created.custom_error_message is None
     kb = await host.knowledge.get_kb(result["outputs"]["knowledge_base"]["id"])
     assert kb.kb.kb_name != "官方知识库"
     assert len(await kb.list_documents()) == 3
     assert "fixture-secret" not in str(
         [await kb.get_chunks_by_doc_id(doc.doc_id) for doc in await kb.list_documents()]
     )
-    expected = copy.deepcopy(baseline)
-    expected["agent"]["config"]["persona"]["persona_id"] = created.persona_id
-    expected["kb_names"].append(kb.kb.kb_id)
-    assert dict(host.acm.default_conf) == expected
+    assert dict(host.acm.default_conf) == baseline
+    original = await host.persona.get_persona("default")
+    assert original.tools == tools and original.skills == skills
+    assert original.custom_error_message == "Manual error"
     assert (
         host.acm.get_conf(umo)["agent"]["config"]["persona"]["persona_id"] == "default"
     )
@@ -818,7 +973,7 @@ async def test_memory_waits_for_native_receipt_and_preserves_owner_reviewed_sele
     host,
 ):
     remote = enable_memory(host)
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     selected = [fact["id"] for fact in ready["draft"]["facts"]]
     await host.service.apply(task["id"], memory_fact_ids=selected)
@@ -903,7 +1058,7 @@ async def test_bounded_merge_uses_late_batches_in_the_unified_persona(host):
         )
 
     host.model.text_chat = summarize
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     result = await settled(host.service, task["id"])
     assert result["status"] == "ready", result
     assert (
@@ -920,7 +1075,7 @@ async def test_lost_memory_ack_retries_frozen_data_without_duplicate_outputs(hos
     remote = enable_memory(host)
     remote.lose_ack = True
     remote.finish.set()
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     await host.service.apply(task["id"])
     partial = await settled(host.service, task["id"], ("partial", "failed"))
@@ -958,7 +1113,7 @@ async def test_memory_cannot_complete_from_an_ack_without_an_archive_receipt(hos
         return await call(name, arguments, timeout)
 
     remote.call_tool_with_reconnect = unproven
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     await host.service.apply(task["id"])
     result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
@@ -972,9 +1127,9 @@ async def test_memory_cannot_complete_from_an_ack_without_an_archive_receipt(hos
 
 
 @pytest.mark.asyncio
-async def test_cancel_during_memory_polling_keeps_receipt_and_prevents_binding(host):
+async def test_cancel_during_memory_polling_keeps_receipt_and_configuration(host):
     remote = enable_memory(host)
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     await host.service.apply(task["id"])
     await asyncio.wait_for(remote.polling.wait(), 5)
@@ -991,7 +1146,7 @@ async def test_cancel_during_memory_polling_keeps_receipt_and_prevents_binding(h
         len([call for call in remote.calls if call["operation"] == "ingest_turn"]) == 1
     )
     assert (
-        host.acm.default_conf["agent"]["config"]["persona"]["persona_id"] != "default"
+        host.acm.default_conf["agent"]["config"]["persona"]["persona_id"] == "default"
     )
 
 
@@ -1001,7 +1156,7 @@ async def test_restart_uses_persisted_archive_after_native_task_receipt_expires(
     host, archive_failed
 ):
     remote = enable_memory(host)
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     await host.service.apply(task["id"])
     await asyncio.wait_for(remote.polling.wait(), 5)
@@ -1061,7 +1216,7 @@ async def test_retry_recovers_transient_source_failure_without_replaying_complet
         return await original(source, cursor, end_time=end_time)
 
     host.employee.collect_initialization_page = fetch
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     first = await settled(host.service, task["id"])
     assert first["status"] == "failed"
     await host.service.retry(task["id"])
@@ -1099,7 +1254,7 @@ async def test_source_issue_codes_and_counts_survive_retry_of_a_later_rpc(host):
         return await original(source, cursor, end_time=end_time)
 
     host.employee.collect_initialization_page = fetch
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     first = await settled(host.service, task["id"])
     actual = {
         issue["code"]: issue["count"]
@@ -1144,7 +1299,7 @@ async def test_source_failed_rpc_preserves_next_page_and_finishes_other_sources(
         return await original(source, cursor, end_time=end_time)
 
     host.employee.collect_initialization_page = fetch
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     assert ready["status"] == "ready" and ready["can_retry"], ready
     assert ready["counts"]["documents"]["fetched"] == 1
@@ -1167,7 +1322,7 @@ async def test_source_failed_rpc_preserves_next_page_and_finishes_other_sources(
 
 @pytest.mark.asyncio
 async def test_applied_coverage_issues_do_not_offer_a_noop_retry(host):
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     await host.service.apply(task["id"], memory_fact_ids=[])
     applied = await settled(
@@ -1194,14 +1349,13 @@ async def test_applied_coverage_issues_do_not_offer_a_noop_retry(host):
 async def test_initial_owner_conflict_keeps_an_unfrozen_ready_draft(host):
     from astrbot.core.i18n import get_config_locale, translate
 
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     name = translate(
         "virtual_person_name",
         get_config_locale(host.acm.default_conf),
         employee="Fixture Employee",
-        profile="default",
-        suffix=module.digest(["fixture-tenant", "employee", "default"])[:12],
+        suffix=module.digest(["fixture-tenant", "employee"])[:12],
     )
     await host.persona.create_persona(name, "A manually owned persona.")
     with pytest.raises(ApiError) as caught:
@@ -1222,7 +1376,7 @@ async def test_initial_owner_conflict_keeps_an_unfrozen_ready_draft(host):
 async def test_approval_publication_failure_is_recoverable_and_preserves_durable_review(
     host, monkeypatch, failure
 ):
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     write = host.db.insert_preference_or_update
     injected = False
@@ -1283,10 +1437,48 @@ async def test_approval_publication_failure_is_recoverable_and_preserves_durable
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["create_persona", "update_persona"])
+async def test_persona_write_acknowledgment_loss_reuses_the_actual_default_values(
+    host, monkeypatch, operation
+):
+    if operation == "update_persona":
+        first = await host.service.start("fixture")
+        await settled(host.service, first["id"])
+        await host.service.apply(first["id"], memory_fact_ids=[])
+        await settled(host.service, first["id"], ("completed", "partial", "failed"))
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    write = getattr(host.persona, operation)
+    writes = []
+
+    async def lose_ack(**kwargs):
+        writes.append(kwargs)
+        await write(**kwargs)
+        raise OSError("Fixture persona write acknowledgment was lost")
+
+    monkeypatch.setattr(host.persona, operation, lose_ack)
+    await host.service.apply(
+        task["id"], persona_prompt="The confirmed employee prompt.", memory_fact_ids=[]
+    )
+    failed = await settled(host.service, task["id"], ("failed",))
+    persona_id = failed["outputs"]["persona"]["id"]
+    actual = await host.persona.get_persona(persona_id)
+    assert actual.system_prompt == "The confirmed employee prompt."
+    assert actual.begin_dialogs == [] and actual.tools is None and actual.skills is None
+    await host.service.retry(task["id"])
+    applied = await settled(
+        host.service, task["id"], ("completed", "partial", "failed")
+    )
+    assert applied["outputs"]["persona"]["status"] == "completed", applied
+    assert applied["outputs"]["persona"]["id"] == persona_id
+    assert len(writes) == 1 and len(await host.persona.get_all_personas()) == 2
+
+
+@pytest.mark.asyncio
 async def test_repeat_initialization_preserves_manual_persona_edits_and_source_versions(
     host,
 ):
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     await host.service.apply(task["id"], memory_fact_ids=[])
     first = await settled(host.service, task["id"], ("completed", "partial", "failed"))
@@ -1302,7 +1494,7 @@ async def test_repeat_initialization_preserves_manual_persona_edits_and_source_v
     host.employee.pages["messages"][1]["items"][0]["text"] = (
         "I prefer concise replies. Updated work material."
     )
-    repeated = await host.service.start()
+    repeated = await host.service.start("fixture")
     await settled(host.service, repeated["id"])
     await host.service.apply(repeated["id"], memory_fact_ids=[])
     updated = await settled(
@@ -1316,7 +1508,7 @@ async def test_repeat_initialization_preserves_manual_persona_edits_and_source_v
     await host.persona.update_persona(
         persona_id, system_prompt="A manual revision", tools=[]
     )
-    manual = await host.service.start()
+    manual = await host.service.start("fixture")
     await settled(host.service, manual["id"])
     await host.service.apply(manual["id"], memory_fact_ids=[])
     conflict = await settled(host.service, manual["id"], ("partial", "failed"))
@@ -1327,21 +1519,22 @@ async def test_repeat_initialization_preserves_manual_persona_edits_and_source_v
 
 
 @pytest.mark.asyncio
-async def test_existing_default_chat_model_is_used_when_profile_has_no_explicit_id(
-    host,
-):
-    host.acm.default_conf["agent"]["config"]["model"]["provider_id"] = ""
-    host.core.provider_manager.provider_insts = [host.model]
+async def test_global_model_directory_excludes_disabled_and_nonchat_providers(host):
+    disabled = ModelFixture()
+    disabled.provider_config = {"id": "disabled", "enable": False}
+    host.core.provider_manager.provider_insts.append(disabled)
     status = await host.service.status()
-    assert status["profiles"][0]["model"] == "fixture-model"
-    task = await host.service.start()
-    result = await settled(host.service, task["id"])
-    assert result["status"] == "ready", result
+    assert [item["id"] for item in status["providers"]] == ["fixture"]
+    for provider_id in ("missing", "disabled", "haulbot_local_embedding"):
+        with pytest.raises(ApiError) as caught:
+            await host.service.start(provider_id)
+        assert caught.value.data == {"code": "MODEL_UNAVAILABLE"}
+    assert host.employee.calls == []
 
 
 @pytest.mark.asyncio
 async def test_changed_managed_document_is_preserved_and_reported_as_conflict(host):
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     await host.service.apply(task["id"], memory_fact_ids=[])
     first = await settled(host.service, task["id"], ("completed", "partial", "failed"))
@@ -1352,7 +1545,7 @@ async def test_changed_managed_document_is_preserved_and_reported_as_conflict(ho
     chunk = (await kb.get_chunks_by_doc_id(own.doc_id))[0]
     await kb.delete_chunk(chunk["chunk_id"], own.doc_id)
     host.employee.pages["messages"][1]["items"][0]["text"] += " A changed source."
-    repeated = await host.service.start()
+    repeated = await host.service.start("fixture")
     await settled(host.service, repeated["id"])
     await host.service.apply(repeated["id"], memory_fact_ids=[])
     result = await settled(
@@ -1366,11 +1559,11 @@ async def test_changed_managed_document_is_preserved_and_reported_as_conflict(ho
 
 @pytest.mark.asyncio
 async def test_old_partial_retry_cannot_run_beside_a_new_ready_task(host):
-    first = await host.service.start()
+    first = await host.service.start("fixture")
     await settled(host.service, first["id"])
     await host.service.apply(first["id"])
     await settled(host.service, first["id"], ("completed", "partial", "failed"))
-    current = await host.service.start()
+    current = await host.service.start("fixture")
     await settled(host.service, current["id"])
     with pytest.raises(ApiError) as caught:
         await host.service.retry(first["id"])
@@ -1413,7 +1606,7 @@ async def test_new_initialization_waits_for_terminal_checkpoint_then_gets_a_new_
         host.model.text_chat = invalid
     elif terminal == "completed":
         host.employee.pages["documents"] = [page()]
-    first = await host.service.start()
+    first = await host.service.start("fixture")
     starting = None
     try:
         if terminal != "failed":
@@ -1432,7 +1625,7 @@ async def test_new_initialization_waits_for_terminal_checkpoint_then_gets_a_new_
             return result
 
         host.employee.initialization_identity = checking
-        starting = asyncio.create_task(host.service.start())
+        starting = asyncio.create_task(host.service.start("fixture"))
         await asyncio.wait_for(checking_identity.wait(), 5)
         assert not starting.done(), (
             "The old terminal worker still owns an unfinished checkpoint"
@@ -1458,7 +1651,7 @@ async def test_superseded_application_cannot_restore_older_persona_or_knowledge(
 ):
     host.employee.pages["documents"] = [page()]
     remote = enable_memory(host) if recover_paused else None
-    first = await host.service.start()
+    first = await host.service.start("fixture")
     await settled(host.service, first["id"])
     await host.service.apply(first["id"], persona_prompt="Older approved prompt.")
     if remote is not None:
@@ -1476,7 +1669,7 @@ async def test_superseded_application_cannot_restore_older_persona_or_knowledge(
     host.employee.pages["messages"][1]["items"][0]["text"] = "Newer source version."
     async with asyncio.timeout(5):
         while True:
-            newer = await host.service.start()
+            newer = await host.service.start("fixture")
             if newer["id"] != first["id"]:
                 break
             await asyncio.sleep(0.01)
@@ -1536,7 +1729,7 @@ async def test_failed_native_extraction_retries_archive_with_its_native_hash(
     remote.fail_task = True
     remote.lose_ack = lose_ack
     remote.finish.set()
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     await host.service.apply(task["id"])
     failed = await settled(host.service, task["id"], ("partial", "failed"))
@@ -1557,7 +1750,7 @@ async def test_failed_native_extraction_retries_archive_with_its_native_hash(
 @pytest.mark.asyncio
 async def test_apply_rejects_stale_or_forged_draft_selection_before_writes(host):
     remote = enable_memory(host)
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     for payload, code in [
         ({"expected_revision": "0" * 64}, "DRAFT_CHANGED"),
@@ -1588,7 +1781,7 @@ async def test_account_change_pauses_history_and_cannot_be_retried_as_another_em
         return result
 
     host.employee.collect_initialization_page = change_account
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     paused = await settled(host.service, task["id"])
     assert paused["status"] == "paused" and paused["stage"] == "ACCOUNT_CHANGED"
     assert host.model.calls == []
@@ -1599,27 +1792,15 @@ async def test_account_change_pauses_history_and_cannot_be_retried_as_another_em
 
 
 @pytest.mark.asyncio
-async def test_external_agent_profile_is_rejected_without_reconfiguring_its_runtime(
-    host,
-):
-    host.acm.default_conf["agent"]["runtime"] = "external"
-    baseline = copy.deepcopy(dict(host.acm.default_conf))
-    with pytest.raises(ApiError) as caught:
-        await host.service.start()
-    assert caught.value.data == {"code": "UNSUPPORTED_RUNTIME"}
-    assert dict(host.acm.default_conf) == baseline
-
-
-@pytest.mark.asyncio
 async def test_repeated_unchanged_sources_reuse_fixed_analysis_and_keep_draft_identity(
     host,
 ):
-    first = await host.service.start()
+    first = await host.service.start("fixture")
     ready = await settled(host.service, first["id"])
     await host.service.apply(first["id"], memory_fact_ids=[])
     await settled(host.service, first["id"], ("completed", "partial", "failed"))
     calls = len(host.model.calls)
-    again = await host.service.start()
+    again = await host.service.start("fixture")
     second = await settled(host.service, again["id"])
     assert second["draft"] == ready["draft"]
     assert len(host.model.calls) == calls
@@ -1642,7 +1823,7 @@ async def test_cancel_mid_page_retries_the_page_without_counting_it_twice(
         return replace(source, target)
 
     monkeypatch.setattr(module.os, "replace", atomic_replace)
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     assert await asyncio.to_thread(entered.wait, 5)
     cancelling = asyncio.create_task(host.service.cancel(task["id"]))
     await settled(host.service, task["id"], ("cancelled",))
@@ -1661,35 +1842,13 @@ async def test_cancel_mid_page_retries_the_page_without_counting_it_twice(
 
 
 @pytest.mark.asyncio
-async def test_profile_impact_includes_explicit_session_bindings(host, monkeypatch):
-    import astrbot.core.astrbot_config_mgr as config_module
-
-    directory = host.root / "profiles"
-    directory.mkdir()
-    monkeypatch.setattr(
-        config_module, "get_astrbot_config_path", lambda: str(directory)
-    )
-    profile_id = await host.acm.create_conf(
-        config=copy.deepcopy(dict(host.acm.default_conf)), name="Bound profile"
-    )
-    await host.acm.sp.session_put(
-        "employee-bot:FriendMessage:fixture",
-        "config_binding",
-        {"profile_id": profile_id, "overrides": {}},
-    )
-    status = await host.service.status()
-    profile = next(item for item in status["profiles"] if item["id"] == profile_id)
-    assert profile["bot_names"] == ["Fixture Bot"]
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("select_inference", [False, True])
 async def test_reviewed_prompt_and_fact_selection_survive_service_reconstruction(
     host, select_inference
 ):
     remote = enable_memory(host)
     remote.finish.set()
-    task = await host.service.start()
+    task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     assert ready["review"] is None
     selected = (
@@ -1719,25 +1878,13 @@ async def test_reviewed_prompt_and_fact_selection_survive_service_reconstruction
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "locale,persona_label,kb_label",
-    [
-        ("zh-CN", "虚拟人", "工作知识库"),
-        ("en-US", "Virtual person", "Work knowledge"),
-    ],
+    [("zh-CN", "虚拟人", "工作知识库"), ("en-US", "Virtual person", "Work knowledge")],
 )
-async def test_generated_names_identify_employee_and_profile_and_stay_stable(
-    host, monkeypatch, locale, persona_label, kb_label
+async def test_employee_resources_stay_unique_across_models_and_display_name_changes(
+    host, locale, persona_label, kb_label
 ):
-    import astrbot.core.astrbot_config_mgr as config_module
-
-    directory = host.root / "profiles"
-    directory.mkdir()
-    monkeypatch.setattr(
-        config_module, "get_astrbot_config_path", lambda: str(directory)
-    )
-    config = copy.deepcopy(dict(host.acm.default_conf))
-    config["platform_settings"]["locale"] = locale
-    profile_id = await host.acm.create_conf(config=config, name="Operations")
-    task = await host.service.start(profile_id)
+    host.core.astrbot_config["platform_settings"]["locale"] = locale
+    task = await host.service.start("fixture")
     await settled(host.service, task["id"])
     await host.service.apply(task["id"])
     first = await settled(host.service, task["id"], ("completed", "partial", "failed"))
@@ -1746,15 +1893,15 @@ async def test_generated_names_identify_employee_and_profile_and_stay_stable(
     kb = await host.knowledge.get_kb(kb_id)
     for name in (persona_id, kb.kb.kb_name):
         assert "Fixture Employee" in name
-        assert "Operations" in name
     assert persona_label in persona_id
     assert kb_label in kb.kb.kb_name
-
     original_kb_name = kb.kb.kb_name
     host.employee.identity["name"] = "Renamed Employee"
-    await host.acm.update_conf_info(profile_id, name="Renamed profile")
-    host.acm.confs[profile_id]["platform_settings"]["locale"] = "en-US"
-    task = await host.service.start(profile_id)
+    host.core.astrbot_config["platform_settings"]["locale"] = "en-US"
+    second_model = ModelFixture()
+    second_model.provider_config = {"id": "another-model", "enable": True}
+    host.core.provider_manager.provider_insts.append(second_model)
+    task = await host.service.start("another-model")
     await settled(host.service, task["id"])
     await host.service.apply(task["id"])
     repeated = await settled(

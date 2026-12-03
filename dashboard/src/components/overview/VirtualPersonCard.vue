@@ -36,19 +36,16 @@
       </v-alert>
 
       <form class="virtual-person-setup mt-4" action="/api/v1/virtual-person/tasks" method="post" aria-labelledby="virtual-person-title" @submit.prevent="model.start">
-        <v-select v-model="state.selectedProfileId" :items="state.data.profiles" item-title="name" item-value="id"
-          :label="t('profile')" name="profile_id" :disabled="locked || Boolean(state.busy)" variant="outlined" density="comfortable" hide-details />
-        <div class="virtual-person-impact">
-          <p><strong>{{ t('model') }}</strong> {{ selectedProfile?.model || t('noModel') }}</p>
-          <p><strong>{{ t('affectedBots') }}</strong> {{ selectedProfile?.bot_names.join(' · ') || t('noBots') }}</p>
-          <p class="text-medium-emphasis">{{ t('profileHint') }}</p>
-        </div>
+        <v-select v-model="state.selectedProviderId" :items="providerOptions" :label="t('model')" name="provider_id"
+          :disabled="Boolean(state.busy) || state.task?.status === 'applying' || running && Boolean(state.task?.use_collected)" variant="outlined" density="comfortable" hide-details />
         <v-btn v-if="!locked" type="submit" variant="tonal" color="primary" :loading="state.busy === 'start'"
           :disabled="!canStart" class="virtual-person-start">
           {{ t(state.task ? 'startAgain' : 'start') }}
         </v-btn>
       </form>
-      <p v-if="!selectedProfile?.model" class="text-warning mt-2">{{ t('modelHint') }}</p>
+      <p v-if="!selectedProvider" class="text-warning mt-2">{{ t('modelHint') }} <router-link to="/providers">{{ t('manageModels') }}</router-link></p>
+      <p v-if="state.task?.can_apply && state.selectedProviderId !== state.task.provider_id" class="text-body-2 text-warning mt-2">{{ t('draftModelHint') }}</p>
+      <p class="text-body-2 text-medium-emphasis mt-2">{{ t('resourceHint') }}</p>
       <p class="text-body-2 text-medium-emphasis mt-4">{{ t('memoryShared') }}</p>
       <p v-if="!state.data.memory.enabled || state.data.memory.state !== 'ready'" class="text-body-2 text-medium-emphasis mt-2">
         {{ t(!state.data.memory.enabled ? 'memoryDisabled' : 'memoryNotReady') }}
@@ -59,10 +56,10 @@
         <div class="d-flex align-center flex-wrap ga-3">
           <v-progress-circular v-if="running" indeterminate size="20" width="2" :aria-label="stageLabel" />
           <p class="font-weight-medium" role="status">{{ stageLabel }}</p>
-          <v-chip size="small" variant="tonal">{{ taskProfile?.name || state.task.profile_id }}</v-chip>
+          <v-chip size="small" variant="tonal">{{ t('taskModel', { model: taskProvider?.name || state.task.provider_id || t('noModel') }) }}</v-chip>
           <span class="text-caption text-medium-emphasis">{{ t('taskAccount', { name: state.task.account_name }) }}</span>
           <v-spacer />
-          <v-btn v-if="state.task.can_use_collected" type="button" variant="tonal" color="primary" :loading="state.busy === 'useCollected'" :disabled="Boolean(state.busy)" aria-describedby="virtual-person-use-collected-hint" @click="model.useCollected">
+          <v-btn v-if="state.task.can_use_collected" type="button" variant="tonal" color="primary" :loading="state.busy === 'useCollected'" :disabled="Boolean(state.busy) || !selectedProvider" aria-describedby="virtual-person-use-collected-hint" @click="model.useCollected">
             {{ t('useCollected') }}
           </v-btn>
           <v-btn v-if="state.task.draft" type="button" variant="tonal" color="primary" @click="state.reviewOpen = true">
@@ -119,7 +116,7 @@
       <v-card-title id="virtual-person-review-title" tag="h2" class="text-h3 pa-4 pb-0 pl-6">{{ t('reviewTitle') }}</v-card-title>
       <v-card-text class="pa-6">
         <v-alert type="info" variant="tonal" class="mb-4">{{ t('memoryShared') }}</v-alert>
-        <p class="mb-4">{{ t('applyTarget', { profile: taskProfile?.name || state.task.profile_id }) }} {{ t('preserveHint') }}</p>
+        <p class="mb-4">{{ t('resourceHint') }}</p>
         <v-alert v-if="state.error" type="error" variant="tonal" class="mb-4" role="alert"><p v-if="state.errorCode" class="mb-1">{{ issueText(state.errorCode) }}</p>{{ t(`errors.${state.error}`) }}</v-alert>
         <v-alert v-if="hasOutputs" :type="state.task.status === 'completed' ? 'success' : 'info'" variant="tonal" class="mb-4">
           <p>{{ t(`states.${state.task.status}`) }}</p>
@@ -193,11 +190,12 @@ const countKinds = ['discovered', 'fetched', 'skipped', 'failed'] as const;
 const outputKinds = ['persona', 'knowledge_base', 'memory'] as const;
 const summaryKinds = ['responsibilities', 'capabilities', 'work_topics'] as const;
 const running = computed(() => virtualPersonRunning(state.task));
-const canApply = computed(() => virtualPersonCanApply(state.task));
-const locked = computed(() => running.value || canApply.value);
-const selectedProfile = computed(() => state.data?.profiles.find(profile => profile.id === state.selectedProfileId));
-const taskProfile = computed(() => state.data?.profiles.find(profile => profile.id === state.task?.profile_id));
-const canStart = computed(() => state.data?.account.authorized && selectedProfile.value?.model && !locked.value && !state.busy && !state.loading);
+const canApply = computed(() => virtualPersonCanApply(state.task, state.selectedProviderId));
+const locked = computed(() => running.value || Boolean(state.task?.can_apply));
+const selectedProvider = computed(() => state.data?.providers.find(provider => provider.id === state.selectedProviderId));
+const taskProvider = computed(() => state.data?.providers.find(provider => provider.id === state.task?.provider_id));
+const providerOptions = computed(() => state.data?.providers.map(provider => ({ title: `${provider.name} · ${provider.model}`, value: provider.id })) || []);
+const canStart = computed(() => state.data?.account.authorized && selectedProvider.value && !locked.value && !state.busy && !state.loading);
 const canCancel = computed(() => state.task && ['collecting', 'analyzing', 'applying', 'ready', 'paused'].includes(state.task.status));
 const hasOutputs = computed(() => state.task && outputKinds.some(kind => state.task!.outputs[kind].status !== 'pending'));
 const stageLabel = computed(() => {
@@ -242,9 +240,7 @@ onUnmounted(model.dispose);
 .virtual-person-heading h2 { font-size: 18px; font-weight: 600; }
 .virtual-person-heading p { margin-block-start: 4px; font-size: 14px; line-height: 1.6; }
 .virtual-person-account { flex-wrap: wrap; font-size: 14px; }
-.virtual-person-setup { display: grid; grid-template-columns: minmax(220px, 1fr) minmax(260px, 2fr) auto; gap: 20px; align-items: start; }
-.virtual-person-impact { font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
-.virtual-person-impact strong { margin-inline-end: 8px; }
+.virtual-person-setup { display: grid; grid-template-columns: minmax(220px, 1fr) auto; gap: 20px; align-items: start; }
 .virtual-person-start { align-self: start; }
 .virtual-person-task { border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); padding-block-start: 20px; }
 .virtual-person-table-scroll { overflow-x: auto; }

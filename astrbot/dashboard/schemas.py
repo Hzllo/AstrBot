@@ -50,7 +50,7 @@ class MemorySettingsRequest(BaseModel):
 
 class VirtualPersonStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    profile_id: str = Field(default="default", min_length=1, max_length=128)
+    provider_id: str = Field(min_length=1, max_length=128)
 
 
 class VirtualPersonApplyRequest(BaseModel):

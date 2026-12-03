@@ -6363,6 +6363,12 @@ paths:
       - Virtual Person
       summary: Generate and apply using saved materials after the current page checkpoint
       operationId: useCollectedVirtualPersonTask
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VirtualPersonStartRequest'
       security:
       - BearerAuth: []
       responses:
@@ -6650,14 +6656,15 @@ components:
   schemas:
     VirtualPersonStartRequest:
       properties:
-        profile_id:
+        provider_id:
           type: string
           maxLength: 128
           minLength: 1
-          title: Profile Id
-          default: default
+          title: Provider Id
       additionalProperties: false
       type: object
+      required:
+      - provider_id
       title: VirtualPersonStartRequest
     VirtualPersonApplyRequest:
       properties:

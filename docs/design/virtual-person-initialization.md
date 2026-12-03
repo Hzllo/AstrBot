@@ -6,11 +6,11 @@ This is the initialization flow of HaulBot's long-term memory capability. Its en
 
 - Collect as much historical chat, document and meeting text as the current employee authorization permits. Missing source permissions, unavailable artifacts and individual unreadable resources do not block other sources or require another authorization flow.
 - Collection is independent of real-time messaging: no historical inbound events, replies, takeover changes or live cursor updates. Resource-level permission errors must not stop an otherwise authorized employee connection.
-- Show the bound employee and the profile to apply to, defaulting to `default`. Overview has no implicit current Bot. Existing routes and session overrides retain their priority; list affected bots without silently changing their routes.
-- Collect and analyze in the background, then present an editable persona and evidenced facts for review. The normal flow writes nothing to the persona, knowledge base or memory before Apply.
-- The explicit **Generate and apply collected materials** action approves automatic generation and application of saved materials. It uses the generated persona and supported facts through the same Apply checks and receipts, without a second review. It requires valid saved materials, the same authorized employee and a configured model; it does not enable memory or change authorization.
-- Create a managed personal persona and work knowledge base, keeping pre-existing resources. Preserve model settings, previous knowledge-base choices and the exact persona tools/skills selection semantics, including `None` and empty lists.
-- Send reviewed fact summaries through the existing MemoryManager/MCP interface. Memory stays single-user and shared across admitted bots; selecting one profile does not create a private memory store for it. Disabled memory is not enabled automatically.
+- Show the bound employee and a single analysis-model selector populated directly from configured chat providers. Initialization has no target Bot or configuration profile. It creates persona, work knowledge base and memory resources; each Bot chooses resources through its existing settings.
+- Collect and analyze in the background, then present an editable persona and evidenced facts for review. The normal flow writes nothing to the persona, knowledge base or memory before **Save reviewed resources**.
+- **Generate and save collected data** explicitly approves analysis and saving of retrieved materials without another review. It requires saved materials, the same authorized employee and a configured chat model. A different selected model rebuilds analysis checkpoints while retaining collected sources. Frozen saves keep their original model.
+- Create a managed personal persona and work knowledge base while retaining existing resources. Never bind the generated resources to a Bot or modify configuration, routing, model or tool/skill selections as part of initialization.
+- Send selected, evidenced fact summaries through the existing MemoryManager/MCP interface. Memory stays single-user and shared across admitted bots. Disabled memory is not enabled automatically.
 
 ## Ownership and flow
 
@@ -20,17 +20,18 @@ The FastAPI `virtual-person` routes delegate to `VirtualPersonService`. The serv
 flowchart LR
   F[Bound Feishu employee] --> C[Read-only paginated collector]
   C --> S[Attributed source snapshots]
-  S --> A[Bounded tool-free analysis]
-  A --> R[Review and Apply]
+  V[Selected chat provider] --> A[Bounded tool-free analysis]
+  S --> A
+  A --> R[Review and save or explicitly save directly]
   R --> P[Managed persona]
   R --> K[Personal work knowledge base]
   R --> M[MemoryManager and MCP]
-  P --> B[Selected profile]
-  K --> B
+  P -. Manually select .-> B[Each Bot's existing configuration]
+  K -. Manually select .-> B
   M --> O[Shared OpenViking memory]
 ```
 
-The existing local 512-dimension embedding model serves knowledge indexing. Persona analysis uses the chosen profile's existing model; memory extraction keeps its existing global model-profile selection.
+The existing local 512-dimension embedding model serves knowledge indexing. Persona analysis uses the explicitly selected chat provider; later memory extraction keeps its existing global model selection.
 
 ## Attribution and evidence
 
@@ -46,21 +47,25 @@ Persist source cursors, content identities, analysis results and per-output rece
 
 Historical message search uses the task's fixed `created_at` timestamp as `end_time` on every page and retry. The worker passes this cutoff through the pinned CLI's `--end` option; new messages do not extend the task's search window. Existing source snapshots remain intact.
 
-`POST /api/v1/virtual-person/tasks/{task_id}/use-collected` persists the explicit approval as `use_collected`. Its `can_use_collected` flag allows tasks with saved materials and no frozen application, including cancelled, paused and failed tasks. An in-flight collection page finishes its snapshots, counters and cursor checkpoint before collection stops; the worker starts no further pages. Analysis, restart recovery and automatic application retain that approval, including a saved `ready` checkpoint. Repeated requests do not repeat completed outputs. Cancelling the operation keeps its saved materials; Retry then resumes only analysis or unfinished writes, while the ordinary flow's Retry still resumes unfinished collection. Source failures and untouched cursors remain visible, and early application is marked partial when collection is unfinished.
+Status exposes `providers: [{id, name, model}]`; tasks expose `provider_id` rather than a configuration profile. Starting a task and `POST /api/v1/virtual-person/tasks/{task_id}/use-collected` both require `{provider_id}`. Review saving keeps the draft's provider and accepts only the reviewed prompt, fact IDs and revision. A model selection different from the draft's provider prevents manual saving; select the original provider to review that draft, or explicitly regenerate and save collected data with the new model.
+
+The use-collected endpoint persists approval as `use_collected`. Its `can_use_collected` flag allows tasks with saved materials and no frozen save, including cancelled, paused and failed tasks. An in-flight collection page finishes snapshots, counters and its cursor checkpoint before collection stops; the worker starts no further pages. Analysis, restart recovery and automatic saving retain approval, including a saved `ready` checkpoint. Repeated requests for the approved provider do not repeat completed outputs; attempts to change a frozen provider fail. Cancelling keeps saved materials. Retry uses the task's provider and resumes only analysis or unfinished writes in this mode; ordinary Retry still resumes unfinished collection. Source failures and untouched cursors remain visible, and early saving is marked partial when collection is unfinished.
+
+Previously distributed internal trial builds retained profile-bound collection tasks with no frozen `_application` and no output writes. The internal-trial upgrade window converts only these verified unapplied records: remove `profile_id` and `_base_persona`, set `provider_id` to null and require explicit model selection. Keep task IDs, source snapshots, cursors and counts. Retire this conversion when supported upgrades no longer include that task format. There is no old-profile API alias or automatic configuration binding in the final implementation.
 
 Use source-version-specific knowledge document IDs and stable memory source/session IDs. Lost acknowledgements and retries reuse the same persisted payload. Repeated initialization handles new or changed sources without treating a transiently missing source as remote deletion. User edits to managed output require conflict handling instead of replacement.
 
 Persist the submitted review separately from the original generated draft. Reloading results shows the actual applied persona and fact selection, including an explicitly empty selection. Memory recovery uses the exact persisted archive receipt even after its short-lived task record expires.
 
-A newer approved application owns subsequent managed-output writes for the same account and profile. Older applications remain inspectable but cannot resume or retry over the newer results. Transient collection failures retain the uncompleted page checkpoint for an explicit retry while the other sources continue.
+A newer approved save owns subsequent managed-output writes for the same employee identity. Older results remain inspectable but cannot resume over newer resources. Transient collection failures retain the uncompleted page checkpoint for an explicit retry while other sources continue.
 
-Persona creation, knowledge indexing, configuration binding, memory submission and completed memory extraction are separate outcomes. There is no cross-store transaction. Record and retry unfinished work without duplicating completed writes. Inspect current target configuration before binding, retain existing knowledge-base selections and preserve tool/skill permissions.
+Persona creation, knowledge indexing, memory submission and completed memory extraction are separate outcomes. There is no cross-store transaction. Record and retry unfinished work without duplicating completed writes. Resource conflict checks preserve manual edits. Bot and session configurations remain outside this saving flow.
 
-Cancel stops future collection/submission and prevents unfinished binding; submitted memory work may still complete. It does not retract merged semantic memories. Core stop and restart drain this service before terminating its providers, employee connection or knowledge base. The desktop's real exit still stops Core; it does not install a background daemon.
+Cancel stops future collection/submission; submitted memory work may still complete. It does not retract merged semantic memories. Core stop and restart drain this service before terminating its providers, employee connection or knowledge base. The desktop's real exit still stops Core; it does not install a background daemon.
 
 ## Acceptance boundaries
 
-Use isolated account/CLI fixtures, temporary stores and fake external models/MCP. Exercise real public worker, service, HTTP and UI boundaries. Cover partial permissions, pagination, attribution, known automated replies, model-output evidence, cancellation, shutdown/resume, repeated application, configuration conflicts and source-to-output receipts. Review the full change independently after unit and related regression checks, fix findings, and verify the packaged resources against their source commits.
+Use isolated account/CLI fixtures, temporary stores and fake external models/MCP. Exercise real public worker, service, HTTP and UI boundaries. Cover partial permissions, pagination, attribution, known automated replies, model-output evidence, cancellation, shutdown/resume, model selection and changes, repeated saves, resource conflicts and source-to-output receipts. Assert that Bot and session configurations remain unchanged. Review independently after unit and related regression checks, fix findings, and verify packaged resources against their source commits.
 
 Real tenant coverage, actual model persona quality and cost need their own observed evidence. A configured model can improve style and context; it does not guarantee that others cannot recognize automation or grant new operational capabilities.
 

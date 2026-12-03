@@ -10,12 +10,12 @@ import re
 import tempfile
 import traceback
 from datetime import UTC, datetime
-from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from astrbot.core import logger
+from astrbot.core.db.po import Persona
 from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.memory.capture import redact, source_session_id
 from astrbot.core.platform.register import platform_cls_map
@@ -89,7 +89,6 @@ class VirtualPersonService:
         self.root = Path(get_astrbot_data_path()) / "virtual-person"
         self._lock = asyncio.Lock()
         self._close_lock = asyncio.Lock()
-        self._profile_lock = asyncio.Lock()
         self._save_lock = asyncio.Lock()
         self._tasks: dict[str, dict] = {}
         self._workers: dict[str, asyncio.Task] = {}
@@ -107,6 +106,13 @@ class VirtualPersonService:
                 return
             records = await self.db.get_preferences(scope="virtual_person", key="task")
             self._tasks = {row.scope_id: copy.deepcopy(row.value) for row in records}
+            for record in self._tasks.values():
+                if "profile_id" in record:
+                    # Installed desktop tasks contain collected sources, without outputs.
+                    del record["profile_id"]
+                    record.pop("_base_persona", None)
+                    record.update(provider_id=None, use_collected=False)
+                    await self._persist(record["id"], "task", record)
             self._initialized = True
             for record in self._tasks.values():
                 if (
@@ -150,7 +156,15 @@ class VirtualPersonService:
                 "authorized": identity.get("authorized") is True,
                 "name": identity.get("name") or None,
             },
-            "profiles": await self._profiles(),
+            "providers": [
+                {
+                    "id": provider.provider_config["id"],
+                    "name": provider.provider_config.get("name")
+                    or provider.provider_config["id"],
+                    "model": provider.get_model(),
+                }
+                for provider in self._providers()
+            ],
             "memory": {
                 "enabled": state.get("enabled", False),
                 "state": state.get("state", "unavailable"),
@@ -163,62 +177,23 @@ class VirtualPersonService:
             else None,
         }
 
-    async def _profiles(self) -> list[dict]:
-        manager = getattr(self.core, "astrbot_config_mgr", None)
-        if manager is None:
-            return []
-        profiles = []
-        routes = manager.ucr.umop_to_conf_id
-        bots = manager.default_conf.get("platform", [])
-        bindings = await self.db.get_preferences(scope="umo", key="config_binding")
-        for info in manager.get_conf_list():
-            config = manager.confs[info["id"]]
-            try:
-                model = await self._provider(config)
-            except Exception:
-                model = None
-            names = [
-                str(bot.get("name") or bot["id"])
-                for bot in bots
-                if (
-                    any(
-                        value == info["id"]
-                        and fnmatchcase(bot["id"], pattern.split(":", 1)[0] or "*")
-                        for pattern, value in routes.items()
-                    )
-                    or any(
-                        binding.value["val"].get("profile_id") == info["id"]
-                        and binding.scope_id.split(":", 1)[0] == bot["id"]
-                        for binding in bindings
-                    )
-                    or info["id"] == "default"
-                )
-            ]
-            profiles.append(
-                {
-                    "id": info["id"],
-                    "name": info["name"],
-                    "model": model.get_model() if model else None,
-                    "bot_names": names,
-                }
-            )
-        return profiles
+    def _providers(self) -> list[Provider]:
+        manager = getattr(self.core, "provider_manager", None)
+        return [
+            provider
+            for provider in getattr(manager, "provider_insts", [])
+            if provider.provider_config.get("enable", True)
+        ]
 
-    async def _provider(self, config: dict) -> Provider | None:
-        if config.get("agent", {}).get("runtime") != "astrbot":
-            return None
-        identifier = (
-            config.get("agent", {})
-            .get("config", {})
-            .get("model", {})
-            .get("provider_id")
+    def _provider(self, provider_id: str | None) -> Provider | None:
+        return next(
+            (
+                provider
+                for provider in self._providers()
+                if provider.provider_config["id"] == provider_id
+            ),
+            None,
         )
-        providers = getattr(self.core, "provider_manager", None)
-        if providers is None:
-            return None
-        if not identifier:
-            return next(iter(getattr(providers, "provider_insts", [])), None)
-        return await providers.get_provider_by_id(identifier)
 
     @staticmethod
     def _public(record: dict) -> dict:
@@ -247,9 +222,11 @@ class VirtualPersonService:
             bool(record.get("draft"))
             and record["status"] == "ready"
             and not result["use_collected"]
+            and record["provider_id"] is not None
         )
         result["can_retry"] = (
-            record["stage"] != "TASK_SUPERSEDED"
+            record["provider_id"] is not None
+            and record["stage"] != "TASK_SUPERSEDED"
             and (
                 record["status"] in {"partial", "failed", "paused", "cancelled"}
                 or record["status"] == "ready"
@@ -258,7 +235,6 @@ class VirtualPersonService:
             )
             and (
                 application is None
-                or not application["bound"]
                 or any(
                     output["status"] != "completed"
                     for output in record["outputs"].values()
@@ -327,7 +303,7 @@ class VirtualPersonService:
                 await asyncio.gather(worker, return_exceptions=True)
             return self._public(record)
 
-    async def use_collected(self, task_id: str) -> dict:
+    async def use_collected(self, task_id: str, provider_id: str) -> dict:
         """Approve generation and application using the task's saved materials."""
         await self.initialize()
         async with self._lock:
@@ -336,20 +312,26 @@ class VirtualPersonService:
             record = self._get(task_id)
             self._exclusive(task_id)
             await self._identity(record)
-            if record.get("use_collected"):
+            if record.get("use_collected") or record.get("_application"):
+                if record["provider_id"] != provider_id:
+                    raise _error("APPLICATION_FROZEN")
                 return self._public(record)
             if not record["_materials"]:
                 raise _error("NO_MATERIALS")
             if not self._public(record)["can_use_collected"]:
                 raise _error("TASK_NOT_READY")
-            config = self.core.astrbot_config_mgr.confs.get(record["profile_id"])
-            if config is None:
-                raise _error("PROFILE_UNAVAILABLE")
-            if config.get("agent", {}).get("runtime") != "astrbot":
-                raise _error("UNSUPPORTED_RUNTIME")
-            if await self._provider(config) is None:
+            if self._provider(provider_id) is None:
                 raise _error("MODEL_UNAVAILABLE")
             worker = self._workers.get(task_id)
+            changed_model = provider_id != record["provider_id"]
+            if (
+                changed_model
+                and record["status"] == "analyzing"
+                and worker is not None
+                and not worker.done()
+            ):
+                worker.cancel()
+                await asyncio.gather(worker, return_exceptions=True)
             if (
                 worker is not None
                 and not worker.done()
@@ -364,6 +346,9 @@ class VirtualPersonService:
                 raise _error("TASK_NOT_READY")
 
             async def publish():
+                record["provider_id"] = provider_id
+                if changed_model:
+                    record.update(_analysis=[], _merges=[], draft=None)
                 record["use_collected"] = True
                 if record["status"] == "collecting":
                     record["stage"] = "finishing_collection"
@@ -415,6 +400,11 @@ class VirtualPersonService:
                 await asyncio.shield(worker)
             if not self._public(record)["can_retry"]:
                 return self._public(record)
+            if (
+                not record.get("_application")
+                and self._provider(record["provider_id"]) is None
+            ):
+                raise _error("MODEL_UNAVAILABLE")
             retry_sources = [
                 source
                 for source, progress in record["_sources"].items()
@@ -543,30 +533,12 @@ class VirtualPersonService:
                         raise _error("TASK_BUSY")
                     await asyncio.shield(worker)
             await self._identity(record)
-            if (
-                self.core.astrbot_config_mgr.confs[record["profile_id"]]
-                .get("agent", {})
-                .get("runtime")
-                != "astrbot"
-            ):
-                raise _error("UNSUPPORTED_RUNTIME")
-            persona = await self.core.persona_mgr.get_persona(record["_base_persona"])
             identity, owner = await self._owner(record)
             candidate = copy.deepcopy(record)
             candidate["_application"] = {
                 "persona_prompt": prompt,
                 "fact_ids": selected,
-                "settings": {
-                    key: copy.deepcopy(getattr(persona, key))
-                    for key in (
-                        "begin_dialogs",
-                        "tools",
-                        "skills",
-                        "custom_error_message",
-                    )
-                },
                 "memory": [],
-                "bound": False,
             }
             candidate.update(status="applying", stage="applying")
             owner["application_task_id"] = record["id"]
@@ -607,21 +579,14 @@ class VirtualPersonService:
             return self._public(candidate)
 
     async def _owner(self, record: dict) -> tuple[str, dict]:
-        identity = digest([*record["_identity"], record["profile_id"]])
+        identity = digest(record["_identity"])
         stored = await self.db.get_preference("virtual_person", identity, "owner")
         if stored:
             return identity, copy.deepcopy(stored.value)
-        manager = self.core.astrbot_config_mgr
-        profile = next(
-            info
-            for info in manager.get_conf_list()
-            if info["id"] == record["profile_id"]
-        )
-        locale = get_config_locale(manager.confs[record["profile_id"]])
+        locale = get_config_locale(self.core.astrbot_config)
         names = {
             "employee": " ".join(record["account_name"].split())[:64]
             or record["_identity"][1][:64],
-            "profile": " ".join(profile["name"].split())[:64],
             "suffix": identity[:12],
         }
         persona_id = translate("virtual_person_name", locale, **names)
@@ -673,11 +638,7 @@ class VirtualPersonService:
         output.update(status="processing", id=owner["persona_id"], failed=0, error=None)
         await self._save(record)
         application = record["_application"]
-        values = {
-            "system_prompt": application["persona_prompt"],
-            **application["settings"],
-        }
-        expected = digest(values)
+        prompt = application["persona_prompt"]
         try:
             current = await self.core.persona_mgr.get_persona(owner["persona_id"])
         except ValueError:
@@ -689,16 +650,25 @@ class VirtualPersonService:
             raise _error("PERSONA_CONFLICT")
         if current is None and owner["persona_hash"] is not None:
             raise _error("PERSONA_REMOVED")
+        pending = (
+            copy.copy(current)
+            if current is not None
+            else Persona(
+                persona_id=owner["persona_id"], system_prompt=prompt, begin_dialogs=[]
+            )
+        )
+        pending.system_prompt = prompt
+        expected = self._persona_hash(pending)
         owner["persona_pending"] = expected
         await self._save_owner(identity, owner)
         self._check_work(record)
         if current is None:
             await self.core.persona_mgr.create_persona(
-                persona_id=owner["persona_id"], **values
+                persona_id=owner["persona_id"], system_prompt=prompt
             )
         elif self._persona_hash(current) != expected:
             await self.core.persona_mgr.update_persona(
-                persona_id=owner["persona_id"], **values
+                persona_id=owner["persona_id"], system_prompt=prompt
             )
         owner.update(persona_hash=expected, persona_pending=None)
         await self._save_owner(identity, owner)
@@ -1034,46 +1004,6 @@ class VirtualPersonService:
         record["outputs"]["memory"]["id"] = receipt["task_id"]
         await self._save(record)
 
-    async def _bind(self, record: dict, owner: dict) -> None:
-        self._check_work(record)
-        await self._identity(record)
-        lock = getattr(
-            getattr(self.core, "agent_configs", None), "lock", self._profile_lock
-        )
-        async with lock:
-            config = self.core.astrbot_config_mgr.confs[record["profile_id"]]
-            if config.get("agent", {}).get("runtime") != "astrbot":
-                raise _error("UNSUPPORTED_RUNTIME")
-            current = (
-                config.get("agent", {})
-                .get("config", {})
-                .get("persona", {})
-                .get("persona_id", "default")
-            )
-            if current not in {record["_base_persona"], owner["persona_id"]}:
-                raise _error("PROFILE_CHANGED")
-            if record["outputs"]["knowledge_base"]["status"] != "completed":
-                return
-            updated = copy.deepcopy(dict(config))
-            updated["agent"]["config"].setdefault("persona", {})["persona_id"] = owner[
-                "persona_id"
-            ]
-            updated["kb_names"] = list(
-                dict.fromkeys([*updated.get("kb_names", []), owner["kb_id"]])
-            )
-            if updated != dict(config):
-                writing = asyncio.create_task(config.save_config_async(updated))
-                try:
-                    await asyncio.shield(writing)
-                except asyncio.CancelledError:
-                    await writing
-                    raise
-            record["_application"]["bound"] = True
-            await self._save(record)
-        reload = getattr(self.core, "reload_pipeline_scheduler", None)
-        if reload is not None:
-            await reload(record["profile_id"])
-
     async def _apply_outputs(self, record: dict) -> None:
         identity, owner = await self._owner(record)
         if owner["application_task_id"] != record["id"]:
@@ -1088,15 +1018,12 @@ class VirtualPersonService:
             self._check_work(record)
             record["stage"] = "memory"
             await self._write_memory(record, identity)
-            record["stage"] = "binding"
-            await self._bind(record, owner)
+            await self._identity(record)
         except ApiError as exc:
             if exc.data["code"] in {"EMPLOYEE_UNAVAILABLE", "ACCOUNT_CHANGED"}:
                 raise
             output = record["outputs"][
-                "persona"
-                if record["stage"] in {"persona", "binding"}
-                else record["stage"]
+                "persona" if record["stage"] == "persona" else record["stage"]
             ]
             output.update(status="conflict", failed=1, error=exc.data["code"])
         record["status"] = (
@@ -1111,18 +1038,12 @@ class VirtualPersonService:
         record["stage"] = "finished"
         await self._save(record)
 
-    async def start(self, profile_id: str = "default") -> dict:
+    async def start(self, provider_id: str) -> dict:
         await self.initialize()
         async with self._lock:
             if self._closed:
                 raise _error("SERVICE_CLOSED", 503)
-            manager = getattr(self.core, "astrbot_config_mgr", None)
-            if manager is None or profile_id not in manager.confs:
-                raise _error("PROFILE_NOT_FOUND", 404)
-            config = manager.confs[profile_id]
-            if config.get("agent", {}).get("runtime") != "astrbot":
-                raise _error("UNSUPPORTED_RUNTIME")
-            if await self._provider(config) is None:
+            if self._provider(provider_id) is None:
                 raise _error("MODEL_UNAVAILABLE", 409)
             connection = self._connection()
             if connection is None:
@@ -1150,7 +1071,7 @@ class VirtualPersonService:
                     or worker is not None
                     and not worker.done()
                 ):
-                    if record["profile_id"] == profile_id and record["_identity"] == [
+                    if record["provider_id"] == provider_id and record["_identity"] == [
                         identity["tenant_key"],
                         identity["open_id"],
                     ]:
@@ -1160,7 +1081,7 @@ class VirtualPersonService:
                 "id": uuid4().hex,
                 "status": "collecting",
                 "stage": "messages",
-                "profile_id": profile_id,
+                "provider_id": provider_id,
                 "account_name": str(identity.get("name") or ""),
                 "created_at": _now(),
                 "updated_at": _now(),
@@ -1189,10 +1110,6 @@ class VirtualPersonService:
                 "_materials": {},
                 "_analysis": [],
                 "_merges": [],
-                "_base_persona": config.get("agent", {})
-                .get("config", {})
-                .get("persona", {})
-                .get("persona_id", "default"),
             }
             self._tasks[record["id"]] = record
             await self._save(record)
@@ -1200,7 +1117,7 @@ class VirtualPersonService:
             return self._public(record)
 
     def _schedule(self, record: dict, *, recovering: bool = False) -> None:
-        if self._closed:
+        if self._closed or record["provider_id"] is None:
             return
         existing = self._workers.get(record["id"])
         if existing is not None and not existing.done():
@@ -1344,17 +1261,12 @@ class VirtualPersonService:
         materials = await self._materials(record)
         if not materials:
             raise _error("NO_MATERIALS")
-        model = await self._provider(
-            self.core.astrbot_config_mgr.confs[record["profile_id"]]
-        )
+        model = self._provider(record["provider_id"])
         if model is None:
             raise _error("MODEL_UNAVAILABLE")
         cache = {}
         for previous in self._tasks.values():
-            if (
-                previous["profile_id"] == record["profile_id"]
-                and previous["_identity"] == record["_identity"]
-            ):
+            if previous["_identity"] == record["_identity"]:
                 for notes in [previous["_analysis"], *previous["_merges"]]:
                     for note in notes:
                         cache[note["_input_hash"]] = note

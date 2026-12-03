@@ -34,7 +34,7 @@ export interface VirtualPersonTask {
   id: string;
   status: VirtualPersonTaskStatus;
   stage: string;
-  profile_id: string;
+  provider_id: string | null;
   account_name: string;
   created_at: string;
   updated_at: string;
@@ -51,7 +51,7 @@ export interface VirtualPersonTask {
 
 export interface VirtualPersonStatus {
   account: { authorized: boolean; name: string | null };
-  profiles: { id: string; name: string; model: string | null; bot_names: string[] }[];
+  providers: { id: string; name: string; model: string }[];
   memory: { enabled: boolean; state: string; shared: true };
   task: VirtualPersonTask | null;
 }
@@ -66,10 +66,10 @@ type Response<T> = Promise<{ data: ApiEnvelope<T> }>;
 
 export interface VirtualPersonApi {
   status(signal?: AbortSignal): Response<VirtualPersonStatus>;
-  start(profileId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
+  start(providerId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   task(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   cancel(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   retry(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
-  useCollected(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
+  useCollected(taskId: string, providerId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   apply(taskId: string, body: VirtualPersonApply, signal?: AbortSignal): Response<VirtualPersonTask>;
 }

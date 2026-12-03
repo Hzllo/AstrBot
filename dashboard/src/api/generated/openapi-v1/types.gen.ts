@@ -890,7 +890,7 @@ export type VirtualPersonApplyRequest = {
 };
 
 export type VirtualPersonStartRequest = {
-    profile_id?: string;
+    provider_id: string;
 };
 
 export type LoginData = {
@@ -4438,6 +4438,7 @@ export type RetryVirtualPersonTaskResponse = (SuccessEnvelope);
 export type RetryVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);
 
 export type UseCollectedVirtualPersonTaskData = {
+    body: VirtualPersonStartRequest;
     path: {
         task_id: string;
     };

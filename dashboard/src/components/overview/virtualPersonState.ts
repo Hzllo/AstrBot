@@ -13,8 +13,8 @@ export function virtualPersonRunning(task: VirtualPersonTask | null) {
   return Boolean(task && (['collecting', 'analyzing', 'applying'].includes(task.status) || task.stage === 'waiting_employee' || task.use_collected && task.status === 'ready'));
 }
 
-export function virtualPersonCanApply(task: VirtualPersonTask | null) {
-  return Boolean(task?.can_apply && task.review === null);
+export function virtualPersonCanApply(task: VirtualPersonTask | null, providerId: string) {
+  return Boolean(task?.can_apply && task.review === null && task.provider_id === providerId);
 }
 
 export function virtualPersonEvidenceUrl(value: string | null) {
@@ -31,7 +31,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
   const state = reactive({
     data: null as VirtualPersonStatus | null,
     task: null as VirtualPersonTask | null,
-    selectedProfileId: 'default',
+    selectedProviderId: '',
     personaPrompt: '',
     memoryFactIds: [] as string[],
     draftRevision: '',
@@ -111,7 +111,10 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
       const initial = state.data === null;
       state.data = response.data.data;
       acceptTask(state.data.task);
-      if (initial && state.task) state.selectedProfileId = state.task.profile_id;
+      if (initial) {
+        const providerId = state.task ? state.task.provider_id : state.data.providers[0]?.id;
+        state.selectedProviderId = state.data.providers.find(provider => provider.id === providerId)?.id || '';
+      }
     } catch (error) {
       if (current(request)) {
         state.error = 'load';
@@ -154,7 +157,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
   }
 
   async function apply() {
-    if (!state.task || !virtualPersonCanApply(state.task) || !state.personaPrompt.trim()) return;
+    if (!state.task || !virtualPersonCanApply(state.task, state.selectedProviderId) || !state.personaPrompt.trim()) return;
     const taskId = state.task.id;
     const body = {
       persona_prompt: state.personaPrompt,
@@ -165,10 +168,10 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
   }
 
   async function start() {
-    const profileId = state.selectedProfileId;
-    const profile = state.data?.profiles.find(item => item.id === profileId);
-    if (!state.data?.account.authorized || !profile?.model || virtualPersonRunning(state.task)) return;
-    await perform('start', signal => api.start(profileId, signal));
+    const providerId = state.selectedProviderId;
+    const provider = state.data?.providers.find(item => item.id === providerId);
+    if (!state.data?.account.authorized || !provider || virtualPersonRunning(state.task)) return;
+    await perform('start', signal => api.start(providerId, signal));
   }
 
   async function cancel() {
@@ -178,9 +181,10 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
   }
 
   async function useCollected() {
-    if (!state.task?.can_use_collected) return;
+    const providerId = state.selectedProviderId;
+    if (!state.task?.can_use_collected || !state.data?.providers.some(provider => provider.id === providerId)) return;
     const taskId = state.task.id;
-    await perform('useCollected', signal => api.useCollected(taskId, signal));
+    await perform('useCollected', signal => api.useCollected(taskId, providerId, signal));
   }
 
   async function retry(confirmDiscard?: () => Promise<boolean>) {
