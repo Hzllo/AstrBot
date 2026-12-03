@@ -20,6 +20,8 @@ CORE_MESSAGES = {
         "invalid_param_type": "参数 {name} 类型错误。完整参数: {params}",
         "command_no_params": "无参数指令",
         "command_group_help": "参数不足。{group} 指令组下有如下指令，请参考：\n{tree}",
+        "virtual_person_name": "虚拟人 · {employee} · {profile} · {suffix}",
+        "virtual_person_kb_name": "工作知识库 · {employee} · {profile} · {suffix}",
     },
     "en-US": {
         "tool_call": "🔨 Calling tool: {name}",
@@ -37,6 +39,8 @@ CORE_MESSAGES = {
         "invalid_param_type": "Invalid type for parameter {name}. Full parameters: {params}",
         "command_no_params": "No parameters",
         "command_group_help": "Missing parameters. Available commands in group {group}:\n{tree}",
+        "virtual_person_name": "Virtual person · {employee} · {profile} · {suffix}",
+        "virtual_person_kb_name": "Work knowledge base · {employee} · {profile} · {suffix}",
     },
 }
 

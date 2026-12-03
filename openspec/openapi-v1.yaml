@@ -95,6 +95,7 @@ tags:
   - name: T2I
   - name: Agent Configurations
   - name: Webhooks
+  - name: Virtual Person
 
 paths:
   /api/v1/auth/login:
@@ -6224,6 +6225,173 @@ paths:
             schema:
               $ref: '#/components/schemas/MemoryRetrievalRequest'
         required: true
+  /api/v1/virtual-person/status:
+    get:
+      tags:
+      - Virtual Person
+      summary: Get virtual-person initialization status
+      operationId: getVirtualPersonStatus
+      security:
+      - BearerAuth: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/virtual-person/tasks:
+    post:
+      tags:
+      - Virtual Person
+      summary: Start authorized work-material initialization
+      operationId: startVirtualPersonTask
+      security:
+      - BearerAuth: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VirtualPersonStartRequest'
+  /api/v1/virtual-person/tasks/{task_id}:
+    get:
+      tags:
+      - Virtual Person
+      summary: Get a virtual-person initialization task
+      operationId: getVirtualPersonTask
+      security:
+      - BearerAuth: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-f0-9]{32}$
+  /api/v1/virtual-person/tasks/{task_id}/cancel:
+    post:
+      tags:
+      - Virtual Person
+      summary: Stop future initialization work without retracting submitted results
+      operationId: cancelVirtualPersonTask
+      security:
+      - BearerAuth: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-f0-9]{32}$
+  /api/v1/virtual-person/tasks/{task_id}/retry:
+    post:
+      tags:
+      - Virtual Person
+      summary: Resume incomplete initialization work
+      operationId: retryVirtualPersonTask
+      security:
+      - BearerAuth: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-f0-9]{32}$
+  /api/v1/virtual-person/tasks/{task_id}/apply:
+    post:
+      tags:
+      - Virtual Person
+      summary: Apply the reviewed persona, knowledge and memory draft
+      operationId: applyVirtualPersonTask
+      security:
+      - BearerAuth: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      parameters:
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: ^[a-f0-9]{32}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VirtualPersonApplyRequest'
+
 components:
   securitySchemes:
     ApiKeyAuth:
@@ -6452,6 +6620,45 @@ components:
         type: string
 
   schemas:
+    VirtualPersonStartRequest:
+      properties:
+        profile_id:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Profile Id
+          default: default
+      additionalProperties: false
+      type: object
+      title: VirtualPersonStartRequest
+    VirtualPersonApplyRequest:
+      properties:
+        persona_prompt:
+          anyOf:
+          - type: string
+            maxLength: 32000
+            minLength: 1
+          - type: 'null'
+          title: Persona Prompt
+        memory_fact_ids:
+          anyOf:
+          - items:
+              type: string
+              maxLength: 128
+              minLength: 1
+            type: array
+            maxItems: 1000
+          - type: 'null'
+          title: Memory Fact Ids
+        expected_revision:
+          anyOf:
+          - type: string
+            pattern: ^[a-f0-9]{64}$
+          - type: 'null'
+          title: Expected Revision
+      additionalProperties: false
+      type: object
+      title: VirtualPersonApplyRequest
     MemoryFileWriteRequest:
       properties:
         uri:

@@ -930,6 +930,47 @@ class Session:
         if self._meta.total_message_count is not None:
             self._meta.total_message_count = max(self._meta.total_message_count, len(index))
 
+    async def get_haulbot_delivery_receipt(self, message_ids: List[str]) -> Dict[str, Any]:
+        """Prove one managed replay's archive independently of expiring Tasks."""
+        expected = set(message_ids)
+        receipt = None
+        if not expected:
+            raise FailedPreconditionError("Managed delivery has no archived messages")
+        for state in await self._archives.scan_states():
+            meta = await self._archives.read_meta(state.archive_uri)
+            phase1 = meta.get("phase1")
+            archived = phase1.get("archived_message_ids") if isinstance(phase1, dict) else None
+            if not isinstance(archived, list) or not all(isinstance(mid, str) for mid in archived):
+                continue
+            if not expected.issubset(archived):
+                continue
+            checksum = phase1.get("messages_sha256")
+            task_id = self._archive_owner_task_id(meta)
+            if phase1.get("status") != "ready" or not task_id or not re.fullmatch(
+                r"[0-9a-f]{64}", str(checksum)
+            ):
+                raise FailedPreconditionError("Managed archive receipt is incomplete")
+            raw = await self._viking_fs.read_file(f"{state.archive_uri}/messages.jsonl", ctx=self.ctx)
+            messages = await self._archives.read_messages(state.archive_uri)
+            if hashlib.sha256(raw.encode("utf-8")).hexdigest() != checksum or not expected.issubset(
+                message.id for message in messages
+            ):
+                raise FailedPreconditionError("Managed archive messages changed after publication")
+            if receipt is not None:
+                raise FailedPreconditionError("Managed delivery has multiple archive receipts")
+            receipt = {
+                "session_id": self.session_id,
+                "status": state.state,
+                "task_id": task_id,
+                "archive_uri": state.archive_uri,
+                "messages_sha256": checksum,
+                "archived": True,
+                "replayed": True,
+            }
+        if receipt is None:
+            raise FailedPreconditionError("Managed delivery has no unique durable archive receipt")
+        return receipt
+
     async def _append_messages_authoritatively(
         self, messages: List[Message], *, idempotent: bool = False
     ) -> None:

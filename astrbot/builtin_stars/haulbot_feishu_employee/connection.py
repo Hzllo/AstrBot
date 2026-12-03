@@ -461,6 +461,52 @@ class EmployeeConnection:
         if manager_stopping:
             await self.close()
 
+    async def initialization_identity(self) -> dict:
+        """Verify the bound employee without starting authorization or live polling.
+
+        Returns:
+            The internal account identity used to bind initialization checkpoints.
+        """
+        try:
+            await self.ensure_started()
+            value = await self.worker.request("initialization.identity", timeout=30)
+        except WorkerError:
+            return {"authorized": False, "tenant_key": "", "open_id": "", "name": ""}
+        return {
+            "authorized": value.get("authorized") is True,
+            **{
+                key: str(value.get(key) or "")
+                for key in ("tenant_key", "open_id", "name")
+            },
+        }
+
+    async def collect_initialization_page(
+        self, source: str, cursor: dict | None = None
+    ) -> dict:
+        """Read one bounded source page independently of live reply state.
+
+        Args:
+            source: Messages, documents or meetings.
+            cursor: The previous worker-owned checkpoint, persisted verbatim.
+
+        Returns:
+            Source items, safe coverage issues and an optional next checkpoint.
+
+        Raises:
+            ValueError: The source or checkpoint has an invalid shape.
+            WorkerError: The worker or the bound employee identity is unavailable.
+        """
+        if source not in {"messages", "documents", "meetings"} or (
+            cursor is not None and not isinstance(cursor, dict)
+        ):
+            raise ValueError("A valid initialization source and cursor are required.")
+        await self.ensure_started()
+        return await self.worker.request(
+            "initialization.collect",
+            {"source": source, "cursor": cursor},
+            timeout=45,
+        )
+
     async def targets(self, kind: str, query: str, page_token: str):
         """Search authorized groups or people by name.
 

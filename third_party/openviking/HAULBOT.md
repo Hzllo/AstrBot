@@ -15,6 +15,13 @@ HaulBot changes:
 - Package the core without the separate VikingBot application assets.
 - Extend the original MCP endpoint for the single-owner desktop memory lifecycle and management.
 - Deduplicate stable HaulBot source events in the native Session under its existing path lock.
+- Managed ingestion replay proves one original archive from the actual message IDs, ready
+  Phase 1 metadata and raw-message checksum,
+  returning its durable status and receipt even after Task expiry. Missing or ambiguous evidence
+  is an explicit failure; it never infers completion from an empty deduplicated session or uses
+  the latest unrelated task. Ordinary capture retries one original turn, while initialization
+  and explicit remember use an individual stable batch session. A replay spanning separate
+  original archives is rejected rather than being represented by an incorrect single receipt.
 - Recognize the real HaulBot memory-read tool in the original Experience lineage collector.
 - Project successful MCP retrieval and ingestion events into the original usage audit for statistics.
 - Support ordinary API-key OpenAI Responses models as the native `openai-responses` provider.

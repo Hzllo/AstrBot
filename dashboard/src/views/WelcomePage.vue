@@ -59,6 +59,8 @@
       </section>
     </div>
 
+    <VirtualPersonCard />
+
     <v-dialog v-model="showComputerAccessDialog" max-width="540">
       <v-card>
         <v-card-title class="text-h3 pa-4 pb-0 pl-6">{{ tm('onboard.step3Title') }}</v-card-title>
@@ -106,6 +108,7 @@
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import OverviewStatus from '@/components/overview/OverviewStatus.vue';
 import OverviewSystemStats from '@/components/overview/OverviewSystemStats.vue';
+import VirtualPersonCard from '@/components/overview/VirtualPersonCard.vue';
 import type { StatsDailyUsage, StatsSystemResources as SystemStats } from '@/api/generated/openapi-v1';
 import AddNewPlatform from '@/components/platform/AddNewPlatform.vue';
 import ProviderConfigDialog from '@/components/chat/ProviderConfigDialog.vue';

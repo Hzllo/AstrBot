@@ -883,6 +883,16 @@ export type ViewActionRequest = {
     data?: unknown;
 };
 
+export type VirtualPersonApplyRequest = {
+    persona_prompt?: (string | null);
+    memory_fact_ids?: (Array<(string)> | null);
+    expected_revision?: (string | null);
+};
+
+export type VirtualPersonStartRequest = {
+    profile_id?: string;
+};
+
 export type LoginData = {
     body: LoginRequest;
 };
@@ -4384,3 +4394,56 @@ export type RetrieveMemoryData = {
 export type RetrieveMemoryResponse = (SuccessEnvelope);
 
 export type RetrieveMemoryError = (ErrorEnvelope);
+
+export type GetVirtualPersonStatusResponse = (SuccessEnvelope);
+
+export type GetVirtualPersonStatusError = (ErrorEnvelope | HTTPValidationError);
+
+export type StartVirtualPersonTaskData = {
+    body: VirtualPersonStartRequest;
+};
+
+export type StartVirtualPersonTaskResponse = (SuccessEnvelope);
+
+export type StartVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);
+
+export type GetVirtualPersonTaskData = {
+    path: {
+        task_id: string;
+    };
+};
+
+export type GetVirtualPersonTaskResponse = (SuccessEnvelope);
+
+export type GetVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);
+
+export type CancelVirtualPersonTaskData = {
+    path: {
+        task_id: string;
+    };
+};
+
+export type CancelVirtualPersonTaskResponse = (SuccessEnvelope);
+
+export type CancelVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);
+
+export type RetryVirtualPersonTaskData = {
+    path: {
+        task_id: string;
+    };
+};
+
+export type RetryVirtualPersonTaskResponse = (SuccessEnvelope);
+
+export type RetryVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);
+
+export type ApplyVirtualPersonTaskData = {
+    body: VirtualPersonApplyRequest;
+    path: {
+        task_id: string;
+    };
+};
+
+export type ApplyVirtualPersonTaskResponse = (SuccessEnvelope);
+
+export type ApplyVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);

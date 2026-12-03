@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import secrets
 import socket
 import sys
@@ -178,7 +179,7 @@ class MemoryManager:
                 "haulbot_memory",
                 cid,
                 "delivery",
-                {"cursor": writer.head_seq, "tasks": []},
+                {"cursor": writer.head_seq, "archives": []},
             )
         permission = {
             "allowed": self._config["enabled"],
@@ -558,19 +559,35 @@ class MemoryManager:
                             (finished.payload or {}).get("status", "failed"),
                         )
                         if messages:
-                            self._pending += 1
+                            sid = source_session_id(cid)
                             result = await self.call(
                                 "ingest_turn",
                                 {
-                                    "session_id": source_session_id(cid),
+                                    "session_id": sid,
                                     "messages": messages,
                                 },
                             )
-                            task_id = result.get("task_id")
-                            if task_id:
-                                state["tasks"] = list(
-                                    dict.fromkeys([*state.get("tasks", []), task_id])
+                            archive = re.fullmatch(
+                                r"viking://user/owner/sessions/"
+                                + re.escape(sid)
+                                + r"/history/(archive_[0-9]+)",
+                                str(result.get("archive_uri")),
+                            )
+                            if archive is None or result.get("status") not in {
+                                "accepted",
+                                "pending",
+                                "completed",
+                                "failed",
+                            }:
+                                raise ValueError(
+                                    "Memory returned an invalid archive receipt"
                                 )
+                            receipt = {"session_id": sid, "archive_id": archive[1]}
+                            if (
+                                result["status"] != "completed"
+                                and receipt not in state["archives"]
+                            ):
+                                state["archives"] = [*state["archives"], receipt]
                                 await self.db.insert_preference_or_update(
                                     "haulbot_memory", cid, "delivery", state
                                 )
@@ -579,17 +596,24 @@ class MemoryManager:
                     "haulbot_memory", cid, "delivery", state
                 )
                 group = []
-            tasks = []
-            for task_id in state.get("tasks", []):
-                task = await self.call("task_status", {"task_id": task_id})
-                if task.get("status") in {"failed", "cancelled"}:
+            archives = []
+            for receipt in state["archives"]:
+                archive = await self.call("sessions.archive", receipt)
+                status = archive.get("status")
+                if archive.get("archive_id") != receipt["archive_id"] or status not in {
+                    "pending",
+                    "completed",
+                    "failed",
+                }:
+                    raise ValueError("Memory returned an invalid archive status")
+                if status == "failed":
                     self._failed += 1
-                    tasks.append(task_id)
-                elif task.get("status") != "completed":
+                    archives.append(receipt)
+                elif status != "completed":
                     self._pending += 1
-                    tasks.append(task_id)
-            if tasks != state.get("tasks", []):
-                state["tasks"] = tasks
+                    archives.append(receipt)
+            if archives != state["archives"]:
+                state["archives"] = archives
                 await self.db.insert_preference_or_update(
                     "haulbot_memory", cid, "delivery", state
                 )

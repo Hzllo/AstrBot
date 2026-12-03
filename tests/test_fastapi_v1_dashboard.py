@@ -16,6 +16,7 @@ import httpx
 import jwt
 import pytest
 import pytest_asyncio
+import yaml
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse
 from PIL import Image as PILImage
@@ -5483,3 +5484,128 @@ async def test_chat_transcription_requires_auth_and_passes_selected_provider(
     assert response.status_code == 200
     assert response.json()["data"] == {"text": "dictated words", "provider_id": "stt-2"}
     assert received == [(b"recording", "stt-2")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("GET", "/api/v1/virtual-person/status", None),
+        ("POST", "/api/v1/virtual-person/tasks", {"profile_id": "default"}),
+        ("GET", "/api/v1/virtual-person/tasks/" + "a" * 32, None),
+        ("POST", "/api/v1/virtual-person/tasks/" + "a" * 32 + "/cancel", None),
+        ("POST", "/api/v1/virtual-person/tasks/" + "a" * 32 + "/retry", None),
+        ("POST", "/api/v1/virtual-person/tasks/" + "a" * 32 + "/apply", {}),
+    ],
+)
+async def test_virtual_person_requires_dashboard_login(asgi_client, method, path, body):
+    response = await asgi_client.request(method, path, json=body)
+    assert response.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_virtual_person_routes_preserve_review_and_job_identity(
+    asgi_app, asgi_client
+):
+    task_id = "a" * 32
+    task = {"id": task_id, "status": "ready", "profile_id": "default"}
+    service = SimpleNamespace(
+        status=AsyncMock(return_value={"account": {"authorized": True}, "task": task}),
+        start=AsyncMock(return_value=task),
+        task=AsyncMock(return_value=task),
+        apply=AsyncMock(return_value={**task, "status": "applying"}),
+        cancel=AsyncMock(return_value={**task, "status": "cancelled"}),
+        retry=AsyncMock(return_value={**task, "status": "collecting"}),
+    )
+    asgi_app.state.services.virtual_person = service
+    headers = _jwt_headers()
+    response = await asgi_client.get("/api/v1/virtual-person/status", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["data"]["account"]["authorized"] is True
+    response = await asgi_client.post(
+        "/api/v1/virtual-person/tasks", headers=headers, json={"profile_id": "work"}
+    )
+    assert response.json()["data"]["id"] == task_id
+    service.start.assert_awaited_once_with(profile_id="work")
+    response = await asgi_client.get(
+        f"/api/v1/virtual-person/tasks/{task_id}", headers=headers
+    )
+    assert response.json()["data"]["status"] == "ready"
+    service.task.assert_awaited_once_with(task_id)
+    review = {
+        "persona_prompt": "Use concise replies.",
+        "memory_fact_ids": ["fact-1"],
+        "expected_revision": "b" * 64,
+    }
+    response = await asgi_client.post(
+        f"/api/v1/virtual-person/tasks/{task_id}/apply", headers=headers, json=review
+    )
+    assert response.status_code == 200
+    assert response.json()["data"]["status"] == "applying"
+    service.apply.assert_awaited_once_with(task_id, **review)
+    for action in ("cancel", "retry"):
+        response = await asgi_client.post(
+            f"/api/v1/virtual-person/tasks/{task_id}/{action}", headers=headers
+        )
+        assert response.status_code == 200
+        getattr(service, action).assert_awaited_once_with(task_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"persona_prompt": ""},
+        {"expected_revision": "stale"},
+        {"memory_fact_ids": [""]},
+        {"tools": ["send_message"]},
+        {"profile_id": "another-profile"},
+    ],
+)
+async def test_virtual_person_apply_rejects_invalid_or_unreviewed_changes(
+    asgi_client, payload
+):
+    response = await asgi_client.post(
+        "/api/v1/virtual-person/tasks/" + "a" * 32 + "/apply",
+        headers=_jwt_headers(),
+        json=payload,
+    )
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_virtual_person_background_work_is_owned_by_app_lifespan(asgi_app):
+    assert hasattr(asgi_app.state.services, "virtual_person")
+    service = SimpleNamespace(initialize=AsyncMock(), close=AsyncMock())
+    asgi_app.state.services.virtual_person = service
+    async with asgi_app.router.lifespan_context(asgi_app):
+        service.initialize.assert_awaited_once()
+        service.close.assert_not_awaited()
+    service.close.assert_awaited_once()
+
+
+def test_virtual_person_runtime_matches_committed_api_contract(asgi_app):
+    contract = yaml.safe_load(
+        (Path(__file__).parents[1] / "openspec/openapi-v1.yaml").read_text()
+    )
+    runtime = asgi_app.openapi()
+    prefix = "/api/v1/virtual-person/"
+    expected = {
+        "/status": ("get", "getVirtualPersonStatus"),
+        "/tasks": ("post", "startVirtualPersonTask"),
+        "/tasks/{task_id}": ("get", "getVirtualPersonTask"),
+        "/tasks/{task_id}/cancel": ("post", "cancelVirtualPersonTask"),
+        "/tasks/{task_id}/retry": ("post", "retryVirtualPersonTask"),
+        "/tasks/{task_id}/apply": ("post", "applyVirtualPersonTask"),
+    }
+    for suffix, (method, operation_id) in expected.items():
+        path = prefix.rstrip("/") + suffix
+        actual = runtime["paths"][path][method]
+        published = contract["paths"][path][method]
+        assert actual["operationId"] == published["operationId"] == operation_id
+        assert actual.get("requestBody") == published.get("requestBody")
+    for schema in ("VirtualPersonStartRequest", "VirtualPersonApplyRequest"):
+        assert (
+            runtime["components"]["schemas"][schema]
+            == contract["components"]["schemas"][schema]
+        )

@@ -406,6 +406,9 @@ class AstrBotCoreLifecycle:
 
     async def stop(self) -> None:
         """停止 AstrBot 核心生命周期管理类, 取消所有当前任务并终止各个管理器."""
+        if virtual_person := getattr(self, "virtual_person_service", None):
+            await virtual_person.close()
+
         if self.temp_dir_cleaner:
             await self.temp_dir_cleaner.stop()
 
@@ -466,6 +469,9 @@ class AstrBotCoreLifecycle:
 
     async def restart(self) -> None:
         """重启 AstrBot 核心生命周期管理类, 终止各个管理器并重新加载平台实例"""
+        if virtual_person := getattr(self, "virtual_person_service", None):
+            await virtual_person.close()
+
         if event_bus := getattr(self, "event_bus", None):
             await event_bus.close()
         context = getattr(self, "star_context", None)

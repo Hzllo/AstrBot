@@ -36,6 +36,11 @@ import {
   evaluateHumanTakeover,
 } from "./human-takeover.mjs";
 import { SerialKeyQueue } from "./serial-key-queue.mjs";
+import {
+  initializationIdentity,
+  collectInitializationPage,
+  initializationFailure,
+} from "./initialization.mjs";
 
 export const REQUIRED_SCOPES = [
   "offline_access",
@@ -149,7 +154,10 @@ export class FeishuWorker {
     };
   }
 
-  async cli(args, { input, user = false, timeoutMs = 45000 } = {}) {
+  async cli(
+    args,
+    { input, user = false, timeoutMs = 45000, initialization = false } = {},
+  ) {
     if (!this.config)
       throw fail("NOT_CONFIGURED", "Configure the employee instance first");
     const env = Object.fromEntries(
@@ -180,6 +188,15 @@ export class FeishuWorker {
       // CLI output may contain account data or secrets; expose only a category.
       const detail = `${error.stderr || ""} ${error.stdout || ""}`;
       if (
+        initialization &&
+        initializationFailure(detail, error.code) !== "AUTH_REQUIRED"
+      ) {
+        throw fail(
+          initializationFailure(detail, error.code),
+          "Initialization source could not be read",
+        );
+      }
+      if (
         /unauthori[sz]ed|token.*expir|not.*logged|invalid.*token|missing.*scope|permission.*denied|230027|9999166\d|access_denied/i.test(
           detail,
         )
@@ -199,8 +216,16 @@ export class FeishuWorker {
     } catch {
       throw fail("CLI_INVALID_JSON", "Feishu CLI returned invalid JSON");
     }
-    if (result.ok === false)
-      throw fail("CLI_FAILED", "Feishu CLI rejected the request");
+    if (result.ok === false) {
+      const code = initialization
+        ? initializationFailure(JSON.stringify(result.error || {}))
+        : "CLI_FAILED";
+      if (code === "AUTH_REQUIRED") {
+        this.currentStatus = "unauthorized";
+        this.running = false;
+      }
+      throw fail(code, "Feishu CLI rejected the request");
+    }
     if (user && (result.ok !== true || result.identity !== "user")) {
       throw fail(
         "IDENTITY_MISMATCH",
@@ -1458,6 +1483,10 @@ export class FeishuWorker {
         return this.configureRoutes(params);
       case "targets.search":
         return this.searchTargets(params);
+      case "initialization.identity":
+        return initializationIdentity(this);
+      case "initialization.collect":
+        return collectInitializationPage(this, params);
       case "auth.status": {
         if (this.authTask) return this.status();
         try {

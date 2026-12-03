@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import importlib.util
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -133,7 +135,7 @@ async def test_admitted_turn_registers_current_memory_setting_before_start(
 @pytest.mark.asyncio
 async def test_delivery_replays_unacknowledged_and_skips_disabled_turn(tmp_path):
     db = MagicMock()
-    state = {"cursor": 0, "tasks": []}
+    state = {"cursor": 0, "archives": []}
     record = SimpleNamespace(scope_id="cid", value=state)
     db.get_preferences = AsyncMock(return_value=[record])
     db.insert_preference_or_update = AsyncMock()
@@ -170,7 +172,16 @@ async def test_delivery_replays_unacknowledged_and_skips_disabled_turn(tmp_path)
     )
     memory = manager(tmp_path, db)
     memory._model = {"model": "test"}
-    memory.call = AsyncMock(side_effect=[{"task_id": "task"}, {"status": "completed"}])
+    memory.call = AsyncMock(
+        side_effect=[
+            {
+                "task_id": "task",
+                "status": "accepted",
+                "archive_uri": f"viking://user/owner/sessions/{source_session_id('cid')}/history/archive_001",
+            },
+            {"archive_id": "archive_001", "status": "completed"},
+        ]
+    )
     await memory._deliver()
     assert memory.call.await_count == 2
     first = memory.call.await_args_list[0]
@@ -179,7 +190,117 @@ async def test_delivery_replays_unacknowledged_and_skips_disabled_turn(tmp_path)
         and first.args[1]["messages"][0]["source_id"] == "2"
     )
     saved = db.insert_preference_or_update.await_args.args[-1]
-    assert saved == {"cursor": 6, "tasks": []}
+    assert saved == {"cursor": 6, "archives": []}
+    assert memory.call.await_args.args[0] == "sessions.archive"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replay_status", ["completed", "failed", "accepted"])
+async def test_live_delivery_uses_durable_archive_receipts_after_lost_ack_and_restart(
+    tmp_path, database, replay_status
+):
+    from astrbot.core.agent.conversation_events import ConversationEventWriter
+
+    store = database.conversation_store
+    conversation = await store.create(umo="owner", platform_id="fixture")
+    cid = conversation.conversation_id
+    sid = source_session_id(cid)
+    first_payload = None
+    calls = []
+    archive_state = "pending" if replay_status == "accepted" else replay_status
+
+    async def respond(name, arguments, timeout):
+        nonlocal first_payload
+        assert name == "haulbot_manage"
+        operation, payload = arguments["operation"], arguments["arguments"]
+        calls.append(copy.deepcopy(arguments))
+        if operation == "ingest_turn":
+            if first_payload is None:
+                first_payload = copy.deepcopy(payload)
+                raise TimeoutError("The first native acknowledgment was lost")
+            original = payload == first_payload
+            result = {
+                "session_id": sid,
+                "task_id": "expired-native-task" if original else "new-native-task",
+                "status": replay_status if original else "completed",
+                "archive_uri": f"viking://user/owner/sessions/{sid}/history/archive_00{1 if original else 2}",
+                "archived": True,
+                "replayed": original,
+            }
+        elif operation == "sessions.archive":
+            assert payload == {"session_id": sid, "archive_id": "archive_001"}
+            result = {"archive_id": "archive_001", "status": archive_state}
+        elif operation == "task_status":
+            return CallToolResult(
+                isError=True,
+                content=[TextContent(type="text", text="Task not found or expired")],
+                structuredContent={"error": {"code": "INVALID_ARGUMENT"}},
+            )
+        else:
+            raise AssertionError(operation)
+        return CallToolResult(
+            content=[TextContent(type="text", text=json.dumps(result))]
+        )
+
+    client = SimpleNamespace(call_tool_with_reconnect=AsyncMock(side_effect=respond))
+
+    def restarted():
+        memory = manager(tmp_path, database)
+        memory._model = {"model": "fixture"}
+        memory._client = client
+        return memory
+
+    memory = restarted()
+
+    async def turn(text):
+        writer = ConversationEventWriter(store, await store.read(cid))
+        permission = await memory.capture_permission(writer)
+        await writer.start_turn({"haulbot_memory": permission})
+        await writer.append_message({"role": "user", "content": text})
+        await writer.finish_turn("completed")
+        return writer
+
+    first = await turn("Remember an authorized fact.")
+    before = (await database.get_preference("haulbot_memory", cid, "delivery")).value
+    with pytest.raises(TimeoutError):
+        await memory._deliver()
+    assert (
+        await database.get_preference("haulbot_memory", cid, "delivery")
+    ).value == before
+
+    memory = restarted()
+    await memory._deliver()
+    expected = (
+        []
+        if replay_status == "completed"
+        else [{"session_id": sid, "archive_id": "archive_001"}]
+    )
+    receipt = await database.get_preference("haulbot_memory", cid, "delivery")
+    assert receipt.value == {"cursor": first.head_seq, "archives": expected}
+    assert memory.status()["state"] == "ready"
+    assert memory.status()["failed"] == int(replay_status == "failed")
+    assert memory.status()["pending"] == int(replay_status == "accepted")
+
+    memory = restarted()
+    await memory._deliver()
+    second = await turn("A subsequent authorized turn still reaches memory.")
+    await memory._deliver()
+    assert (await database.get_preference("haulbot_memory", cid, "delivery")).value == {
+        "cursor": second.head_seq,
+        "archives": expected,
+    }
+    assert memory.status()["state"] == "ready"
+    assert [call["operation"] for call in calls].count("ingest_turn") == 3
+    assert not any(call["operation"] == "task_status" for call in calls)
+    if replay_status == "completed":
+        assert not any(call["operation"] == "sessions.archive" for call in calls)
+    archive_state = "completed"
+    await memory._deliver()
+    assert (await database.get_preference("haulbot_memory", cid, "delivery")).value == {
+        "cursor": second.head_seq,
+        "archives": [],
+    }
+    assert memory.status()["failed"] == memory.status()["pending"] == 0
 
 
 @pytest.mark.asyncio
@@ -445,7 +566,9 @@ async def test_failed_delivery_does_not_advance_ack(tmp_path):
     memory = manager(tmp_path)
     memory._model = {"model": "test"}
     memory.db.get_preferences = AsyncMock(
-        return_value=[SimpleNamespace(scope_id="cid", value={"cursor": 0, "tasks": []})]
+        return_value=[
+            SimpleNamespace(scope_id="cid", value={"cursor": 0, "archives": []})
+        ]
     )
     memory.db.conversation_store.events = AsyncMock(
         return_value=[
@@ -594,7 +717,7 @@ async def test_observed_tool_event_is_persisted_with_turn_identity(tmp_path):
 async def test_interleaved_turns_only_advance_a_complete_boundary(tmp_path):
     memory = manager(tmp_path)
     memory._model = {"model": "test"}
-    row = SimpleNamespace(scope_id="cid", value={"cursor": 0, "tasks": []})
+    row = SimpleNamespace(scope_id="cid", value={"cursor": 0, "archives": []})
     memory.db.get_preferences = AsyncMock(return_value=[row])
     a = event(
         "turn.started", 1, {"trigger": {"haulbot_memory": {"allowed": True}}}, "a"
@@ -619,7 +742,12 @@ async def test_interleaved_turns_only_advance_a_complete_boundary(tmp_path):
     ]
     memory.db.conversation_store.events = AsyncMock(return_value=rows)
     memory.db.insert_preference_or_update = AsyncMock()
-    memory.call = AsyncMock(return_value={})
+    memory.call = AsyncMock(
+        return_value={
+            "status": "completed",
+            "archive_uri": f"viking://user/owner/sessions/{source_session_id('cid')}/history/archive_001",
+        }
+    )
     await memory._deliver()
     memory.call.assert_not_awaited()
     memory.db.insert_preference_or_update.assert_not_awaited()

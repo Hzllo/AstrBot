@@ -418,7 +418,7 @@ async def test_worker_protocol_handles_concurrency_redacts_errors_and_shutdown(
 for line in sys.stdin:
  frame=json.loads(line)
  if frame['method']=='fail':
-  output={'id':frame['id'],'ok':False,'error':{'message':'test-secret rejected'}}
+  output={'id':frame['id'],'ok':False,'error':{'code':'SOURCE_FAILED','message':'test-secret rejected'}}
  else:
   output={'id':frame['id'],'ok':True,'result':{'method':frame['method']}}
  print(json.dumps(output),flush=True)
@@ -429,8 +429,9 @@ for line in sys.stdin:
     try:
         outputs = await asyncio.gather(client.request("one"), client.request("two"))
         assert [item["method"] for item in outputs] == ["one", "two"]
-        with pytest.raises(WorkerError, match=r"\[redacted\] rejected"):
+        with pytest.raises(WorkerError, match=r"\[redacted\] rejected") as failure:
             await client.request("fail")
+        assert failure.value.code == "SOURCE_FAILED"
     finally:
         await client.close()
     assert client.process.returncode == 0
@@ -1161,3 +1162,25 @@ async def test_terminate_during_employee_auth_does_not_restore_qr(qr_connection)
     assert (await task)["authorization"] is None
     assert s.connection._authorization is None
     assert s.connection._closed
+
+
+@pytest.mark.asyncio
+async def test_worker_initialization_preserves_document_body_above_one_megabyte(
+    tmp_path,
+):
+    script = tmp_path / "large-source-worker.py"
+    script.write_text(
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        " frame=json.loads(line)\n"
+        " result={'items':[{'text':'x'*(2*1024*1024)}]} if frame['method']=='initialization.collect' else {}\n"
+        " print(json.dumps({'id':frame['id'],'ok':True,'result':result}),flush=True)\n"
+        " if frame['method']=='shutdown': break\n"
+    )
+    client = WorkerClient(lambda *_: None)
+    await client.open(Path(sys.executable), script)
+    try:
+        page = await client.request("initialization.collect", {"source": "documents"})
+        assert len(page["items"][0]["text"]) == 2 * 1024 * 1024
+    finally:
+        await client.close()

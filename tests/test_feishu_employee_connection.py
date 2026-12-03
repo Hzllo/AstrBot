@@ -790,3 +790,78 @@ def test_partial_grant_metadata_keeps_employee_name_and_strips_private_state():
     assert result["scope"] == ["contact:user:search"]
     assert result["missing_scopes"] == ["im:message.send_as_user"]
     assert "fixture-private" not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+async def test_initialization_boundary_uses_fixed_readonly_rpc_and_preserves_cursor(
+    runtime,
+):
+    connection = EmployeeConnection()
+    try:
+        await connection.ensure_started()
+
+        async def respond(method, params=None, **kwargs):
+            if method == "initialization.identity":
+                return {
+                    "authorized": True,
+                    "tenant_key": "test-tenant",
+                    "open_id": "ou_employee",
+                    "name": "Employee",
+                    "token": "fake-secret",
+                }
+            if method == "initialization.collect":
+                return {
+                    "items": [],
+                    "next_cursor": {"page_token": "opaque-next"},
+                    "issues": [{"code": "SOURCE_UNAVAILABLE", "count": 1}],
+                    "discovered": 0,
+                    "skipped": 0,
+                    "failed": 1,
+                }
+            raise AssertionError(f"Unexpected initializer RPC: {method}")
+
+        worker = runtime.workers[0]
+        worker.request.side_effect = respond
+        before = copy.deepcopy(connection.employee_status)
+        identity = await connection.initialization_identity()
+        assert identity == {
+            "authorized": True,
+            "tenant_key": "test-tenant",
+            "open_id": "ou_employee",
+            "name": "Employee",
+        }
+        cursor = {"stage": "reading", "page_token": "opaque-saved"}
+        result = await connection.collect_initialization_page("documents", cursor)
+        assert result["next_cursor"] == {"page_token": "opaque-next"}
+        assert result["issues"] == [{"code": "SOURCE_UNAVAILABLE", "count": 1}]
+        assert cursor == {"stage": "reading", "page_token": "opaque-saved"}
+        worker.request.assert_awaited_with(
+            "initialization.collect",
+            {"source": "documents", "cursor": cursor},
+            timeout=45,
+        )
+        assert connection.employee_status == before
+        assert runtime.registration.await_count == 0
+    finally:
+        await connection.close()
+
+
+@pytest.mark.asyncio
+async def test_initialization_identity_reports_unavailable_without_reauthorizing(
+    runtime,
+):
+    connection = EmployeeConnection()
+    try:
+        await connection.ensure_started()
+        runtime.workers[0].request.side_effect = WorkerError(
+            "Employee identity is unavailable"
+        )
+        assert await connection.initialization_identity() == {
+            "authorized": False,
+            "tenant_key": "",
+            "open_id": "",
+            "name": "",
+        }
+        assert runtime.registration.await_count == 0
+    finally:
+        await connection.close()

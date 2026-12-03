@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import re
 import signal
 from collections.abc import Callable
 from pathlib import Path
@@ -10,6 +11,14 @@ from pathlib import Path
 
 class WorkerError(RuntimeError):
     """A worker operation failed without exposing CLI output or credentials."""
+
+    def __init__(self, message: str, *, code: str = "WORKER_FAILED") -> None:
+        super().__init__(message)
+        self.code = (
+            code
+            if isinstance(code, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code)
+            else "WORKER_FAILED"
+        )
 
 
 class WorkerClient:
@@ -30,7 +39,8 @@ class WorkerClient:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            limit=1024 * 1024,
+            # Initialization preserves documents within the CLI's 8 MiB output cap.
+            limit=10 * 1024 * 1024,
             start_new_session=os.name != "nt",
         )
         self._tasks = [
@@ -43,11 +53,11 @@ class WorkerClient:
         while await self.process.stderr.read(8192):
             pass
 
-    def _error(self, message: str) -> WorkerError:
+    def _error(self, message: str, *, code: str = "WORKER_FAILED") -> WorkerError:
         for secret in self.secrets:
             if secret:
                 message = message.replace(secret, "[redacted]")
-        return WorkerError(message[:500])
+        return WorkerError(message[:500], code=code)
 
     async def _read(self) -> None:
         error = self._error("Feishu worker disconnected. Reload the bot to reconnect.")
@@ -66,7 +76,8 @@ class WorkerClient:
                         detail = payload.get("error") or {}
                         future.set_exception(
                             self._error(
-                                str(detail.get("message", "Feishu operation failed"))
+                                str(detail.get("message", "Feishu operation failed")),
+                                code=detail.get("code", "WORKER_FAILED"),
                             )
                         )
                 elif isinstance(payload.get("event"), str):

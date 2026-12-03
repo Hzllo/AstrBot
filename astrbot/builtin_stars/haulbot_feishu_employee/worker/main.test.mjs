@@ -7,6 +7,7 @@ import {
   readFile,
   rm,
   chmod,
+  symlink,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -361,7 +362,24 @@ else if (args.includes('login')) {
  };
  if(state.delay_auth_ms&&!args.includes('--no-wait'))setTimeout(finish,state.delay_auth_ms);else finish();
 }
+
 else if (args.includes('/open-apis/authen/v1/user_info')) {const finish=()=>ok({open_id:state.owner||'ou_owner',tenant_key:state.tenant||'tenant_one',name:'Employee'});if(state.delay_user_info_ms)setTimeout(finish,state.delay_user_info_ms);else finish();}
+else if (state.read_responses && (['drive','docs','minutes','vc','note','wiki'].includes(args[0]) || args.some(arg=>Object.hasOwn(state.read_responses,arg)))) {
+ const commandKey=args.slice(0,2).join(' ');
+ const key=Object.hasOwn(state.read_responses,commandKey)?commandKey:args.find(arg=>Object.hasOwn(state.read_responses,arg));
+ const spec=state.read_responses[key];
+ const params=args.includes('--params')?JSON.parse(value('--params')):{};
+ const scope=args.includes('--space-id')?value('--space-id')+'/'+(args.includes('--parent-node-token')?value('--parent-node-token'):''):(params.folder_token||'');
+ const pageToken=args.includes('--page-token')?value('--page-token'):(params.page_token||'');
+ const response=spec?.__pages?spec.__pages[scope+':'+pageToken]:spec;
+ if(response?.hang_read)setInterval(()=>{},1000);
+ if(response?.transient_error){console.log(JSON.stringify({ok:false,error:{type:'network',subtype:'transport',message:response.transient_error}}));process.exit(1);}
+ if(response?.resource_error){console.log(JSON.stringify({ok:false,error:{type:'api',subtype:'not_found',message:response.resource_error}}));process.exit(1);}
+ if(response?.credential_error){console.log(JSON.stringify({ok:false,error:{type:'authentication',message:'Unauthorized: employee credential expired'}}));process.exit(1);}
+ if(!response || response.error){console.log(JSON.stringify({ok:false,error:{type:'authorization',subtype:'permission_denied',message:'fake-secret permission denied'}}));process.exit(1);}
+ if(response.__transcript){const path=require('node:path');const output=path.resolve(args.includes('--output')?value('--output'):path.join(value('--output-dir'),'transcript.txt'));fs.mkdirSync(path.dirname(output),{recursive:true});fs.writeFileSync(output,response.__transcript);delete response.__transcript;if(response.minutes)response.minutes[0].artifacts.transcript_file=output;else response.transcript_file=output;}
+ ok(response);
+}
 else if (args.includes('+chat-list')||args.includes('+chat-search')) ok(state.group_pages?.[args.includes('--page-token')?value('--page-token'):'']||{chats:state.groups||[],has_more:false});
 else if (args.includes('+search-user')) ok({users:state.users||[],has_more:!!state.users_more});
 else if (args.includes('+messages-search')) ok(state.pages?.[args.includes('--page-token')?value('--page-token'):'']||{messages:state.messages,has_more:!!state.has_more,notice:state.notice||''});
@@ -1902,6 +1920,1259 @@ test("cancellation during employee identity validation prevents the subsequent m
       (args) =>
         args.includes("+messages-send") || args.includes("+messages-reply"),
     ),
+    false,
+  );
+});
+
+test("initialization reads old messages one page at a time without activating live routes", async (t) => {
+  const s = await session(t, {
+    pages: {
+      "": {
+        messages: [
+          {
+            message_id: "om_history_owner",
+            chat_id: "oc_unselected",
+            msg_type: "text",
+            content: "Original owner wording",
+            create_time: "2004-01-02T03:04:05Z",
+            sender: { id: "ou_owner", sender_type: "user" },
+          },
+        ],
+        has_more: true,
+        page_token: "history-page-two",
+      },
+      "history-page-two": {
+        messages: [
+          {
+            message_id: "om_history_peer",
+            chat_id: "oc_unselected",
+            msg_type: "text",
+            content: "The peer's own words",
+            create_time: "2005-01-02T03:04:05Z",
+            sender: { id: "ou_friend", sender_type: "user" },
+          },
+        ],
+        has_more: false,
+      },
+    },
+  });
+  await s.ready({ routes: [] });
+  const identity = await s.request("initialization.identity");
+  assert.equal(identity.ok, true);
+  assert.deepEqual(identity.result, {
+    authorized: true,
+    open_id: "ou_owner",
+    tenant_key: "tenant_one",
+    name: "Employee",
+  });
+  const first = await s.request("initialization.collect", {
+    source: "messages",
+  });
+  assert.equal(first.ok, true);
+  assert.equal(first.result.items[0].source_id, "messages:om_history_owner");
+  assert.equal(first.result.items[0].text, "Original owner wording");
+  assert.equal(first.result.items[0].owner_authored, true);
+  assert.equal(first.result.items[0].automation, false);
+  assert.equal(first.result.items[0].created_at, "2004-01-02T03:04:05.000Z");
+  assert.ok(first.result.next_cursor);
+  await s.restart();
+  await s.configure({ routes: [] });
+  const second = await s.request("initialization.collect", {
+    source: "messages",
+    cursor: first.result.next_cursor,
+  });
+  assert.equal(second.ok, true);
+  assert.equal(second.result.items[0].owner_authored, false);
+  assert.equal(second.result.next_cursor, null);
+  assert.equal(
+    s.events.some(({ event }) => event === "inbound"),
+    false,
+  );
+  const status = await s.request("auth.status");
+  assert.equal(status.result.status, "authorized");
+  const searches = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse)
+    .filter((args) => args.includes("+messages-search"));
+  assert.equal(searches.length, 2);
+  assert.ok(
+    searches.every(
+      (args) =>
+        args.includes("--as") &&
+        args.includes("user") &&
+        !args.includes("--page-all"),
+    ),
+  );
+});
+
+test("initialization continues past a forbidden document without stopping live replies", async (t) => {
+  const s = await session(t, {
+    read_responses: {
+      "drive +search": {
+        results: [
+          {
+            title: "Restricted",
+            result_meta: {
+              token: "docRestricted",
+              doc_types: "DOCX",
+              url: "https://example.feishu.cn/docx/docRestricted",
+            },
+          },
+          {
+            title: "Work manual",
+            result_meta: {
+              token: "docAllowed",
+              doc_types: "DOCX",
+              url: "https://example.feishu.cn/docx/docAllowed",
+              create_time: "1136160000",
+            },
+          },
+        ],
+        has_more: false,
+      },
+      docRestricted: { error: true },
+      docAllowed: {
+        document: {
+          document_id: "docAllowed",
+          content: "Document full text\nSpeaker: Other employee",
+        },
+      },
+    },
+  });
+  await s.ready({ poll_interval_ms: 1000 });
+  await s.request("start");
+  const discovered = await s.request("initialization.collect", {
+    source: "documents",
+  });
+  assert.equal(discovered.ok, true);
+  assert.equal(discovered.result.discovered, 2);
+  const forbidden = await s.request("initialization.collect", {
+    source: "documents",
+    cursor: discovered.result.next_cursor,
+  });
+  assert.equal(forbidden.ok, true);
+  assert.equal(forbidden.result.failed, 1);
+  assert.deepEqual(forbidden.result.issues, [
+    { code: "SOURCE_UNAVAILABLE", count: 1 },
+  ]);
+  assert.ok(forbidden.result.next_cursor);
+  const readable = await s.request("initialization.collect", {
+    source: "documents",
+    cursor: forbidden.result.next_cursor,
+  });
+  assert.equal(readable.result.items[0].source_id, "documents:docAllowed");
+  assert.equal(
+    readable.result.items[0].text,
+    "Document full text\nSpeaker: Other employee",
+  );
+  assert.equal(readable.result.items[0].owner_authored, false);
+  assert.equal(
+    readable.result.items[0].url,
+    "https://example.feishu.cn/docx/docAllowed",
+  );
+  assert.equal((await s.request("auth.status")).result.status, "running");
+  assert.equal(JSON.stringify(forbidden).includes("fake-secret"), false);
+  assert.equal(
+    s.events.some(({ event }) => event === "inbound"),
+    false,
+  );
+});
+
+test("initialization discovers independent Minutes and Note content without recording access", async (t) => {
+  const s = await session(t, {
+    read_responses: {
+      "minutes +search": {
+        items: [{ token: "minuteone", display_info: "Recorded workshop" }],
+        has_more: false,
+      },
+      minuteone: {
+        minutes: [
+          {
+            minute_token: "minuteone",
+            title: "Recorded workshop",
+            artifacts: { summary: "A recorded decision", todos: [] },
+          },
+        ],
+      },
+      "vc +search": {
+        items: [
+          { id: "6911188411932033028", display_info: "Unrecorded planning" },
+        ],
+        has_more: false,
+      },
+      "/open-apis/vc/v1/meetings/6911188411932033028": {
+        meeting: {
+          id: "6911188411932033028",
+          topic: "Unrecorded planning",
+          note_id: "note_one",
+          start_time: "1136160000",
+        },
+      },
+      note_one: {
+        note: {
+          note_id: "note_one",
+          note_display_type: "normal",
+          note_doc_token: "noteDoc",
+          verbatim_doc_token: "verbatimDoc",
+        },
+      },
+      noteDoc: {
+        document: {
+          document_id: "noteDoc",
+          content: "AI note: the next delivery is due Friday.",
+        },
+      },
+      verbatimDoc: {
+        document: {
+          document_id: "verbatimDoc",
+          content: "Employee: I own delivery.\nPeer: I own finance.",
+        },
+      },
+    },
+  });
+  await s.ready({ routes: [] });
+  const items = [];
+  let cursor = null;
+  for (let calls = 0; calls < 20; calls += 1) {
+    const response = await s.request("initialization.collect", {
+      source: "meetings",
+      cursor,
+    });
+    assert.equal(response.ok, true);
+    items.push(...response.result.items);
+    cursor = response.result.next_cursor;
+    if (!cursor) break;
+  }
+  assert.equal(cursor, null);
+  assert.ok(items.some((item) => item.text.includes("A recorded decision")));
+  assert.ok(
+    items.some((item) => item.text.includes("AI note: the next delivery")),
+  );
+  assert.ok(items.some((item) => item.text.includes("Peer: I own finance.")));
+  assert.ok(
+    items.every(
+      (item) => item.owner_authored === false && item.automation === false,
+    ),
+  );
+  const calls = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.equal(
+    calls.some((args) => args.includes("+detail") && args[0] === "vc"),
+    false,
+  );
+  assert.equal(
+    calls.some((args) => args.includes("--as") && args.includes("bot")),
+    false,
+  );
+  assert.equal(
+    calls.some((args) => args.includes("login")),
+    false,
+  );
+});
+
+test("initialization can discover readable Drive and personal Wiki documents when search scope is absent", async (t) => {
+  const s = await session(t, {
+    read_responses: {
+      "drive +search": { error: true },
+      "/open-apis/drive/v1/files": {
+        files: [{ token: "driveDoc", type: "docx", name: "Drive manual" }],
+        has_more: false,
+      },
+      driveDoc: {
+        document: { document_id: "driveDoc", content: "Drive content" },
+      },
+      "wiki +space-list": { spaces: [], has_more: false },
+      "wiki +node-list": {
+        nodes: [
+          {
+            obj_token: "personalDoc",
+            obj_type: "docx",
+            title: "Personal notes",
+            has_child: false,
+          },
+        ],
+        has_more: false,
+      },
+      personalDoc: {
+        document: {
+          document_id: "personalDoc",
+          content: "Personal library content",
+        },
+      },
+    },
+  });
+  await s.ready({ routes: [] });
+  const texts = [];
+  let cursor = null;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const response = await s.request("initialization.collect", {
+      source: "documents",
+      cursor,
+    });
+    assert.equal(response.ok, true);
+    texts.push(...response.result.items.map((item) => item.text));
+    cursor = response.result.next_cursor;
+    if (!cursor) break;
+  }
+  assert.equal(cursor, null);
+  assert.deepEqual(texts, ["Drive content", "Personal library content"]);
+  const calls = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.ok(calls.some((args) => args.includes("my_library")));
+  assert.equal(
+    calls.some((args) => args.includes("login")),
+    false,
+  );
+});
+
+test("initialization style samples exclude quoted voices and mark only confirmed outbound message ids", async (t) => {
+  const s = await session(t);
+  await s.ready({ poll_interval_ms: 1000 });
+  await s.request("start");
+  assert.equal(
+    (
+      await s.request("send", {
+        bot_id: "bot_test",
+        kind: "text",
+        chat_id: "oc_allowed",
+        text: "Identical wording",
+        idempotency_key: "initialization-automation",
+      })
+    ).ok,
+    true,
+  );
+  await s.request("stop");
+  const owner = { id: "ou_owner", sender_type: "user" };
+  await s.update({
+    messages: [
+      {
+        message_id: "om_sent",
+        chat_id: "oc_allowed",
+        msg_type: "text",
+        content: "Identical wording",
+        sender: owner,
+      },
+      {
+        message_id: "om_manual",
+        chat_id: "oc_allowed",
+        msg_type: "text",
+        content: "Identical wording",
+        sender: owner,
+      },
+      {
+        message_id: "om_quoted",
+        chat_id: "oc_allowed",
+        msg_type: "post",
+        content: "<quote>Peer's words</quote>\nOwner reply",
+        sender: owner,
+      },
+    ],
+  });
+  const response = await s.request("initialization.collect", {
+    source: "messages",
+  });
+  assert.equal(response.ok, true);
+  assert.deepEqual(
+    response.result.items.map((item) => [
+      item.source_id,
+      item.automation,
+      item.owner_authored,
+    ]),
+    [
+      ["messages:om_sent", true, true],
+      ["messages:om_manual", false, true],
+      ["messages:om_quoted", false, false],
+    ],
+  );
+  assert.ok(response.result.items[2].text.includes("Peer's words"));
+});
+
+test("initialization reads complete unified transcript files and rejects outside paths while retaining summaries", async (t) => {
+  const s = await session(t, {
+    read_responses: {
+      "minutes +search": {
+        items: [
+          { token: "badpathminute", display_info: "Restricted transcript" },
+        ],
+        has_more: false,
+      },
+      "vc +search": {
+        items: [{ id: "123456789", display_info: "Unified planning" }],
+        has_more: false,
+      },
+      "/open-apis/vc/v1/meetings/123456789": {
+        meeting: { note_id: "unifiedNote" },
+      },
+      unifiedNote: {
+        note: { note_display_type: "unified" },
+        __transcript: "Employee: Original dated speech\nPeer: Separate voice",
+      },
+    },
+  });
+  const outside = join(s.dir, "outside-private-content.txt");
+  await writeFile(outside, "MUST NEVER BE INGESTED");
+  await s.update({
+    read_responses: {
+      "minutes +search": {
+        items: [
+          { token: "badpathminute", display_info: "Restricted transcript" },
+        ],
+        has_more: false,
+      },
+      badpathminute: {
+        minutes: [
+          {
+            minute_token: "badpathminute",
+            artifacts: {
+              summary: "Available summary",
+              transcript_file: outside,
+            },
+          },
+        ],
+      },
+      "vc +search": {
+        items: [{ id: "123456789", display_info: "Unified planning" }],
+        has_more: false,
+      },
+      "/open-apis/vc/v1/meetings/123456789": {
+        meeting: { note_id: "unifiedNote" },
+      },
+      unifiedNote: { note: { note_display_type: "unified" } },
+      "note +transcript": {
+        __transcript: "Employee: Original dated speech\nPeer: Separate voice",
+      },
+    },
+  });
+  await s.ready({ routes: [] });
+  const items = [];
+  const issues = [];
+  let cursor = null;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const response = await s.request("initialization.collect", {
+      source: "meetings",
+      cursor,
+    });
+    assert.equal(response.ok, true);
+    items.push(...response.result.items);
+    issues.push(...response.result.issues);
+    cursor = response.result.next_cursor;
+    if (!cursor) break;
+  }
+  assert.equal(cursor, null);
+  assert.ok(items.some((item) => item.text.includes("Available summary")));
+  assert.ok(items.some((item) => item.text.includes("Peer: Separate voice")));
+  assert.equal(JSON.stringify(items).includes("MUST NEVER BE INGESTED"), false);
+  assert.ok(issues.some((issue) => issue.code === "SOURCE_FAILED"));
+});
+
+test("initialization pauses for a truly expired credential instead of treating it as one forbidden source", async (t) => {
+  const s = await session(t, {
+    read_responses: { "drive +search": { credential_error: true } },
+  });
+  await s.ready({ poll_interval_ms: 1000 });
+  await s.request("start");
+  const response = await s.request("initialization.collect", {
+    source: "documents",
+  });
+  assert.equal(response.ok, false);
+  assert.equal(response.error.code, "AUTH_REQUIRED");
+  assert.notEqual((await s.request("auth.status")).result.status, "running");
+});
+
+test("initialization never follows a transcript directory symlink outside private account data", async (t) => {
+  const s = await session(t, {
+    read_responses: {
+      "minutes +search": {
+        items: [{ token: "linkedminute" }],
+        has_more: false,
+      },
+      linkedminute: {
+        __transcript: "Outside transcript content",
+        minutes: [
+          {
+            minute_token: "linkedminute",
+            artifacts: { summary: "Safe summary" },
+          },
+        ],
+      },
+    },
+  });
+  await s.ready({ routes: [] });
+  const outside = join(s.dir, "outside-account");
+  await mkdir(outside);
+  await symlink(
+    outside,
+    join(s.dir, "private data", "initialization"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  const discovery = await s.request("initialization.collect", {
+    source: "meetings",
+  });
+  const result = await s.request("initialization.collect", {
+    source: "meetings",
+    cursor: discovery.result.next_cursor,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(
+    JSON.stringify(result.result.items).includes("Outside transcript content"),
+    false,
+  );
+  assert.ok(result.result.issues.some((item) => item.code === "SOURCE_FAILED"));
+});
+
+test("initialization reports a cycling search cursor instead of repeating history indefinitely", async (t) => {
+  const s = await session(t, {
+    pages: {
+      "": {
+        messages: [],
+        has_more: true,
+        page_token: "cursor-a",
+        notice: "Search results may be incomplete",
+      },
+      "cursor-a": { messages: [], has_more: true, page_token: "cursor-b" },
+      "cursor-b": { messages: [], has_more: true, page_token: "cursor-a" },
+    },
+  });
+  await s.ready({ routes: [] });
+  let response = await s.request("initialization.collect", {
+    source: "messages",
+  });
+  assert.ok(
+    response.result.issues.some((issue) => issue.code === "SEARCH_INCOMPLETE"),
+  );
+  for (let page = 0; page < 2; page += 1)
+    response = await s.request("initialization.collect", {
+      source: "messages",
+      cursor: response.result.next_cursor,
+    });
+  assert.equal(response.result.next_cursor, null);
+  assert.ok(
+    response.result.issues.some(
+      (issue) => issue.code === "INCOMPLETE_PAGINATION",
+    ),
+  );
+});
+
+test("initialization unions exhausted search, recursive Drive, team Wiki and personal library pages once per document", async (t) => {
+  const document = (id) => ({
+    document: { document_id: id, content: `Full body of ${id}` },
+  });
+  const s = await session(t, {
+    read_responses: {
+      "drive +search": {
+        __pages: {
+          ":": {
+            results: [
+              {
+                title: "Search A",
+                result_meta: { token: "searchA", doc_types: "DOCX" },
+              },
+            ],
+            has_more: true,
+            page_token: "search-next",
+          },
+          ":search-next": {
+            results: [
+              {
+                title: "Search B",
+                result_meta: { token: "searchB", doc_types: "DOCX" },
+              },
+            ],
+            has_more: false,
+          },
+        },
+      },
+      "/open-apis/drive/v1/files": {
+        __pages: {
+          ":": {
+            files: [
+              { token: "searchA", type: "docx", name: "Same search A" },
+              { token: "driveOnly", type: "docx", name: "Drive only" },
+              { token: "folderOne", type: "folder", name: "Nested" },
+            ],
+            has_more: false,
+          },
+          "folderOne:": {
+            files: [{ token: "nestedA", type: "docx", name: "Nested A" }],
+            has_more: true,
+            next_page_token: "folder-next",
+          },
+          "folderOne:folder-next": {
+            files: [{ token: "nestedB", type: "docx", name: "Nested B" }],
+            has_more: false,
+          },
+        },
+      },
+      "wiki +space-list": {
+        __pages: {
+          ":": {
+            spaces: [{ space_id: "701" }],
+            has_more: true,
+            page_token: "space-next",
+          },
+          ":space-next": { spaces: [{ space_id: "702" }], has_more: false },
+        },
+      },
+      "wiki +node-list": {
+        __pages: {
+          "my_library/:": {
+            nodes: [
+              {
+                obj_token: "personalOnly",
+                obj_type: "docx",
+                title: "Personal",
+              },
+            ],
+            has_more: false,
+          },
+          "701/:": {
+            nodes: [
+              {
+                obj_token: "teamFirst",
+                obj_type: "docx",
+                title: "Team first",
+                node_token: "nodeOne",
+                has_child: true,
+              },
+            ],
+            has_more: true,
+            page_token: "node-next",
+          },
+          "701/:node-next": {
+            nodes: [
+              { obj_token: "teamNext", obj_type: "docx", title: "Team next" },
+            ],
+            has_more: false,
+          },
+          "701/nodeOne:": {
+            nodes: [
+              { obj_token: "teamDeep", obj_type: "docx", title: "Deep team" },
+            ],
+            has_more: false,
+          },
+          "702/:": {
+            nodes: [
+              { obj_token: "teamOther", obj_type: "docx", title: "Other team" },
+            ],
+            has_more: false,
+          },
+        },
+      },
+      ...Object.fromEntries(
+        [
+          "searchA",
+          "searchB",
+          "driveOnly",
+          "nestedA",
+          "nestedB",
+          "personalOnly",
+          "teamFirst",
+          "teamNext",
+          "teamDeep",
+          "teamOther",
+        ].map((id) => [id, document(id)]),
+      ),
+    },
+  });
+  await s.ready({ routes: [] });
+  const items = [];
+  let cursor = null;
+  for (let call = 0; call < 40; call += 1) {
+    const response = await s.request("initialization.collect", {
+      source: "documents",
+      cursor,
+    });
+    assert.equal(response.ok, true);
+    items.push(...response.result.items);
+    cursor = response.result.next_cursor;
+    if (!cursor) break;
+  }
+  assert.equal(cursor, null);
+  assert.deepEqual(
+    items.map((item) => item.source_id).sort(),
+    [
+      "searchA",
+      "searchB",
+      "driveOnly",
+      "nestedA",
+      "nestedB",
+      "personalOnly",
+      "teamFirst",
+      "teamNext",
+      "teamDeep",
+      "teamOther",
+    ]
+      .map((id) => `documents:${id}`)
+      .sort(),
+  );
+  const calls = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.equal(
+    calls.filter((args) => args.includes("+fetch") && args.includes("searchA"))
+      .length,
+    1,
+  );
+  assert.equal(
+    calls.filter((args) => args.includes("+search") && args[0] === "drive")
+      .length,
+    2,
+  );
+  assert.equal(
+    calls.filter((args) => args.includes("/open-apis/drive/v1/files")).length,
+    3,
+  );
+  assert.equal(calls.filter((args) => args.includes("+space-list")).length, 2);
+  assert.equal(calls.filter((args) => args.includes("+node-list")).length, 5);
+});
+
+test("initialization keeps document discovery paths independent after empty or incomplete pages and denied sources", async (t) => {
+  const scenarios = [
+    {
+      name: "empty search and incomplete folder and personal pages",
+      responses: {
+        "drive +search": { results: [], has_more: false },
+        "/open-apis/drive/v1/files": {
+          __pages: {
+            ":": {
+              files: [
+                { type: "folder", token: "firstFolder" },
+                { type: "folder", token: "secondFolder" },
+              ],
+              has_more: false,
+            },
+            "firstFolder:": {
+              files: [{ token: "partialFolderDoc", type: "docx" }],
+              has_more: true,
+            },
+            "secondFolder:": {
+              files: [{ token: "otherFolderDoc", type: "docx" }],
+              has_more: false,
+            },
+          },
+        },
+        "wiki +space-list": { spaces: [{ space_id: "703" }], has_more: false },
+        "wiki +node-list": {
+          __pages: {
+            "my_library/:": {
+              nodes: [{ obj_token: "partialPersonalDoc", obj_type: "docx" }],
+              has_more: true,
+            },
+            "703/:": {
+              nodes: [{ obj_token: "accessibleTeamDoc", obj_type: "docx" }],
+              has_more: false,
+            },
+          },
+        },
+      },
+      ids: [
+        "partialFolderDoc",
+        "otherFolderDoc",
+        "partialPersonalDoc",
+        "accessibleTeamDoc",
+      ],
+      issues: ["INCOMPLETE_PAGINATION"],
+    },
+    {
+      name: "incomplete search and denied Drive and space discovery",
+      responses: {
+        "drive +search": {
+          results: [],
+          has_more: true,
+          notice: "Search results incomplete",
+        },
+        "/open-apis/drive/v1/files": { error: true },
+        "wiki +space-list": { error: true },
+        "wiki +node-list": {
+          nodes: [{ obj_token: "personalStillReadable", obj_type: "docx" }],
+          has_more: false,
+        },
+      },
+      ids: ["personalStillReadable"],
+      issues: [
+        "SEARCH_INCOMPLETE",
+        "INCOMPLETE_PAGINATION",
+        "SOURCE_UNAVAILABLE",
+      ],
+    },
+  ];
+  for (const scenario of scenarios)
+    await t.test(scenario.name, async (subtest) => {
+      const s = await session(subtest, {
+        read_responses: {
+          ...scenario.responses,
+          ...Object.fromEntries(
+            scenario.ids.map((id) => [
+              id,
+              { document: { document_id: id, content: `Readable ${id}` } },
+            ]),
+          ),
+        },
+      });
+      await s.ready({ routes: [] });
+      const ids = [];
+      const issues = [];
+      let cursor = null;
+      for (let call = 0; call < 25; call += 1) {
+        const response = await s.request("initialization.collect", {
+          source: "documents",
+          cursor,
+        });
+        assert.equal(response.ok, true);
+        ids.push(...response.result.items.map((item) => item.source_id));
+        issues.push(...response.result.issues.map((issue) => issue.code));
+        cursor = response.result.next_cursor;
+        if (!cursor) break;
+      }
+      assert.equal(cursor, null);
+      assert.deepEqual(
+        ids.sort(),
+        scenario.ids.map((id) => `documents:${id}`).sort(),
+      );
+      for (const code of scenario.issues)
+        assert.ok(issues.includes(code), code);
+    });
+});
+
+test("initialization replays only a failed message page after explicit retry and keeps other sources available", async (t) => {
+  const s = await session(t);
+  await s.ready({ poll_interval_ms: 60000 });
+  await s.request("start");
+  const before = (await readFile(s.log, "utf8")).length;
+  const row = (id) => ({
+    message_id: id,
+    chat_id: "oc_history",
+    msg_type: "text",
+    content: id,
+    sender: { id: "ou_owner", sender_type: "user" },
+  });
+  const reads = {
+    "+messages-search": {
+      __pages: {
+        ":": {
+          messages: [row("om_before_failure")],
+          has_more: true,
+          page_token: "retry-message-page",
+        },
+        ":retry-message-page": {
+          transient_error:
+            "Fixture failure reading permission metadata with private detail",
+        },
+      },
+    },
+    "drive +search": {
+      results: [
+        {
+          title: "Other source",
+          result_meta: { token: "otherSourceDoc", doc_types: "DOCX" },
+        },
+      ],
+      has_more: false,
+    },
+    otherSourceDoc: {
+      document: {
+        document_id: "otherSourceDoc",
+        content: "Other source remains available",
+      },
+    },
+  };
+  await s.update({ read_responses: reads });
+  const first = await s.request("initialization.collect", {
+    source: "messages",
+  });
+  const cursor = structuredClone(first.result.next_cursor);
+  assert.equal(first.result.items[0].source_id, "messages:om_before_failure");
+  const failed = await s.request("initialization.collect", {
+    source: "messages",
+    cursor,
+  });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.error.code, "SOURCE_FAILED");
+  assert.equal(JSON.stringify(failed).includes("private detail"), false);
+  const discovered = await s.request("initialization.collect", {
+    source: "documents",
+  });
+  const document = await s.request("initialization.collect", {
+    source: "documents",
+    cursor: discovered.result.next_cursor,
+  });
+  assert.equal(document.result.items[0].text, "Other source remains available");
+  const calls = () =>
+    readFile(s.log, "utf8").then((log) =>
+      log
+        .slice(before)
+        .trim()
+        .split("\n")
+        .map(JSON.parse)
+        .filter((args) => args.includes("+messages-search")),
+    );
+  assert.equal((await calls()).length, 2);
+  reads["+messages-search"].__pages[":retry-message-page"] = {
+    messages: [row("om_recovered_page")],
+    has_more: false,
+  };
+  await s.update({ read_responses: reads });
+  const recovered = await s.request("initialization.collect", {
+    source: "messages",
+    cursor,
+  });
+  assert.deepEqual(
+    recovered.result.items.map((item) => item.source_id),
+    ["messages:om_recovered_page"],
+  );
+  assert.deepEqual(
+    (await calls()).map((args) =>
+      args.includes("--page-token")
+        ? args[args.indexOf("--page-token") + 1]
+        : null,
+    ),
+    [null, "retry-message-page", "retry-message-page"],
+  );
+  assert.equal((await s.request("auth.status")).result.status, "running");
+});
+
+test("initialization retries an ID-only message detail failure before advancing to the next page", async (t) => {
+  const row = (id) => ({
+    message_id: id,
+    chat_id: "oc_history",
+    msg_type: "text",
+    content: id,
+    sender: { id: "ou_owner", sender_type: "user" },
+  });
+  const pages = {
+    ":": {
+      messages: [row("om_completed")],
+      has_more: true,
+      page_token: "detail-failed-page",
+    },
+    ":detail-failed-page": {
+      message_ids: ["om_unread"],
+      total: 1,
+      has_more: true,
+      page_token: "after-detail-page",
+      note: "failed to fetch message details, returning ID list only",
+    },
+    ":after-detail-page": {
+      messages: [row("om_after_details")],
+      has_more: false,
+    },
+  };
+  const s = await session(t, {
+    read_responses: { "+messages-search": { __pages: pages } },
+  });
+  await s.ready({ routes: [] });
+  const collect = (cursor) =>
+    s.request("initialization.collect", { source: "messages", cursor });
+  const first = await collect(null);
+  assert.equal(first.result.items[0].source_id, "messages:om_completed");
+  const cursor = structuredClone(first.result.next_cursor);
+  const failed = await collect(cursor);
+  assert.equal(failed.ok, false);
+  assert.equal(failed.error.code, "SOURCE_FAILED");
+  const calls = async () =>
+    (await readFile(s.log, "utf8"))
+      .trim()
+      .split("\n")
+      .map(JSON.parse)
+      .filter((args) => args.includes("+messages-search"))
+      .map((args) =>
+        args.includes("--page-token")
+          ? args[args.indexOf("--page-token") + 1]
+          : null,
+      );
+  assert.deepEqual(await calls(), [null, "detail-failed-page"]);
+  pages[":detail-failed-page"] = {
+    messages: [row("om_unread")],
+    has_more: true,
+    page_token: "after-detail-page",
+  };
+  await s.update({
+    read_responses: { "+messages-search": { __pages: pages } },
+  });
+  const recovered = await collect(cursor);
+  assert.deepEqual(
+    recovered.result.items.map((item) => item.source_id),
+    ["messages:om_unread"],
+  );
+  const next = await collect(recovered.result.next_cursor);
+  assert.deepEqual(
+    next.result.items.map((item) => item.source_id),
+    ["messages:om_after_details"],
+  );
+  assert.equal(next.result.next_cursor, null);
+  assert.deepEqual(await calls(), [
+    null,
+    "detail-failed-page",
+    "detail-failed-page",
+    "after-detail-page",
+  ]);
+  await s.update({
+    read_responses: {
+      "+messages-search": {
+        messages: [],
+        total: 0,
+        has_more: false,
+        page_token: "",
+      },
+    },
+  });
+  const empty = await collect(null);
+  assert.equal(empty.ok, true);
+  assert.deepEqual(empty.result.items, []);
+  assert.deepEqual(empty.result.issues, []);
+  assert.equal(empty.result.failed, 0);
+  assert.equal(empty.result.next_cursor, null);
+});
+
+test("initialization retains a pending document and directory page for explicit transient retry", async (t) => {
+  const body = (id) => ({ document: { document_id: id, content: id } });
+  const reads = {
+    "drive +search": {
+      results: ["completedDoc", "retryDoc"].map((id) => ({
+        title: id,
+        result_meta: { token: id, doc_types: "DOCX" },
+      })),
+      has_more: false,
+    },
+    completedDoc: body("completedDoc"),
+    retryDoc: { transient_error: "Temporary network failure" },
+    "/open-apis/drive/v1/files": {
+      __pages: {
+        ":": {
+          files: [{ token: "retryFolder", type: "folder" }],
+          has_more: false,
+        },
+        "retryFolder:": { transient_error: "HTTP 503 from folder discovery" },
+      },
+    },
+    nestedRecovered: body("nestedRecovered"),
+  };
+  const s = await session(t, { read_responses: reads });
+  await s.ready({ routes: [] });
+  const collect = (cursor) =>
+    s.request("initialization.collect", { source: "documents", cursor });
+  let response = await collect(null);
+  response = await collect(response.result.next_cursor);
+  assert.equal(response.result.items[0].source_id, "documents:completedDoc");
+  const bodyCursor = structuredClone(response.result.next_cursor);
+  const failedBody = await collect(bodyCursor);
+  assert.equal(failedBody.ok, false);
+  assert.equal(failedBody.error.code, "SOURCE_FAILED");
+  reads.retryDoc = body("retryDoc");
+  await s.update({ read_responses: reads });
+  response = await collect(bodyCursor);
+  assert.deepEqual(
+    response.result.items.map((item) => item.source_id),
+    ["documents:retryDoc"],
+  );
+  response = await collect(response.result.next_cursor);
+  const directoryCursor = structuredClone(response.result.next_cursor);
+  const failedDirectory = await collect(directoryCursor);
+  assert.equal(failedDirectory.ok, false);
+  assert.equal(failedDirectory.error.code, "SOURCE_FAILED");
+  reads["/open-apis/drive/v1/files"].__pages["retryFolder:"] = {
+    files: [{ token: "nestedRecovered", type: "docx" }],
+    has_more: false,
+  };
+  await s.update({ read_responses: reads });
+  response = await collect(directoryCursor);
+  response = await collect(response.result.next_cursor);
+  assert.deepEqual(
+    response.result.items.map((item) => item.source_id),
+    ["documents:nestedRecovered"],
+  );
+  const calls = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.equal(
+    calls.filter((args) => args[0] === "drive" && args.includes("+search"))
+      .length,
+    1,
+  );
+  assert.equal(
+    calls.filter(
+      (args) => args.includes("+fetch") && args.includes("completedDoc"),
+    ).length,
+    1,
+  );
+  assert.equal(
+    calls.filter((args) => args.includes("+fetch") && args.includes("retryDoc"))
+      .length,
+    2,
+  );
+  assert.equal(
+    calls.filter((args) => args.includes("/open-apis/drive/v1/files")).length,
+    3,
+  );
+});
+
+test("initialization replays failed meeting discovery and embedded artifact errors without replaying completed minutes", async (t) => {
+  const reads = {
+    "minutes +search": {
+      __pages: {
+        ":": { transient_error: "Network unavailable" },
+        ":minutes-next": { transient_error: "HTTP 503 unavailable" },
+      },
+    },
+    completedminute: {
+      minutes: [
+        {
+          minute_token: "completedminute",
+          artifacts: { summary: "Completed minute" },
+        },
+      ],
+    },
+    retryminute: {
+      minutes: [
+        { minute_token: "retryminute", error: "Request rate limit exceeded" },
+      ],
+    },
+  };
+  const s = await session(t, { read_responses: reads });
+  await s.ready({ routes: [] });
+  const collect = (cursor) =>
+    s.request("initialization.collect", { source: "meetings", cursor });
+  const failedDiscovery = await collect(null);
+  assert.equal(failedDiscovery.ok, false);
+  assert.equal(failedDiscovery.error.code, "SOURCE_FAILED");
+  reads["minutes +search"].__pages[":"] = {
+    items: [{ token: "completedminute" }, { token: "retryminute" }],
+    has_more: true,
+    page_token: "minutes-next",
+  };
+  await s.update({ read_responses: reads });
+  let response = await collect(null);
+  response = await collect(response.result.next_cursor);
+  assert.ok(response.result.items[0].text.includes("Completed minute"));
+  const minuteCursor = structuredClone(response.result.next_cursor);
+  const failedMinute = await collect(minuteCursor);
+  assert.equal(failedMinute.ok, false);
+  assert.equal(failedMinute.error.code, "SOURCE_FAILED");
+  reads.retryminute = {
+    minutes: [
+      {
+        minute_token: "retryminute",
+        artifacts: { summary: "Recovered minute" },
+      },
+    ],
+  };
+  await s.update({ read_responses: reads });
+  response = await collect(minuteCursor);
+  assert.ok(response.result.items[0].text.includes("Recovered minute"));
+  const listCursor = structuredClone(response.result.next_cursor);
+  const failedList = await collect(listCursor);
+  assert.equal(failedList.ok, false);
+  assert.equal(failedList.error.code, "SOURCE_FAILED");
+  reads["minutes +search"].__pages[":minutes-next"] = {
+    items: [],
+    has_more: false,
+  };
+  await s.update({ read_responses: reads });
+  response = await collect(listCursor);
+  assert.equal(response.ok, true);
+  const calls = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.equal(
+    calls.filter(
+      (args) => args.includes("+detail") && args.includes("completedminute"),
+    ).length,
+    1,
+  );
+  assert.equal(
+    calls.filter(
+      (args) => args.includes("+detail") && args.includes("retryminute"),
+    ).length,
+    2,
+  );
+  assert.deepEqual(
+    calls
+      .filter((args) => args[0] === "minutes" && args.includes("+search"))
+      .map((args) =>
+        args.includes("--page-token")
+          ? args[args.indexOf("--page-token") + 1]
+          : null,
+      ),
+    [null, null, "minutes-next", "minutes-next"],
+  );
+});
+
+test("initialization skips a missing document without making it a resumable network failure", async (t) => {
+  const s = await session(t, {
+    read_responses: {
+      "drive +search": {
+        results: ["missingDoc", "readableDoc"].map((id) => ({
+          title: id,
+          result_meta: { token: id, doc_types: "DOCX" },
+        })),
+        has_more: false,
+      },
+      missingDoc: {
+        resource_error: "The network manual document was not found",
+      },
+      readableDoc: {
+        document: {
+          document_id: "readableDoc",
+          content: "Accessible after missing resource",
+        },
+      },
+    },
+  });
+  await s.ready({ routes: [] });
+  const discovery = await s.request("initialization.collect", {
+    source: "documents",
+  });
+  const missing = await s.request("initialization.collect", {
+    source: "documents",
+    cursor: discovery.result.next_cursor,
+  });
+  assert.equal(missing.ok, true);
+  assert.equal(missing.result.failed, 1);
+  const next = await s.request("initialization.collect", {
+    source: "documents",
+    cursor: missing.result.next_cursor,
+  });
+  assert.equal(next.result.items[0].text, "Accessible after missing resource");
+});
+
+test("initialization exposes a timed-out CLI page as an explicit retry without advancing discovery", async (t) => {
+  const s = await session(t, {
+    read_responses: {
+      "drive +search": { hang_read: true, results: [], has_more: false },
+    },
+  });
+  await s.ready({ routes: [] });
+  const timedOut = await s.request("initialization.collect", {
+    source: "documents",
+  });
+  assert.equal(timedOut.ok, false);
+  assert.equal(timedOut.error.code, "SOURCE_FAILED");
+  await s.update({
+    read_responses: { "drive +search": { results: [], has_more: false } },
+  });
+  const resumed = await s.request("initialization.collect", {
+    source: "documents",
+  });
+  assert.equal(resumed.ok, true);
+  const calls = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  assert.equal(
+    calls.filter((args) => args[0] === "drive" && args.includes("+search"))
+      .length,
+    2,
+  );
+  assert.equal(
+    calls.some((args) => args.includes("/open-apis/drive/v1/files")),
     false,
   );
 });

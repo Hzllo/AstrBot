@@ -17,6 +17,17 @@
     "version": "1.0.100",
     "commit": "ac22a60a23d66c37d43a7ec6d9e99b99a4320356",
     "license": "MIT",
+    "initialization_collectors": {
+      "file": "initialization.mjs",
+      "ownership": "HaulBot-owned read-only collectors using the pinned official CLI command contracts; no upstream application entrypoint is imported.",
+      "references": [
+        "https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/shortcuts/im/im_messages_search.go",
+        "https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/shortcuts/drive/drive_search.go",
+        "https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/shortcuts/wiki/wiki_node_list.go",
+        "https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/shortcuts/minutes/minutes_detail.go",
+        "https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/shortcuts/note/note_transcript.go"
+      ]
+    },
     "storage_boundary": "Profile/config-directory separation does not isolate official CLI credentials, which remain keyed by App ID and employee identity in the platform secure store."
   },
   "runtime": {

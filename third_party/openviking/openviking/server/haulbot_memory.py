@@ -261,30 +261,10 @@ async def ingest_turn(service, ctx, arguments: dict) -> dict:
         )
     async with _locks.setdefault(f"{ctx.account_id}/{sid}", asyncio.Lock()):
         session = await service.sessions.open(sid, ctx, auto_create=True)
-        await session.add_messages_async(specs, idempotent=True)
+        delivered = await session.add_messages_async(specs, idempotent=True)
         if session.messages:
             return await service.sessions.commit_async(sid, ctx, keep_recent_count=0)
-        tasks = await get_task_tracker().list_tasks(
-            resource_id=sid,
-            task_type="session_commit",
-            account_id=ctx.account_id,
-            user_id=ctx.user.user_id,
-            limit=1,
-        )
-        if tasks:
-            task = tasks[0]
-            return {
-                "session_id": sid,
-                "task_id": task.task_id,
-                "status": task.status,
-                "replayed": True,
-            }
-        return {
-            "session_id": sid,
-            "status": "completed",
-            "replayed": True,
-            "archived": True,
-        }
+        return await session.get_haulbot_delivery_receipt([message.id for message in delivered])
 
 
 async def dispatch(

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -46,6 +46,20 @@ class MemorySettingsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: bool
     profile_id: str = Field(default="default", min_length=1, max_length=128)
+
+
+class VirtualPersonStartRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    profile_id: str = Field(default="default", min_length=1, max_length=128)
+
+
+class VirtualPersonApplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    persona_prompt: str | None = Field(default=None, min_length=1, max_length=32000)
+    memory_fact_ids: (
+        list[Annotated[str, Field(min_length=1, max_length=128)]] | None
+    ) = Field(default=None, max_length=1000)
+    expected_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class MemoryFileWriteRequest(BaseModel):

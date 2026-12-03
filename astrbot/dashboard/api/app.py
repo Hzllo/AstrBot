@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 from fastapi import FastAPI, Request
@@ -52,6 +53,7 @@ from astrbot.dashboard.services.update_service import (
     call_get_dashboard_version,
     call_pip_install,
 )
+from astrbot.dashboard.services.virtual_person_service import VirtualPersonService
 
 from .api_keys import legacy_router as legacy_api_keys_router
 from .auth import legacy_router as legacy_auth_router
@@ -102,12 +104,22 @@ def create_dashboard_asgi_app(
     jwt_secret: str,
     static_folder: str | None = None,
 ) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        service = app.state.services.virtual_person
+        await service.initialize()
+        try:
+            yield
+        finally:
+            await service.close()
+
     app = FastAPI(
         title="AstrBot OpenAPI",
         version="1.0.0",
         openapi_url=f"{API_V1_PREFIX}/openapi.json",
         docs_url=f"{API_V1_PREFIX}/docs",
         redoc_url=f"{API_V1_PREFIX}/redoc",
+        lifespan=lifespan,
     )
     # Compress JS/CSS and other sizable responses; Starlette's GZipMiddleware
     # skips text/event-stream, so SSE endpoints are unaffected.
@@ -140,6 +152,7 @@ def create_dashboard_asgi_app(
         files=FileService(),
         knowledge_bases=KnowledgeBaseService(core_lifecycle),
         memory=MemoryService(core_lifecycle),
+        virtual_person=VirtualPersonService(core_lifecycle, db),
         live_chat=LiveChatService(db, core_lifecycle, chat_service),
         logs=LogService(
             log_broker,
@@ -177,6 +190,7 @@ def create_dashboard_asgi_app(
             dashboard_static_folder=static_folder,
         ),
     )
+    core_lifecycle.virtual_person_service = app.state.services.virtual_person
 
     @app.exception_handler(ApiError)
     async def api_error_handler(_request: Request, exc: ApiError):

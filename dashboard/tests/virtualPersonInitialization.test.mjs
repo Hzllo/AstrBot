@@ -1,0 +1,509 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import test from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
+
+const source = fs.readFileSync(
+  new URL("../src/components/overview/virtualPersonState.ts", import.meta.url),
+  "utf8",
+);
+const scope = {
+  exports: {},
+  require: createRequire(import.meta.url),
+  AbortController,
+  URL,
+  setTimeout: (...args) => setTimeout(...args),
+  clearTimeout: (...args) => clearTimeout(...args),
+};
+vm.runInNewContext(
+  ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+    },
+  }).outputText,
+  scope,
+);
+const { createVirtualPersonState, virtualPersonEvidenceUrl } = scope.exports;
+
+function task(overrides = {}) {
+  return {
+    id: "initialization-1",
+    status: "ready",
+    stage: "ready",
+    profile_id: "default",
+    account_name: "Fixture employee",
+    created_at: "2026-12-03T08:00:00Z",
+    updated_at: "2026-12-03T08:01:00Z",
+    counts: Object.fromEntries(
+      ["messages", "documents", "meetings"].map((kind) => [
+        kind,
+        { discovered: 3, fetched: 2, skipped: 1, failed: 0 },
+      ]),
+    ),
+    issues: [{ source: "documents", code: "SOURCE_UNAVAILABLE", count: 1 }],
+    draft: {
+      revision: "a".repeat(64),
+      persona_prompt: "Use concise, clear work replies.",
+      responsibilities: ["Coordinate deliveries"],
+      capabilities: ["Explain transport status"],
+      work_topics: ["Delivery exceptions"],
+      facts: [
+        { id: "fact-1", text: "Prefers concise updates", source_ids: ["messages:1"], supported: true },
+        { id: "fact-2", text: "A possible new responsibility", source_ids: ["messages:2"], supported: false },
+      ],
+      examples: [{ text: "Please send the delivery time.", source_id: "messages:1" }],
+      evidence: [{ source_id: "messages:1", title: "A work discussion", url: null, created_at: "2026-11-30T08:00:00Z", excerpt: "Please send the delivery time." }],
+    },
+    review: null,
+    outputs: Object.fromEntries(
+      ["persona", "knowledge_base", "memory"].map((kind) => [
+        kind,
+        { status: "pending", id: null, completed: 0, failed: 0, error: null },
+      ]),
+    ),
+    can_apply: true,
+    can_retry: false,
+    ...overrides,
+  };
+}
+
+function status(currentTask = task()) {
+  return {
+    account: { authorized: true, name: "Fixture employee" },
+    profiles: [
+      { id: "default", name: "Default configuration", model: "Fixture model", bot_names: ["Work bot"] },
+      { id: "work", name: "Work configuration", model: "Another model", bot_names: ["Team bot"] },
+    ],
+    memory: { enabled: false, state: "disabled", shared: true },
+    task: currentTask,
+  };
+}
+
+const ok = (data) => ({ data: { status: "ok", data } });
+function deferred() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+async function settle() {
+  for (let index = 0; index < 6; index++) await Promise.resolve();
+}
+
+test("opening the card restores the server draft and selects only evidenced facts without changing settings", async (t) => {
+  const requests = [];
+  const model = createVirtualPersonState({
+    async status() {
+      requests.push("status");
+      return ok(status());
+    },
+  });
+  t.after(() => model.dispose());
+
+  await model.load();
+
+  assert.equal(model.state.selectedProfileId, "default");
+  assert.equal(model.state.data.memory.enabled, false);
+  assert.equal(model.state.personaPrompt, "Use concise, clear work replies.");
+  assert.deepEqual(Array.from(model.state.memoryFactIds), ["fact-1"]);
+  assert.deepEqual(requests, ["status"]);
+});
+
+test("refreshing an unchanged draft retains the user's persona edits and explicit fact selection", async (t) => {
+  const model = createVirtualPersonState({ status: async () => ok(status()) });
+  t.after(() => model.dispose());
+  await model.load();
+  model.state.personaPrompt = "My reviewed wording, kept while status refreshes.";
+  model.state.memoryFactIds = ["fact-2"];
+
+  await model.load();
+
+  assert.equal(model.state.personaPrompt, "My reviewed wording, kept while status refreshes.");
+  assert.deepEqual(Array.from(model.state.memoryFactIds), ["fact-2"]);
+});
+
+test("applying sends the reviewed prompt, explicit facts and revision while retaining partial results for retry", async (t) => {
+  const requests = [];
+  const partial = task({
+    status: "partial",
+    can_apply: false,
+    can_retry: true,
+    review: { persona_prompt: "My approved persona wording.", memory_fact_ids: ["fact-2"] },
+    outputs: {
+      persona: { status: "completed", id: "my-persona", completed: 1, failed: 0, error: null },
+      knowledge_base: { status: "completed", id: "my-kb", completed: 4, failed: 0, error: null },
+      memory: { status: "unavailable", id: null, completed: 0, failed: 1, error: "MEMORY_DISABLED" },
+    },
+  });
+  const model = createVirtualPersonState({
+    status: async () => ok(status()),
+    async apply(id, payload) {
+      requests.push({ id, payload: JSON.parse(JSON.stringify(payload)) });
+      return ok(partial);
+    },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  model.state.reviewOpen = true;
+  model.state.personaPrompt = "My approved persona wording.";
+  model.state.memoryFactIds = ["fact-2"];
+
+  await model.apply();
+
+  assert.deepEqual(requests, [{ id: "initialization-1", payload: {
+    persona_prompt: "My approved persona wording.",
+    memory_fact_ids: ["fact-2"],
+    expected_revision: "a".repeat(64),
+  } }]);
+  assert.equal(model.state.task.status, "partial");
+  assert.equal(model.state.task.outputs.persona.id, "my-persona");
+  assert.equal(model.state.task.outputs.memory.status, "unavailable");
+  assert.equal(model.state.reviewOpen, true);
+  assert.equal(model.state.busy, "");
+});
+
+test("a status read started before apply cannot replace its completed result", async (t) => {
+  const stale = deferred();
+  let reads = 0;
+  let oldSignal;
+  const model = createVirtualPersonState({
+    status: async (signal) => {
+      if (++reads === 1) return ok(status());
+      oldSignal = signal;
+      return stale.promise;
+    },
+    apply: async () => ok(task({ status: "completed", can_apply: false })),
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  const oldRead = model.load();
+  await model.apply();
+  stale.resolve(ok(status()));
+  await oldRead;
+
+  assert.equal(model.state.task.status, "completed");
+  assert.equal(oldSignal.aborted, true);
+});
+
+test("active work polls real task state and stops polling once the draft is ready", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const requests = [];
+  const model = createVirtualPersonState({
+    status: async () => ok(status(task({ status: "collecting", draft: null, can_apply: false }))),
+    async task(id) {
+      requests.push(id);
+      return ok(requests.length === 1
+        ? task({ status: "analyzing", draft: null, can_apply: false })
+        : task());
+    },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.deepEqual(requests, ["initialization-1"]);
+  assert.equal(model.state.task.status, "analyzing");
+
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal(model.state.task.status, "ready");
+  t.mock.timers.tick(20000);
+  await settle();
+  assert.equal(requests.length, 2);
+});
+
+test("one click starts the selected existing profile even with memory disabled, and repeated clicks do not duplicate work", async (t) => {
+  const started = deferred();
+  const profiles = [];
+  const model = createVirtualPersonState({
+    status: async () => ok(status(null)),
+    start: async (profileId) => {
+      profiles.push(profileId);
+      return started.promise;
+    },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  model.state.selectedProfileId = "work";
+
+  const first = model.start();
+  const second = model.start();
+  assert.deepEqual(profiles, ["work"]);
+  started.resolve(ok(task({ status: "collecting", profile_id: "work", draft: null, can_apply: false })));
+  await Promise.all([first, second]);
+  assert.equal(model.state.task.profile_id, "work");
+  assert.equal(model.state.data.memory.enabled, false);
+});
+
+test("cancel retains completed output receipts and retry acts on the same task", async (t) => {
+  const calls = [];
+  const outputs = {
+    ...task().outputs,
+    persona: { status: "completed", id: "existing-persona", completed: 1, failed: 0, error: null },
+  };
+  const model = createVirtualPersonState({
+    status: async () => ok(status(task({ status: "applying", outputs, can_apply: false }))),
+    async cancel(id) {
+      calls.push(["cancel", id]);
+      return ok(task({ status: "cancelled", outputs, can_apply: false, can_retry: true }));
+    },
+    async retry(id) {
+      calls.push(["retry", id]);
+      return ok(task({ status: "applying", outputs, can_apply: false }));
+    },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+
+  await model.cancel();
+  assert.equal(model.state.task.status, "cancelled");
+  assert.equal(model.state.task.outputs.persona.id, "existing-persona");
+  await model.retry();
+  assert.deepEqual(calls, [["cancel", "initialization-1"], ["retry", "initialization-1"]]);
+  assert.equal(model.state.task.outputs.persona.id, "existing-persona");
+});
+
+test("evidence links allow web URLs without credentials and do not execute imported content", () => {
+  assert.equal(virtualPersonEvidenceUrl("https://example.feishu.cn/docx/fixture"), "https://example.feishu.cn/docx/fixture");
+  for (const url of [null, "", "/api/v1/config", "javascript:alert(1)", "data:text/html,example", "https://user:pass@example.com/"])
+    assert.equal(virtualPersonEvidenceUrl(url), undefined);
+});
+
+test("an apply conflict keeps reviewed edits and exposes only the stable error code", async (t) => {
+  const model = createVirtualPersonState({
+    status: async () => ok(status()),
+    async apply() {
+      throw { isAxiosError: true, response: { data: { data: { code: "DRAFT_CHANGED" }, message: "Raw upstream content must stay hidden" } } };
+    },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  model.state.personaPrompt = "Keep my reviewed wording.";
+  model.state.reviewOpen = true;
+
+  await model.apply();
+
+  assert.equal(model.state.errorCode, "DRAFT_CHANGED");
+  assert.equal(model.state.error, "apply");
+  assert.equal(model.state.personaPrompt, "Keep my reviewed wording.");
+  assert.equal(model.state.reviewOpen, true);
+  assert.equal(model.state.busy, "");
+});
+
+test("cold-start recovery keeps observing a paused task while its employee connection becomes available", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const model = createVirtualPersonState({
+    status: async () => ok(status(task({ status: "paused", stage: "waiting_employee", draft: null, can_apply: false, can_retry: true }))),
+    task: async () => ok(task({ status: "collecting", stage: "messages", draft: null, can_apply: false })),
+  });
+  t.after(() => model.dispose());
+  await model.load();
+
+  t.mock.timers.tick(2000);
+  await settle();
+
+  assert.equal(model.state.task.status, "collecting");
+});
+
+test("leaving the page aborts observation without cancelling server work or accepting a late response", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const response = deferred();
+  let calls = 0;
+  let signal;
+  let cancellations = 0;
+  const model = createVirtualPersonState({
+    status: async () => ok(status(task({ status: "collecting", draft: null, can_apply: false }))),
+    async task(_id, currentSignal) {
+      calls++;
+      signal = currentSignal;
+      return response.promise;
+    },
+    async cancel() { cancellations++; },
+  });
+  await model.load();
+  t.mock.timers.tick(2000);
+  await settle();
+
+  model.dispose();
+  response.resolve(ok(task()));
+  await settle();
+  t.mock.timers.tick(20000);
+  await settle();
+
+  assert.equal(signal.aborted, true);
+  assert.equal(model.state.task.status, "collecting");
+  assert.equal(calls, 1);
+  assert.equal(cancellations, 0);
+});
+
+test("declining regeneration keeps edited persona and fact selections without sending a retry", async (t) => {
+  let requests = 0;
+  let confirmations = 0;
+  const model = createVirtualPersonState({
+    status: async () => ok(status(task({ can_retry: true }))),
+    retry: async () => { requests++; return ok(task({ draft: null, status: "collecting", can_apply: false })); },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  model.state.personaPrompt = "My unsaved reviewed prompt.";
+  model.state.memoryFactIds = ["fact-2"];
+
+  await model.retry(async () => { confirmations++; return false; });
+
+  assert.equal(confirmations, 1);
+  assert.equal(requests, 0);
+  assert.equal(model.state.personaPrompt, "My unsaved reviewed prompt.");
+  assert.deepEqual(Array.from(model.state.memoryFactIds), ["fact-2"]);
+  assert.equal(model.state.task.status, "ready");
+  assert.equal(model.state.busy, "");
+});
+
+test("confirming changed fact selection permits regeneration, while unchanged drafts retry without confirmation", async (t) => {
+  for (const edited of [true, false]) {
+    let confirmations = 0;
+    let requests = 0;
+    const model = createVirtualPersonState({
+      status: async () => ok(status(task({ can_retry: true }))),
+      async retry(id) {
+        assert.equal(id, "initialization-1");
+        requests++;
+        return ok(task({ status: "collecting", draft: null, can_apply: false }));
+      },
+    });
+    t.after(() => model.dispose());
+    await model.load();
+    if (edited) model.state.memoryFactIds = [];
+
+    await model.retry(async () => { confirmations++; return true; });
+
+    assert.equal(confirmations, edited ? 1 : 0);
+    assert.equal(requests, 1);
+    assert.equal(model.state.task.status, "collecting");
+  }
+});
+
+test("rebuilding the page restores the applied review including an intentionally empty fact selection", async (t) => {
+  const saved = task({
+    status: "completed",
+    can_apply: false,
+    review: { persona_prompt: "The employee's actual reviewed wording.", memory_fact_ids: [] },
+  });
+  const firstPage = createVirtualPersonState({ status: async () => ok(status(saved)) });
+  await firstPage.load();
+  firstPage.dispose();
+
+  const rebuilt = createVirtualPersonState({ status: async () => ok(status(saved)) });
+  t.after(() => rebuilt.dispose());
+  await rebuilt.load();
+
+  assert.equal(rebuilt.state.personaPrompt, "The employee's actual reviewed wording.");
+  assert.deepEqual(Array.from(rebuilt.state.memoryFactIds), []);
+  assert.equal(rebuilt.state.draftRevision, "a".repeat(64));
+  assert.equal(rebuilt.state.task.draft.persona_prompt, "Use concise, clear work replies.");
+});
+
+test("an existing submitted review cannot be applied again as a newly edited draft", async (t) => {
+  let applications = 0;
+  const model = createVirtualPersonState({
+    status: async () => ok(status(task({
+      review: { persona_prompt: "Already reviewed wording.", memory_fact_ids: ["fact-2"] },
+    }))),
+    apply: async () => { applications++; return ok(task()); },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+
+  await model.apply();
+
+  assert.equal(applications, 0);
+  assert.equal(model.state.personaPrompt, "Already reviewed wording.");
+  assert.deepEqual(Array.from(model.state.memoryFactIds), ["fact-2"]);
+});
+
+test("polling restores the submitted review while the original draft revision stays unchanged", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const review = { persona_prompt: "Actual stored wording.", memory_fact_ids: [] };
+  const model = createVirtualPersonState({
+    status: async () => ok(status()),
+    apply: async () => ok(task({ status: "applying", stage: "memory", can_apply: false, review })),
+    task: async () => ok(task({ status: "completed", can_apply: false, review })),
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  model.state.personaPrompt = "Actual stored wording.";
+  model.state.memoryFactIds = [];
+  await model.apply();
+  model.state.personaPrompt = "A stale local value";
+
+  t.mock.timers.tick(2000);
+  await settle();
+
+  assert.equal(model.state.personaPrompt, "Actual stored wording.");
+  assert.deepEqual(Array.from(model.state.memoryFactIds), []);
+  assert.equal(model.state.draftRevision, "a".repeat(64));
+  assert.equal(model.state.task.status, "completed");
+});
+
+test("a superseded application retains its result, stops writes and safe application errors have product labels in every locale", async (t) => {
+  let writes = 0;
+  const model = createVirtualPersonState({
+    status: async () => ok(status(task({
+      status: "failed", stage: "TASK_SUPERSEDED", can_apply: false, can_retry: false,
+      review: { persona_prompt: "Historical reviewed wording.", memory_fact_ids: [] },
+      issues: [{ source: "task", code: "TASK_SUPERSEDED", count: 1 }],
+    }))),
+    apply: async () => { writes++; },
+    retry: async () => { writes++; },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  await model.retry();
+  await model.apply();
+  assert.equal(writes, 0);
+  assert.equal(model.state.personaPrompt, "Historical reviewed wording.");
+  assert.deepEqual(Array.from(model.state.memoryFactIds), []);
+
+  const expected = {
+    "zh-CN": {
+      TASK_SUPERSEDED: "本轮已被更新的初始化结果取代，可查看历史结果，不能继续覆盖。",
+      APPLICATION_PUBLISH_FAILED: "本次应用未能开始，请稍后重试。",
+      DOCUMENT_CONFLICT: "工作知识文档已被手工修改，原文已保留，请先处理冲突。",
+      UNSUPPORTED_RUNTIME: "所选配置的 Agent 运行方式暂不支持初始化分析。",
+    },
+    "en-US": {
+      TASK_SUPERSEDED: "A newer initialization has superseded this run. Historical results remain available; this run cannot overwrite them.",
+      APPLICATION_PUBLISH_FAILED: "This application could not start. Please try again later.",
+      DOCUMENT_CONFLICT: "A work knowledge document was edited manually. Its content is preserved; resolve the conflict before continuing.",
+      UNSUPPORTED_RUNTIME: "The selected configuration's Agent runtime does not support initialization analysis.",
+    },
+    "ja-JP": {
+      TASK_SUPERSEDED: "この処理は新しい初期化結果に置き換えられました。過去の結果は表示できますが、上書きは再開できません。",
+      APPLICATION_PUBLISH_FAILED: "今回の適用を開始できませんでした。しばらくしてから再試行してください。",
+      DOCUMENT_CONFLICT: "業務ナレッジベースの文書に手動の変更があります。内容は保持されています。先に競合を解消してください。",
+      UNSUPPORTED_RUNTIME: "選択した設定の Agent 実行方式は、初期化の分析に対応していません。",
+    },
+    "ru-RU": {
+      TASK_SUPERSEDED: "Этот запуск заменён более новой инициализацией. Исторические результаты доступны для просмотра; продолжить перезапись нельзя.",
+      APPLICATION_PUBLISH_FAILED: "Не удалось начать применение. Повторите попытку позже.",
+      DOCUMENT_CONFLICT: "Рабочий документ базы знаний изменён вручную. Его содержимое сохранено; сначала разрешите конфликт.",
+      UNSUPPORTED_RUNTIME: "Режим выполнения Agent в выбранной конфигурации не поддерживает анализ для инициализации.",
+    },
+  };
+  const localeLoaders = Object.fromEntries(Object.keys(expected).map(locale => [locale, async () => ({
+    features: { welcome: JSON.parse(fs.readFileSync(new URL(`../src/i18n/locales/${locale}/features/welcome.json`, import.meta.url), "utf8")) },
+  })]));
+  const i18n = { exports: {}, require: name => name === "./translations" ? { localeLoaders } : createRequire(import.meta.url)(name) };
+  const translatorSource = fs.readFileSync(new URL("../src/i18n/composables.ts", import.meta.url), "utf8");
+  vm.runInNewContext(ts.transpileModule(translatorSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, i18n);
+  for (const [locale, messages] of Object.entries(expected)) {
+    await i18n.exports.initI18n(locale);
+    const { tm } = i18n.exports.useModuleI18n("features/welcome");
+    for (const [code, message] of Object.entries(messages))
+      assert.equal(tm(`virtualPerson.issues.${code}`), message);
+  }
+});

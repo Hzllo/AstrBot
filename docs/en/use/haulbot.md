@@ -13,6 +13,23 @@ Data lives in `~/.haulbot`: `data/` holds configuration, plugins, conversations,
 
 ![HaulBot overview](./images/haulbot-overview-en.jpg)
 
+## Initialize my virtual persona {#virtual-person-initialization}
+
+New entry: **Overview → below Quick Onboarding → Initialize my virtual persona**. After connecting your Feishu employee account, use its existing authorization to gather accessible chats, documents and meeting notes. An unavailable source does not stop the others; granting additional permissions is not a prerequisite.
+
+Documents combine search, cloud-space folders, team knowledge spaces and your personal document library, with duplicates removed before accessible text is read.
+
+1. Check the employee account, choose **Apply to configuration**, review the **Analysis model** and **Affected bots**, then select **Start initialization**.
+2. Inspect the actual counts under **Sources covered in this run** and expand **Processing details and recovery**. These counts describe this run, not complete account history.
+3. When the draft is ready, select **Review and apply**. Edit the persona prompt, check sources and speaker attribution, and manually review **Facts to save in long-term memory**. Evidenced facts are selected by default; select **Needs confirmation** items only after checking them yourself. Memory is shared by bots on this device.
+4. Select **Apply reviewed results**, then check **Persona, Work knowledge base, Long-term memory** separately. Memory still processing is not completed memory. Review issues and use **Retry unfinished work** when available. Disabled memory stays disabled while other results can continue.
+
+The flow retains existing knowledge bases, tool/skill selections, model settings, bot reply scopes and conversation routing. **Cancel this run** stops future work without undoing saved results or submitted memory extraction. Leaving the page or hiding the window keeps work running; fully quitting pauses it, and the next launch resumes saved progress.
+
+![Virtual persona initialization (Chinese interface, sample data)](./images/virtual-person-initialization.png)
+
+See [WebUI: Initialize my virtual persona](./webui.md#virtual-person-initialization) for the full procedure.
+
 ## Long-term memory models
 
 Memory extraction follows the selected configuration profile's default model and supports OpenAI-compatible Chat Completions and Responses. It starts with **Default configuration**; select another profile on the Long-term Memory page when needed. The installer supplies the shared local embedding model, while extraction uses your existing model service configuration.

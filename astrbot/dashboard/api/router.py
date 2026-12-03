@@ -31,6 +31,7 @@ from .stats import router as stats_router
 from .t2i import router as t2i_router
 from .tools import router as tools_router
 from .updates import router as updates_router
+from .virtual_person import router as virtual_person_router
 
 API_V1_PREFIX = "/api/v1"
 
@@ -57,6 +58,7 @@ def build_api_router() -> APIRouter:
         agent_configs_router,
         logs_router,
         memory_router,
+        virtual_person_router,
         stats_router,
         tools_router,
         platform_router,

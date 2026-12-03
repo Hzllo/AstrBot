@@ -62,6 +62,9 @@ import {
   type UpdateRequest,
 } from './generated/openapi-v1';
 import { apiV1Client, fetchWithAuth, httpClient } from './http';
+import type { VirtualPersonApi, VirtualPersonStatus, VirtualPersonTask } from './virtualPerson';
+
+export type { VirtualPersonApply, VirtualPersonCounts, VirtualPersonDraft, VirtualPersonOutput, VirtualPersonSource, VirtualPersonStatus, VirtualPersonTask } from './virtualPerson';
 
 openApiV1Client.setConfig({
   axios: httpClient,
@@ -73,6 +76,27 @@ export interface ApiEnvelope<T> {
   message?: string | null;
   data: T;
 }
+
+export const virtualPersonApi: VirtualPersonApi = {
+  status(signal) {
+    return typed<VirtualPersonStatus>(openApiV1.getVirtualPersonStatus({ signal }));
+  },
+  start(profileId, signal) {
+    return typed<VirtualPersonTask>(openApiV1.startVirtualPersonTask({ body: { profile_id: profileId }, signal }));
+  },
+  task(taskId, signal) {
+    return typed<VirtualPersonTask>(openApiV1.getVirtualPersonTask({ path: { task_id: taskId }, signal }));
+  },
+  cancel(taskId, signal) {
+    return typed<VirtualPersonTask>(openApiV1.cancelVirtualPersonTask({ path: { task_id: taskId }, signal }));
+  },
+  retry(taskId, signal) {
+    return typed<VirtualPersonTask>(openApiV1.retryVirtualPersonTask({ path: { task_id: taskId }, signal }));
+  },
+  apply(taskId, body, signal) {
+    return typed<VirtualPersonTask>(openApiV1.applyVirtualPersonTask({ path: { task_id: taskId }, body, signal }));
+  },
+};
 
 export const UPGRADE_RECOVERY_EVENT = 'astrbot-upgrade-recovery';
 export const UPGRADE_RECOVERY_TOKEN_KEY = 'astrbot-upgrade-recovery-token';

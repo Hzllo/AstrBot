@@ -80,7 +80,16 @@ async def admission_host(tmp_path, monkeypatch, database, request):
         else:
             assert name == "haulbot_manage"
             assert arguments["operation"] == "ingest_turn"
-            text = json.dumps({"status": "completed"})
+            sid = arguments["arguments"]["session_id"]
+            text = json.dumps(
+                {
+                    "session_id": sid,
+                    "status": "completed",
+                    "task_id": "fixture-native-task",
+                    "archive_uri": f"viking://user/owner/sessions/{sid}/history/archive_001",
+                    "archived": True,
+                }
+            )
         return CallToolResult(content=[TextContent(type="text", text=text)])
 
     client = SimpleNamespace(

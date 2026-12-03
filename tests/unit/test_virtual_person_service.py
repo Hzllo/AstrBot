@@ -1,0 +1,1362 @@
+"""Virtual-person initialization through its public management boundary."""
+
+import asyncio
+import copy
+import json
+import threading
+from types import SimpleNamespace
+
+import pytest
+import pytest_asyncio
+from mcp.types import CallToolResult, TextContent
+
+from astrbot.core.astrbot_config_mgr import AstrBotConfigManager
+from astrbot.core.config import AstrBotConfig
+from astrbot.core.config.default import DEFAULT_CONFIG
+from astrbot.core.knowledge_base import kb_mgr
+from astrbot.core.memory.manager import MemoryManager
+from astrbot.core.persona_mgr import PersonaManager
+from astrbot.core.platform.register import platform_cls_map
+from astrbot.core.provider.entities import LLMResponse
+from astrbot.core.umop_config_router import UmopConfigRouter
+from astrbot.core.utils.shared_preferences import SharedPreferences
+from astrbot.dashboard.responses import ApiError
+from astrbot.dashboard.services import virtual_person_service as module
+from astrbot.dashboard.services.virtual_person_service import VirtualPersonService
+
+
+def material(source_id, text, *, sender="employee", automation=False, kind="messages"):
+    return {
+        "source_id": source_id,
+        "kind": kind,
+        "title": source_id,
+        "text": text,
+        "url": "https://example.com/source",
+        "created_at": "2025-01-02T03:04:05+00:00",
+        "modified_at": None,
+        "sender_id": sender,
+        "owner_authored": True,
+        "automation": automation,
+    }
+
+
+def page(items=(), *, cursor=None, issues=(), skipped=0, failed=0):
+    return {
+        "items": list(items),
+        "next_cursor": cursor,
+        "issues": list(issues),
+        "discovered": len(items) + skipped + failed,
+        "skipped": skipped,
+        "failed": failed,
+    }
+
+
+class EmployeeFixture:
+    def __init__(self):
+        self.identity = {
+            "authorized": True,
+            "tenant_key": "fixture-tenant",
+            "open_id": "employee",
+            "name": "Fixture Employee",
+        }
+        self.pages = {
+            "messages": [
+                page(cursor={"page": 1}),
+                page(
+                    [
+                        material(
+                            "messages:own",
+                            "I prefer concise replies. token=fixture-secret",
+                        ),
+                        material(
+                            "messages:peer", "I prefer elaborate replies", sender="peer"
+                        ),
+                        material(
+                            "messages:auto", "An automated sample", automation=True
+                        ),
+                    ]
+                ),
+            ],
+            "documents": [page(issues=[{"code": "MISSING_SCOPE"}], skipped=1)],
+            "meetings": [page()],
+        }
+        self.calls = []
+        self.block = None
+
+    async def initialization_identity(self):
+        return copy.deepcopy(self.identity)
+
+    async def collect_initialization_page(self, source, cursor=None):
+        self.calls.append((source, copy.deepcopy(cursor)))
+        if self.block is not None:
+            await self.block.wait()
+        return copy.deepcopy(self.pages[source][(cursor or {}).get("page", 0)])
+
+
+class ModelFixture:
+    def __init__(self):
+        self.calls = []
+        self.block = None
+
+    def get_model(self):
+        return "fixture-model"
+
+    async def text_chat(self, **kwargs):
+        self.calls.append(kwargs)
+        if self.block is not None:
+            await self.block.wait()
+        return LLMResponse(
+            role="assistant",
+            completion_text=json.dumps(
+                {
+                    "persona_prompt": "Use concise, direct replies.",
+                    "responsibilities": ["Fixture work"],
+                    "capabilities": [],
+                    "work_topics": ["Fixture topic"],
+                    "facts": [
+                        {
+                            "text": "Prefers concise replies",
+                            "source_ids": ["messages:own"],
+                            "supported": True,
+                        },
+                        {
+                            "text": "A peer prefers elaborate replies",
+                            "source_ids": ["messages:peer"],
+                            "supported": True,
+                        },
+                    ],
+                    "examples": [
+                        {
+                            "text": "I prefer concise replies.",
+                            "source_id": "messages:own",
+                        },
+                        {
+                            "text": "I prefer elaborate replies",
+                            "source_id": "messages:peer",
+                        },
+                        {"text": "An automated sample", "source_id": "messages:auto"},
+                    ],
+                }
+            ),
+        )
+
+
+class MemoryFixture:
+    def __init__(self):
+        self.calls = []
+        self.submitted = asyncio.Event()
+        self.finish = asyncio.Event()
+        self.sources = {}
+        self.lose_ack = False
+        self.fail_task = False
+        self.recovered = False
+        self.task_expired = False
+        self.polling = asyncio.Event()
+        self.sessions = set()
+
+    async def call_tool_with_reconnect(self, name, arguments, timeout):
+        assert name == "haulbot_manage"
+        self.calls.append(copy.deepcopy(arguments))
+        operation, payload = arguments["operation"], arguments["arguments"]
+        if operation == "ingest_turn":
+            replayed = payload["session_id"] in self.sessions
+            self.sessions.add(payload["session_id"])
+            self.archive_uri = f"viking://user/owner/sessions/{payload['session_id']}/history/archive_007"
+            for message in payload["messages"]:
+                old = self.sources.setdefault(message["source_id"], message)
+                assert old == message
+            self.submitted.set()
+            if self.lose_ack:
+                self.lose_ack = False
+                raise RuntimeError(
+                    "An external response containing token=private-detail"
+                )
+            result = {
+                "session_id": payload["session_id"],
+                "task_id": "memory-task",
+                "status": "failed"
+                if replayed and self.fail_task and not self.recovered
+                else "accepted",
+                "archive_uri": self.archive_uri,
+                "archived": True,
+            }
+        elif operation == "task_status":
+            self.polling.set()
+            if self.task_expired and payload["task_id"] == "memory-task":
+                return CallToolResult(
+                    isError=True,
+                    content=[
+                        TextContent(type="text", text="Task not found or expired")
+                    ],
+                    structuredContent={"error": {"code": "INVALID_ARGUMENT"}},
+                )
+            result = {
+                "status": "failed"
+                if self.fail_task and not self.recovered
+                else "completed"
+                if self.finish.is_set()
+                else "running",
+                "meta": {"archive_uri": self.archive_uri},
+            }
+        elif operation == "sessions.archive":
+            self.polling.set()
+            assert payload["archive_id"] == "archive_007"
+            result = {
+                "archive_id": "archive_007",
+                "messages_sha256": "c" * 64,
+                "status": "failed"
+                if self.fail_task and not self.recovered
+                else "completed"
+                if self.finish.is_set()
+                else "pending",
+            }
+        elif operation == "tasks.retry":
+            assert (
+                payload["archive_id"] == "archive_007"
+                and payload["messages_sha256"] == "c" * 64
+            )
+            self.recovered = True
+            result = {
+                "task_id": "memory-retry",
+                "status": "accepted",
+                "archive_uri": self.archive_uri,
+            }
+        else:
+            raise AssertionError(operation)
+        return CallToolResult(
+            content=[TextContent(type="text", text=json.dumps(result))]
+        )
+
+
+def enable_memory(host):
+    remote = MemoryFixture()
+    manager = MemoryManager(
+        SimpleNamespace(), host.acm, host.core.provider_manager, host.db
+    )
+    manager._state = "ready"
+    manager._client = remote
+    host.core.memory_manager = manager
+    return remote
+
+
+@pytest_asyncio.fixture
+async def host(tmp_path, monkeypatch, database):
+    monkeypatch.setattr(module, "get_astrbot_data_path", lambda: str(tmp_path))
+    root = tmp_path / "knowledge"
+    monkeypatch.setattr(kb_mgr, "FILES_PATH", str(root))
+    monkeypatch.setattr(kb_mgr, "DB_PATH", root / "kb.db")
+    employee, model = EmployeeFixture(), ModelFixture()
+    monkeypatch.setitem(
+        platform_cls_map, "feishu_employee", SimpleNamespace(shared_account=employee)
+    )
+    prefs = SharedPreferences(database, str(tmp_path / "prefs.json"))
+    await prefs.initialize()
+    config = copy.deepcopy(DEFAULT_CONFIG)
+    config["agent"]["config"]["model"]["provider_id"] = "fixture"
+    config["kb_names"] = ["handbook"]
+    config["platform"] = [
+        {"id": "employee-bot", "name": "Fixture Bot", "type": "feishu_employee"}
+    ]
+    config = AstrBotConfig(str(tmp_path / "profile.json"), config)
+    router = UmopConfigRouter(prefs)
+    acm = AstrBotConfigManager(config, router, prefs)
+    acm.abconf_data = {}
+    persona = PersonaManager(database, acm)
+    await persona.initialize()
+
+    async def embed(texts, **kwargs):
+        return [[1.0] + [0.0] * 511 for _ in texts]
+
+    embedding = SimpleNamespace(get_dim=lambda: 512, get_embeddings_batch=embed)
+
+    async def provider(identifier):
+        return (
+            embedding
+            if identifier == "haulbot_local_embedding"
+            else model
+            if identifier == "fixture"
+            else None
+        )
+
+    providers = SimpleNamespace(get_provider_by_id=provider)
+    knowledge = kb_mgr.KnowledgeBaseManager(providers)
+    await knowledge.initialize()
+    memory = SimpleNamespace(status=lambda: {"enabled": False, "state": "disabled"})
+    core = SimpleNamespace(
+        astrbot_config_mgr=acm,
+        persona_mgr=persona,
+        kb_manager=knowledge,
+        provider_manager=providers,
+        memory_manager=memory,
+        agent_configs=SimpleNamespace(lock=asyncio.Lock()),
+    )
+    service = VirtualPersonService(core, database)
+    await service.initialize()
+    yield SimpleNamespace(
+        service=service,
+        core=core,
+        employee=employee,
+        model=model,
+        acm=acm,
+        persona=persona,
+        knowledge=knowledge,
+        root=tmp_path,
+        db=database,
+    )
+    await service.close()
+    await knowledge.terminate()
+    await prefs.close()
+
+
+async def settled(
+    service,
+    task_id,
+    statuses=("ready", "completed", "partial", "failed", "paused", "cancelled"),
+):
+    async with asyncio.timeout(10):
+        while True:
+            task = await service.task(task_id)
+            if task["status"] in statuses:
+                return task
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_status_is_available_before_employee_plugin_or_models_load(database):
+    service = VirtualPersonService(SimpleNamespace(), database)
+    await service.initialize()
+    await service.initialize()
+    status = await service.status()
+    assert status == {
+        "account": {"authorized": False, "name": None},
+        "profiles": [],
+        "memory": {"enabled": False, "state": "unavailable", "shared": True},
+        "task": None,
+    }
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_collection_keeps_partial_sources_and_owner_attribution_before_preview(
+    host,
+):
+    before = (
+        await host.persona.get_all_personas(),
+        await host.knowledge.list_kbs(),
+        copy.deepcopy(dict(host.acm.default_conf)),
+    )
+    started = await host.service.start()
+    ready = await settled(host.service, started["id"])
+    assert ready["status"] == "ready", ready
+    assert ready["counts"]["messages"] == {
+        "discovered": 3,
+        "fetched": 3,
+        "skipped": 0,
+        "failed": 0,
+    }
+    assert ready["counts"]["documents"]["skipped"] == 1
+    assert ready["issues"] == [
+        {"source": "documents", "code": "MISSING_SCOPE", "count": 1}
+    ]
+    assert ready["draft"]["examples"] == [
+        {"text": "I prefer concise replies.", "source_id": "messages:own"}
+    ]
+    assert [fact["supported"] for fact in ready["draft"]["facts"]] == [True, False]
+    assert ready["can_apply"] and not any(
+        output["completed"] for output in ready["outputs"].values()
+    )
+    assert "fixture-secret" not in str(host.model.calls)
+    assert all(call["func_tool"] is None for call in host.model.calls)
+    assert before == (
+        await host.persona.get_all_personas(),
+        await host.knowledge.list_kbs(),
+        dict(host.acm.default_conf),
+    )
+    assert ("messages", {"page": 1}) in host.employee.calls
+
+
+@pytest.mark.asyncio
+async def test_close_recovers_after_checkpoint_and_waits_for_same_employee(
+    host, monkeypatch
+):
+    host.employee.pages["messages"][0] = page(
+        [material("messages:first", "An earlier owner statement")], cursor={"page": 1}
+    )
+    entered = asyncio.Event()
+    collect = host.employee.collect_initialization_page
+
+    async def blocked(source, cursor=None):
+        if source == "messages" and cursor == {"page": 1}:
+            entered.set()
+            await asyncio.Event().wait()
+        return await collect(source, cursor)
+
+    host.employee.collect_initialization_page = blocked
+    task = await host.service.start()
+    assert (await host.service.start())["id"] == task["id"]
+    await asyncio.wait_for(entered.wait(), 5)
+    await host.service.close()
+    await host.service.close()
+    assert (await host.service.task(task["id"]))["status"] == "paused"
+    host.employee.collect_initialization_page = collect
+    host.employee.calls.clear()
+    adapter = platform_cls_map["feishu_employee"]
+    monkeypatch.delitem(platform_cls_map, "feishu_employee")
+    resumed = VirtualPersonService(host.core, host.db)
+    await resumed.initialize()
+    await asyncio.sleep(0.02)
+    assert (await resumed.task(task["id"]))["status"] == "paused"
+    monkeypatch.setitem(platform_cls_map, "feishu_employee", adapter)
+    ready = await settled(resumed, task["id"], ("ready", "failed"))
+    assert ready["status"] == "ready", ready
+    assert ready["counts"]["messages"]["fetched"] == 4
+    assert ("messages", None) not in host.employee.calls
+    await resumed.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_stops_future_collection_and_retry_keeps_frozen_draft(host):
+    task = await host.service.start()
+    ready = await settled(host.service, task["id"])
+    calls = len(host.model.calls)
+    cancelled = await host.service.cancel(task["id"])
+    assert cancelled["status"] == "cancelled" and not cancelled["can_apply"]
+    assert await host.knowledge.list_kbs() == []
+    await host.service.retry(task["id"])
+    retried = await settled(host.service, task["id"])
+    assert retried["draft"] == ready["draft"]
+    assert len(host.model.calls) == calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tools,skills", [(None, []), ([], None)])
+async def test_apply_uses_real_persona_kb_and_profile_without_changing_other_settings(
+    host, tools, skills
+):
+    await host.persona.update_persona(
+        "default", tools=tools, skills=skills, custom_error_message="Manual error"
+    )
+    umo = "employee-bot:FriendMessage:fixture-chat"
+    await host.acm.sp.session_put(
+        umo,
+        "config_binding",
+        {
+            "profile_id": None,
+            "overrides": {"agent.config.persona.persona_id": "default"},
+        },
+    )
+    baseline = copy.deepcopy(dict(host.acm.default_conf))
+    task = await host.service.start()
+    ready = await settled(host.service, task["id"])
+    await host.service.apply(
+        task["id"],
+        persona_prompt="Keep replies brief.",
+        expected_revision=ready["draft"]["revision"],
+    )
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["persona"]["status"] == "completed", result
+    created = await host.persona.get_persona(result["outputs"]["persona"]["id"])
+    assert created.system_prompt == "Keep replies brief."
+    assert created.tools == tools and created.skills == skills
+    assert created.custom_error_message == "Manual error"
+    kb = await host.knowledge.get_kb(result["outputs"]["knowledge_base"]["id"])
+    assert kb.kb.kb_name != "官方知识库"
+    assert len(await kb.list_documents()) == 3
+    assert "fixture-secret" not in str(
+        [await kb.get_chunks_by_doc_id(doc.doc_id) for doc in await kb.list_documents()]
+    )
+    expected = copy.deepcopy(baseline)
+    expected["agent"]["config"]["persona"]["persona_id"] = created.persona_id
+    expected["kb_names"].append(kb.kb.kb_id)
+    assert dict(host.acm.default_conf) == expected
+    assert (
+        host.acm.get_conf(umo)["agent"]["config"]["persona"]["persona_id"] == "default"
+    )
+    assert result["outputs"]["memory"]["status"] == "unavailable"
+    assert host.core.memory_manager.status()["enabled"] is False
+    await host.service.apply(task["id"])
+    repeated = await settled(
+        host.service, task["id"], ("completed", "partial", "failed")
+    )
+    assert repeated["outputs"]["persona"]["id"] == created.persona_id
+    assert len(await kb.list_documents()) == 3
+    assert len(await host.persona.get_all_personas()) == 2
+
+
+@pytest.mark.asyncio
+async def test_memory_waits_for_native_receipt_and_preserves_owner_reviewed_selection(
+    host,
+):
+    remote = enable_memory(host)
+    task = await host.service.start()
+    ready = await settled(host.service, task["id"])
+    selected = [fact["id"] for fact in ready["draft"]["facts"]]
+    await host.service.apply(task["id"], memory_fact_ids=selected)
+    await asyncio.wait_for(remote.submitted.wait(), 5)
+    pending = await host.service.task(task["id"])
+    assert pending["status"] == "applying"
+    assert pending["outputs"]["memory"]["status"] == "processing"
+    assert pending["outputs"]["memory"]["completed"] == 0
+    assert (
+        host.acm.default_conf["agent"]["config"]["persona"]["persona_id"] == "default"
+    )
+    assert len(remote.sources) == 2
+    assert {message["role"] for message in remote.sources.values()} == {"user"}
+    assert {message["created_at"] for message in remote.sources.values()} == {
+        "2025-01-02T03:04:05+00:00"
+    }
+    assert "owner-reviewed" in str(remote.sources).lower()
+    assert "An automated sample" not in str(remote.sources)
+    remote.finish.set()
+    applied = await settled(
+        host.service, task["id"], ("completed", "partial", "failed")
+    )
+    assert applied["outputs"]["memory"]["status"] == "completed", applied
+    assert applied["outputs"]["memory"]["completed"] == 2
+    await host.service.apply(task["id"])
+    assert (
+        len([call for call in remote.calls if call["operation"] == "ingest_turn"]) == 1
+    )
+
+
+@pytest.mark.asyncio
+async def test_bounded_merge_uses_late_batches_in_the_unified_persona(host):
+    host.employee.pages["messages"] = [
+        page(
+            [
+                material("messages:early", "Earlier work. " * 2600),
+                material("messages:late", "I now handle the late project."),
+            ]
+        )
+    ]
+    calls = []
+
+    async def summarize(**kwargs):
+        payload = json.loads(kwargs["prompt"])
+        calls.append(payload)
+        if "materials" in payload:
+            references = list(
+                dict.fromkeys(x["source_id"] for x in payload["materials"])
+            )
+            late = "messages:late" in references
+            prompt = "Late project responsibility." if late else "Earlier work style."
+            facts = [
+                {
+                    "text": "Late project" if late else "Earlier work",
+                    "source_ids": references,
+                    "supported": True,
+                }
+            ]
+        else:
+            assert "analyses" in payload
+            late = any(
+                "Late project" in x["persona_prompt"] for x in payload["analyses"]
+            )
+            prompt = (
+                "Unified style and Late project responsibility."
+                if late
+                else "Unified earlier work style."
+            )
+            facts = [fact for note in payload["analyses"] for fact in note["facts"]]
+        return LLMResponse(
+            role="assistant",
+            completion_text=json.dumps(
+                {
+                    "persona_prompt": prompt,
+                    "responsibilities": [],
+                    "capabilities": [],
+                    "work_topics": [],
+                    "facts": facts,
+                    "examples": [],
+                }
+            ),
+        )
+
+    host.model.text_chat = summarize
+    task = await host.service.start()
+    result = await settled(host.service, task["id"])
+    assert result["status"] == "ready", result
+    assert (
+        result["draft"]["persona_prompt"]
+        == "Unified style and Late project responsibility."
+    )
+    assert any("analyses" in call for call in calls)
+    assert any(fact["text"] == "Late project" for fact in result["draft"]["facts"])
+    assert all(len(json.dumps(call, ensure_ascii=False)) < 30000 for call in calls)
+
+
+@pytest.mark.asyncio
+async def test_lost_memory_ack_retries_frozen_data_without_duplicate_outputs(host):
+    remote = enable_memory(host)
+    remote.lose_ack = True
+    remote.finish.set()
+    task = await host.service.start()
+    await settled(host.service, task["id"])
+    await host.service.apply(task["id"])
+    partial = await settled(host.service, task["id"], ("partial", "failed"))
+    assert partial["outputs"]["memory"]["status"] == "failed"
+    assert "private-detail" not in json.dumps(partial)
+    assert len(remote.sources) == 1
+    model_calls = len(host.model.calls)
+    await host.service.retry(task["id"])
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["memory"]["status"] == "completed", result
+    submissions = [
+        call["arguments"] for call in remote.calls if call["operation"] == "ingest_turn"
+    ]
+    assert submissions[0] == submissions[1]
+    assert len(remote.sources) == 1 and len(host.model.calls) == model_calls
+    assert len(await host.persona.get_all_personas()) == 2
+    kb = await host.knowledge.get_kb(result["outputs"]["knowledge_base"]["id"])
+    assert len(await kb.list_documents()) == 3
+
+
+@pytest.mark.asyncio
+async def test_memory_cannot_complete_from_an_ack_without_an_archive_receipt(host):
+    remote = enable_memory(host)
+    call = remote.call_tool_with_reconnect
+
+    async def unproven(name, arguments, timeout):
+        if arguments["operation"] == "ingest_turn":
+            return CallToolResult(
+                content=[
+                    TextContent(
+                        type="text", text='{"status":"completed","archived":true}'
+                    )
+                ]
+            )
+        return await call(name, arguments, timeout)
+
+    remote.call_tool_with_reconnect = unproven
+    task = await host.service.start()
+    await settled(host.service, task["id"])
+    await host.service.apply(task["id"])
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["memory"]["status"] == "failed", result
+    assert result["outputs"]["memory"]["completed"] == 0
+    remote.call_tool_with_reconnect = call
+    remote.finish.set()
+    await host.service.retry(task["id"])
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["memory"]["status"] == "completed", result
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_memory_polling_keeps_receipt_and_prevents_binding(host):
+    remote = enable_memory(host)
+    task = await host.service.start()
+    await settled(host.service, task["id"])
+    await host.service.apply(task["id"])
+    await asyncio.wait_for(remote.polling.wait(), 5)
+    cancelled = await host.service.cancel(task["id"])
+    assert cancelled["status"] == "cancelled"
+    remote.finish.set()
+    assert (
+        host.acm.default_conf["agent"]["config"]["persona"]["persona_id"] == "default"
+    )
+    await host.service.retry(task["id"])
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["memory"]["completed"] == 1
+    assert (
+        len([call for call in remote.calls if call["operation"] == "ingest_turn"]) == 1
+    )
+    assert (
+        host.acm.default_conf["agent"]["config"]["persona"]["persona_id"] != "default"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archive_failed", [False, True])
+async def test_restart_uses_persisted_archive_after_native_task_receipt_expires(
+    host, archive_failed
+):
+    remote = enable_memory(host)
+    task = await host.service.start()
+    await settled(host.service, task["id"])
+    await host.service.apply(task["id"])
+    await asyncio.wait_for(remote.polling.wait(), 5)
+    await host.service.close()
+    assert (await host.service.task(task["id"]))["status"] == "paused"
+
+    remote.task_expired = True
+    remote.fail_task = archive_failed
+    remote.finish.set()
+    remote.calls.clear()
+    resumed = VirtualPersonService(host.core, host.db)
+    await resumed.initialize()
+    try:
+        restored = await settled(
+            resumed, task["id"], ("completed", "partial", "failed")
+        )
+        if archive_failed:
+            assert restored["outputs"]["memory"]["status"] == "failed", restored
+            await resumed.retry(task["id"])
+            restored = await settled(
+                resumed, task["id"], ("completed", "partial", "failed")
+            )
+        assert restored["outputs"]["memory"]["status"] == "completed", restored
+        assert restored["outputs"]["memory"]["completed"] == 1
+        assert not any(call["operation"] == "ingest_turn" for call in remote.calls)
+        archive_reads = [
+            call["arguments"]
+            for call in remote.calls
+            if call["operation"] == "sessions.archive"
+        ]
+        assert archive_reads
+        assert all(
+            read
+            == {"session_id": next(iter(remote.sessions)), "archive_id": "archive_007"}
+            for read in archive_reads
+        )
+        retries = [call for call in remote.calls if call["operation"] == "tasks.retry"]
+        assert len(retries) == int(archive_failed)
+        assert len(await host.persona.get_all_personas()) == 2
+        assert len(await host.knowledge.list_kbs()) == 1
+    finally:
+        await resumed.close()
+
+
+@pytest.mark.asyncio
+async def test_retry_recovers_transient_source_failure_without_replaying_completed_pages(
+    host,
+):
+    original = host.employee.collect_initialization_page
+    failed = False
+
+    async def fetch(source, cursor=None):
+        nonlocal failed
+        if source == "messages" and cursor == {"page": 1} and not failed:
+            failed = True
+            raise RuntimeError("An external failure containing private fixture data")
+        return await original(source, cursor)
+
+    host.employee.collect_initialization_page = fetch
+    task = await host.service.start()
+    first = await settled(host.service, task["id"])
+    assert first["status"] == "failed"
+    await host.service.retry(task["id"])
+    result = await settled(host.service, task["id"])
+    assert result["status"] == "ready", result
+    assert result["counts"]["messages"]["fetched"] == 3
+    assert host.employee.calls.count(("messages", None)) == 1
+    assert host.employee.calls.count(("documents", None)) == 1
+
+
+@pytest.mark.asyncio
+async def test_source_issue_codes_and_counts_survive_retry_of_a_later_rpc(host):
+    codes = (
+        "SOURCE_UNAVAILABLE",
+        "SOURCE_FAILED",
+        "SEARCH_INCOMPLETE",
+        "INCOMPLETE_PAGINATION",
+        "MESSAGE_BODY_UNAVAILABLE",
+        "DOCUMENT_BODY_UNAVAILABLE",
+        "DOCUMENT_PARTIAL",
+        "MEETING_ARTIFACTS_UNAVAILABLE",
+    )
+    host.employee.pages["messages"][0]["issues"] = [
+        {"code": code, "count": 2} for code in codes
+    ]
+    host.employee.pages["documents"] = [page()]
+    original = host.employee.collect_initialization_page
+    failed = False
+
+    async def fetch(source, cursor=None):
+        nonlocal failed
+        if source == "messages" and cursor == {"page": 1} and not failed:
+            failed = True
+            raise RuntimeError("A transient external failure")
+        return await original(source, cursor)
+
+    host.employee.collect_initialization_page = fetch
+    task = await host.service.start()
+    first = await settled(host.service, task["id"])
+    actual = {
+        issue["code"]: issue["count"]
+        for issue in first["issues"]
+        if issue["source"] == "messages"
+    }
+    assert actual == {code: 3 if code == "SOURCE_UNAVAILABLE" else 2 for code in codes}
+    await host.service.retry(task["id"])
+    result = await settled(host.service, task["id"])
+    assert result["status"] == "ready", result
+    assert result["issues"] == [
+        {"source": "messages", "code": code, "count": 2} for code in codes
+    ]
+
+
+@pytest.mark.asyncio
+async def test_source_failed_rpc_preserves_next_page_and_finishes_other_sources(host):
+    from astrbot.builtin_stars.haulbot_feishu_employee.worker_client import WorkerError
+
+    original_page = host.employee.pages["messages"][1]
+    host.employee.pages["messages"][0] = page(
+        copy.deepcopy(original_page["items"]), cursor={"page": 1}
+    )
+    host.employee.pages["messages"][1] = page(
+        [material("messages:later", "A later page.")]
+    )
+    host.employee.pages["documents"] = [
+        page([material("documents:work", "Working document.", kind="documents")])
+    ]
+    original = host.employee.collect_initialization_page
+    attempts = []
+    failed = False
+
+    async def fetch(source, cursor=None):
+        nonlocal failed
+        attempts.append((source, copy.deepcopy(cursor)))
+        if source == "messages" and cursor == {"page": 1} and not failed:
+            failed = True
+            raise WorkerError(
+                "Initialization source temporarily failed", code="SOURCE_FAILED"
+            )
+        return await original(source, cursor)
+
+    host.employee.collect_initialization_page = fetch
+    task = await host.service.start()
+    ready = await settled(host.service, task["id"])
+    assert ready["status"] == "ready" and ready["can_retry"], ready
+    assert ready["counts"]["documents"]["fetched"] == 1
+    assert ready["counts"]["messages"]["fetched"] == 3
+    assert ready["issues"] == [
+        {"source": "messages", "code": "SOURCE_FAILED", "count": 1}
+    ]
+    await host.service.retry(task["id"])
+    result = await settled(host.service, task["id"])
+    assert result["status"] == "ready" and not result["can_retry"], result
+    assert result["issues"] == []
+    assert result["counts"]["messages"]["fetched"] == 4
+    assert result["counts"]["messages"]["failed"] == 0
+    assert attempts.count(("messages", None)) == 1
+    assert attempts.count(("messages", {"page": 1})) == 2
+    assert attempts.count(("documents", None)) == 1
+    assert attempts.count(("meetings", None)) == 1
+
+
+@pytest.mark.asyncio
+async def test_applied_coverage_issues_do_not_offer_a_noop_retry(host):
+    task = await host.service.start()
+    await settled(host.service, task["id"])
+    await host.service.apply(task["id"], memory_fact_ids=[])
+    applied = await settled(
+        host.service, task["id"], ("completed", "partial", "failed")
+    )
+    assert applied["status"] == "partial", applied
+    assert all(
+        output["status"] == "completed" for output in applied["outputs"].values()
+    )
+    assert applied["issues"] == [
+        {"source": "documents", "code": "MISSING_SCOPE", "count": 1}
+    ]
+    assert not applied["can_retry"]
+    before = copy.deepcopy(applied)
+    config = copy.deepcopy(dict(host.acm.default_conf))
+    calls = (len(host.model.calls), len(host.employee.calls))
+    assert await host.service.retry(task["id"]) == before
+    assert await host.service.task(task["id"]) == before
+    assert dict(host.acm.default_conf) == config
+    assert (len(host.model.calls), len(host.employee.calls)) == calls
+
+
+@pytest.mark.asyncio
+async def test_initial_owner_conflict_keeps_an_unfrozen_ready_draft(host):
+    from astrbot.core.i18n import get_config_locale, translate
+
+    task = await host.service.start()
+    ready = await settled(host.service, task["id"])
+    name = translate(
+        "virtual_person_name",
+        get_config_locale(host.acm.default_conf),
+        employee="Fixture Employee",
+        profile="default",
+        suffix=module.digest(["fixture-tenant", "employee", "default"])[:12],
+    )
+    await host.persona.create_persona(name, "A manually owned persona.")
+    with pytest.raises(ApiError) as caught:
+        await host.service.apply(task["id"], memory_fact_ids=[])
+    assert caught.value.data == {"code": "PERSONA_CONFLICT"}
+    unchanged = await host.service.task(task["id"])
+    assert unchanged["status"] == "ready" and unchanged["can_apply"]
+    assert unchanged["review"] is None and unchanged["draft"] == ready["draft"]
+    assert await host.knowledge.list_kbs() == []
+    await host.persona.delete_persona(name)
+    await host.service.apply(task["id"], memory_fact_ids=[])
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["persona"]["status"] == "completed", result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["owner_before", "task_before", "task_after"])
+async def test_approval_publication_failure_is_recoverable_and_preserves_durable_review(
+    host, monkeypatch, failure
+):
+    task = await host.service.start()
+    await settled(host.service, task["id"])
+    write = host.db.insert_preference_or_update
+    injected = False
+
+    async def unreliable(database, scope, scope_id, key, value):
+        nonlocal injected
+        matching = (
+            key == "owner" and value.get("application_task_id") == task["id"]
+            if failure == "owner_before"
+            else key == "task" and scope_id == task["id"] and value.get("_application")
+        )
+        if scope == "virtual_person" and matching and not injected:
+            injected = True
+            if failure == "task_after":
+                await write(scope, scope_id, key, value)
+            raise OSError("A simulated persistence failure or lost acknowledgment")
+        return await write(scope, scope_id, key, value)
+
+    monkeypatch.setattr(type(host.db), "insert_preference_or_update", unreliable)
+    with pytest.raises(ApiError) as caught:
+        await host.service.apply(
+            task["id"], persona_prompt="The frozen approved text.", memory_fact_ids=[]
+        )
+    assert caught.value.data == {"code": "APPLICATION_PUBLISH_FAILED"}
+    current = await host.service.task(task["id"])
+    assert current["status"] not in {"collecting", "analyzing", "applying"}
+    assert len(await host.persona.get_all_personas()) == 1
+    assert await host.knowledge.list_kbs() == []
+    if failure == "owner_before":
+        assert current["status"] == "ready" and current["review"] is None
+        await host.service.apply(
+            task["id"], persona_prompt="The frozen approved text.", memory_fact_ids=[]
+        )
+    else:
+        assert current["status"] == "paused" and current["can_retry"]
+        assert current["review"] == {
+            "persona_prompt": "The frozen approved text.",
+            "memory_fact_ids": [],
+        }
+        persisted = await host.db.get_preference("virtual_person", task["id"], "task")
+        assert (
+            persisted.value["_application"]["persona_prompt"]
+            == "The frozen approved text."
+        )
+        with pytest.raises(ApiError) as frozen:
+            await host.service.apply(
+                task["id"], persona_prompt="An unapproved replacement."
+            )
+        assert frozen.value.data == {"code": "APPLICATION_FROZEN"}
+        await host.service.retry(task["id"])
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["persona"]["status"] == "completed", result
+    persona = await host.persona.get_persona(result["outputs"]["persona"]["id"])
+    assert persona.system_prompt == "The frozen approved text."
+    assert not any(
+        issue["code"] == "APPLICATION_PUBLISH_FAILED" for issue in result["issues"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_repeat_initialization_preserves_manual_persona_edits_and_source_versions(
+    host,
+):
+    task = await host.service.start()
+    await settled(host.service, task["id"])
+    await host.service.apply(task["id"], memory_fact_ids=[])
+    first = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    kb = await host.knowledge.get_kb(first["outputs"]["knowledge_base"]["id"])
+    old_source = next(
+        doc.doc_id
+        for doc in await kb.list_documents()
+        if doc.doc_name == "messages:own.md"
+    )
+    manual_document = await kb.upload_document(
+        "manual.md", b"Manually maintained knowledge", "md"
+    )
+    host.employee.pages["messages"][1]["items"][0]["text"] = (
+        "I prefer concise replies. Updated work material."
+    )
+    repeated = await host.service.start()
+    await settled(host.service, repeated["id"])
+    await host.service.apply(repeated["id"], memory_fact_ids=[])
+    updated = await settled(
+        host.service, repeated["id"], ("completed", "partial", "failed")
+    )
+    assert updated["outputs"]["knowledge_base"]["id"] == kb.kb.kb_id
+    assert await kb.get_document(old_source) is None
+    assert await kb.get_document(manual_document.doc_id) is not None
+    assert len(await kb.list_documents()) == 4
+    persona_id = first["outputs"]["persona"]["id"]
+    await host.persona.update_persona(
+        persona_id, system_prompt="A manual revision", tools=[]
+    )
+    manual = await host.service.start()
+    await settled(host.service, manual["id"])
+    await host.service.apply(manual["id"], memory_fact_ids=[])
+    conflict = await settled(host.service, manual["id"], ("partial", "failed"))
+    assert conflict["outputs"]["persona"]["status"] == "conflict"
+    current = await host.persona.get_persona(persona_id)
+    assert current.system_prompt == "A manual revision" and current.tools == []
+    assert len(await kb.list_documents()) == 4
+
+
+@pytest.mark.asyncio
+async def test_existing_default_chat_model_is_used_when_profile_has_no_explicit_id(
+    host,
+):
+    host.acm.default_conf["agent"]["config"]["model"]["provider_id"] = ""
+    host.core.provider_manager.provider_insts = [host.model]
+    status = await host.service.status()
+    assert status["profiles"][0]["model"] == "fixture-model"
+    task = await host.service.start()
+    result = await settled(host.service, task["id"])
+    assert result["status"] == "ready", result
+
+
+@pytest.mark.asyncio
+async def test_changed_managed_document_is_preserved_and_reported_as_conflict(host):
+    task = await host.service.start()
+    await settled(host.service, task["id"])
+    await host.service.apply(task["id"], memory_fact_ids=[])
+    first = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    kb = await host.knowledge.get_kb(first["outputs"]["knowledge_base"]["id"])
+    own = next(
+        doc for doc in await kb.list_documents() if doc.doc_name == "messages:own.md"
+    )
+    chunk = (await kb.get_chunks_by_doc_id(own.doc_id))[0]
+    await kb.delete_chunk(chunk["chunk_id"], own.doc_id)
+    host.employee.pages["messages"][1]["items"][0]["text"] += " A changed source."
+    repeated = await host.service.start()
+    await settled(host.service, repeated["id"])
+    await host.service.apply(repeated["id"], memory_fact_ids=[])
+    result = await settled(
+        host.service, repeated["id"], ("completed", "partial", "failed")
+    )
+    assert result["outputs"]["knowledge_base"]["status"] == "conflict", result
+    assert await kb.get_document(own.doc_id) is not None
+    assert await kb.get_chunks_by_doc_id(own.doc_id) == []
+    assert len(await kb.list_documents()) == 3
+
+
+@pytest.mark.asyncio
+async def test_old_partial_retry_cannot_run_beside_a_new_ready_task(host):
+    first = await host.service.start()
+    await settled(host.service, first["id"])
+    await host.service.apply(first["id"])
+    await settled(host.service, first["id"], ("completed", "partial", "failed"))
+    current = await host.service.start()
+    await settled(host.service, current["id"])
+    with pytest.raises(ApiError) as caught:
+        await host.service.retry(first["id"])
+    assert caught.value.data == {"code": "TASK_BUSY"}
+    assert (await host.service.task(current["id"]))["status"] == "ready"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recover_paused", [False, True])
+async def test_superseded_application_cannot_restore_older_persona_or_knowledge(
+    host, recover_paused
+):
+    host.employee.pages["documents"] = [page()]
+    remote = enable_memory(host) if recover_paused else None
+    first = await host.service.start()
+    await settled(host.service, first["id"])
+    await host.service.apply(first["id"], persona_prompt="Older approved prompt.")
+    if remote is not None:
+        await asyncio.wait_for(remote.polling.wait(), 5)
+        host.employee.identity["authorized"] = False
+        remote.finish.set()
+        previous = await settled(host.service, first["id"], ("paused", "failed"))
+        assert previous["status"] == "paused", previous
+        host.employee.identity["authorized"] = True
+    else:
+        previous = await settled(host.service, first["id"], ("partial", "failed"))
+        assert previous["status"] == "partial", previous
+    history = copy.deepcopy(previous)
+
+    host.employee.pages["messages"][1]["items"][0]["text"] = "Newer source version."
+    async with asyncio.timeout(5):
+        while True:
+            newer = await host.service.start()
+            if newer["id"] != first["id"]:
+                break
+            await asyncio.sleep(0.01)
+    await settled(host.service, newer["id"])
+    await host.service.apply(
+        newer["id"], persona_prompt="Newer approved prompt.", memory_fact_ids=[]
+    )
+    latest = await settled(
+        host.service, newer["id"], ("completed", "partial", "failed")
+    )
+    assert latest["outputs"]["persona"]["status"] == "completed", latest
+    assert latest["outputs"]["knowledge_base"]["status"] == "completed", latest
+    persona_id = latest["outputs"]["persona"]["id"]
+    kb = await host.knowledge.get_kb(latest["outputs"]["knowledge_base"]["id"])
+    expected_documents = [
+        (document.doc_id, await kb.get_chunks_by_doc_id(document.doc_id))
+        for document in await kb.list_documents()
+    ]
+    assert "Newer source version." in str(expected_documents)
+    expected_config = copy.deepcopy(dict(host.acm.default_conf))
+
+    resumed = host.service
+    if recover_paused:
+        await host.service.close()
+        resumed = VirtualPersonService(host.core, host.db)
+        await resumed.initialize()
+    else:
+        await resumed.retry(first["id"])
+    try:
+        old = await settled(resumed, first["id"], ("completed", "partial", "failed"))
+        assert (
+            await host.persona.get_persona(persona_id)
+        ).system_prompt == "Newer approved prompt."
+        assert [
+            (document.doc_id, await kb.get_chunks_by_doc_id(document.doc_id))
+            for document in await kb.list_documents()
+        ] == expected_documents
+        assert dict(host.acm.default_conf) == expected_config
+        assert old["status"] == "failed" and old["stage"] == "TASK_SUPERSEDED", old
+        assert {"source": "task", "code": "TASK_SUPERSEDED", "count": 1} in old[
+            "issues"
+        ]
+        assert old["outputs"] == history["outputs"]
+        assert old["draft"] == history["draft"] and old["review"] == history["review"]
+        assert not old["can_retry"] and not old["can_apply"]
+    finally:
+        if resumed is not host.service:
+            await resumed.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lose_ack", [False, True])
+async def test_failed_native_extraction_retries_archive_with_its_native_hash(
+    host, lose_ack
+):
+    remote = enable_memory(host)
+    remote.fail_task = True
+    remote.lose_ack = lose_ack
+    remote.finish.set()
+    task = await host.service.start()
+    await settled(host.service, task["id"])
+    await host.service.apply(task["id"])
+    failed = await settled(host.service, task["id"], ("partial", "failed"))
+    assert failed["outputs"]["memory"]["status"] == "failed"
+    await host.service.retry(task["id"])
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["memory"]["status"] == "completed", result
+    assert result["outputs"]["memory"]["id"] == "memory-retry"
+    assert [call["operation"] for call in remote.calls].count("ingest_turn") == (
+        2 if lose_ack else 1
+    )
+    retry = next(
+        call["arguments"] for call in remote.calls if call["operation"] == "tasks.retry"
+    )
+    assert retry["messages_sha256"] == "c" * 64
+
+
+@pytest.mark.asyncio
+async def test_apply_rejects_stale_or_forged_draft_selection_before_writes(host):
+    remote = enable_memory(host)
+    task = await host.service.start()
+    await settled(host.service, task["id"])
+    for payload, code in [
+        ({"expected_revision": "0" * 64}, "DRAFT_CHANGED"),
+        ({"memory_fact_ids": ["invented-fact"]}, "INVALID_FACT_SELECTION"),
+    ]:
+        with pytest.raises(ApiError) as caught:
+            await host.service.apply(task["id"], **payload)
+        assert caught.value.data == {"code": code}
+    assert len(await host.persona.get_all_personas()) == 1
+    assert await host.knowledge.list_kbs() == []
+    await host.service.apply(task["id"], memory_fact_ids=[])
+    applied = await settled(
+        host.service, task["id"], ("completed", "partial", "failed")
+    )
+    assert applied["outputs"]["memory"]["status"] == "completed"
+    assert applied["outputs"]["memory"]["completed"] == 0 and remote.calls == []
+
+
+@pytest.mark.asyncio
+async def test_account_change_pauses_history_and_cannot_be_retried_as_another_employee(
+    host,
+):
+    original = host.employee.collect_initialization_page
+
+    async def change_account(source, cursor=None):
+        result = await original(source, cursor)
+        host.employee.identity["open_id"] = "different-employee"
+        return result
+
+    host.employee.collect_initialization_page = change_account
+    task = await host.service.start()
+    paused = await settled(host.service, task["id"])
+    assert paused["status"] == "paused" and paused["stage"] == "ACCOUNT_CHANGED"
+    assert host.model.calls == []
+    with pytest.raises(ApiError) as caught:
+        await host.service.retry(task["id"])
+    assert caught.value.data == {"code": "ACCOUNT_CHANGED"}
+    assert await host.knowledge.list_kbs() == []
+
+
+@pytest.mark.asyncio
+async def test_external_agent_profile_is_rejected_without_reconfiguring_its_runtime(
+    host,
+):
+    host.acm.default_conf["agent"]["runtime"] = "external"
+    baseline = copy.deepcopy(dict(host.acm.default_conf))
+    with pytest.raises(ApiError) as caught:
+        await host.service.start()
+    assert caught.value.data == {"code": "UNSUPPORTED_RUNTIME"}
+    assert dict(host.acm.default_conf) == baseline
+
+
+@pytest.mark.asyncio
+async def test_repeated_unchanged_sources_reuse_fixed_analysis_and_keep_draft_identity(
+    host,
+):
+    first = await host.service.start()
+    ready = await settled(host.service, first["id"])
+    await host.service.apply(first["id"], memory_fact_ids=[])
+    await settled(host.service, first["id"], ("completed", "partial", "failed"))
+    calls = len(host.model.calls)
+    again = await host.service.start()
+    second = await settled(host.service, again["id"])
+    assert second["draft"] == ready["draft"]
+    assert len(host.model.calls) == calls
+
+
+@pytest.mark.asyncio
+async def test_cancel_mid_page_retries_the_page_without_counting_it_twice(
+    host, monkeypatch
+):
+    entered, release = threading.Event(), threading.Event()
+    replace = module.os.replace
+    blocked = False
+
+    def atomic_replace(source, target):
+        nonlocal blocked
+        if not blocked and ".source-" in str(source):
+            blocked = True
+            entered.set()
+            assert release.wait(5)
+        return replace(source, target)
+
+    monkeypatch.setattr(module.os, "replace", atomic_replace)
+    task = await host.service.start()
+    assert await asyncio.to_thread(entered.wait, 5)
+    cancelling = asyncio.create_task(host.service.cancel(task["id"]))
+    await settled(host.service, task["id"], ("cancelled",))
+    await asyncio.sleep(0.02)
+    release.set()
+    await cancelling
+    await host.service.retry(task["id"])
+    ready = await settled(host.service, task["id"])
+    assert ready["status"] == "ready", ready
+    assert ready["counts"]["messages"] == {
+        "discovered": 3,
+        "fetched": 3,
+        "skipped": 0,
+        "failed": 0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_profile_impact_includes_explicit_session_bindings(host, monkeypatch):
+    import astrbot.core.astrbot_config_mgr as config_module
+
+    directory = host.root / "profiles"
+    directory.mkdir()
+    monkeypatch.setattr(
+        config_module, "get_astrbot_config_path", lambda: str(directory)
+    )
+    profile_id = await host.acm.create_conf(
+        config=copy.deepcopy(dict(host.acm.default_conf)), name="Bound profile"
+    )
+    await host.acm.sp.session_put(
+        "employee-bot:FriendMessage:fixture",
+        "config_binding",
+        {"profile_id": profile_id, "overrides": {}},
+    )
+    status = await host.service.status()
+    profile = next(item for item in status["profiles"] if item["id"] == profile_id)
+    assert profile["bot_names"] == ["Fixture Bot"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("select_inference", [False, True])
+async def test_reviewed_prompt_and_fact_selection_survive_service_reconstruction(
+    host, select_inference
+):
+    remote = enable_memory(host)
+    remote.finish.set()
+    task = await host.service.start()
+    ready = await settled(host.service, task["id"])
+    assert ready["review"] is None
+    selected = (
+        [fact["id"] for fact in ready["draft"]["facts"] if not fact["supported"]]
+        if select_inference
+        else []
+    )
+    await host.service.apply(
+        task["id"],
+        persona_prompt="The owner's reviewed prompt.",
+        memory_fact_ids=selected,
+    )
+    await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    await host.service.close()
+    rebuilt = VirtualPersonService(host.core, host.db)
+    await rebuilt.initialize()
+    restored = await rebuilt.task(task["id"])
+    assert restored["review"] == {
+        "persona_prompt": "The owner's reviewed prompt.",
+        "memory_fact_ids": selected,
+    }
+    assert restored["draft"] == ready["draft"]
+    assert not any(key.startswith("_") for key in restored)
+    await rebuilt.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "locale,persona_label,kb_label",
+    [
+        ("zh-CN", "虚拟人", "工作知识库"),
+        ("en-US", "Virtual person", "Work knowledge"),
+    ],
+)
+async def test_generated_names_identify_employee_and_profile_and_stay_stable(
+    host, monkeypatch, locale, persona_label, kb_label
+):
+    import astrbot.core.astrbot_config_mgr as config_module
+
+    directory = host.root / "profiles"
+    directory.mkdir()
+    monkeypatch.setattr(
+        config_module, "get_astrbot_config_path", lambda: str(directory)
+    )
+    config = copy.deepcopy(dict(host.acm.default_conf))
+    config["platform_settings"]["locale"] = locale
+    profile_id = await host.acm.create_conf(config=config, name="Operations")
+    task = await host.service.start(profile_id)
+    await settled(host.service, task["id"])
+    await host.service.apply(task["id"])
+    first = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    persona_id = first["outputs"]["persona"]["id"]
+    kb_id = first["outputs"]["knowledge_base"]["id"]
+    kb = await host.knowledge.get_kb(kb_id)
+    for name in (persona_id, kb.kb.kb_name):
+        assert "Fixture Employee" in name
+        assert "Operations" in name
+    assert persona_label in persona_id
+    assert kb_label in kb.kb.kb_name
+
+    original_kb_name = kb.kb.kb_name
+    host.employee.identity["name"] = "Renamed Employee"
+    await host.acm.update_conf_info(profile_id, name="Renamed profile")
+    host.acm.confs[profile_id]["platform_settings"]["locale"] = "en-US"
+    task = await host.service.start(profile_id)
+    await settled(host.service, task["id"])
+    await host.service.apply(task["id"])
+    repeated = await settled(
+        host.service, task["id"], ("completed", "partial", "failed")
+    )
+    assert repeated["outputs"]["persona"]["id"] == persona_id
+    assert repeated["outputs"]["knowledge_base"]["id"] == kb_id
+    assert (await host.knowledge.get_kb(kb_id)).kb.kb_name == original_kb_name
+    assert len(await host.persona.get_all_personas()) == 2

@@ -175,15 +175,17 @@ export class TransportState {
       .prepare("UPDATE outbound SET status='cancelled' WHERE key=?")
       .run(key);
   }
-  isEcho(message) {
-    if (
+  isConfirmedOutbound(messageId) {
+    return Boolean(
       this.db
         .prepare(
           "SELECT 1 FROM outbound WHERE message_id=? AND status='confirmed'",
         )
-        .get(message.message_id)
-    )
-      return true;
+        .get(messageId),
+    );
+  }
+  isEcho(message) {
+    if (this.isConfirmedOutbound(message.message_id)) return true;
     let text = "";
     try {
       text = JSON.parse(message.content).text || "";

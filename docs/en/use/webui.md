@@ -27,8 +27,30 @@ These paths use the current default sidebar with a fixed menu order. Extension i
 | Custom Rules / Session Management | Config → Manage session mappings; old links redirect automatically |
 | Future Tasks / SubAgents | Future Tasks remains under Extensions; subagents are under Config → AI → Capabilities → Subagents |
 | New Long-term Memory entry | Extensions → Long-term Memory, below Future Tasks and above System Settings |
+| New virtual persona initialization | Overview → below Quick Onboarding → Initialize my virtual persona |
 
 Old log, trace, conversation, and statistics URLs still redirect to the corresponding tabs. Agent runners are now saved in each profile; they are no longer created as model providers. See [Agent Execution Mode](./agent-runner.md) for the setup steps.
+
+## Initialize my virtual persona {#virtual-person-initialization}
+
+Find **Initialize my virtual persona** below **Quick Onboarding** on **Overview**. This initializes your long-term memory from the connected Feishu employee's currently accessible chat history, documents and meeting notes. HaulBot prepares a draft of your expression style and work context for your review. Unavailable sources do not block the others, and granting additional permissions is not a prerequisite. Coverage counts do not mean that all account history has been retrieved.
+
+Document discovery combines Feishu search, cloud-space folders, team knowledge spaces and your personal document library. The same document is deduplicated before its accessible text is read. Unreadable materials and unsupported types remain visible in this run's counts.
+
+![Virtual persona source coverage and review entry (sample data)](images/virtual-person-initialization.png)
+
+1. Check the **Feishu employee** name and **Authorized** status. If no account is connected, select **Check Feishu connection**, follow the [Feishu employee guide](./feishu-employee.md), then return here.
+2. Choose **Apply to configuration**, then check the **Analysis model** and **Affected bots**. Configure an available model for that profile if needed. The persona and work knowledge base apply to this configuration; independent session configurations and persona overrides retain their existing priority.
+3. Select **Start initialization**. The card shows the current collection or analysis stage. **Sources covered in this run** lists chat history, documents and meeting notes with **Discovered, Body read, Skipped, Failed** counts.
+4. Expand **Processing details and recovery** to inspect unavailable sources, missing bodies or incomplete pagination. Retrieved materials are retained; one unavailable source does not require reconnecting the whole account.
+5. When the draft is ready, select **Review and apply** to open **Review my virtual persona**. Edit the **Persona prompt**, review responsibilities, evidenced capabilities, work topics and **Your expression examples**, then expand **View sources and evidence** to check the original wording and dates. Other people's statements, quotations and a whole meeting must not be treated as your own statements; verify uncertain attribution yourself.
+6. Review the checkboxes under **Facts to save in long-term memory** and deselect anything you do not want saved. Evidenced facts are selected by default. Select a **Needs confirmation** item only after checking it yourself. Long-term memory is shared by bots on this device; selecting one configuration does not restrict these memories to that configuration.
+7. Select **Apply reviewed results** to create a dedicated persona, add a work knowledge base and submit the selected facts for memory extraction. Before this action, the results remain a draft. If long-term memory is disabled or not ready, other results can continue and the memory outcome is shown separately; initialization does not enable memory automatically.
+8. Check the separate **Persona, Work knowledge base, Long-term memory** results. **Processing; completion not yet confirmed** means work is still pending; submission alone does not confirm completed memory extraction. Use **Manage personas, Open work knowledge base, View long-term memory** to inspect the results. Review failures before selecting **Retry unfinished work**. If manual changes are reported, check the existing content before continuing. Use **View results** to revisit a draft, or **Initialize again** when a new run is available.
+
+Existing knowledge bases, models and tool/skill selections are retained. Bot reply scopes and conversation routing follow their existing settings. Memory extraction keeps the model selection on the Long-term Memory page.
+
+**Cancel this run** stops future work and retains existing writes. Submitted memory extraction may still finish; cancellation does not undo it. Work continues when you leave the page or hide the window. Fully quitting HaulBot pauses it, and the next launch resumes saved progress. Closing the review dialog keeps edits on this page.
 
 ## Long-term Memory
 
