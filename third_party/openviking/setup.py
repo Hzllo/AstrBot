@@ -116,6 +116,10 @@ class OpenVikingBuildExt(build_ext):
 
     def run(self):
         self.build_ov_cli_artifact()
+        prebuilt = os.environ.get("OV_PREBUILT_NATIVE_DIR")
+        if prebuilt:
+            self._copy_prebuilt_native(Path(prebuilt))
+            return
         self.build_ragfs_python_artifact()
         self.cmake_executable = CMAKE_PATH
 
@@ -124,6 +128,44 @@ class OpenVikingBuildExt(build_ext):
         else:
             for ext in self.extensions:
                 self.build_extension(ext)
+
+    def _copy_prebuilt_native(self, root: Path) -> None:
+        """Package the native-only input already verified by the Desktop builder."""
+        if root.is_symlink() or not root.is_dir():
+            raise RuntimeError("Prebuilt native input must be a real directory")
+        suffixes = (".pyd", ".abi3.pyd") if sys.platform == "win32" else (".abi3.so",)
+        engine_root = Path("openviking/storage/vectordb/engine")
+        required = [(Path("openviking/lib"), "ragfs_python")]
+        engines = (
+            ["_x86_caps", *(f"_x86_{variant}" for variant in ENGINE_BUILD_CONFIG.cmake_variants)]
+            if ENGINE_BUILD_CONFIG.is_x86
+            else ["_native"]
+        )
+        required.extend((engine_root, name) for name in engines)
+        allowed = {
+            directory / f"{name}{suffix}" for directory, name in required for suffix in suffixes
+        }
+        artifacts = []
+        for artifact in sorted(root.rglob("*")):
+            if artifact.is_symlink():
+                raise RuntimeError("Prebuilt native input contains a symlink")
+            if artifact.is_dir():
+                continue
+            relative = artifact.relative_to(root)
+            if not artifact.is_file() or relative not in allowed:
+                raise RuntimeError(f"Prebuilt native input contains an unexpected file: {relative}")
+            artifacts.append((artifact, relative))
+        for directory, name in required:
+            if (
+                sum(
+                    relative in {directory / f"{name}{suffix}" for suffix in suffixes}
+                    for _, relative in artifacts
+                )
+                != 1
+            ):
+                raise RuntimeError(f"Prebuilt native input is missing or duplicates {name}")
+        for artifact, relative in artifacts:
+            self._copy_artifact(artifact, Path(self.build_lib) / relative)
 
     def _copy_artifact(self, src, dst):
         """Copy a build artifact into the package tree and preserve executability."""

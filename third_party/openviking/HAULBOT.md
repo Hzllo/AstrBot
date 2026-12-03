@@ -13,6 +13,8 @@ extraction implementations remain here.
 HaulBot changes:
 
 - Package the core without the separate VikingBot application assets.
+- Accept a Desktop-verified native-only `OV_PREBUILT_NATIVE_DIR` during wheel builds,
+  validating required extensions and rejecting symlinks or extra files while packaging current Python sources.
 - Extend the original MCP endpoint for the single-owner desktop memory lifecycle and management.
 - Deduplicate stable HaulBot source events in the native Session under its existing path lock.
 - Managed ingestion replay proves one original archive from the actual message IDs, ready

@@ -3,6 +3,7 @@
 import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 import pytest_asyncio
@@ -56,6 +57,65 @@ async def test_official_documents_are_imported_once_across_bootstrap_instances(
     await OfficialKnowledgeBase(manager, database, source_dir=source).run_once()
     assert [doc.doc_id for doc in await kb.list_documents()] == [previous_id]
     assert len(embedded) == previous_embedding_count
+
+
+@pytest.mark.asyncio
+async def test_identical_unmanaged_document_is_preserved_on_first_sync_and_restart(
+    official_kb, database
+):
+    from astrbot.core.knowledge_base.official import OfficialKnowledgeBase
+    from astrbot.dashboard.services.knowledge_base_service import KnowledgeBaseService
+
+    _, manager, source, embedded = official_kb
+    kb = await manager.create_kb(
+        kb_name="官方知识库", embedding_provider_id="haulbot_local_embedding"
+    )
+    name = "nested/orders.md"
+    manual = await kb.upload_document(name, (source / name).read_bytes(), "md")
+    kb_id = kb.kb.kb_id
+    manual_chunks = await kb.get_chunks_by_doc_id(manual.doc_id)
+    assert UUID(manual.doc_id).version == 4
+    assert (
+        await database.get_preference("official_knowledge_base", kb_id, "sources")
+        is None
+    )
+    managed_id = None
+    for imported in (1, 0):
+        await manager.terminate()
+        await manager.initialize()
+        report = await OfficialKnowledgeBase(
+            manager, database, source_dir=source
+        ).run_once()
+        assert report == {
+            "imported": imported,
+            "skipped": 1 - imported,
+            "removed": 0,
+            "failed": 0,
+        }
+        receipt = await database.get_preference(
+            "official_knowledge_base", kb_id, "sources"
+        )
+        current_id = receipt.value[name]["doc_id"]
+        assert UUID(current_id).version == 5
+        if managed_id is not None:
+            assert current_id == managed_id
+        managed_id = current_id
+        kb = await manager.get_kb(kb_id)
+        docs = await kb.list_documents()
+        assert {doc.doc_id for doc in docs} == {manual.doc_id, managed_id}
+        assert {doc.doc_name for doc in docs} == {name}
+        assert await kb.get_chunks_by_doc_id(manual.doc_id) == manual_chunks
+        expected_chunks = manual.chunk_count * 2
+        assert sum(doc.chunk_count for doc in docs) == expected_chunks
+        assert (
+            kb.vec_db.embedding_storage.index.ntotal == len(embedded) == expected_chunks
+        )
+        service = KnowledgeBaseService(SimpleNamespace(kb_manager=manager))
+        stats = await service.get_kb_stats(kb_id)
+        assert stats["doc_count"] == await kb.count_documents() == 2
+        assert stats["chunk_count"] == expected_chunks
+        listed = await service.list_documents(kb_id=kb_id, page=1, page_size=10)
+        assert listed["total"] == len(listed["items"]) == 2
 
 
 @pytest.mark.asyncio
