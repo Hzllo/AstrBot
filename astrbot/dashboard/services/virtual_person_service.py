@@ -1037,6 +1037,12 @@ class VirtualPersonService:
             for record in self._tasks.values():
                 worker = self._workers.get(record["id"])
                 if (
+                    record["status"] in {"completed", "partial", "failed", "cancelled"}
+                    and worker is not None
+                    and not worker.done()
+                ):
+                    await asyncio.shield(asyncio.gather(worker, return_exceptions=True))
+                if (
                     record["status"] in ACTIVE | {"ready"}
                     or worker is not None
                     and not worker.done()

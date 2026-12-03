@@ -1048,6 +1048,79 @@ async def test_old_partial_retry_cannot_run_beside_a_new_ready_task(host):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", ["completed", "partial", "failed"])
+async def test_new_initialization_waits_for_terminal_checkpoint_then_gets_a_new_task(
+    host, monkeypatch, terminal
+):
+    entered, release, checking_identity = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+    )
+    write = host.db.insert_preference_or_update
+    target_id = None
+    blocked = False
+
+    async def delayed(database, scope, scope_id, key, value):
+        nonlocal target_id, blocked
+        if scope == "virtual_person" and key == "task":
+            if target_id is None:
+                target_id = scope_id
+            if scope_id == target_id and value["status"] == terminal and not blocked:
+                blocked = True
+                entered.set()
+                await release.wait()
+        return await write(scope, scope_id, key, value)
+
+    monkeypatch.setattr(type(host.db), "insert_preference_or_update", delayed)
+    original_model = host.model.text_chat
+    if terminal == "failed":
+
+        async def invalid(**kwargs):
+            return LLMResponse(role="assistant", completion_text="invalid-json")
+
+        host.model.text_chat = invalid
+    elif terminal == "completed":
+        host.employee.pages["documents"] = [page()]
+    first = await host.service.start()
+    starting = None
+    try:
+        if terminal != "failed":
+            await settled(host.service, first["id"])
+            await host.service.apply(
+                first["id"], memory_fact_ids=[] if terminal == "completed" else None
+            )
+        await asyncio.wait_for(entered.wait(), 5)
+        assert (await host.service.task(first["id"]))["status"] == terminal
+        host.model.text_chat = original_model
+        identity = host.employee.initialization_identity
+
+        async def checking():
+            result = await identity()
+            checking_identity.set()
+            return result
+
+        host.employee.initialization_identity = checking
+        starting = asyncio.create_task(host.service.start())
+        await asyncio.wait_for(checking_identity.wait(), 5)
+        assert not starting.done(), (
+            "The old terminal worker still owns an unfinished checkpoint"
+        )
+        release.set()
+        current = await asyncio.wait_for(starting, 5)
+        assert current["id"] != first["id"]
+        ready = await settled(host.service, current["id"])
+        assert ready["status"] == "ready" and ready["can_apply"], ready
+        with pytest.raises(ApiError) as caught:
+            await host.service.retry(first["id"])
+        assert caught.value.data == {"code": "TASK_BUSY"}
+    finally:
+        release.set()
+        if starting is not None:
+            await asyncio.gather(starting, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("recover_paused", [False, True])
 async def test_superseded_application_cannot_restore_older_persona_or_knowledge(
     host, recover_paused
