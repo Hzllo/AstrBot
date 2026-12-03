@@ -104,8 +104,8 @@
             <strong>{{ t(`outputs.${kind}`) }}</strong>
             <span>{{ t(`outputStates.${state.task.outputs[kind].status}`) }}</span>
             <VirtualPersonProgress v-if="kind !== 'persona'" :label="t(`progressStages.${kind}`)"
-              :unit="kind === 'knowledge_base' ? 'documents' : 'summaries'" :progress="state.task.progress[kind]" />
-            <span class="text-caption text-medium-emphasis">{{ t(kind === 'persona' ? 'outputCounts' : 'outputFailures', { completed: formatCount(state.task.outputs[kind].completed), failed: formatCount(state.task.outputs[kind].failed) }) }}</span>
+              :unit="kind === 'knowledge_base' ? 'topics' : 'summaries'" :progress="state.task.progress[kind]" />
+            <span v-if="kind === 'persona'" class="text-caption text-medium-emphasis">{{ t('outputCounts', { completed: formatCount(state.task.outputs[kind].completed), failed: formatCount(state.task.outputs[kind].failed) }) }}</span>
             <p v-if="state.task.outputs[kind].error" class="text-body-2 text-warning">{{ issueText(state.task.outputs[kind].error!) }}</p>
           </div>
         </div>
@@ -130,9 +130,12 @@
           <p>{{ t(`states.${state.task.status}`) }}</p>
           <p v-for="kind in outputKinds" :key="kind" class="mt-1">{{ t(`outputs.${kind}`) }} · {{ t(`outputStates.${state.task.outputs[kind].status}`) }}<span v-if="state.task.outputs[kind].error"> · {{ issueText(state.task.outputs[kind].error!) }}</span></p>
         </v-alert>
-        <v-form id="virtual-person-review-form" ref="reviewForm" @submit.prevent="applyReviewed">
-          <v-textarea v-model="state.personaPrompt" :label="t('personaPrompt')" name="persona_prompt" variant="outlined" rows="9" auto-grow
-            :readonly="!canApply || Boolean(state.busy)" :rules="[value => Boolean(value?.trim()) || t('promptRequired')]" required />
+        <v-alert v-if="state.task.draft.persona_error" type="warning" variant="tonal" class="mb-4">{{ issueText(state.task.draft.persona_error) }}</v-alert>
+        <p v-if="canSkipPersona" id="virtual-person-optional-prompt" class="text-body-2 mb-3">{{ t('promptOptional') }}</p>
+        <v-form id="virtual-person-review-form" ref="reviewForm" validate-on="blur" @submit.prevent="applyReviewed">
+          <v-textarea ref="personaInput" v-model="state.personaPrompt" :label="t('personaPrompt')" name="persona_prompt" variant="outlined" :rows="canSkipPersona && !state.personaPrompt ? 4 : 9" auto-grow
+            :readonly="!canApply || Boolean(state.busy)" :rules="promptRules" :required="!canSkipPersona" :aria-describedby="canSkipPersona ? 'virtual-person-optional-prompt' : undefined" />
+          <VirtualPersonCuration :draft="state.task.draft" />
           <div class="virtual-person-summary">
             <section v-for="kind in summaryKinds" :key="kind">
               <h3 class="text-subtitle-1 font-weight-medium mb-2">{{ t(`summary.${kind}`) }}</h3>
@@ -146,13 +149,12 @@
             <div v-for="fact in state.task.draft.facts" :key="fact.id" class="virtual-person-fact">
               <v-checkbox v-model="state.memoryFactIds" :value="fact.id" :label="fact.text" name="memory_fact_ids" multiple density="compact" hide-details :disabled="!canApply || Boolean(state.busy)" />
               <div class="virtual-person-fact-source">
-                <v-chip v-if="!fact.supported" size="x-small" variant="tonal" color="warning" class="mr-2">{{ t('needsConfirmation') }}</v-chip>
-                <span class="text-caption text-medium-emphasis">{{ fact.source_ids.map(sourceTitle).join(' · ') }}</span>
+                <VirtualPersonEvidenceMeta :claim="fact" :evidence="state.task.draft.evidence" />
               </div>
             </div>
             <p v-if="!state.task.draft.facts.length" class="text-body-2">{{ t('noFacts') }}</p>
           </fieldset>
-          <section v-if="state.task.draft.examples.length" class="mt-5">
+          <section v-if="!state.task.draft.style.length && state.task.draft.examples.length" class="mt-5">
             <h3 class="text-subtitle-1 font-weight-medium">{{ t('examples') }}</h3>
             <blockquote v-for="(example, index) in state.task.draft.examples" :key="index" class="virtual-person-example mt-2">
               <p>{{ example.text }}</p><footer class="text-caption text-medium-emphasis mt-1">{{ sourceTitle(example.source_id) }}</footer>
@@ -184,7 +186,9 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { virtualPersonApi } from '@/api/v1';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { askForConfirmation as askForConfirmationDialog, useConfirmDialog } from '@/utils/confirmDialog';
-import { createVirtualPersonState, virtualPersonCanApply, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonRunning } from './virtualPersonState';
+import { createVirtualPersonState, virtualPersonCanApply, virtualPersonCanSkipPersona, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonRunning } from './virtualPersonState';
+import VirtualPersonCuration from './VirtualPersonCuration.vue';
+import VirtualPersonEvidenceMeta from './VirtualPersonEvidenceMeta.vue';
 import VirtualPersonProgress from './VirtualPersonProgress.vue';
 
 const { tm, getRaw } = useModuleI18n('features/welcome');
@@ -194,6 +198,7 @@ const model = createVirtualPersonState(virtualPersonApi);
 const { state } = model;
 const confirmDialog = useConfirmDialog();
 const reviewForm = ref<{ validate(): Promise<{ valid: boolean }> } | null>(null);
+const personaInput = ref<{ focus(): void } | null>(null);
 const sources = ['messages', 'documents', 'meetings'] as const;
 const countKinds = ['discovered', 'fetched', 'skipped', 'failed'] as const;
 const outputKinds = ['persona', 'knowledge_base', 'memory'] as const;
@@ -201,6 +206,11 @@ const analysisKinds = ['analysis', 'merge'] as const;
 const summaryKinds = ['responsibilities', 'capabilities', 'work_topics'] as const;
 const running = computed(() => virtualPersonRunning(state.task));
 const canApply = computed(() => virtualPersonCanApply(state.task, state.selectedProviderId));
+const canSkipPersona = computed(() => virtualPersonCanSkipPersona(state.task));
+const promptRules = computed(() => [
+  (value: string) => canSkipPersona.value || Boolean(value?.trim()) || t('promptRequired'),
+  (value: string) => (value?.length || 0) <= 32000 || t('promptTooLong'),
+]);
 const locked = computed(() => running.value || Boolean(state.task?.can_apply));
 const selectedProvider = computed(() => state.data?.providers.find(provider => provider.id === state.selectedProviderId));
 const taskProvider = computed(() => state.data?.providers.find(provider => provider.id === state.task?.provider_id));
@@ -233,6 +243,7 @@ function formatDate(value: string | null) {
 }
 async function applyReviewed() {
   if ((await reviewForm.value?.validate())?.valid) await model.apply();
+  else personaInput.value?.focus();
 }
 async function retryReviewed() {
   await model.retry(() => askForConfirmationDialog(t('retryDraftConfirm'), confirmDialog));

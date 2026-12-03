@@ -37,30 +37,38 @@ async function render(progress, locale = "zh-CN") {
 }
 
 test("known phase totals show the actual count with a labelled native progress element", async () => {
-  const html = await render({ completed: 45, total: 100 });
+  const html = await render({ completed: 45, failed: 0, total: 100 });
   assert.match(html, /已完成 45 \/ 100 批/);
   assert.match(html, /<progress[^>]*aria-label="分批归纳"[^>]*value="45"[^>]*max="100"/);
   assert.doesNotMatch(html, /45%|100%/);
 });
 
 test("retained checkpoints with unknown totals show completed work without inventing a percentage", async () => {
-  const html = await render({ completed: 45, total: null });
-  assert.match(html, /已完成 45 批，总数待计算/);
+  const html = await render({ completed: 45, failed: 0, total: null });
+  assert.match(html, /已完成 45 批 · 失败 0，总数待计算/);
   assert.doesNotMatch(html, /<progress|NaN|Infinity|%/);
 });
 
 test("a known empty phase shows zero counts without an invalid max-zero progress element", async () => {
-  const html = await render({ completed: 0, total: 0 });
+  const html = await render({ completed: 0, failed: 0, total: 0 });
   assert.match(html, /已完成 0 \/ 0 批/);
   assert.doesNotMatch(html, /<progress|NaN|Infinity/);
 });
 
 test("phase count labels are localized while the original task counts stay unchanged", async () => {
-  const progress = { completed: 1234, total: null };
+  const progress = { completed: 1234, failed: 0, total: null };
   for (const locale of ["zh-CN", "en-US", "ja-JP", "ru-RU"]) {
     const html = await render(progress, locale);
     assert.ok(html.includes((1234).toLocaleString(locale)));
     assert.doesNotMatch(html, /virtualPerson\.|undefined|<progress|%/);
   }
-  assert.deepEqual(progress, { completed: 1234, total: null });
+  assert.deepEqual(progress, { completed: 1234, failed: 0, total: null });
+});
+
+test("failed batches remain visible and are included in the progress text alternative", async () => {
+  const html = await render({ completed: 54, failed: 1, total: 331 });
+  assert.match(html, /失败 1/);
+  assert.match(html, /aria-valuetext="[^"]*54[^"]*331[^"]*1/);
+  assert.match(html, /value="54"[^>]*max="331"/);
+  assert.doesNotMatch(html, /已完成 331|100%/);
 });

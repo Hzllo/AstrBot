@@ -5604,10 +5604,10 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
 ):
     task_id = "a" * 32
     progress = {
-        "analysis": {"completed": 45, "total": None},
-        "merge": {"completed": 0, "total": None},
-        "knowledge_base": {"completed": 0, "total": None},
-        "memory": {"completed": 0, "total": None},
+        "analysis": {"completed": 54, "failed": 1, "total": 331},
+        "merge": {"completed": 0, "failed": 0, "total": None},
+        "knowledge_base": {"completed": 0, "failed": 0, "total": None},
+        "memory": {"completed": 0, "failed": 0, "total": None},
     }
     task = {
         "id": task_id,
@@ -5671,7 +5671,6 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
 @pytest.mark.parametrize(
     "payload",
     [
-        {"persona_prompt": ""},
         {"expected_revision": "stale"},
         {"memory_fact_ids": [""]},
         {"tools": ["send_message"]},
@@ -5687,6 +5686,33 @@ async def test_virtual_person_apply_rejects_invalid_or_unreviewed_changes(
         json=payload,
     )
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_virtual_person_apply_preserves_knowledge_only_review_and_all_fact_ids(
+    asgi_app, asgi_client
+):
+    task_id = "a" * 32
+    progress = {
+        kind: {"completed": 0, "failed": 0, "total": None}
+        for kind in ("analysis", "merge", "knowledge_base", "memory")
+    }
+    service = SimpleNamespace(
+        apply=AsyncMock(return_value={"id": task_id, "progress": progress})
+    )
+    asgi_app.state.services.virtual_person = service
+    review = {
+        "persona_prompt": "",
+        "memory_fact_ids": [f"fact-{index}" for index in range(1001)],
+        "expected_revision": "b" * 64,
+    }
+    response = await asgi_client.post(
+        f"/api/v1/virtual-person/tasks/{task_id}/apply",
+        headers=_jwt_headers(),
+        json=review,
+    )
+    assert response.status_code == 200
+    service.apply.assert_awaited_once_with(task_id, **review)
 
 
 @pytest.mark.asyncio
@@ -5770,8 +5796,9 @@ def test_virtual_person_runtime_matches_committed_api_contract(asgi_app):
         "memory",
     }
     counter = runtime["components"]["schemas"]["VirtualPersonProgressCount"]
-    assert set(counter["required"]) == {"completed", "total"}
+    assert set(counter["required"]) == {"completed", "failed", "total"}
     assert counter["properties"]["completed"]["minimum"] == 0
+    assert counter["properties"]["failed"]["minimum"] == 0
     assert {item["type"] for item in counter["properties"]["total"]["anyOf"]} == {
         "integer",
         "null",

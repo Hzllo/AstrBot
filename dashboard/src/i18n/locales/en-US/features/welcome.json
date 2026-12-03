@@ -161,7 +161,7 @@
   },
   "virtualPerson": {
     "title": "Initialize my virtual persona",
-    "description": "Use your existing Feishu authorization to gather accessible chats, documents and meeting notes, then build your communication style and work context.",
+    "description": "Use existing Feishu access to distill business topics, your evidenced profile and lasting facts.",
     "refresh": "Refresh",
     "loading": "Loading initialization status",
     "account": "Feishu employee",
@@ -183,9 +183,9 @@
     "viewResult": "View results",
     "retry": "Retry unfinished work",
     "cancel": "Cancel this run",
-    "coverage": "Sources covered in this run",
+    "coverage": "Original materials covered in this run",
     "source": "Source",
-    "coverageHint": "Counts reflect materials actually discovered and read in this run, not complete account history.",
+    "coverageHint": "Counts describe original materials discovered and read, not complete account history. They are separate from the number of distilled knowledge topics.",
     "details": "Processing details and recovery",
     "cancelHint": "Cancellation stops future work. It does not undo existing writes; submitted memory extraction may still finish.",
     "exitHint": "Work continues when you leave this page or hide the window. Quitting the app pauses it; the next launch resumes saved progress.",
@@ -234,7 +234,7 @@
     },
     "states": {
       "collecting": "Collecting materials",
-      "analyzing": "Summarizing your profile",
+      "analyzing": "Distilling materials",
       "ready": "Draft ready for review",
       "applying": "Saving generated resources",
       "completed": "Initialization completed",
@@ -248,17 +248,18 @@
       "documents": "Reading documents",
       "meetings": "Reading meeting notes",
       "persona": "Saving the persona",
-      "knowledge_base": "Indexing the work knowledge base",
+      "knowledge_base": "Topic knowledge indexing",
       "memory": "Submitting or waiting for memory extraction",
       "finished": "Run finished; check each output",
       "resuming": "Resuming saved progress",
       "waiting_employee": "Progress saved; waiting for the employee connection",
-      "analyzing": "Summarizing your profile",
+      "analyzing": "Distilling materials",
       "ready": "Draft ready for review",
       "applying": "Saving generated resources",
       "paused": "Progress saved; waiting to resume",
       "cancelled": "Future processing cancelled",
-      "finishing_collection": "Saving the current page before using collected data"
+      "finishing_collection": "Saving the current page before using collected data",
+      "consolidating": "Consolidating topics and lasting facts"
     },
     "outputStates": {
       "pending": "Waiting to apply",
@@ -266,7 +267,8 @@
       "completed": "Completed",
       "failed": "Failed; review and retry",
       "unavailable": "Currently unavailable",
-      "conflict": "Manual changes found; review differences first"
+      "conflict": "Manual changes found; review differences first",
+      "paused": "Interrupted; retry to continue"
     },
     "errors": {
       "load": "Could not read status. Your draft is kept; refresh to retry.",
@@ -274,8 +276,7 @@
       "apply": "Resource saving was not confirmed. The draft is retained; refresh and check results and differences before retrying.",
       "cancel": "Cancellation is not confirmed. Refresh to check task status.",
       "retry": "Could not resume processing. Completed results are kept; refresh and retry.",
-      "useCollected": "The request to use collected data was not confirmed. Progress is retained; refresh and check before retrying.",
-      "PERSONA_WRITE_FAILED": "The persona could not be saved"
+      "useCollected": "The request to use collected data was not confirmed. Progress is retained; refresh and check before retrying."
     },
     "issues": {
       "TASK_NOT_FOUND": "This task is unavailable; refresh status",
@@ -292,7 +293,7 @@
       "KNOWLEDGE_BASE_CONFLICT": "Work knowledge base changed manually; review differences",
       "KNOWLEDGE_BASE_REMOVED": "The work knowledge base was deleted; it will not be recreated automatically",
       "DOCUMENT_REMOVED": "A previously imported document was deleted; review before continuing",
-      "KNOWLEDGE_WRITE_FAILED": "Some work materials were not indexed",
+      "KNOWLEDGE_WRITE_FAILED": "Some knowledge topics were not indexed.",
       "MODEL_UNAVAILABLE": "Selected analysis model is unavailable",
       "EMPLOYEE_UNAVAILABLE": "Employee connection is unavailable; progress is saved",
       "ACCOUNT_CHANGED": "Connected employee identity changed; check Feishu connection",
@@ -319,12 +320,21 @@
       "MEETING_ARTIFACTS_UNAVAILABLE": "No readable meeting notes were returned",
       "TASK_SUPERSEDED": "A newer initialization has superseded this run. Historical results remain available; this run cannot overwrite them.",
       "APPLICATION_PUBLISH_FAILED": "Resource saving could not start. Please retry later.",
-      "DOCUMENT_CONFLICT": "A work knowledge document was edited manually. Its content is preserved; resolve the conflict before continuing."
+      "DOCUMENT_CONFLICT": "A work knowledge document was edited manually. Its content is preserved; resolve the conflict before continuing.",
+      "OUTPUT_INTERRUPTED": "This output was interrupted. Progress and receipts are kept; retry unfinished work.",
+      "CURATION_REQUIRED": "This draft needs new curation. Original materials and saved results are kept.",
+      "ANALYSIS_BATCH_FAILED": "Some analysis batches failed. Retry those batches; validated results remain usable.",
+      "NO_VALID_ANALYSIS": "No usable analysis is available. Original materials are kept; check the model and retry.",
+      "CONSOLIDATION_PARTIAL": "Some consolidation failed. Validated candidates are kept; retry unfinished work.",
+      "CONSOLIDATION_ROUTING_FAILED": "Topic consolidation did not finish. Validated candidates and sources are kept; retry.",
+      "PERSONA_TOO_LARGE": "The profile is too large to generate a prompt. Shorten the prompt, or leave it empty to save other resources first.",
+      "NO_PERSONA_EVIDENCE": "There is not enough evidence for a personal profile. Other resources can still be saved.",
+      "PERSONA_WRITE_FAILED": "The persona could not be saved."
     },
     "taskAccount": "Employee for this run: {name}",
     "retryDraftConfirm": "Retrying unfinished sources regenerates the draft and replaces your unapplied persona edits and fact selection. Continue?",
     "useCollected": "Generate and save collected data",
-    "useCollectedHint": "Stop further collection, let the selected model analyze the retrieved source material, then automatically save the persona and work knowledge base and submit evidenced memories without another review. A few read failures do not block processing.",
+    "useCollectedHint": "Stop further collection, distill and consolidate retrieved materials, then save the persona, topic knowledge and filtered memories without another review. Failed batches are reported separately; validated results remain usable.",
     "retryHint": "Keep the model for this run and continue unfinished collection or retry failed analysis and saving. Completed results are retained.",
     "retryCollectedHint": "Keep the model for this run and retry only analysis and saving of collected material, without further collection. Completed results are retained.",
     "manageModels": "Manage model providers",
@@ -334,18 +344,38 @@
     "progressStages": {
       "analysis": "Batch analysis",
       "merge": "Summary merging",
-      "knowledge_base": "Document indexing",
+      "knowledge_base": "Topic knowledge indexing",
       "memory": "Memory extraction"
     },
     "progressUnits": {
       "batches": "batches",
-      "documents": "documents",
+      "topics": "topics",
       "summaries": "summaries"
     },
-    "progressKnown": "Completed {completed} / {total} {unit}",
-    "progressUnknown": "Completed {completed} {unit}; total not calculated yet",
-    "phaseProgressHint": "Each stage has its own count. Resources still need saving after analysis. Memory counts refer to processed summaries.",
-    "parallelSaveHint": "Resource outputs progress and confirm completion independently. A failure in one does not stop the others; check each result separately.",
-    "outputFailures": "Failed {failed}"
+    "progressKnown": "Completed {completed} / {total} {unit} · Failed {failed}",
+    "progressUnknown": "Completed {completed} {unit} · Failed {failed}; total not calculated yet",
+    "phaseProgressHint": "Each stage has its own counts, including failed batches. Knowledge topics are separate from original messages; memory counts refer to processed summaries.",
+    "parallelSaveHint": "The distilled persona, topic knowledge and memories save independently. Interrupted work can be retried; completed results are kept.",
+    "promptOptional": "If no usable persona prompt was generated, leave this empty to save topic knowledge and long-term memory first.",
+    "promptTooLong": "Keep the persona prompt within 32,000 characters. Shorten it before saving.",
+    "knowledge": "Distilled work knowledge ({count} topics)",
+    "knowledgeHint": "Materials are grouped into business topics with evidence and dates, rather than indexed as individual raw messages.",
+    "noKnowledge": "No sufficiently evidenced work knowledge was found. Original materials are retained.",
+    "profileEvidence": "Profile evidence ({count})",
+    "styleEvidence": "Expression evidence ({count})",
+    "sampleOnly": "Your expression sample",
+    "scopeLabel": "Scope: {scope}",
+    "asOfLabel": "Evidence date",
+    "profileKinds": {
+      "identity": "Identity",
+      "responsibility": "Responsibility",
+      "capability": "Capability",
+      "work_context": "Work context"
+    },
+    "evidenceStates": {
+      "current": "Current",
+      "historical": "Historical",
+      "uncertain": "Needs confirmation"
+    }
   }
 }

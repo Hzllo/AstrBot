@@ -17,6 +17,10 @@ export function virtualPersonCanApply(task: VirtualPersonTask | null, providerId
   return Boolean(task?.can_apply && task.review === null && task.provider_id === providerId);
 }
 
+export function virtualPersonCanSkipPersona(task: VirtualPersonTask | null) {
+  return Boolean(task?.draft && (!task.draft.persona_prompt.trim() || task.draft.persona_error));
+}
+
 export function virtualPersonHasOutputs(task: VirtualPersonTask | null) {
   return Boolean(task && (task.status === 'applying' || Object.values(task.outputs).some(output => output.status !== 'pending')));
 }
@@ -161,7 +165,8 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
   }
 
   async function apply() {
-    if (!state.task || !virtualPersonCanApply(state.task, state.selectedProviderId) || !state.personaPrompt.trim()) return;
+    if (!state.task || !virtualPersonCanApply(state.task, state.selectedProviderId)) return;
+    if (!state.personaPrompt.trim() && !virtualPersonCanSkipPersona(state.task)) return;
     const taskId = state.task.id;
     const body = {
       persona_prompt: state.personaPrompt,

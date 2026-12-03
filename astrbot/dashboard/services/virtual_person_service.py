@@ -16,6 +16,8 @@ from time import monotonic
 from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+import numpy as np
+
 from astrbot.core import logger
 from astrbot.core.db.po import Persona
 from astrbot.core.i18n import get_config_locale, translate
@@ -31,6 +33,7 @@ from astrbot.core.utils.network_utils import is_connection_error
 from astrbot.dashboard.responses import ApiError
 
 from .virtual_person_analysis import (
+    CONSOLIDATION_PROMPT,
     MERGE_CHARS,
     SYSTEM_PROMPT,
     AnalysisValidationError,
@@ -38,11 +41,13 @@ from .virtual_person_analysis import (
     analysis_budget,
     analysis_parts,
     analysis_plan,
-    combine_analysis,
+    build_draft,
+    consolidation_payload,
     digest,
-    merge_groups,
+    flatten_candidates,
     normalize_material,
     parse_analysis,
+    parse_consolidation,
 )
 
 if TYPE_CHECKING:
@@ -63,6 +68,69 @@ MEMORY_BATCH_CHARS = 24000
 MEMORY_BATCH_TIMEOUT = 600
 KNOWLEDGE_BATCH_DOCUMENTS = 32
 KNOWLEDGE_BATCH_CHARS = 262144
+ANALYSIS_CONTRACT = digest([SYSTEM_PROMPT, CONSOLIDATION_PROMPT, "context-evidence-v2"])
+
+
+def _candidate_groups(
+    candidates: list[dict], vectors: list[list[float]] | None, budget: int
+) -> list[list[dict]]:
+    """Route similar candidates together without merging their evidence in code."""
+    if not candidates:
+        return []
+    normalized = None
+    if vectors is not None:
+        normalized = np.asarray(vectors, dtype=np.float32)
+        if normalized.ndim != 2 or len(normalized) != len(candidates):
+            raise ValueError("Candidate embeddings do not match the input")
+        norms = np.linalg.norm(normalized, axis=1, keepdims=True)
+        if not np.isfinite(normalized).all() or np.any(norms <= 0):
+            raise ValueError("Candidate embeddings must be finite nonzero vectors")
+        normalized = normalized / norms
+    buckets: list[dict] = []
+    ordered = sorted(enumerate(candidates), key=lambda pair: pair[1]["id"])
+    for index, candidate in ordered:
+        value, kind = candidate["value"], candidate["kind"]
+        scope = value.get("kind", "") if kind == "profile" else value.get("scope", "")
+        partition = (kind, " ".join(scope.split()).casefold())
+        choices = [bucket for bucket in buckets if bucket["partition"] == partition]
+        selected = None
+        vector = normalized[index] if normalized is not None else None
+        if choices:
+            if vector is None or kind in {"profile", "style"}:
+                selected = choices[0]
+            else:
+                scores = [float(np.dot(bucket["center"], vector)) for bucket in choices]
+                nearest = int(np.argmax(scores))
+                if scores[nearest] >= 0.85:
+                    selected = choices[nearest]
+        if selected is None:
+            selected = {"partition": partition, "items": [], "center": vector}
+            buckets.append(selected)
+        selected["items"].append(candidate)
+        if vector is not None:
+            center = selected["center"] + vector
+            length = float(np.linalg.norm(center))
+            if length > 0:
+                selected["center"] = center / length
+    groups = []
+    for bucket in buckets:
+        group: list[dict] = []
+        for candidate in bucket["items"]:
+            trial = [*group, candidate]
+            size = len(
+                json.dumps(
+                    consolidation_payload(trial),
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+            )
+            if group and (len(group) >= 8 or size > budget):
+                groups.append(group)
+                group = []
+            group.append(candidate)
+        if group:
+            groups.append(group)
+    return groups
 
 
 async def _parallel[T](
@@ -111,6 +179,18 @@ def _output() -> dict:
     return {"status": "pending", "id": None, "completed": 0, "failed": 0, "error": None}
 
 
+def _pause_outputs(record: dict) -> bool:
+    """Settle interrupted outputs without discarding their committed receipts."""
+    changed = False
+    for output in record["outputs"].values():
+        if output["status"] == "processing":
+            output.update(
+                status="paused", error=output["error"] or "OUTPUT_INTERRUPTED"
+            )
+            changed = True
+    return changed
+
+
 def _error(code: str, status: int = 409) -> ApiError:
     return ApiError(
         "Virtual-person operation is unavailable.",
@@ -133,13 +213,13 @@ def _report(record: dict, operation: str, exc: Exception) -> None:
     )
 
 
-def _analysis_key(model: Provider, payload: dict) -> str:
+def _analysis_key(model: Provider, payload: dict, prompt: str = SYSTEM_PROMPT) -> str:
     config = getattr(model, "provider_config", {})
     signature = [
         model.get_model(),
         {key: config.get(key) for key in ("id", "type", "api_base")},
     ]
-    return digest([signature, SYSTEM_PROMPT, payload])
+    return digest([signature, prompt, payload])
 
 
 class VirtualPersonService:
@@ -161,6 +241,36 @@ class VirtualPersonService:
     def _connection() -> EmployeeConnection | None:
         return getattr(platform_cls_map.get("feishu_employee"), "shared_account", None)
 
+    @staticmethod
+    def _adopt_analysis_contract(record: dict) -> bool:
+        if (
+            record.get("_application")
+            or record.get("_analysis_contract") == ANALYSIS_CONTRACT
+        ):
+            return False
+        # Distributed trial checkpoints lack curated knowledge and evidenced profiles.
+        # Their source archive and managed resource ledger remain authoritative.
+        record.update(
+            _analysis_contract=ANALYSIS_CONTRACT,
+            _analysis=[],
+            _analysis_plan=None,
+            _analysis_total=None,
+            _analysis_failures={},
+            _merges=[],
+            _merge_total=None,
+            _merge_failures={},
+            _knowledge_total=None,
+            draft=None,
+        )
+        record["issues"] = [
+            issue for issue in record["issues"] if issue["source"] != "task"
+        ]
+        for output in record["outputs"].values():
+            output.update(status="pending", completed=0, failed=0, error=None)
+        if record["status"] not in ACTIVE | {"paused", "cancelled"}:
+            record.update(status="failed", stage="CURATION_REQUIRED")
+        return True
+
     async def initialize(self) -> None:
         """Load resumable work without waiting for the employee connection."""
         if self._initialized or self._closed:
@@ -176,6 +286,18 @@ class VirtualPersonService:
                     del record["profile_id"]
                     record.pop("_base_persona", None)
                     record.update(provider_id=None, use_collected=False)
+                    await self._persist(record["id"], "task", record)
+                if record["status"] not in ACTIVE and _pause_outputs(record):
+                    await self._persist(record["id"], "task", record)
+                if self._adopt_analysis_contract(record):
+                    await self._persist(record["id"], "task", record)
+                if (
+                    record.get("_application")
+                    and record.get("_analysis_contract") != ANALYSIS_CONTRACT
+                    and record["status"] != "completed"
+                ):
+                    record.update(status="failed", stage="CURATION_REQUIRED")
+                    _pause_outputs(record)
                     await self._persist(record["id"], "task", record)
             self._initialized = True
             for record in self._tasks.values():
@@ -198,8 +320,11 @@ class VirtualPersonService:
                 worker.cancel()
             await finish_owned(asyncio.gather(*workers, return_exceptions=True))
             for record in self._tasks.values():
+                interrupted = _pause_outputs(record)
                 if record["status"] in ACTIVE:
                     record.update(status="paused", stage="paused")
+                    interrupted = True
+                if interrupted:
                     try:
                         await self._save(record)
                     except Exception as exc:
@@ -264,6 +389,17 @@ class VirtualPersonService:
         result = copy.deepcopy(
             {key: value for key, value in record.items() if not key.startswith("_")}
         )
+        if result.get("draft"):
+            view = result["draft"]
+            requires_curation = "knowledge" not in view
+            for field in ("knowledge", "profile", "style"):
+                view.setdefault(field, [])
+            view.setdefault(
+                "persona_error", "CURATION_REQUIRED" if requires_curation else None
+            )
+            for fact in view["facts"]:
+                fact.setdefault("as_of", None)
+                fact.setdefault("status", "uncertain")
         application = record.get("_application")
         result["review"] = (
             {
@@ -280,22 +416,28 @@ class VirtualPersonService:
             "analysis": {
                 "completed": sum(note is not None for note in record["_analysis"]),
                 "total": analysis_total,
+                "failed": len(record.get("_analysis_failures", {})),
             },
             "merge": {
                 "completed": sum(
-                    note is not None for level in record["_merges"] for note in level
+                    note is not None
+                    and not note.get("_carried")
+                    and not note.get("_error")
+                    for level in record["_merges"]
+                    for note in level
                 ),
                 "total": record.get("_merge_total"),
+                "failed": len(record.get("_merge_failures", {})),
             },
             "knowledge_base": {
                 "completed": record["outputs"]["knowledge_base"]["completed"],
-                "total": len(record["_materials"])
-                if analysis_total is not None
-                else None,
+                "total": record.get("_knowledge_total"),
+                "failed": record["outputs"]["knowledge_base"]["failed"],
             },
             "memory": {
                 "completed": record["outputs"]["memory"]["completed"],
                 "total": len(application["fact_ids"]) if application else None,
+                "failed": record["outputs"]["memory"]["failed"],
             },
         }
         result["can_use_collected"] = (
@@ -315,16 +457,32 @@ class VirtualPersonService:
         result["can_retry"] = (
             record["provider_id"] is not None
             and record["stage"] != "TASK_SUPERSEDED"
+            and not (
+                application and record.get("_analysis_contract") != ANALYSIS_CONTRACT
+            )
             and (
                 record["status"] in {"partial", "failed", "paused", "cancelled"}
                 or record["status"] == "ready"
                 and not result["use_collected"]
-                and any(progress["retry"] for progress in record["_sources"].values())
+                and (
+                    any(progress["retry"] for progress in record["_sources"].values())
+                    or bool(record.get("_analysis_failures"))
+                    or bool(record.get("_merge_failures"))
+                )
             )
             and (
                 application is None
+                or record.get("use_collected")
+                and bool(
+                    record.get("_analysis_failures") or record.get("_merge_failures")
+                )
                 or any(
                     output["status"] != "completed"
+                    and not (
+                        output["status"] == "unavailable"
+                        and output["error"]
+                        in {"NO_PERSONA_EVIDENCE", "PERSONA_TOO_LARGE"}
+                    )
                     for output in record["outputs"].values()
                 )
             )
@@ -441,6 +599,9 @@ class VirtualPersonService:
                         _merge_total=None,
                         _analysis_plan=None,
                         _analysis_budget=None,
+                        _analysis_failures={},
+                        _merge_failures={},
+                        _knowledge_total=None,
                     )
                 record["use_collected"] = True
                 if record["status"] == "collecting":
@@ -505,9 +666,28 @@ class VirtualPersonService:
             if (
                 record["status"] not in {"partial", "failed", "paused", "cancelled"}
                 and not retry_sources
+                and not record.get("_analysis_failures")
+                and not record.get("_merge_failures")
             ):
                 return self._public(record)
             if record.get("_application"):
+                if record.get("use_collected") and (
+                    record.get("_analysis_failures") or record.get("_merge_failures")
+                ):
+                    record["_pending_memory"] = copy.deepcopy(
+                        record["_application"]["memory"]
+                    )
+                    record["_application"] = None
+                    record["draft"] = None
+                    record["_knowledge_total"] = None
+                    for output in record["outputs"].values():
+                        output.update(
+                            status="pending", completed=0, failed=0, error=None
+                        )
+                    record.update(status="analyzing", stage="analyzing")
+                    await self._save(record)
+                    self._schedule(record)
+                    return self._public(record)
                 record["issues"] = [
                     issue
                     for issue in record["issues"]
@@ -550,9 +730,16 @@ class VirtualPersonService:
                     _merge_total=None,
                     _analysis_plan=None,
                     _analysis_budget=None,
+                    _analysis_failures={},
+                    _merge_failures={},
+                    _knowledge_total=None,
                     status="collecting",
                     stage="resuming",
                 )
+                await self._save(record)
+                self._schedule(record)
+            elif record.get("_analysis_failures") or record.get("_merge_failures"):
+                record.update(draft=None, status="analyzing", stage="analyzing")
                 await self._save(record)
                 self._schedule(record)
             elif record["draft"] is not None:
@@ -590,7 +777,14 @@ class VirtualPersonService:
                     existing["persona_prompt"] if existing else draft["persona_prompt"]
                 )
             )
-            if not isinstance(prompt, str) or not 1 <= len(prompt.strip()) <= 32000:
+            has_persona = bool(draft["persona_prompt"].strip())
+            if (
+                not isinstance(prompt, str)
+                or len(prompt.strip()) > 32000
+                or not prompt.strip()
+                and has_persona
+                and not draft.get("persona_error")
+            ):
                 raise _error("INVALID_PERSONA", 400)
             facts = {fact["id"]: fact for fact in draft["facts"]}
             selected = (
@@ -602,13 +796,9 @@ class VirtualPersonService:
                     else [fact["id"] for fact in facts.values() if fact["supported"]]
                 )
             )
-            if (
-                not isinstance(selected, list)
-                or len(selected) > 1000
-                or any(
-                    not isinstance(identifier, str) or identifier not in facts
-                    for identifier in selected
-                )
+            if not isinstance(selected, list) or any(
+                not isinstance(identifier, str) or identifier not in facts
+                for identifier in selected
             ):
                 raise _error("INVALID_FACT_SELECTION", 400)
             selected = list(dict.fromkeys(selected))
@@ -635,7 +825,7 @@ class VirtualPersonService:
             candidate["_application"] = {
                 "persona_prompt": prompt,
                 "fact_ids": selected,
-                "memory": [],
+                "memory": candidate.pop("_pending_memory", []),
             }
             candidate.update(status="applying", stage="applying")
             owner["application_task_id"] = record["id"]
@@ -700,6 +890,7 @@ class VirtualPersonService:
             "kb_name": kb_name,
             "kb_id": None,
             "documents": {},
+            "memory_facts": [],
         }
         await self._save_owner(identity, owner)
         return identity, owner
@@ -735,6 +926,15 @@ class VirtualPersonService:
 
     async def _write_persona(self, record: dict, identity: str, owner: dict) -> None:
         output = record["outputs"]["persona"]
+        if not record["_application"]["persona_prompt"]:
+            output.update(
+                status="unavailable",
+                completed=0,
+                failed=0,
+                error=record["draft"].get("persona_error") or "NO_PERSONA_EVIDENCE",
+            )
+            await self._save(record)
+            return
         output.update(status="processing", id=owner["persona_id"], failed=0, error=None)
         await self._save(record)
         application = record["_application"]
@@ -784,6 +984,10 @@ class VirtualPersonService:
         await self._save(record)
 
     async def _write_knowledge(self, record: dict, identity: str, owner: dict) -> None:
+        draft = record.get("draft")
+        if not isinstance(draft, dict) or not isinstance(draft.get("knowledge"), list):
+            raise _error("CURATION_REQUIRED")
+        topics = draft["knowledge"]
         output = record["outputs"]["knowledge_base"]
         output.update(status="processing", failed=0, error=None, completed=0)
         await self._save(record)
@@ -807,6 +1011,29 @@ class VirtualPersonService:
         owner["kb_id"] = kb.kb.kb_id
         output["id"] = kb.kb.kb_id
         await self._save_owner(identity, owner)
+        materials = {item["source_id"]: item for item in await self._materials(record)}
+        analysis_failed = bool(record["_analysis_failures"])
+        merge_failed = bool(record.get("_merge_failures"))
+        covered = (
+            set(materials) - set(record["_analysis_uncovered_sources"])
+            if "_analysis_uncovered_sources" in record
+            else set()
+            if analysis_failed
+            else set(materials)
+        )
+
+        def can_retire(key: str, entry: dict) -> bool:
+            if "source_ids" in entry:
+                return (
+                    bool(entry["source_ids"])
+                    and set(entry["source_ids"]) <= covered
+                    and not merge_failed
+                )
+            if key in materials:
+                return key in covered
+            return not analysis_failed and not merge_failed
+
+        current_ids: set[str] = set()
         pending = []
         pending_chars = 0
 
@@ -831,8 +1058,8 @@ class VirtualPersonService:
             self._check_work(record)
             await self._identity(record)
             self._check_work(record)
-            for source_id, _, entry, _ in pending:
-                owner["documents"][source_id] = entry
+            for topic_id, _, entry, _ in pending:
+                owner["documents"][topic_id] = entry
             await self._save_owner(identity, owner)
             uploads = [upload for _, upload, _, needed in pending if needed]
             results = {}
@@ -873,72 +1100,81 @@ class VirtualPersonService:
                     )
                 else:
                     entry["completed"] = True
-            # Publish durable new versions before deleting any owned old versions.
-            await self._save_owner(identity, owner)
-            cleanup_changed = False
-            for _, _, entry, _ in pending:
-                if not entry["completed"]:
-                    continue
-                try:
-                    for previous in list(entry["cleanup"]):
-                        self._check_work(record)
-                        if not await kb.delete_document_if_unchanged(
-                            previous["doc_id"], previous["document_hash"]
-                        ):
-                            raise _error("DOCUMENT_CONFLICT")
-                        entry["cleanup"].remove(previous)
-                        cleanup_changed = True
                     output["completed"] += 1
-                except Exception as exc:
-                    failed(exc)
-            await self._identity(record)
-            self._check_work(record)
-            if cleanup_changed:
-                await self._save_owner(identity, owner)
+            await self._save_owner(identity, owner)
             await self._save(record)
             pending.clear()
             pending_chars = 0
 
-        for item in await self._materials(record):
+        for topic in topics:
             self._check_work(record)
-            content_hash = digest(item)
-            source_key = digest([item["source_id"], content_hash])
-            doc_id = str(
-                uuid5(NAMESPACE_URL, f"haulbot:virtual-person:{identity}:{source_key}")
-            )
-            known = owner["documents"].get(item["source_id"])
-            metadata = json.dumps(
-                {
-                    "version_sha256": content_hash,
-                    **{
-                        key: item[key]
-                        for key in (
-                            "source_id",
-                            "title",
-                            "url",
-                            "created_at",
-                            "modified_at",
-                            "sender_id",
-                            "owner_authored",
-                            "automation",
-                        )
-                    },
-                },
-                ensure_ascii=False,
-            )
-            chunks = [
-                f"Source evidence: {metadata}\n\n{item['text'][offset : offset + 1200]}"
-                for offset in range(0, len(item["text"]), 1200)
-            ]
-            file_name = item["title"][:250] + ".md"
-            expected = digest(
-                {
-                    "doc_name": file_name,
-                    "file_type": "md",
-                    "chunks": [chunk.strip() for chunk in chunks],
-                }
-            )
             try:
+                topic_id = "knowledge:" + topic["id"]
+                source_ids = []
+                blocks = [f"# {topic['title']}", f"Scope: {topic['scope']}"]
+                for section in topic["sections"]:
+                    references = section["source_ids"]
+                    if not references or any(
+                        source_id not in materials for source_id in references
+                    ):
+                        raise _error("INVALID_SOURCE")
+                    source_ids.extend(references)
+                    blocks.append(
+                        f"## {section['heading']}\n\n{section['text']}\n\n"
+                        + json.dumps(
+                            {
+                                "as_of": section["as_of"],
+                                "status": section["status"],
+                                "source_ids": references,
+                            },
+                            ensure_ascii=False,
+                            sort_keys=True,
+                        )
+                    )
+                if not source_ids:
+                    raise _error("INVALID_SOURCE")
+                blocks.append("## Sources")
+                for source_id in dict.fromkeys(source_ids):
+                    blocks.append(
+                        json.dumps(
+                            {
+                                key: materials[source_id][key]
+                                for key in (
+                                    "source_id",
+                                    "title",
+                                    "url",
+                                    "created_at",
+                                    "modified_at",
+                                )
+                            },
+                            ensure_ascii=False,
+                            sort_keys=True,
+                        )
+                    )
+                markdown = "\n\n".join(blocks)
+                chunks = [
+                    chunk.strip()
+                    for chunk in await kb.chunker.chunk(
+                        markdown,
+                        chunk_size=kb.kb.chunk_size or 512,
+                        chunk_overlap=kb.kb.chunk_overlap or 0,
+                    )
+                    if chunk and chunk.strip()
+                ]
+                file_name = (
+                    re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", topic["title"].strip())
+                    + ".md"
+                )
+                expected = digest(
+                    {"doc_name": file_name, "file_type": "md", "chunks": chunks}
+                )
+                doc_id = str(
+                    uuid5(
+                        NAMESPACE_URL,
+                        f"haulbot:virtual-person:{identity}:{topic_id}:{expected}",
+                    )
+                )
+                known = owner["documents"].get(topic_id)
                 cleanup = copy.deepcopy(known["cleanup"]) if known else []
                 if known is not None:
                     fingerprint = await kb.document_fingerprint(known["doc_id"])
@@ -950,19 +1186,13 @@ class VirtualPersonService:
                     ):
                         raise _error("DOCUMENT_CONFLICT")
                     if known["doc_id"] != doc_id:
-                        cleanup.append(
-                            {
-                                "doc_id": known["doc_id"],
-                                "document_hash": known["document_hash"],
-                            }
-                        )
-                for previous in cleanup:
-                    fingerprint = await kb.document_fingerprint(previous["doc_id"])
-                    if (
-                        fingerprint is not None
-                        and fingerprint != previous["document_hash"]
-                    ):
-                        raise _error("DOCUMENT_CONFLICT")
+                        previous = {
+                            "doc_id": known["doc_id"],
+                            "document_hash": known["document_hash"],
+                        }
+                        if "source_ids" in known:
+                            previous["source_ids"] = list(known["source_ids"])
+                        cleanup.append(previous)
                 current = await kb.get_document(doc_id)
                 if (
                     current is not None
@@ -972,15 +1202,22 @@ class VirtualPersonService:
                 entry = {
                     "doc_id": doc_id,
                     "document_hash": expected,
+                    "source_ids": sorted(set(source_ids)),
                     "completed": current is not None
-                    and bool(known and known.get("completed"))
+                    and bool(known and known["completed"])
                     and known["doc_id"] == doc_id,
-                    "cleanup": cleanup,
+                    "cleanup": list(
+                        {
+                            (previous["doc_id"], previous["document_hash"]): previous
+                            for previous in cleanup
+                        }.values()
+                    ),
                 }
             except Exception as exc:
                 failed(exc)
                 await self._save(record)
                 continue
+            current_ids.add(doc_id)
             chars = sum(map(len, chunks))
             if pending and (
                 len(pending) >= KNOWLEDGE_BATCH_DOCUMENTS
@@ -989,7 +1226,7 @@ class VirtualPersonService:
                 await flush_batch()
             pending.append(
                 (
-                    item["source_id"],
+                    topic_id,
                     {
                         "file_name": file_name,
                         "file_type": "md",
@@ -1007,13 +1244,61 @@ class VirtualPersonService:
             ):
                 await flush_batch()
         await flush_batch()
+
+        # Successful source coverage authorizes retirement only after every new topic commits.
+        # Keep prior knowledge for failed sources and leave original snapshots untouched.
+        if not output["failed"]:
+            changed = False
+            for topic_id, entry in list(owner["documents"].items()):
+                try:
+                    for previous in list(entry["cleanup"]):
+                        if not can_retire(topic_id, previous):
+                            continue
+                        self._check_work(record)
+                        await self._identity(record)
+                        self._check_work(record)
+                        if previous["doc_id"] not in current_ids:
+                            if not await kb.delete_document_if_unchanged(
+                                previous["doc_id"], previous["document_hash"]
+                            ):
+                                raise _error("DOCUMENT_CONFLICT")
+                        entry["cleanup"].remove(previous)
+                        changed = True
+                    if (
+                        entry["doc_id"] not in current_ids
+                        and not entry["cleanup"]
+                        and can_retire(topic_id, entry)
+                    ):
+                        self._check_work(record)
+                        await self._identity(record)
+                        self._check_work(record)
+                        if not await kb.delete_document_if_unchanged(
+                            entry["doc_id"], entry["document_hash"]
+                        ):
+                            raise _error("DOCUMENT_CONFLICT")
+                        del owner["documents"][topic_id]
+                        changed = True
+                except Exception as exc:
+                    failed(exc)
+            if changed:
+                await self._save_owner(identity, owner)
         if output["status"] != "conflict":
             output["status"] = "failed" if output["failed"] else "completed"
         await self._save(record)
 
-    async def _write_memory(self, record: dict, identity: str) -> None:
+    async def _write_memory(self, record: dict, identity: str, owner: dict) -> None:
         output = record["outputs"]["memory"]
-        if not record["_application"]["fact_ids"]:
+        application = record["_application"]
+        selected = set(application["fact_ids"])
+        delivered = set(owner.get("memory_facts", []))
+        covered = set()
+        for receipt in application["memory"]:
+            if not isinstance(receipt.get("fact_ids"), list):
+                raise _error("MEMORY_INVALID_RECEIPT")
+            covered.update(receipt["fact_ids"])
+            if receipt["completed"]:
+                delivered.update(receipt["fact_ids"])
+        if not selected and not application["memory"]:
             output.update(status="completed", completed=0, failed=0, error=None)
             await self._save(record)
             return
@@ -1028,54 +1313,71 @@ class VirtualPersonService:
             )
             await self._save(record)
             return
-        application = record["_application"]
-        if not application["memory"]:
+        pending_ids = [
+            identifier
+            for identifier in application["fact_ids"]
+            if identifier not in delivered | covered
+        ]
+        if pending_ids:
             materials = {
                 item["source_id"]: item for item in await self._materials(record)
             }
             facts = {fact["id"]: fact for fact in record["draft"]["facts"]}
-            messages = []
-            for fact_id in application["fact_ids"]:
+            batches: list[list[tuple[str, dict]]] = []
+            batch: list[tuple[str, dict]] = []
+            size = 0
+            for fact_id in pending_ids:
                 fact = facts[fact_id]
-                evidence = [materials[source_id] for source_id in fact["source_ids"]]
-                times = [item["created_at"] for item in evidence if item["created_at"]]
-                created_at = max(times, key=datetime.fromisoformat) if times else None
+                source_ids = sorted(fact["source_ids"])
+                # Keep full provenance in the saved draft; bound the native prompt's previews.
+                evidence = [
+                    {
+                        key: materials[source_id][key]
+                        for key in (
+                            "source_id",
+                            "title",
+                            "url",
+                            "created_at",
+                            "modified_at",
+                        )
+                    }
+                    for source_id in source_ids[:8]
+                ]
                 content = (
-                    "Owner-reviewed initialization summary"
+                    "Generated initialization summary from authorized source evidence. "
+                    "This is not a verbatim user statement.\n"
                     + (
-                        " (inference explicitly selected by the owner)"
+                        "Uncertain inference explicitly selected for import.\n"
                         if not fact["supported"]
                         else ""
                     )
-                    + ":\n"
                     + fact["text"]
-                    + "\nEvidence (original source dates, unknown when absent):\n"
-                )
-                content += "\n".join(
-                    json.dumps(
+                    + "\nFact time/status (unknown when absent): "
+                    + json.dumps(
                         {
-                            key: item[key]
-                            for key in ("source_id", "title", "url", "created_at")
+                            "as_of": fact.get("as_of"),
+                            "status": fact.get("status", "uncertain"),
                         },
                         ensure_ascii=False,
                     )
-                    for item in evidence
+                    + "\nEvidence reference (source dates do not establish event time): "
+                    + json.dumps(
+                        {
+                            "task_id": record["id"],
+                            "fact_id": fact_id,
+                            "source_count": len(source_ids),
+                            "all_source_ids_sha256": digest(source_ids),
+                            "source_previews": evidence,
+                        },
+                        ensure_ascii=False,
+                    )
                 )
-                messages.append(
-                    {
-                        "source_id": "virtual-person:"
-                        + digest(
-                            [fact_id, [digest(item) for item in evidence], content]
-                        ),
-                        "role": "user",
-                        "parts": [{"type": "text", "text": redact(content)}],
-                        "created_at": created_at,
-                    }
-                )
-            batches: list[list[dict]] = []
-            batch: list[dict] = []
-            size = 0
-            for message in messages:
+                message = {
+                    "source_id": "virtual-person:" + digest([fact_id, content]),
+                    "role": "user",
+                    "parts": [{"type": "text", "text": redact(content)}],
+                    "created_at": None,
+                }
                 amount = len(json.dumps(message, ensure_ascii=False))
                 if batch and (
                     len(batch) >= MEMORY_BATCH_MESSAGES
@@ -1083,39 +1385,38 @@ class VirtualPersonService:
                 ):
                     batches.append(batch)
                     batch, size = [], 0
-                batch.append(message)
+                batch.append((fact_id, message))
                 size += amount
             if batch:
                 batches.append(batch)
             for batch in batches:
+                messages = [message for _, message in batch]
                 application["memory"].append(
                     {
+                        "fact_ids": [fact_id for fact_id, _ in batch],
                         "arguments": {
                             "session_id": source_session_id(
-                                "virtual-person:" + identity + ":" + digest(batch)
+                                "virtual-person:" + identity + ":" + digest(messages)
                             ),
-                            "messages": batch,
+                            "messages": messages,
                         },
                         "task_id": None,
                         "completed": False,
                         "failed": False,
                     }
                 )
-            await self._save(record)
+        owner["memory_facts"] = sorted(delivered)
+        await self._save_owner(identity, owner)
         output.update(
             status="processing",
-            completed=sum(
-                len(item["arguments"]["messages"])
-                for item in application["memory"]
-                if item["completed"]
-            ),
+            completed=len(selected & delivered),
             failed=0,
             error=None,
         )
         await self._save(record)
 
         async def deliver(receipt: dict) -> None:
-            amount = len(receipt["arguments"]["messages"])
+            amount = len(selected & set(receipt["fact_ids"]))
             self._check_work(record)
             try:
                 native_retries = 0
@@ -1172,7 +1473,10 @@ class VirtualPersonService:
                             await asyncio.sleep(0.5)
                 await self._identity(record)
                 self._check_work(record)
-                output["completed"] += amount
+                delivered.update(receipt["fact_ids"])
+                owner["memory_facts"] = sorted(delivered)
+                await self._save_owner(identity, owner)
+                output["completed"] = len(selected & delivered)
             except ApiError as exc:
                 if exc.data["code"] in {
                     "ACCOUNT_CHANGED",
@@ -1194,7 +1498,12 @@ class VirtualPersonService:
             deliver,
             MEMORY_CONCURRENCY,
         )
-        output["status"] = "failed" if output["failed"] else "completed"
+        output["status"] = (
+            "failed"
+            if output["failed"]
+            or any(not receipt["completed"] for receipt in application["memory"])
+            else "completed"
+        )
         await self._save(record)
 
     @staticmethod
@@ -1267,6 +1576,12 @@ class VirtualPersonService:
         await self._identity(record)
         try:
             await operation()
+        except asyncio.CancelledError:
+            output = record["outputs"][name]
+            if output["status"] == "processing":
+                output.update(status="paused", error="OUTPUT_INTERRUPTED")
+                await self._save(record)
+            raise
         except ApiError as exc:
             if exc.data["code"] in {
                 "EMPLOYEE_UNAVAILABLE",
@@ -1323,7 +1638,9 @@ class VirtualPersonService:
             ),
             asyncio.create_task(
                 self._write_output(
-                    record, "memory", lambda: self._write_memory(record, identity)
+                    record,
+                    "memory",
+                    lambda: self._write_memory(record, identity, owner),
                 )
             ),
         ]
@@ -1420,7 +1737,11 @@ class VirtualPersonService:
                 "_analysis": [],
                 "_merges": [],
                 "_analysis_total": None,
+                "_analysis_contract": ANALYSIS_CONTRACT,
+                "_analysis_failures": {},
                 "_merge_total": None,
+                "_merge_failures": {},
+                "_knowledge_total": None,
                 "_analysis_plan": None,
                 "_analysis_budget": None,
             }
@@ -1599,6 +1920,15 @@ class VirtualPersonService:
             monotonic() - started,
         )
 
+    def _set_stage_issue(self, record: dict, code: str, count: int) -> None:
+        record["issues"] = [
+            issue
+            for issue in record["issues"]
+            if not (issue["source"] == "task" and issue["code"] == code)
+        ]
+        if count:
+            self._issue(record, "task", code, count)
+
     async def _analyze(self, record: dict) -> None:
         started = monotonic()
         record.update(status="analyzing", stage="analyzing")
@@ -1611,45 +1941,91 @@ class VirtualPersonService:
             raise _error("MODEL_UNAVAILABLE")
         cache = {}
         for previous in self._tasks.values():
-            if previous["_identity"] == record["_identity"]:
-                for notes in [previous["_analysis"], *previous["_merges"]]:
-                    for note in notes:
-                        if note is not None:
-                            cache[note["_input_hash"]] = note
+            if (
+                previous["_identity"] != record["_identity"]
+                or previous.get("_analysis_contract") != ANALYSIS_CONTRACT
+            ):
+                continue
+            for notes in [previous["_analysis"], *previous["_merges"]]:
+                for note in notes:
+                    if note is not None and not note.get("_error"):
+                        cache[note["_input_hash"]] = note
         try:
             budget = analysis_budget(
                 getattr(model, "provider_config", {}).get("max_context_tokens", 0)
             )
             plan = record.get("_analysis_plan")
             if plan is None:
-                if any(note is None for note in record["_analysis"]):
-                    raise ValueError("An indexed analysis checkpoint requires its plan")
                 parts = await asyncio.to_thread(analysis_parts, materials)
-                plan = await asyncio.to_thread(
-                    analysis_plan,
-                    parts,
-                    budget,
-                    completed_prefix=len(record["_analysis"]),
-                )
+                plan = await asyncio.to_thread(analysis_plan, parts, budget)
             batches = await asyncio.to_thread(
                 analysis_batches, materials, budget, plan=plan
             )
         except (ValueError, TypeError) as exc:
             raise _error("ANALYSIS_LIMIT") from exc
-        record["_analysis_plan"] = plan
-        record["_analysis_budget"] = budget
-        record["_analysis_total"] = len(batches)
-        record["_merge_total"] = 0 if len(batches) == 1 else None
+        record.update(
+            _analysis_plan=plan,
+            _analysis_budget=budget,
+            _analysis_total=len(batches),
+            _merge_total=None,
+        )
         record["_analysis"].extend([None] * (len(batches) - len(record["_analysis"])))
+        del record["_analysis"][len(batches) :]
+        for index, batch in enumerate(batches):
+            note = record["_analysis"][index]
+            if note is not None and note["_input_hash"] != _analysis_key(
+                model, {"materials": batch}
+            ):
+                record["_analysis"][index] = None
+        failures = {
+            str(index): code
+            for key, code in record.get("_analysis_failures", {}).items()
+            if str(key).isdigit()
+            and (index := int(key)) < len(batches)
+            and record["_analysis"][index] is None
+        }
+        record["_analysis_failures"] = failures
+        record["_merge_failures"] = {}
+        for code in (
+            "NO_VALID_ANALYSIS",
+            "INVALID_ANALYSIS",
+            "ANALYSIS_LIMIT",
+            "MODEL_UNAVAILABLE",
+            "INITIALIZATION_FAILED",
+            "CONSOLIDATION_PARTIAL",
+            "CONSOLIDATION_ROUTING_FAILED",
+        ):
+            self._set_stage_issue(record, code, 0)
         await self._save(record)
 
         async def analyze(index: int) -> None:
             batch = batches[index]
-            allowed = {item["source_id"]: item for item in batch}
-            note = await self._analysis_note(
-                record, model, {"materials": batch}, allowed, cache
-            )
-            record["_analysis"][index] = note
+            key = _analysis_key(model, {"materials": batch})
+            try:
+                note = cache.get(key)
+                if note is None:
+                    note = await self._model_result(
+                        record,
+                        model,
+                        {"materials": batch},
+                        SYSTEM_PROMPT,
+                        lambda text: parse_analysis(text, batch),
+                    )
+                    note.update(_input_hash=key)
+                    cache[key] = copy.deepcopy(note)
+                record["_analysis"][index] = copy.deepcopy(note)
+                failures.pop(str(index), None)
+            except ApiError as exc:
+                if exc.data["code"] in {
+                    "ACCOUNT_CHANGED",
+                    "EMPLOYEE_UNAVAILABLE",
+                    "TASK_SUPERSEDED",
+                }:
+                    raise
+                failures[str(index)] = exc.data["code"]
+            except Exception as exc:
+                _report(record, "analysis_batch", exc)
+                failures[str(index)] = "ANALYSIS_BATCH_FAILED"
             await self._save(record)
 
         await _parallel(
@@ -1657,115 +2033,208 @@ class VirtualPersonService:
             analyze,
             ANALYSIS_CONCURRENCY,
         )
-        indexed = {item["source_id"]: item for item in materials}
-        notes = record["_analysis"]
-        level = 0
-        while len(notes) > 1:
-            if len(record["_merges"]) <= level:
-                record["_merges"].append([])
-            merged = record["_merges"][level]
-            try:
-                groups = merge_groups(notes, budget=min(MERGE_CHARS, budget))
-            except ValueError as exc:
-                raise _error("ANALYSIS_LIMIT") from exc
-            del merged[len(groups) :]
-            merged.extend([None] * (len(groups) - len(merged)))
-
-            async def merge(index: int) -> None:
-                group = groups[index]
-                await self._identity(record)
-                self._check_work(record)
-                if len(group) == 1:
-                    if (
-                        merged[index] is not None
-                        and merged[index]["_input_hash"] == group[0]["_input_hash"]
-                    ):
-                        return
-                    combined = copy.deepcopy(group[0])
-                else:
-                    payload = {
-                        "analyses": [
-                            {
-                                key: value
-                                for key, value in note.items()
-                                if not key.startswith("_")
-                            }
-                            for note in group
-                        ]
-                    }
-                    if merged[index] is not None and merged[index][
-                        "_input_hash"
-                    ] == _analysis_key(model, payload):
-                        return
-                    source_ids = list(
-                        dict.fromkeys(
-                            source_id
-                            for note in group
-                            for source_id in note["_source_ids"]
-                        )
-                    )
-                    combined = await self._analysis_note(
-                        record,
-                        model,
-                        payload,
-                        {key: indexed[key] for key in source_ids},
-                        cache,
-                    )
-                merged[index] = combined
-                await self._save(record)
-
-            await _parallel(
-                range(len(groups)),
-                merge,
-                ANALYSIS_CONCURRENCY,
-            )
-            notes = merged
-            level += 1
-        del record["_merges"][level:]
-        record["_merge_total"] = sum(len(notes) for notes in record["_merges"])
-        record["draft"], omitted = combine_analysis(
-            record["_analysis"], indexed, notes[0]
+        self._set_stage_issue(record, "ANALYSIS_BATCH_FAILED", len(failures))
+        uncovered = {
+            fragment["source_id"]
+            for key in failures
+            for fragment in batches[int(key)]
+            if not fragment.get("context_only")
+        }
+        record["_analysis_uncovered_sources"] = sorted(uncovered)
+        notes = [note for note in record["_analysis"] if note is not None]
+        if not notes:
+            raise _error("NO_VALID_ANALYSIS")
+        candidates = flatten_candidates(notes)
+        candidates = await self._consolidate(record, model, candidates, budget, cache)
+        self._check_work(record)
+        await self._identity(record)
+        record["draft"] = await asyncio.to_thread(
+            build_draft,
+            candidates,
+            materials,
+            get_config_locale(self.core.astrbot_config),
         )
-        for code, count in omitted.items():
-            if count:
-                self._issue(record, "analysis", code, count)
+        record["_knowledge_total"] = len(record["draft"]["knowledge"])
         record.update(status="ready", stage="ready")
         await self._save(record)
         logger.info(
-            "Virtual-person analysis completed task_id=%s batches=%s merge_groups=%s "
-            "concurrency=%s elapsed_seconds=%.3f",
+            "Virtual-person extraction completed task_id=%s batches=%s failed_batches=%s "
+            "knowledge_documents=%s concurrency=%s elapsed_seconds=%.3f",
             record["id"],
             len(batches),
-            record["_merge_total"],
+            len(failures),
+            record["_knowledge_total"],
             ANALYSIS_CONCURRENCY,
             monotonic() - started,
         )
 
-    async def _analysis_note(
-        self, record: dict, model: Provider, payload: dict, allowed: dict, cache: dict
-    ) -> dict:
-        self._check_work(record)
-        config = getattr(model, "provider_config", {})
-        key = _analysis_key(model, payload)
-        if key in cache:
-            await self._identity(record)
-            self._check_work(record)
-            return copy.deepcopy(cache[key])
-        prompt = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        budget = record.get("_analysis_budget") or analysis_budget(
-            config.get("max_context_tokens", 0)
+    async def _consolidate(
+        self,
+        record: dict,
+        model: Provider,
+        candidates: list[dict],
+        budget: int,
+        cache: dict,
+    ) -> list[dict]:
+        record["stage"] = "consolidating"
+        self._set_stage_issue(record, "CONSOLIDATION_ROUTING_FAILED", 0)
+        record["_merge_failures"] = {}
+        failed = record["_merge_failures"]
+        finished: list[dict] = []
+        pending = candidates
+        level = 0
+        while pending:
+            vectors = None
+            routed = [
+                (index, candidate)
+                for index, candidate in enumerate(pending)
+                if candidate["kind"] in {"knowledge", "memories"}
+            ]
+            if len(routed) > 1:
+                embedding = await self.core.provider_manager.get_provider_by_id(
+                    DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID
+                )
+                if embedding is not None:
+                    # Profile/style groups do not use vector similarity.
+                    previews = [
+                        json.dumps(
+                            consolidation_payload([candidate])["candidates"][0][
+                                "value"
+                            ],
+                            ensure_ascii=False,
+                        )[:1200]
+                        for _, candidate in routed
+                    ]
+                    try:
+                        routed_vectors = await embedding.get_embeddings_batch(
+                            previews, batch_size=32, tasks_limit=2, max_retries=3
+                        )
+                        dimension = len(routed_vectors[0])
+                        vectors = [[1.0] + [0.0] * (dimension - 1) for _ in pending]
+                        for (index, _), vector in zip(
+                            routed, routed_vectors, strict=True
+                        ):
+                            vectors[index] = vector
+                    except Exception as exc:
+                        _report(record, "consolidation_routing", exc)
+                        self._set_stage_issue(record, "CONSOLIDATION_ROUTING_FAILED", 1)
+                        vectors = None
+            try:
+                groups = await asyncio.to_thread(
+                    _candidate_groups, pending, vectors, min(MERGE_CHARS, budget)
+                )
+            except ValueError as exc:
+                _report(record, "consolidation_routing", exc)
+                self._set_stage_issue(record, "CONSOLIDATION_ROUTING_FAILED", 1)
+                groups = await asyncio.to_thread(
+                    _candidate_groups, pending, None, min(MERGE_CHARS, budget)
+                )
+            if len(record["_merges"]) <= level:
+                record["_merges"].append([])
+            slots = record["_merges"][level]
+            del slots[len(groups) :]
+            slots.extend([None] * (len(groups) - len(slots)))
+            await self._save(record)
+
+            async def merge(index: int) -> None:
+                group = groups[index]
+                payload = consolidation_payload(group)
+                key = digest(
+                    [_analysis_key(model, payload, CONSOLIDATION_PROMPT), group]
+                )
+                known = slots[index]
+                if (
+                    known is not None
+                    and known["_input_hash"] == key
+                    and not known.get("_error")
+                ):
+                    return
+                if len(group) == 1:
+                    slots[index] = {
+                        "_input_hash": key,
+                        "_carried": True,
+                        "candidates": group,
+                    }
+                    return
+                known = cache.get(key)
+                if known is not None:
+                    slots[index] = copy.deepcopy(known)
+                    return
+                try:
+                    result = await self._model_result(
+                        record,
+                        model,
+                        payload,
+                        CONSOLIDATION_PROMPT,
+                        lambda text: parse_consolidation(text, group),
+                    )
+                    slots[index] = {"_input_hash": key, "candidates": result}
+                    cache[key] = copy.deepcopy(slots[index])
+                except ApiError as exc:
+                    if exc.data["code"] in {
+                        "ACCOUNT_CHANGED",
+                        "EMPLOYEE_UNAVAILABLE",
+                        "TASK_SUPERSEDED",
+                    }:
+                        raise
+                    failed[f"{level}:{index}"] = exc.data["code"]
+                    slots[index] = {
+                        "_input_hash": key,
+                        "_error": exc.data["code"],
+                        "candidates": group,
+                    }
+                except Exception as exc:
+                    _report(record, "consolidation_group", exc)
+                    failed[f"{level}:{index}"] = "CONSOLIDATION_PARTIAL"
+                    slots[index] = {
+                        "_input_hash": key,
+                        "_error": "CONSOLIDATION_PARTIAL",
+                        "candidates": group,
+                    }
+                await self._save(record)
+
+            await _parallel(range(len(groups)), merge, ANALYSIS_CONCURRENCY)
+            next_pending = []
+            for group, slot in zip(groups, slots, strict=True):
+                assert slot is not None
+                result = slot["candidates"]
+                if len(group) > 1 and len(result) == 1 and not slot.get("_error"):
+                    next_pending.extend(result)
+                else:
+                    finished.extend(result)
+            level += 1
+            if len(next_pending) <= 1:
+                finished.extend(next_pending)
+                break
+            pending = next_pending
+        del record["_merges"][level:]
+        record["_merge_total"] = sum(
+            not slot.get("_carried")
+            for slots in record["_merges"]
+            for slot in slots
+            if slot is not None
         )
-        if "analyses" in payload:
-            budget = min(MERGE_CHARS, budget)
-        if len(prompt) > budget:
-            raise _error("ANALYSIS_LIMIT")
-        system_prompt = SYSTEM_PROMPT
+        self._set_stage_issue(record, "CONSOLIDATION_PARTIAL", len(failed))
+        combined = {kind: [] for kind in ("knowledge", "profile", "style", "memories")}
+        for candidate in finished:
+            combined[candidate["kind"]].append(candidate["value"])
+        return flatten_candidates([combined])
+
+    async def _model_result[T](
+        self,
+        record: dict,
+        model: Provider,
+        payload: dict,
+        base_prompt: str,
+        parse: Callable[[str | None], T],
+    ) -> T:
+        self._check_work(record)
+        prompt = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        system_prompt = base_prompt
         async with asyncio.timeout(120):
             for attempt in range(2):
-                self._check_work(record)
 
                 async def request():
-                    self._check_work(record)
                     await self._identity(record)
                     self._check_work(record)
                     return await model.text_chat(
@@ -1777,7 +2246,7 @@ class VirtualPersonService:
                     )
 
                 response = await retry_provider_request(
-                    "Virtual-person analysis",
+                    "Virtual-person extraction",
                     request,
                     max_attempts=3,
                     log_error_details=False,
@@ -1785,36 +2254,38 @@ class VirtualPersonService:
                 self._check_work(record)
                 text = response.completion_text
                 try:
-                    note = parse_analysis(text, allowed)
+                    result = parse(text)
                 except AnalysisValidationError as exc:
                     logger.warning(
-                        "Virtual-person analysis rejected task_id=%s phase=%s "
-                        "attempt=%s reason=%s output_chars=%s",
+                        "Virtual-person extraction rejected task_id=%s phase=%s attempt=%s reason=%s output_chars=%s",
                         record["id"],
-                        "merge" if "analyses" in payload else "batch",
+                        "consolidation" if "candidates" in payload else "batch",
                         attempt + 1,
                         str(exc),
                         len(text) if isinstance(text, str) else 0,
                     )
                     if attempt:
                         raise _error("INVALID_ANALYSIS") from exc
-                    system_prompt = SYSTEM_PROMPT + (
+                    system_prompt = base_prompt + (
                         f"\nThe previous output failed validation ({exc}). "
-                        "Regenerate from the same input. Return only a complete JSON "
-                        "object matching all field types and length limits. Use only "
-                        "exact supplied source IDs; never invent or repair IDs. "
-                        "Use empty arrays when evidence is unavailable."
+                        "Regenerate the complete JSON using only exact supplied references. "
+                        "Never invent or guess source or input IDs."
+                    )
+                    system_prompt += (
+                        " Cover every supplied candidate ID with same-kind input_ids."
+                        if "candidates" in payload
+                        else " Use empty arrays when the source has no usable evidence."
                     )
                 else:
-                    break
-        await self._identity(record)
-        self._check_work(record)
-        note.update(_source_ids=list(allowed), _input_hash=key)
-        cache[key] = copy.deepcopy(note)
-        return note
+                    await self._identity(record)
+                    self._check_work(record)
+                    return result
+        raise _error("INVALID_ANALYSIS")
 
     async def _run(self, record: dict, *, recovering: bool = False) -> None:
         try:
+            if self._adopt_analysis_contract(record):
+                await self._save(record)
             while recovering:
                 try:
                     await self._identity(record)
@@ -1835,46 +2306,7 @@ class VirtualPersonService:
             else:
                 if not record.get("use_collected"):
                     await self._collect(record)
-                if record.get("use_collected"):
-                    # Approval already covers the saved source snapshot, so index it
-                    # while the independent persona/fact analysis is running.
-                    identity, owner = await self._owner(record)
-                    self._check_owner_task(record, owner)
-                    owner["application_task_id"] = record["id"]
-                    await self._save_owner(identity, owner)
-
-                    async def analyze_approved() -> None:
-                        await self._analyze(record)
-                        if (
-                            record["outputs"]["knowledge_base"]["status"]
-                            == "processing"
-                        ):
-                            record.update(status="applying", stage="applying")
-                            await self._save(record)
-
-                    preparations = [
-                        asyncio.create_task(analyze_approved()),
-                        asyncio.create_task(
-                            self._write_output(
-                                record,
-                                "knowledge_base",
-                                lambda: self._write_knowledge(record, identity, owner),
-                            )
-                        ),
-                    ]
-                    try:
-                        await asyncio.gather(*preparations)
-                    finally:
-                        for preparation in preparations:
-                            if not preparation.done() and not preparation.cancelling():
-                                preparation.cancel()
-                        await finish_owned(
-                            asyncio.gather(*preparations, return_exceptions=True)
-                        )
-                    record.update(status="ready", stage="ready")
-                    await self._save(record)
-                else:
-                    await self._analyze(record)
+                await self._analyze(record)
             if record.get("use_collected"):
                 try:
                     await self.apply(record["id"])
@@ -1882,11 +2314,13 @@ class VirtualPersonService:
                     record = self._get(record["id"])
                 await self._apply_outputs(record)
         except asyncio.CancelledError:
+            _pause_outputs(record)
             if record["status"] != "cancelled":
                 record.update(status="paused", stage="paused")
             await self._save(record)
             raise
         except ApiError as exc:
+            _pause_outputs(record)
             code = exc.data["code"]
             self._issue(record, "task", code)
             record.update(
@@ -1897,6 +2331,7 @@ class VirtualPersonService:
             )
             await self._save(record)
         except Exception as exc:
+            _pause_outputs(record)
             _report(record, "initialization", exc)
             self._issue(record, "task", "INITIALIZATION_FAILED")
             record.update(status="failed", stage="INITIALIZATION_FAILED")

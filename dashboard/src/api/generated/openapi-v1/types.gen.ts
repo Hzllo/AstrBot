@@ -898,6 +898,7 @@ export type VirtualPersonProgress = {
 
 export type VirtualPersonProgressCount = {
     completed: number;
+    failed: number;
     /**
      * Null until this stage's total is calculated.
      */

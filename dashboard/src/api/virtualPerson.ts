@@ -5,7 +5,22 @@ export type { VirtualPersonProgress, VirtualPersonProgressCount };
 
 export type VirtualPersonSource = 'messages' | 'documents' | 'meetings';
 export type VirtualPersonTaskStatus = 'collecting' | 'analyzing' | 'ready' | 'applying' | 'completed' | 'partial' | 'failed' | 'cancelled' | 'paused';
-export type VirtualPersonOutputStatus = 'pending' | 'processing' | 'completed' | 'failed' | 'unavailable' | 'conflict';
+export type VirtualPersonOutputStatus = 'pending' | 'processing' | 'completed' | 'failed' | 'paused' | 'unavailable' | 'conflict';
+export type VirtualPersonEvidenceStatus = 'current' | 'historical' | 'uncertain';
+
+export interface VirtualPersonEvidenceClaim {
+  text: string;
+  source_ids: string[];
+  as_of: string | null;
+  status: VirtualPersonEvidenceStatus;
+}
+
+export interface VirtualPersonKnowledge {
+  id: string;
+  title: string;
+  scope: string;
+  sections: (VirtualPersonEvidenceClaim & { heading: string })[];
+}
 
 export interface VirtualPersonCounts {
   discovered: number;
@@ -25,10 +40,14 @@ export interface VirtualPersonOutput {
 export interface VirtualPersonDraft {
   revision: string;
   persona_prompt: string;
+  persona_error: 'PERSONA_TOO_LARGE' | 'CURATION_REQUIRED' | null;
+  knowledge: VirtualPersonKnowledge[];
+  profile: (VirtualPersonEvidenceClaim & { kind: 'identity' | 'responsibility' | 'capability' | 'work_context' })[];
+  style: { trait: string; scope: string; examples: { source_id: string; quote: string }[] }[];
   responsibilities: string[];
   capabilities: string[];
   work_topics: string[];
-  facts: { id: string; text: string; source_ids: string[]; supported: boolean }[];
+  facts: (VirtualPersonEvidenceClaim & { id: string; supported: boolean })[];
   examples: { text: string; source_id: string }[];
   evidence: { source_id: string; title: string; url: string | null; created_at: string | null; excerpt: string }[];
 }

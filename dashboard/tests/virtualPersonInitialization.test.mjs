@@ -26,7 +26,7 @@ vm.runInNewContext(
   }).outputText,
   scope,
 );
-const { createVirtualPersonState, virtualPersonEvidenceUrl, virtualPersonHasOutputs } = scope.exports;
+const { createVirtualPersonState, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonRunning } = scope.exports;
 
 function task(overrides = {}) {
   return {
@@ -44,18 +44,22 @@ function task(overrides = {}) {
       ]),
     ),
     progress: Object.fromEntries(
-      ["analysis", "merge", "knowledge_base", "memory"].map(kind => [kind, { completed: 0, total: null }]),
+      ["analysis", "merge", "knowledge_base", "memory"].map(kind => [kind, { completed: 0, failed: 0, total: null }]),
     ),
     issues: [{ source: "documents", code: "SOURCE_UNAVAILABLE", count: 1 }],
     draft: {
       revision: "a".repeat(64),
       persona_prompt: "Use concise, clear work replies.",
+      persona_error: null,
+      knowledge: [],
+      profile: [],
+      style: [],
       responsibilities: ["Coordinate deliveries"],
       capabilities: ["Explain transport status"],
       work_topics: ["Delivery exceptions"],
       facts: [
-        { id: "fact-1", text: "Prefers concise updates", source_ids: ["messages:1"], supported: true },
-        { id: "fact-2", text: "A possible new responsibility", source_ids: ["messages:2"], supported: false },
+        { id: "fact-1", text: "Prefers concise updates", source_ids: ["messages:1"], supported: true, as_of: null, status: "current" },
+        { id: "fact-2", text: "A possible new responsibility", source_ids: ["messages:2"], supported: false, as_of: null, status: "uncertain" },
       ],
       examples: [{ text: "Please send the delivery time.", source_id: "messages:1" }],
       evidence: [{ source_id: "messages:1", title: "A work discussion", url: null, created_at: "2026-11-30T08:00:00Z", excerpt: "Please send the delivery time." }],
@@ -86,6 +90,46 @@ function status(currentTask = task()) {
     task: currentTask,
   };
 }
+
+for (const personaError of [null, "PERSONA_TOO_LARGE"]) {
+  test(`knowledge-only review can save an empty persona (${personaError || "no profile evidence"})`, async (t) => {
+    const original = task();
+    const currentTask = task({
+      draft: {
+        ...original.draft,
+        persona_prompt: "",
+        persona_error: personaError,
+        profile: [{ kind: "capability", text: "Uncertain capability", source_ids: ["messages:1"], as_of: null, status: "uncertain" }],
+        knowledge: [{ id: "topic-1", title: "Delivery appointments", scope: "Operations", sections: [{ heading: "Booking", text: "Book before 16:00.", source_ids: ["messages:1"], as_of: "2026-12-03", status: "current" }] }],
+        facts: [],
+      },
+    });
+    const calls = [];
+    const model = createVirtualPersonState({
+      status: async () => ok(status(currentTask)),
+      apply: async (id, body) => { calls.push([id, body]); return ok(task({ ...currentTask, status: "completed", can_apply: false })); },
+    });
+    t.after(() => model.dispose());
+    await model.load();
+    await model.apply();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][1].persona_prompt, "");
+    assert.deepEqual([...calls[0][1].memory_fact_ids], []);
+  });
+}
+
+test("removing a generated persona prompt does not silently skip that persona", async (t) => {
+  let writes = 0;
+  const model = createVirtualPersonState({
+    status: async () => ok(status()),
+    apply: async () => { writes++; return ok(task()); },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  model.state.personaPrompt = "";
+  await model.apply();
+  assert.equal(writes, 0);
+});
 
 const ok = (data) => ({ data: { status: "ok", data } });
 function deferred() {
@@ -149,10 +193,10 @@ test("parallel output polling retains each output's progress and failure without
   const progressed = task({
     ...initial,
     progress: {
-      analysis: { completed: 45, total: 45 },
-      merge: { completed: 44, total: 44 },
-      knowledge_base: { completed: 120, total: 191 },
-      memory: { completed: 40, total: 80 },
+      analysis: { completed: 45, failed: 0, total: 45 },
+      merge: { completed: 44, failed: 0, total: 44 },
+      knowledge_base: { completed: 120, failed: 1, total: 191 },
+      memory: { completed: 40, failed: 0, total: 80 },
     },
     outputs: {
       persona: { status: "completed", completed: 1, failed: 0, id: "persona-1", error: null },
@@ -179,6 +223,39 @@ test("parallel output polling retains each output's progress and failure without
   t.mock.timers.tick(2000);
   await settle();
   assert.equal(reads, 2);
+});
+
+test("a failed run displays paused outputs and retains real counts without continuing to poll", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const initial = task({ status: "applying", stage: "applying", can_apply: false });
+  const terminal = task({
+    ...initial,
+    status: "failed",
+    stage: "ACCOUNT_CHANGED",
+    can_retry: true,
+    progress: { ...initial.progress, knowledge_base: { completed: 3, failed: 0, total: 8 } },
+    outputs: {
+      ...initial.outputs,
+      knowledge_base: { status: "paused", completed: 3, failed: 0, id: "kb-1", error: "OUTPUT_INTERRUPTED" },
+    },
+  });
+  let reads = 0;
+  const model = createVirtualPersonState({
+    status: async () => ok(status(initial)),
+    task: async () => { reads++; return ok(terminal); },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal(model.state.task.status, "failed");
+  assert.equal(model.state.task.outputs.knowledge_base.status, "paused");
+  assert.equal(model.state.task.progress.knowledge_base.completed, 3);
+  assert.equal(model.state.task.progress.knowledge_base.total, 8);
+  assert.equal(virtualPersonRunning(model.state.task), false);
+  t.mock.timers.tick(20000);
+  await settle();
+  assert.equal(reads, 1);
 });
 
 test("the API facade sends only provider_id for starting and using collected materials", async () => {

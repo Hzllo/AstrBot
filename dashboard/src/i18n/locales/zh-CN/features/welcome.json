@@ -161,7 +161,7 @@
   },
   "virtualPerson": {
     "title": "初始化我的虚拟人",
-    "description": "使用飞书现有授权，尽力整理聊天、文档与在线纪要，生成贴合你的表达和工作资料。",
+    "description": "使用飞书现有授权，提炼业务主题、本人画像和有长期价值的事实。",
     "refresh": "刷新",
     "loading": "正在读取初始化状态",
     "account": "飞书员工",
@@ -183,9 +183,9 @@
     "viewResult": "查看结果",
     "retry": "重试未完成部分",
     "cancel": "取消本轮处理",
-    "coverage": "本轮来源覆盖",
+    "coverage": "本轮原始资料覆盖",
     "source": "来源",
-    "coverageHint": "仅统计本轮实际发现和读取的资料，不代表全部账号历史已经取得。",
+    "coverageHint": "仅统计本轮实际发现和读取的原始资料，不代表全部账号历史；资料数量不等于提炼后的知识条目数。",
     "details": "处理明细与恢复说明",
     "cancelHint": "取消会停止后续处理，不会撤回已写内容；已提交的记忆提炼仍可能完成。",
     "exitHint": "离开页面或隐藏窗口可继续；真正退出应用后暂停，下次启动从已保存进度接续。",
@@ -234,7 +234,7 @@
     },
     "states": {
       "collecting": "正在收集资料",
-      "analyzing": "正在归纳画像",
+      "analyzing": "正在提炼资料",
       "ready": "草稿已生成，等待审阅",
       "applying": "正在保存生成资源",
       "completed": "初始化已完成",
@@ -248,17 +248,18 @@
       "documents": "正在读取文档",
       "meetings": "正在读取在线纪要",
       "persona": "正在保存人格",
-      "knowledge_base": "正在索引工作知识库",
+      "knowledge_base": "主题知识入库",
       "memory": "正在提交或等待记忆提炼",
       "finished": "本轮处理已结束，请查看各项结果",
       "resuming": "正在从已保存进度接续",
       "waiting_employee": "进度已保存，等待飞书员工连接恢复",
-      "analyzing": "正在归纳画像",
+      "analyzing": "正在提炼资料",
       "ready": "草稿已生成，等待审阅",
       "applying": "正在保存生成资源",
       "paused": "已保存进度，等待继续",
       "cancelled": "已取消后续处理",
-      "finishing_collection": "正在保存当前页，随后使用已获取资料"
+      "finishing_collection": "正在保存当前页，随后使用已获取资料",
+      "consolidating": "正在归并主题与长期事实"
     },
     "outputStates": {
       "pending": "等待应用",
@@ -266,7 +267,8 @@
       "completed": "已完成",
       "failed": "失败，可查看后重试",
       "unavailable": "当前不可用",
-      "conflict": "存在手工修改，请先核对差异"
+      "conflict": "存在手工修改，请先核对差异",
+      "paused": "已中止，待重试"
     },
     "errors": {
       "load": "读取状态失败。已有草稿会保留，请刷新重试。",
@@ -274,8 +276,7 @@
       "apply": "资源保存结果未确认，草稿已保留。请刷新核对结果与差异后重试。",
       "cancel": "取消结果未确认，请刷新查看任务状态。",
       "retry": "未能继续处理，已完成结果会保留，请刷新后重试。",
-      "useCollected": "使用已获取资料的请求未确认，进度已保留。请刷新核对后重试。",
-      "PERSONA_WRITE_FAILED": "人格设定未完成保存"
+      "useCollected": "使用已获取资料的请求未确认，进度已保留。请刷新核对后重试。"
     },
     "issues": {
       "TASK_NOT_FOUND": "本轮任务已不可用，请刷新状态",
@@ -292,7 +293,7 @@
       "KNOWLEDGE_BASE_CONFLICT": "工作知识库已有手工修改，请核对差异",
       "KNOWLEDGE_BASE_REMOVED": "工作知识库已被删除，不会自动重建覆盖",
       "DOCUMENT_REMOVED": "曾导入的文档已被删除，请核对后继续",
-      "KNOWLEDGE_WRITE_FAILED": "部分工作资料未完成入库",
+      "KNOWLEDGE_WRITE_FAILED": "部分主题知识未完成入库。",
       "MODEL_UNAVAILABLE": "所选分析模型当前不可用",
       "EMPLOYEE_UNAVAILABLE": "员工连接当前不可用，已保存进度",
       "ACCOUNT_CHANGED": "绑定员工身份已变化，请查看飞书连接",
@@ -319,12 +320,21 @@
       "MEETING_ARTIFACTS_UNAVAILABLE": "会议没有返回可读取的纪要产物",
       "TASK_SUPERSEDED": "本轮已被更新的初始化结果取代，可查看历史结果，不能继续覆盖。",
       "APPLICATION_PUBLISH_FAILED": "本次资源保存未能开始，请稍后重试。",
-      "DOCUMENT_CONFLICT": "工作知识文档已被手工修改，原文已保留，请先处理冲突。"
+      "DOCUMENT_CONFLICT": "工作知识文档已被手工修改，原文已保留，请先处理冲突。",
+      "OUTPUT_INTERRUPTED": "本项已中止，进度与回执已保留，可重试未完成部分。",
+      "CURATION_REQUIRED": "此草稿需重新提炼；原始资料与已保存结果已保留。",
+      "ANALYSIS_BATCH_FAILED": "部分提炼批次失败，可重试这些批次；已验证的成功部分仍可使用。",
+      "NO_VALID_ANALYSIS": "本轮尚无可用的提炼结果，原始资料已保留，请检查模型后重试。",
+      "CONSOLIDATION_PARTIAL": "部分归并失败，已验证的候选内容已保留，可重试未完成部分。",
+      "CONSOLIDATION_ROUTING_FAILED": "主题归并未完成，已验证的候选与来源已保留，请重试。",
+      "PERSONA_TOO_LARGE": "画像信息过多，暂未生成提示词；可精简提示词，或留空先保存其他资源。",
+      "NO_PERSONA_EVIDENCE": "没有足够的本人画像依据，本轮不生成人格；其他资源可继续保存。",
+      "PERSONA_WRITE_FAILED": "人格设定未完成保存。"
     },
     "taskAccount": "本轮员工：{name}",
     "retryDraftConfirm": "重新读取未完成来源会重新生成草稿，当前未应用的人格编辑和事实选择将被替换。是否继续？",
     "useCollected": "使用已获取资料生成并保存",
-    "useCollectedHint": "停止后续采集，先由所选模型分析已获取的原始资料，再自动保存人格和工作知识库、提交有依据的记忆，无需再次审阅。少量读取失败不会阻止处理。",
+    "useCollectedHint": "停止后续采集，先提炼和归并现有资料，再自动保存人格、主题知识和筛选后的记忆，无需再次审阅。失败批次会单独列出，已验证部分仍可使用。",
     "retryHint": "沿用本轮模型继续未完成的采集，或重试失败的分析和写入；已完成结果会保留。",
     "retryCollectedHint": "沿用本轮模型，仅重试已获取资料的分析和写入，不再采集；已完成结果会保留。",
     "manageModels": "管理模型提供商",
@@ -334,18 +344,38 @@
     "progressStages": {
       "analysis": "分批归纳",
       "merge": "汇总合并",
-      "knowledge_base": "文档入库",
+      "knowledge_base": "主题知识入库",
       "memory": "记忆提炼"
     },
     "progressUnits": {
       "batches": "批",
-      "documents": "份文档",
+      "topics": "个主题",
       "summaries": "条摘要"
     },
-    "progressKnown": "已完成 {completed} / {total} {unit}",
-    "progressUnknown": "已完成 {completed} {unit}，总数待计算",
-    "phaseProgressHint": "各阶段分别计数；归纳完成后还需保存资源。长期记忆计数为已处理的摘要数。",
-    "parallelSaveHint": "各项资源独立处理并确认结果；单项失败不阻止其他项，可分别查看进度。",
-    "outputFailures": "失败 {failed}"
+    "progressKnown": "已完成 {completed} / {total} {unit} · 失败 {failed}",
+    "progressUnknown": "已完成 {completed} {unit} · 失败 {failed}，总数待计算",
+    "phaseProgressHint": "各阶段独立计数，失败批次单独列出。主题知识数量不是原始消息数量；记忆计数是已处理的摘要数。",
+    "parallelSaveHint": "提炼后的人格、主题知识与记忆分别保存。已中止项可重试，已完成结果保留。",
+    "promptOptional": "未生成可用的人格提示词时，可留空并先保存主题知识与长期记忆。",
+    "promptTooLong": "人格提示词不能超过 32,000 个字符，请精简后保存。",
+    "knowledge": "整理后的工作知识（{count} 个主题）",
+    "knowledgeHint": "按业务主题归并资料，保留依据与时效，不把原始消息逐条入库。",
+    "noKnowledge": "本轮没有足够依据形成工作知识；原始资料仍会保留。",
+    "profileEvidence": "画像依据（{count} 项）",
+    "styleEvidence": "表达依据（{count} 项）",
+    "sampleOnly": "本人表达样本",
+    "scopeLabel": "范围：{scope}",
+    "asOfLabel": "依据日期",
+    "profileKinds": {
+      "identity": "身份",
+      "responsibility": "职责",
+      "capability": "能力",
+      "work_context": "工作背景"
+    },
+    "evidenceStates": {
+      "current": "现行",
+      "historical": "历史",
+      "uncertain": "待确认"
+    }
   }
 }

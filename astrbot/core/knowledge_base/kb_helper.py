@@ -894,6 +894,7 @@ class KBHelper:
             raise ValueError("A valid document fingerprint is required.")
         current = await self._document_fingerprint_unlocked(doc_id)
         if current is None:
+            await self._delete_document_unlocked(doc_id)
             return True
         if current != expected_hash:
             return False

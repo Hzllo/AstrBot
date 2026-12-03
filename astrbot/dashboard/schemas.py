@@ -55,10 +55,10 @@ class VirtualPersonStartRequest(BaseModel):
 
 class VirtualPersonApplyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    persona_prompt: str | None = Field(default=None, min_length=1, max_length=32000)
+    persona_prompt: str | None = Field(default=None, min_length=0, max_length=32000)
     memory_fact_ids: (
         list[Annotated[str, Field(min_length=1, max_length=128)]] | None
-    ) = Field(default=None, max_length=1000)
+    ) = None
     expected_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
@@ -72,6 +72,7 @@ class MemoryFileWriteRequest(BaseModel):
 class VirtualPersonProgressCount(BaseModel):
     model_config = ConfigDict(extra="forbid")
     completed: int = Field(ge=0)
+    failed: int = Field(ge=0)
     total: int | None = Field(
         ge=0, description="Null until this stage's total is calculated."
     )

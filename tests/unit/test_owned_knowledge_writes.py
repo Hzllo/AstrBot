@@ -210,16 +210,39 @@ async def test_source_cleanup_uses_conditional_delete_when_manual_edit_races(
         "automation": False,
     }
     service._materials = AsyncMock(return_value=[item])
+    topic_id = module.digest(["knowledge", "Fixture", "Operations"])
+    topic_key = "knowledge:" + topic_id
     record = {
         "id": "fixture-task",
         "status": "applying",
         "outputs": {"knowledge_base": module._output()},
+        "draft": {
+            "knowledge": [
+                {
+                    "id": topic_id,
+                    "title": "Fixture",
+                    "scope": "Operations",
+                    "sections": [
+                        {
+                            "heading": "Handling rule",
+                            "text": "Confirm the original work statement.",
+                            "source_ids": [item["source_id"]],
+                            "as_of": None,
+                            "status": "current",
+                        }
+                    ],
+                }
+            ]
+        },
+        "_analysis_failures": {},
     }
     owner = {"kb_id": kb.kb.kb_id, "kb_name": kb.kb.kb_name, "documents": {}}
     await service._write_knowledge(record, "fixture-identity", owner)
-    old_id = owner["documents"][item["source_id"]]["doc_id"]
+    old_id = owner["documents"][topic_key]["doc_id"]
     old_chunk = (await kb.get_chunks_by_doc_id(old_id))[0]
-    item["text"] = "A changed owner statement"
+    record["draft"]["knowledge"][0]["sections"][0]["text"] = (
+        "Confirm the changed work statement."
+    )
     original_hash = kb.document_fingerprint
     conditional = getattr(kb, "delete_document_if_unchanged", None)
     edited = False
@@ -235,7 +258,7 @@ async def test_source_cleanup_uses_conditional_delete_when_manual_edit_races(
 
     async def stale_hash(doc_id):
         value = await original_hash(doc_id)
-        current = owner["documents"][item["source_id"]]
+        current = owner["documents"][topic_key]
         if doc_id == old_id and current["doc_id"] != old_id and current["completed"]:
             await manual_edit()
         return value

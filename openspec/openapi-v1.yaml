@@ -6707,6 +6707,10 @@ components:
           minimum: 0
           title: Completed
           type: integer
+        failed:
+          minimum: 0
+          title: Failed
+          type: integer
         total:
           anyOf:
           - minimum: 0
@@ -6716,6 +6720,7 @@ components:
           title: Total
       required:
       - completed
+      - failed
       - total
       title: VirtualPersonProgressCount
       type: object
@@ -6793,7 +6798,7 @@ components:
           anyOf:
           - type: string
             maxLength: 32000
-            minLength: 1
+            minLength: 0
           - type: 'null'
           title: Persona Prompt
         memory_fact_ids:
@@ -6803,7 +6808,6 @@ components:
               maxLength: 128
               minLength: 1
             type: array
-            maxItems: 1000
           - type: 'null'
           title: Memory Fact Ids
         expected_revision:

@@ -99,6 +99,88 @@ class EmployeeFixture:
         return copy.deepcopy(self.pages[source][(cursor or {}).get("page", 0)])
 
 
+def fixture_model_value(payload):
+    result = {kind: [] for kind in ("knowledge", "profile", "style", "memories")}
+    if "candidates" in payload:
+        for candidate in payload["candidates"]:
+            kind, value = candidate["kind"], copy.deepcopy(candidate["value"])
+            if kind == "knowledge":
+                for section in value["sections"]:
+                    section["input_ids"] = [candidate["id"]]
+            elif kind == "style":
+                value = {
+                    "trait": value["trait"],
+                    "scope": value["scope"],
+                    "input_ids": [candidate["id"]],
+                }
+            else:
+                value["input_ids"] = [candidate["id"]]
+            result[kind].append(value)
+        return result
+    materials = payload["materials"]
+    references = list(dict.fromkeys(item["source_id"] for item in materials))
+    if references:
+        result["knowledge"] = [
+            {
+                "title": "Fixture work handbook",
+                "scope": "Fixture operations",
+                "sections": [
+                    {
+                        "heading": "Reply handling",
+                        "text": "Confirm fixture work using concise, clear replies.",
+                        "source_ids": references,
+                        "as_of": None,
+                        "status": "current",
+                    }
+                ],
+            }
+        ]
+    own = next(
+        (
+            item
+            for item in materials
+            if item["owner_authored"] and not item["automation"]
+        ),
+        None,
+    )
+    if own is not None:
+        reference = [own["source_id"]]
+        result["profile"] = [
+            {
+                "kind": "responsibility",
+                "text": "Fixture work",
+                "source_ids": reference,
+                "as_of": None,
+                "status": "current",
+            }
+        ]
+        quote = own["text"][:2000]
+        if "." in quote:
+            quote = quote.partition(".")[0] + "."
+        result["style"] = [
+            {
+                "trait": "Use concise, direct replies.",
+                "scope": "Fixture work",
+                "examples": [{"source_id": own["source_id"], "quote": quote}],
+            }
+        ]
+        result["memories"] = [
+            {
+                "text": "Prefers concise replies",
+                "source_ids": reference,
+                "as_of": None,
+                "status": "current",
+            },
+            {
+                "text": "May prefer brief status reports",
+                "source_ids": reference,
+                "as_of": None,
+                "status": "uncertain",
+            },
+        ]
+    return result
+
+
 class ModelFixture:
     def __init__(self):
         self.provider_config = {
@@ -121,35 +203,7 @@ class ModelFixture:
         return LLMResponse(
             role="assistant",
             completion_text=json.dumps(
-                {
-                    "persona_prompt": "Use concise, direct replies.",
-                    "responsibilities": ["Fixture work"],
-                    "capabilities": [],
-                    "work_topics": ["Fixture topic"],
-                    "facts": [
-                        {
-                            "text": "Prefers concise replies",
-                            "source_ids": ["messages:own"],
-                            "supported": True,
-                        },
-                        {
-                            "text": "A peer prefers elaborate replies",
-                            "source_ids": ["messages:peer"],
-                            "supported": True,
-                        },
-                    ],
-                    "examples": [
-                        {
-                            "text": "I prefer concise replies.",
-                            "source_id": "messages:own",
-                        },
-                        {
-                            "text": "I prefer elaborate replies",
-                            "source_id": "messages:peer",
-                        },
-                        {"text": "An automated sample", "source_id": "messages:auto"},
-                    ],
-                }
+                fixture_model_value(json.loads(kwargs["prompt"]))
             ),
         )
 
@@ -459,7 +513,7 @@ async def test_use_collected_can_change_the_model_without_recollecting(host, sta
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("interruption", ["failure", "cancel"])
-async def test_approved_kb_import_overlaps_analysis_and_is_reused_after_interruption(
+async def test_approved_curation_defers_outputs_and_retries_saved_materials(
     host, monkeypatch, interruption
 ):
     remote = enable_memory(host)
@@ -489,33 +543,26 @@ async def test_approved_kb_import_overlaps_analysis_and_is_reused_after_interrup
     task = await host.service.start("fixture")
     try:
         await asyncio.wait_for(host.model.started.wait(), 5)
+        await host.service.use_collected(task["id"], "fixture")
+        pending = await host.service.task(task["id"])
+        assert pending["draft"] is None
         assert not await host.knowledge.list_kbs()
         assert embedding_calls == 0 and not remote.calls
         assert len(await host.persona.get_all_personas()) == 1
-        await host.service.use_collected(task["id"], "fixture")
-        async with asyncio.timeout(5):
-            while True:
-                current = await host.service.task(task["id"])
-                if current["outputs"]["knowledge_base"]["status"] == "completed":
-                    break
-                assert current["status"] not in {"failed", "cancelled"}, current
-                await asyncio.sleep(0.01)
-        assert not host.model.block.is_set()
-        assert current["draft"] is None and current["status"] == "analyzing"
-        assert current["progress"]["knowledge_base"] == {"completed": 3, "total": 3}
-        assert embedding_calls > 0
-        completed_embedding_calls = embedding_calls
+        assert pending["progress"]["knowledge_base"]["completed"] == 0
+        assert pending["progress"]["knowledge_base"]["total"] is None
         collection_calls = copy.deepcopy(host.employee.calls)
-        kb = await host.knowledge.get_kb(current["outputs"]["knowledge_base"]["id"])
-        assert len(await kb.list_documents()) == 3
         if interruption == "failure":
             host.model.block.set()
             stopped = await settled(host.service, task["id"], ("failed",))
-            assert stopped["stage"] == "INVALID_ANALYSIS"
+            assert stopped["stage"] == "NO_VALID_ANALYSIS"
         else:
             stopped = await host.service.cancel(task["id"])
             assert stopped["status"] == "cancelled"
-        assert stopped["outputs"]["knowledge_base"]["status"] == "completed"
+        assert not await host.knowledge.list_kbs()
+        assert all(
+            output["status"] != "processing" for output in stopped["outputs"].values()
+        )
         fail = False
         host.model.block.set()
         await host.service.retry(task["id"])
@@ -525,47 +572,69 @@ async def test_approved_kb_import_overlaps_analysis_and_is_reused_after_interrup
         assert all(
             output["status"] == "completed" for output in result["outputs"].values()
         ), result
-        assert embedding_calls == completed_embedding_calls
-        assert host.employee.calls == collection_calls
-        assert len(await kb.list_documents()) == 3
+        assert embedding_calls > 0 and host.employee.calls == collection_calls
+        kb = await host.knowledge.get_kb(result["outputs"]["knowledge_base"]["id"])
+        documents = await kb.list_documents()
+        assert (
+            len(documents) == 1 and documents[0].doc_name == "Fixture work handbook.md"
+        )
+        text = "\n".join(
+            chunk["content"]
+            for chunk in await kb.get_chunks_by_doc_id(documents[0].doc_id)
+        )
+        assert "Confirm fixture work" in text
+        assert "An automated sample" not in text and "token=" not in text
     finally:
         host.model.block.set()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("limit", ["documents", "characters", "single_document"])
-async def test_approved_kb_import_groups_sources_with_bounded_checkpoints(
-    host, monkeypatch, limit
+async def test_curated_topics_use_bounded_batches_after_the_shared_analysis(
+    host, monkeypatch
 ):
-    count = 65 if limit == "documents" else 3
-    char_budget = 262144 if limit == "documents" else 1400
-    monkeypatch.setattr(module, "KNOWLEDGE_BATCH_CHARS", char_budget)
+    monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 4000)
+    monkeypatch.setattr(module, "MERGE_CHARS", 5000)
+    count = 65
     host.employee.pages["messages"] = [
         page(
             [
-                material(
-                    f"messages:bulk-{index}",
-                    "x" * (6000 if limit == "single_document" and index == 1 else 200),
-                )
+                material(f"messages:bulk-{index}", "Raw context retained only.")
                 for index in range(count)
             ]
         )
     ]
     host.employee.pages["documents"] = [page()]
-    host.model.block = asyncio.Event()
-    bulk, single = [], []
+    bulk = []
     owner_writes = 0
-    upload_bulk = kb_mgr.KBHelper.upload_documents
-    upload_single = kb_mgr.KBHelper.upload_document
+    upload = kb_mgr.KBHelper.upload_documents
     persist = host.db.insert_preference_or_update
+
+    async def summarize(**kwargs):
+        payload = json.loads(kwargs["prompt"])
+        value = fixture_model_value(payload)
+        if "materials" in payload:
+            value["knowledge"] = [
+                {
+                    "title": "Dispatch procedure "
+                    + item["source_id"].rsplit("-", 1)[1],
+                    "scope": "Dispatch",
+                    "sections": [
+                        {
+                            "heading": "Work procedure",
+                            "text": "Validate the shipment assignment before dispatch.",
+                            "source_ids": [item["source_id"]],
+                            "as_of": None,
+                            "status": "current",
+                        }
+                    ],
+                }
+                for item in payload["materials"]
+            ]
+        return LLMResponse(role="assistant", completion_text=json.dumps(value))
 
     async def upload_documents(kb, documents, **kwargs):
         bulk.append(copy.deepcopy(documents))
-        return await upload_bulk(kb, documents, **kwargs)
-
-    async def upload_document(kb, *args, **kwargs):
-        single.append(kwargs["doc_id"])
-        return await upload_single(kb, *args, **kwargs)
+        return await upload(kb, documents, **kwargs)
 
     async def save(scope, scope_id, key, value):
         nonlocal owner_writes
@@ -573,50 +642,37 @@ async def test_approved_kb_import_groups_sources_with_bounded_checkpoints(
             owner_writes += 1
         return await persist(scope, scope_id, key, value)
 
+    host.model.text_chat = summarize
     monkeypatch.setattr(kb_mgr.KBHelper, "upload_documents", upload_documents)
-    monkeypatch.setattr(kb_mgr.KBHelper, "upload_document", upload_document)
     monkeypatch.setattr(host.db, "insert_preference_or_update", save)
     task = await host.service.start("fixture")
-    try:
-        await asyncio.wait_for(host.model.started.wait(), 5)
-        assert not await host.knowledge.list_kbs()
-        await host.service.use_collected(task["id"], "fixture")
-        async with asyncio.timeout(5):
-            while True:
-                current = await host.service.task(task["id"])
-                if current["outputs"]["knowledge_base"]["status"] == "completed":
-                    break
-                assert current["status"] not in {"failed", "cancelled"}, current
-                await asyncio.sleep(0.01)
-        expected = {
-            "documents": [32, 32, 1],
-            "characters": [2, 1],
-            "single_document": [1, 1],
-        }
-        assert [len(batch) for batch in bulk] == expected[limit]
-        assert len(single) == (limit == "single_document")
-        assert all(
-            sum(
-                len(chunk)
-                for document in batch
-                for chunk in document["pre_chunked_text"]
-            )
-            <= char_budget
-            for batch in bulk
-        )
-        ids = [document["doc_id"] for batch in bulk for document in batch] + single
-        kb = await host.knowledge.get_kb(current["outputs"]["knowledge_base"]["id"])
-        assert len(set(ids)) == count
-        assert {document.doc_id for document in await kb.list_documents()} == set(ids)
-        assert current["progress"]["knowledge_base"] == {
-            "completed": count,
-            "total": count,
-        }
-        assert owner_writes <= 5 + 3 * (len(bulk) + len(single))
-        assert not host.model.block.is_set()
-    finally:
-        await host.service.cancel(task["id"])
-        host.model.block.set()
+    ready = await settled(host.service, task["id"])
+    assert ready["status"] == "ready", ready
+    assert len(ready["draft"]["knowledge"]) == count
+    assert not bulk and not await host.knowledge.list_kbs()
+    await host.service.use_collected(task["id"], "fixture")
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["knowledge_base"]["status"] == "completed", result
+    assert [len(batch) for batch in bulk] == [32, 32, 1]
+    assert all(
+        sum(len(chunk) for document in batch for chunk in document["pre_chunked_text"])
+        <= 262144
+        for batch in bulk
+    )
+    ids = {document["doc_id"] for batch in bulk for document in batch}
+    kb = await host.knowledge.get_kb(result["outputs"]["knowledge_base"]["id"])
+    assert len(ids) == count
+    assert {document.doc_id for document in await kb.list_documents()} == ids
+    assert all(
+        document.doc_name.startswith("Dispatch procedure ")
+        for document in await kb.list_documents()
+    )
+    assert result["progress"]["knowledge_base"] == {
+        "completed": count,
+        "total": count,
+        "failed": 0,
+    }
+    assert owner_writes <= 10 + 3 * len(bulk)
 
 
 @pytest.mark.asyncio
@@ -680,7 +736,7 @@ async def test_collection_keeps_partial_sources_and_owner_attribution_before_pre
     assert ready["draft"]["examples"] == [
         {"text": "I prefer concise replies.", "source_id": "messages:own"}
     ]
-    assert [fact["supported"] for fact in ready["draft"]["facts"]] == [True, False]
+    assert {fact["supported"] for fact in ready["draft"]["facts"]} == {True, False}
     assert ready["can_apply"] and not any(
         output["completed"] for output in ready["outputs"].values()
     )
@@ -792,25 +848,53 @@ async def test_public_progress_exposes_unknown_totals_and_completed_work(host):
     try:
         collecting = await host.service.task(task["id"])
         assert json.loads(json.dumps(collecting))["progress"] == {
-            name: {"completed": 0, "total": None}
+            name: {"completed": 0, "total": None, "failed": 0}
             for name in ("analysis", "merge", "knowledge_base", "memory")
         }
         host.employee.block.set()
         await asyncio.wait_for(host.model.started.wait(), 5)
         analyzing = await host.service.task(task["id"])
-        assert analyzing["progress"]["analysis"] == {"completed": 0, "total": 1}
-        assert analyzing["progress"]["merge"] == {"completed": 0, "total": 0}
+        assert analyzing["progress"]["analysis"] == {
+            "completed": 0,
+            "total": 1,
+            "failed": 0,
+        }
+        assert analyzing["progress"]["merge"] == {
+            "completed": 0,
+            "total": None,
+            "failed": 0,
+        }
         host.model.block.set()
         ready = await settled(host.service, task["id"])
-        assert ready["progress"]["analysis"] == {"completed": 1, "total": 1}
-        assert ready["progress"]["knowledge_base"] == {"completed": 0, "total": 3}
-        assert ready["progress"]["memory"] == {"completed": 0, "total": None}
+        assert ready["progress"]["analysis"] == {
+            "completed": 1,
+            "total": 1,
+            "failed": 0,
+        }
+        assert ready["progress"]["knowledge_base"] == {
+            "completed": 0,
+            "total": 1,
+            "failed": 0,
+        }
+        assert ready["progress"]["memory"] == {
+            "completed": 0,
+            "total": None,
+            "failed": 0,
+        }
         await host.service.use_collected(task["id"], "fixture")
         applied = await settled(
             host.service, task["id"], ("completed", "partial", "failed")
         )
-        assert applied["progress"]["knowledge_base"] == {"completed": 3, "total": 3}
-        assert applied["progress"]["memory"] == {"completed": 1, "total": 1}
+        assert applied["progress"]["knowledge_base"] == {
+            "completed": 1,
+            "total": 1,
+            "failed": 0,
+        }
+        assert applied["progress"]["memory"] == {
+            "completed": 1,
+            "total": 1,
+            "failed": 0,
+        }
         for snapshot in (collecting, analyzing, ready, applied):
             for progress in snapshot["progress"].values():
                 assert (
@@ -1260,7 +1344,7 @@ async def test_apply_uses_real_persona_kb_without_changing_bot_settings(
     assert created.custom_error_message is None
     kb = await host.knowledge.get_kb(result["outputs"]["knowledge_base"]["id"])
     assert kb.kb.kb_name != "官方知识库"
-    assert len(await kb.list_documents()) == 3
+    assert len(await kb.list_documents()) == 1
     assert "fixture-secret" not in str(
         [await kb.get_chunks_by_doc_id(doc.doc_id) for doc in await kb.list_documents()]
     )
@@ -1278,7 +1362,7 @@ async def test_apply_uses_real_persona_kb_without_changing_bot_settings(
         host.service, task["id"], ("completed", "partial", "failed")
     )
     assert repeated["outputs"]["persona"]["id"] == created.persona_id
-    assert len(await kb.list_documents()) == 3
+    assert len(await kb.list_documents()) == 1
     assert len(await host.persona.get_all_personas()) == 2
 
 
@@ -1349,9 +1433,13 @@ async def test_output_branches_enter_together_and_retry_only_the_failed_branch(
         }
     assert len(await host.persona.get_all_personas()) == 2
     kb = await host.knowledge.get_kb(result["outputs"]["knowledge_base"]["id"])
-    assert len(await kb.list_documents()) == 3 and len(remote.sources) == 1
-    assert result["progress"]["knowledge_base"] == {"completed": 3, "total": 3}
-    assert result["progress"]["memory"] == {"completed": 1, "total": 1}
+    assert len(await kb.list_documents()) == 1 and len(remote.sources) == 1
+    assert result["progress"]["knowledge_base"] == {
+        "completed": 1,
+        "total": 1,
+        "failed": 0,
+    }
+    assert result["progress"]["memory"] == {"completed": 1, "total": 1, "failed": 0}
 
 
 @pytest.mark.asyncio
@@ -1515,11 +1603,12 @@ async def test_memory_batches_use_two_bounded_calls(
             return response
         source_id = payload["materials"][0]["source_id"]
         value = json.loads(response.completion_text)
-        value["facts"] = [
+        value["memories"] = [
             {
                 "text": f"Synthetic fact {source_id}:{index}" + "x" * padding,
                 "source_ids": [source_id],
-                "supported": True,
+                "as_of": None,
+                "status": "current",
             }
             for index in range(facts_per_analysis)
         ]
@@ -1573,6 +1662,7 @@ async def test_memory_batches_use_two_bounded_calls(
     assert result["progress"]["memory"] == {
         "completed": fact_count,
         "total": fact_count,
+        "failed": 0,
     }
 
 
@@ -1644,10 +1734,10 @@ async def test_memory_waits_for_native_receipt_and_preserves_owner_reviewed_sele
     )
     assert len(remote.sources) == 2
     assert {message["role"] for message in remote.sources.values()} == {"user"}
-    assert {message["created_at"] for message in remote.sources.values()} == {
-        "2025-01-02T03:04:05+00:00"
-    }
-    assert "owner-reviewed" in str(remote.sources).lower()
+    assert {message["created_at"] for message in remote.sources.values()} == {None}
+    assert "generated initialization summary" in str(remote.sources).lower()
+    assert "owner-reviewed" not in str(remote.sources).lower()
+    assert "2025-01-02T03:04:05+00:00" in str(remote.sources)
     assert "An automated sample" not in str(remote.sources)
     remote.finish.set()
     applied = await settled(
@@ -1662,7 +1752,7 @@ async def test_memory_waits_for_native_receipt_and_preserves_owner_reviewed_sele
 
 
 @pytest.mark.asyncio
-async def test_bounded_merge_uses_late_batches_in_the_unified_persona(host):
+async def test_bounded_consolidation_keeps_late_responsibilities_and_memory(host):
     host.employee.pages["messages"] = [
         page(
             [
@@ -1676,56 +1766,44 @@ async def test_bounded_merge_uses_late_batches_in_the_unified_persona(host):
     async def summarize(**kwargs):
         payload = json.loads(kwargs["prompt"])
         calls.append(payload)
+        value = fixture_model_value(payload)
         if "materials" in payload:
-            references = list(
-                dict.fromkeys(x["source_id"] for x in payload["materials"])
-            )
-            late = "messages:late" in references
-            prompt = "Late project responsibility." if late else "Earlier work style."
-            facts = [
-                {
-                    "text": "Late project" if late else "Earlier work",
-                    "source_ids": references,
-                    "supported": True,
-                }
-            ]
-        else:
-            assert "analyses" in payload
-            late = any(
-                "Late project" in x["persona_prompt"] for x in payload["analyses"]
-            )
-            prompt = (
-                "Unified style and Late project responsibility."
-                if late
-                else "Unified earlier work style."
-            )
-            facts = [fact for note in payload["analyses"] for fact in note["facts"]]
-        return LLMResponse(
-            role="assistant",
-            completion_text=json.dumps(
-                {
-                    "persona_prompt": prompt,
-                    "responsibilities": [],
-                    "capabilities": [],
-                    "work_topics": [],
-                    "facts": facts,
-                    "examples": [],
-                }
-            ),
-        )
+            value = {kind: [] for kind in ("knowledge", "profile", "style", "memories")}
+            for item in {
+                item["source_id"]: item for item in payload["materials"]
+            }.values():
+                late = item["source_id"] == "messages:late"
+                value["profile"].append(
+                    {
+                        "kind": "responsibility",
+                        "text": "Late project responsibility"
+                        if late
+                        else "Earlier work responsibility",
+                        "source_ids": [item["source_id"]],
+                        "as_of": None,
+                        "status": "current",
+                    }
+                )
+                value["memories"].append(
+                    {
+                        "text": "Late project" if late else "Earlier work",
+                        "source_ids": [item["source_id"]],
+                        "as_of": None,
+                        "status": "current",
+                    }
+                )
+        return LLMResponse(role="assistant", completion_text=json.dumps(value))
 
     host.model.text_chat = summarize
     task = await host.service.start("fixture")
     result = await settled(host.service, task["id"])
     assert result["status"] == "ready", result
-    assert (
-        result["draft"]["persona_prompt"]
-        == "Unified style and Late project responsibility."
-    )
-    assert any("analyses" in call for call in calls)
+    assert "Late project responsibility" in result["draft"]["persona_prompt"]
+    assert "Earlier work responsibility" in result["draft"]["persona_prompt"]
+    assert any("candidates" in call for call in calls)
     assert any(fact["text"] == "Late project" for fact in result["draft"]["facts"])
     assert all(
-        len(json.dumps(call, ensure_ascii=False))
+        len(json.dumps(call, ensure_ascii=False, separators=(",", ":")))
         <= (64000 if "materials" in call else 30000)
         for call in calls
     )
@@ -1733,7 +1811,7 @@ async def test_bounded_merge_uses_late_batches_in_the_unified_persona(host):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "invalid", ["format", "empty", "wrong_type", "blank_persona", "unknown_evidence"]
+    "invalid", ["format", "empty", "wrong_type", "blank_statement", "unknown_evidence"]
 )
 async def test_analysis_corrects_one_invalid_response_without_replaying_it(
     host, monkeypatch, caplog, invalid
@@ -1760,10 +1838,10 @@ async def test_analysis_corrects_one_invalid_response_without_replaying_it(
                 response.completion_text = 123
             else:
                 value = json.loads(response.completion_text)
-                if invalid == "blank_persona":
-                    value["persona_prompt"] = " \n\t"
+                if invalid == "blank_statement":
+                    value["memories"][0]["text"] = " \n\t"
                 else:
-                    value["facts"][0]["source_ids"] = ["synthetic-invalid-response"]
+                    value["memories"][0]["source_ids"] = ["synthetic-invalid-response"]
                 response.completion_text = json.dumps(value)
         return response
 
@@ -1771,26 +1849,29 @@ async def test_analysis_corrects_one_invalid_response_without_replaying_it(
     task = await host.service.start("fixture")
     result = await settled(host.service, task["id"])
     assert result["status"] == "ready", result
-    assert len(host.model.calls) == 2
-    first, corrected = host.model.calls
+    leaf_calls = [
+        call for call in host.model.calls if "materials" in json.loads(call["prompt"])
+    ]
+    assert len(leaf_calls) == 2
+    first, corrected = leaf_calls
     assert first["prompt"] == corrected["prompt"]
     assert all(
         call["contexts"] == [] and call["func_tool"] is None
         for call in (first, corrected)
     )
     assert "synthetic-invalid-response" not in str(corrected)
-    assert analysis_timeouts == [120]
+    assert analysis_timeouts == [120, 120]
     assert len(host.service._tasks[task["id"]]["_analysis"]) == 1
     warnings = [
         entry.getMessage()
         for entry in caplog.records
-        if "Virtual-person analysis rejected" in entry.getMessage()
+        if "Virtual-person extraction rejected" in entry.getMessage()
     ]
     reason = {
         "format": "invalid_json",
         "empty": "empty_output",
         "wrong_type": "empty_output",
-        "blank_persona": "invalid_structure",
+        "blank_statement": "invalid_structure",
         "unknown_evidence": "invalid_evidence",
     }[invalid]
     assert len(warnings) == 1 and f"reason={reason}" in warnings[0]
@@ -1798,11 +1879,15 @@ async def test_analysis_corrects_one_invalid_response_without_replaying_it(
     if invalid in {"empty", "wrong_type"}:
         assert "output_chars=0" in warnings[0]
     assert "synthetic-invalid-response" not in caplog.text
+    completed_model_calls = len(host.model.calls)
     await host.service.cancel(task["id"])
     repeated = await host.service.start("fixture")
     cached = await settled(host.service, repeated["id"])
     assert cached["status"] == "ready" and cached["draft"] == result["draft"]
-    assert len(host.model.calls) == 2 and analysis_timeouts == [120]
+    assert len(host.model.calls) == completed_model_calls and analysis_timeouts == [
+        120,
+        120,
+    ]
     assert all(output["completed"] == 0 for output in cached["outputs"].values())
 
 
@@ -1819,7 +1904,7 @@ async def test_analysis_stops_after_two_invalid_responses_and_keeps_sources(host
     task = await host.service.start("fixture")
     result = await settled(host.service, task["id"])
     record = host.service._tasks[task["id"]]
-    assert result["status"] == "failed" and result["stage"] == "INVALID_ANALYSIS"
+    assert result["status"] == "failed" and result["stage"] == "NO_VALID_ANALYSIS"
     assert len(host.model.calls) == 2
     assert len(record["_materials"]) == 3 and record["_analysis"] == [None]
     assert all(output["completed"] == 0 for output in result["outputs"].values())
@@ -1841,12 +1926,15 @@ async def test_analysis_transport_failure_does_not_trigger_content_correction(
     host.model.text_chat = summarize
     task = await host.service.start("fixture")
     result = await settled(host.service, task["id"])
-    assert result["status"] == "failed" and result["stage"] == "INITIALIZATION_FAILED"
-    assert len(host.model.calls) == 3
-    assert len({call["system_prompt"] for call in host.model.calls}) == 1
+    assert result["status"] == "failed" and result["stage"] == "NO_VALID_ANALYSIS"
+    leaf_calls = [
+        call for call in host.model.calls if "materials" in json.loads(call["prompt"])
+    ]
+    assert len(leaf_calls) == 3
+    assert len({call["system_prompt"] for call in leaf_calls}) == 1
     assert all(call["request_max_retries"] == 1 for call in host.model.calls)
     assert host.service._tasks[task["id"]]["_analysis"] == [None]
-    assert "Virtual-person analysis rejected" not in caplog.text
+    assert "Virtual-person extraction rejected" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -1873,7 +1961,7 @@ async def test_analysis_retries_only_transient_http_errors(
     assert len(host.model.calls) == attempts
     assert len({call["system_prompt"] for call in host.model.calls}) == 1
     assert "fixture-private-error" not in caplog.text
-    assert "Virtual-person analysis rejected" not in caplog.text
+    assert "Virtual-person extraction rejected" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -1894,104 +1982,81 @@ async def test_analysis_can_recover_inside_its_finite_transport_budget(
     task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     assert ready["status"] == "ready", ready
-    assert len(host.model.calls) == 3
-    assert len({call["system_prompt"] for call in host.model.calls}) == 1
+    leaf_calls = [
+        call for call in host.model.calls if "materials" in json.loads(call["prompt"])
+    ]
+    assert len(leaf_calls) == 3
+    assert len({call["system_prompt"] for call in leaf_calls}) == 1
 
 
 def bounded_analysis_response(payload):
-    references = (
-        [item["source_id"] for item in payload["materials"]]
-        if "materials" in payload
-        else [
-            source_id
-            for note in payload["analyses"]
-            for fact in note["facts"]
-            for source_id in fact["source_ids"]
-        ]
-    )
     return LLMResponse(
-        role="assistant",
-        completion_text=json.dumps(
-            {
-                "persona_prompt": "Use concise replies.",
-                "responsibilities": [],
-                "capabilities": [],
-                "work_topics": [],
-                "facts": [
-                    {
-                        "text": "Uses concise replies",
-                        "source_ids": list(dict.fromkeys(references)),
-                        "supported": True,
-                    }
-                ],
-                "examples": [],
-            }
-        ),
+        role="assistant", completion_text=json.dumps(fixture_model_value(payload))
     )
 
 
 def synthetic_batch_response(payload):
-    response = bounded_analysis_response(payload)
-    value = json.loads(response.completion_text)
-    marker = (
-        payload["materials"][0]["text"][:6]
-        if "materials" in payload
-        else payload["analyses"][0]["persona_prompt"].removeprefix("Summary ")
-    )
-    value["persona_prompt"] = "Summary " + marker
-    value["facts"][0]["text"] = "Synthetic fact " + marker
-    value["facts"][0]["source_ids"] = value["facts"][0]["source_ids"][:1]
-    response.completion_text = json.dumps(value)
-    return response
+    if "materials" in payload:
+        item = payload["materials"][0]
+        value = {
+            "knowledge": [],
+            "profile": [],
+            "style": [],
+            "memories": [
+                {
+                    "text": "Synthetic fact " + item["text"][:6],
+                    "source_ids": [item["source_id"]],
+                    "as_of": None,
+                    "status": "current",
+                }
+            ],
+        }
+    else:
+        value = fixture_model_value(payload)
+    return LLMResponse(role="assistant", completion_text=json.dumps(value))
 
 
 @pytest.mark.asyncio
 async def test_synthetic_initialization_performance_acceptance(host, monkeypatch):
     remote = enable_memory(host)
     remote.finish.set()
-    delay, runs = 0.005, []
-    text = "".join(f"{index:06d}" + "x" * 5994 for index in range(480))
+    delay, runs, semantics = 0.01, [], []
+    phrase = "Fixture speaking style."
+    text = "".join(
+        f"{index:06d}" + phrase + "x" * (5994 - len(phrase)) for index in range(480)
+    )
     host.employee.pages["documents"] = [page()]
-    group_notes = analysis_module.merge_groups
-
-    def pair_groups(notes, *, budget):
-        return [notes[offset : offset + 2] for offset in range(0, len(notes), 2)]
-
-    for label, concurrency, budget, expected_batches, expected_calls in (
-        ("baseline", 1, 18000, 240, 479),
-        ("optimized", 6, 64000, 48, 55),
+    for label, concurrency, budget, expected_batches in (
+        ("baseline", 1, 18000, 240),
+        ("optimized", 6, 64000, 48),
     ):
         monkeypatch.setattr(module, "ANALYSIS_CONCURRENCY", concurrency)
         monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", budget)
-        monkeypatch.setattr(
-            module, "merge_groups", pair_groups if label == "baseline" else group_notes
-        )
+        owner = f"benchmark-owner-{concurrency}"
+        host.employee.identity["open_id"] = owner
         host.employee.pages["messages"] = [
-            page([material(f"messages:benchmark-{concurrency}", text)])
+            page([material(f"messages:benchmark-{concurrency}", text, sender=owner)])
         ]
-        active = maximum = model_calls = 0
+        active = maximum = 0
+        calls = []
 
         async def summarize(**kwargs):
-            nonlocal active, maximum, model_calls
-            model_calls += 1
+            nonlocal active, maximum
+            calls.append(kwargs["prompt"])
             active += 1
             maximum = max(maximum, active)
             try:
                 await asyncio.sleep(delay)
                 payload = json.loads(kwargs["prompt"])
-                response = synthetic_batch_response(payload)
+                value = fixture_model_value(payload)
                 if "materials" in payload:
-                    value = json.loads(response.completion_text)
-                    value["facts"] = [
+                    value["style"][0]["examples"] = [
                         {
-                            "text": "Synthetic fact " + item["text"][:6],
-                            "source_ids": [item["source_id"]],
-                            "supported": True,
+                            "source_id": payload["materials"][0]["source_id"],
+                            "quote": phrase,
                         }
-                        for item in payload["materials"]
                     ]
-                    response.completion_text = json.dumps(value)
-                return response
+                return LLMResponse(role="assistant", completion_text=json.dumps(value))
             finally:
                 active -= 1
 
@@ -2004,26 +2069,39 @@ async def test_synthetic_initialization_performance_acceptance(host, monkeypatch
         assert ready["progress"]["analysis"] == {
             "completed": expected_batches,
             "total": expected_batches,
+            "failed": 0,
         }
-        assert len(ready["draft"]["facts"]) == 480
+        assert (
+            len(ready["draft"]["knowledge"]) == 1 and len(ready["draft"]["facts"]) == 2
+        )
+        semantics.append(
+            (
+                ready["draft"]["persona_prompt"],
+                [(fact["text"], fact["supported"]) for fact in ready["draft"]["facts"]],
+                [
+                    section["text"]
+                    for section in ready["draft"]["knowledge"][0]["sections"]
+                ],
+            )
+        )
         await host.service.use_collected(task["id"], "fixture")
         applied = await settled(
             host.service, task["id"], ("completed", "partial", "failed"), timeout=30
         )
-        total_seconds = time.perf_counter() - began
         assert all(
             output["status"] == "completed" for output in applied["outputs"].values()
         ), applied
-        assert applied["outputs"]["memory"]["completed"] == 480
         kb = await host.knowledge.get_kb(applied["outputs"]["knowledge_base"]["id"])
-        document = next(
-            document
-            for document in await kb.list_documents()
-            if document.doc_name == f"messages:benchmark-{concurrency}.md"
+        documents = await kb.list_documents()
+        assert (
+            len(documents) == 1 and documents[0].doc_name == "Fixture work handbook.md"
         )
-        assert document.chunk_count == 2400
+        assert applied["outputs"]["memory"]["completed"] == 1
         assert maximum == concurrency and active == 0
-        assert model_calls == expected_calls
+        assert len(calls) == len(set(calls)), "An identical model request was repeated"
+        assert (
+            sum("materials" in json.loads(call) for call in calls) == expected_batches
+        )
         runs.append(
             {
                 "mode": label,
@@ -2032,15 +2110,17 @@ async def test_synthetic_initialization_performance_acceptance(host, monkeypatch
                 "batches": expected_batches,
                 "model_delay_seconds": delay,
                 "analysis_seconds": round(analysis_seconds, 4),
-                "total_seconds": round(total_seconds, 4),
+                "total_seconds": round(time.perf_counter() - began, 4),
                 "max_active": maximum,
-                "model_calls": model_calls,
+                "model_calls": len(calls),
                 "memory_facts": applied["outputs"]["memory"]["completed"],
-                "knowledge_chunks": document.chunk_count,
+                "knowledge_documents": len(documents),
+                "knowledge_chunks": documents[0].chunk_count,
             }
         )
-        await host.service.cancel(task["id"])
+    assert semantics[0] == semantics[1]
     assert runs[1]["model_calls"] < runs[0]["model_calls"]
+    assert runs[1]["analysis_seconds"] < runs[0]["analysis_seconds"]
     print(
         json.dumps(
             {
@@ -2059,11 +2139,12 @@ async def test_thousand_analysis_batches_keep_scheduling_bounded(host, monkeypat
     text = "".join(f"{index:06d}" + "x" * 5994 for index in range(batch_count))
     host.employee.pages["messages"] = [page([material("messages:scale", text)])]
     host.employee.pages["documents"] = [page()]
-    active = maximum = model_calls = 0
+    active = maximum = 0
+    calls = []
 
     async def summarize(**kwargs):
-        nonlocal active, maximum, model_calls
-        model_calls += 1
+        nonlocal active, maximum
+        calls.append(kwargs["prompt"])
         active += 1
         maximum = max(maximum, active)
         try:
@@ -2080,9 +2161,13 @@ async def test_thousand_analysis_batches_keep_scheduling_bounded(host, monkeypat
     assert ready["progress"]["analysis"] == {
         "completed": batch_count,
         "total": batch_count,
+        "failed": 0,
     }
     assert maximum == 6 and active == 0
-    assert model_calls == 1144
+    assert len(ready["draft"]["facts"]) == batch_count
+    assert sum("materials" in json.loads(call) for call in calls) == batch_count
+    assert batch_count < len(calls) < 2 * batch_count
+    assert len(calls) == len(set(calls))
     print(
         json.dumps(
             {
@@ -2090,7 +2175,7 @@ async def test_thousand_analysis_batches_keep_scheduling_bounded(host, monkeypat
                 "batches": batch_count,
                 "seconds": round(time.perf_counter() - began, 4),
                 "max_active": maximum,
-                "model_calls": model_calls,
+                "model_calls": len(calls),
             }
         )
     )
@@ -2181,13 +2266,22 @@ async def test_analysis_retry_keeps_completed_batches_without_collecting_again(
                     break
                 await asyncio.sleep(0.01)
         assert record["_analysis"][0] is None
-        assert current["progress"]["analysis"] == {"completed": 2, "total": 3}
+        assert current["progress"]["analysis"] == {
+            "completed": 2,
+            "total": 3,
+            "failed": 0,
+        }
         completed = copy.deepcopy(record["_analysis"][1:])
         if interruption == "failure":
             release.set()
             failed = await settled(host.service, task["id"])
-            assert failed["status"] == "failed"
-            assert failed["stage"] == "INVALID_ANALYSIS"
+            assert failed["status"] == "ready"
+            assert failed["progress"]["analysis"] == {
+                "completed": 2,
+                "total": 3,
+                "failed": 1,
+            }
+            assert record["_analysis_failures"] == {"0": "INVALID_ANALYSIS"}
         else:
             cancelled = await host.service.cancel(task["id"])
             assert cancelled["status"] == "cancelled"
@@ -2223,105 +2317,140 @@ async def test_analysis_retry_keeps_completed_batches_without_collecting_again(
 
 
 @pytest.mark.asyncio
-async def test_saved_analysis_prefix_keeps_its_45_notes_when_missing_work_resumes(
-    host, monkeypatch
+async def test_trial_unfrozen_analysis_upgrade_preserves_archives_and_owned_imports(
+    host,
 ):
-    monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 18000)
-    text = "".join(f"{index:06d}" + "x" * 5994 for index in range(96))
-    host.employee.pages["messages"] = [page([material("messages:saved-prefix", text)])]
-    host.employee.pages["documents"] = [page()]
-    analyzed = []
-
-    async def summarize(**kwargs):
-        payload = json.loads(kwargs["prompt"])
-        if "materials" in payload:
-            analyzed.append(payload["materials"][0]["text"][:6])
-        return synthetic_batch_response(payload)
-
-    host.model.text_chat = summarize
+    remote = enable_memory(host)
+    remote.finish.set()
     task = await host.service.start("fixture")
-    ready = await settled(host.service, task["id"])
-    assert ready["status"] == "ready", ready
+    await settled(host.service, task["id"])
     record = copy.deepcopy(host.service._tasks[task["id"]])
-    prefix = copy.deepcopy(record["_analysis"][:45])
-    record.update(
-        status="cancelled", stage="cancelled", draft=None, _analysis=prefix, _merges=[]
+    identity, owner = await host.service._owner(record)
+    kb = await host.knowledge.create_kb(
+        owner["kb_name"], embedding_provider_id="haulbot_local_embedding"
     )
-    record.pop("_analysis_total", None)
-    record.pop("_merge_total", None)
-    record.pop("_analysis_plan", None)
-    record.pop("_analysis_budget", None)
+    old = await kb.upload_document(
+        "Trial raw import.md",
+        None,
+        "md",
+        pre_chunked_text=["Installed trial raw fixture"],
+    )
+    owner["kb_id"] = kb.kb.kb_id
+    owner["documents"]["messages:own"] = {
+        "doc_id": old.doc_id,
+        "document_hash": await kb.document_fingerprint(old.doc_id),
+        "completed": True,
+        "cleanup": [],
+    }
+    await host.service._save_owner(identity, owner)
+    preserved = {
+        key: copy.deepcopy(record[key])
+        for key in ("_materials", "_sources", "counts", "created_at")
+    }
+    snapshots = {
+        name: (host.service.root / task["id"] / name).read_bytes()
+        for name in record["_materials"].values()
+    }
     collection_calls = copy.deepcopy(host.employee.calls)
+    record.update(
+        status="failed",
+        stage="INVALID_ANALYSIS",
+        draft={"persona_prompt": "Old trial prompt"},
+        _analysis=[
+            {
+                "persona_prompt": "Old trial summary",
+                "facts": [],
+                "examples": [],
+                "_input_hash": str(index),
+            }
+            for index in range(45)
+        ],
+        _analysis_plan=[2] * 331,
+        _analysis_total=331,
+        _merges=[],
+    )
+    record.pop("_analysis_contract", None)
+    record.pop("_analysis_uncovered_sources", None)
     await host.service.close()
-    monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 64000)
     await host.db.insert_preference_or_update(
         "virtual_person", task["id"], "task", record
     )
-    analyzed.clear()
+    host.model.calls.clear()
     resumed = VirtualPersonService(host.core, host.db)
     try:
         await resumed.initialize()
-        await resumed.retry(task["id"])
-        restored = await settled(resumed, task["id"])
-        assert restored["status"] == "ready", restored
-        notes = resumed._tasks[task["id"]]["_analysis"]
-        assert notes[:45] == prefix and len(notes) == 46
-        assert analyzed == ["000090"]
-        assert resumed._tasks[task["id"]]["_analysis_plan"] == [2] * 45 + [6]
-        assert host.employee.calls == collection_calls
-        assert restored["progress"]["analysis"] == {"completed": 46, "total": 46}
+        restored = resumed._tasks[task["id"]]
+        assert restored["_analysis"] == [] and restored["_analysis_plan"] is None
+        assert restored["draft"] is None and restored["stage"] == "CURATION_REQUIRED"
+        assert {key: restored[key] for key in preserved} == preserved
+        saved_owner = await host.db.get_preference("virtual_person", identity, "owner")
+        assert saved_owner.value == owner
+        assert await kb.get_document(old.doc_id) is not None
+        await resumed.use_collected(task["id"], "fixture")
+        result = await settled(resumed, task["id"], ("completed", "partial", "failed"))
+        assert result["outputs"]["knowledge_base"]["status"] == "completed", result
+        assert restored["_analysis_contract"] == module.ANALYSIS_CONTRACT
+        assert (
+            len(restored["_analysis"]) == 1 and "knowledge" in restored["_analysis"][0]
+        )
+        assert host.model.calls and host.employee.calls == collection_calls
+        assert {key: restored[key] for key in preserved} == preserved
+        assert snapshots == {
+            name: (resumed.root / task["id"] / name).read_bytes() for name in snapshots
+        }
+        assert await kb.get_document(old.doc_id) is None
+        assert len(await kb.list_documents()) == 1
     finally:
         await resumed.close()
 
 
 @pytest.mark.asyncio
-async def test_merge_groups_run_concurrently_after_their_whole_input_level(host):
+async def test_consolidation_groups_run_concurrently_after_all_leaf_checkpoints(host):
     text = "".join(f"{index:06d}" + "x" * 5994 for index in range(480))
     host.employee.pages["messages"] = [page([material("messages:ordered", text)])]
     host.employee.pages["documents"] = [page()]
-    active, maximum, finished = {}, {}, []
+    active = maximum = 0
+    arrivals, finished = [], []
 
     async def summarize(**kwargs):
+        nonlocal active, maximum
         payload = json.loads(kwargs["prompt"])
-        if "analyses" in payload:
-            level = 0 if len(payload["analyses"]) == 8 else 1
-            record = host.service._tasks[task["id"]]
-            previous = record["_analysis"] if level == 0 else record["_merges"][0]
-            assert all(note is not None for note in previous)
-            active[level] = active.get(level, 0) + 1
-            maximum[level] = max(maximum.get(level, 0), active[level])
+        if "candidates" in payload:
+            assert all(
+                note is not None
+                for note in host.service._tasks[task["id"]]["_analysis"]
+            )
+            index = len(arrivals)
+            arrivals.append(payload)
+            active += 1
+            maximum = max(maximum, active)
             try:
-                first = int(
-                    payload["analyses"][0]["persona_prompt"].removeprefix("Summary ")
-                )
-                await asyncio.sleep((480 - first) / 10000)
-                finished.append((level, first))
+                await asyncio.sleep((7 - index) * 0.02)
+                finished.append(index)
             finally:
-                active[level] -= 1
+                active -= 1
         return synthetic_batch_response(payload)
 
     host.model.text_chat = summarize
     task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     assert ready["status"] == "ready", ready
-    assert maximum[0] == 6 and not any(active.values())
-    assert [first for level, first in finished if level == 0] == list(
-        range(400, -1, -80)
-    )
+    assert maximum == 6 and active == 0
+    assert len(arrivals) == 6 and sorted(finished) == list(range(6))
+    assert finished != list(range(6))
+    assert {fact["text"] for fact in ready["draft"]["facts"]} == {
+        f"Synthetic fact {index:06d}" for index in range(0, 480, 10)
+    }
     record = host.service._tasks[task["id"]]
-    assert [note["persona_prompt"] for note in record["_analysis"]] == [
-        f"Summary {index:06d}" for index in range(0, 480, 10)
-    ]
-    assert [note["persona_prompt"] for note in record["_merges"][0]] == [
-        f"Summary {index:06d}" for index in range(0, 480, 80)
-    ]
-    assert ready["progress"]["analysis"] == {"completed": 48, "total": 48}
-    assert ready["progress"]["merge"] == {"completed": 7, "total": 7}
+    assert len(record["_analysis"]) == 48 and all(record["_analysis"])
+    assert len(record["_merges"][0]) == len(arrivals)
+    assert ready["progress"]["analysis"] == {"completed": 48, "total": 48, "failed": 0}
+    assert ready["progress"]["merge"] == {"completed": 6, "total": 6, "failed": 0}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalid", ["format", "blank_persona"])
-async def test_analysis_merge_corrects_invalid_response_with_the_same_evidence(
+@pytest.mark.parametrize("invalid", ["format", "unknown_input"])
+async def test_consolidation_corrects_invalid_response_with_the_same_candidates(
     host, monkeypatch, invalid
 ):
     monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 18000)
@@ -2338,18 +2467,17 @@ async def test_analysis_merge_corrects_invalid_response_with_the_same_evidence(
 
     async def summarize(**kwargs):
         payload = json.loads(kwargs["prompt"])
-        if "analyses" in payload:
+        response = synthetic_batch_response(payload)
+        if "candidates" in payload:
             merges.append(copy.deepcopy(kwargs))
             if len(merges) == 1:
-                response = bounded_analysis_response(payload)
                 if invalid == "format":
                     response.completion_text = "invalid-json"
                 else:
                     value = json.loads(response.completion_text)
-                    value["persona_prompt"] = " \n\t"
+                    value["memories"][0]["input_ids"] = ["unknown-candidate"]
                     response.completion_text = json.dumps(value)
-                return response
-        return bounded_analysis_response(payload)
+        return response
 
     host.model.text_chat = summarize
     task = await host.service.start("fixture")
@@ -2358,6 +2486,7 @@ async def test_analysis_merge_corrects_invalid_response_with_the_same_evidence(
     assert len(merges) == 2 and merges[0]["prompt"] == merges[1]["prompt"]
     record = host.service._tasks[task["id"]]
     assert len(record["_analysis"]) == 2 and len(record["_merges"][0]) == 1
+    assert not record["_merge_failures"] and len(result["draft"]["facts"]) == 2
 
 
 @pytest.mark.asyncio
@@ -2439,7 +2568,7 @@ async def test_lost_memory_ack_retries_frozen_data_without_duplicate_outputs(hos
     assert len(remote.sources) == 1 and len(host.model.calls) == model_calls
     assert len(await host.persona.get_all_personas()) == 2
     kb = await host.knowledge.get_kb(result["outputs"]["knowledge_base"]["id"])
-    assert len(await kb.list_documents()) == 3
+    assert len(await kb.list_documents()) == 1
 
 
 @pytest.mark.asyncio
@@ -2881,13 +3010,16 @@ async def test_repeat_initialization_preserves_manual_persona_edits_and_source_v
     old_source = next(
         doc.doc_id
         for doc in await kb.list_documents()
-        if doc.doc_name == "messages:own.md"
+        if doc.doc_name == "Fixture work handbook.md"
     )
     manual_document = await kb.upload_document(
         "manual.md", b"Manually maintained knowledge", "md"
     )
     host.employee.pages["messages"][1]["items"][0]["text"] = (
         "I prefer concise replies. Updated work material."
+    )
+    host.employee.pages["messages"][1]["items"][0]["modified_at"] = (
+        "2025-01-03T03:04:05+00:00"
     )
     repeated = await host.service.start("fixture")
     await settled(host.service, repeated["id"])
@@ -2898,7 +3030,7 @@ async def test_repeat_initialization_preserves_manual_persona_edits_and_source_v
     assert updated["outputs"]["knowledge_base"]["id"] == kb.kb.kb_id
     assert await kb.get_document(old_source) is None
     assert await kb.get_document(manual_document.doc_id) is not None
-    assert len(await kb.list_documents()) == 4
+    assert len(await kb.list_documents()) == 2
     persona_id = first["outputs"]["persona"]["id"]
     await host.persona.update_persona(
         persona_id, system_prompt="A manual revision", tools=[]
@@ -2912,7 +3044,7 @@ async def test_repeat_initialization_preserves_manual_persona_edits_and_source_v
     assert conflict["outputs"]["memory"]["status"] == "completed"
     current = await host.persona.get_persona(persona_id)
     assert current.system_prompt == "A manual revision" and current.tools == []
-    assert len(await kb.list_documents()) == 4
+    assert len(await kb.list_documents()) == 2
 
 
 @pytest.mark.asyncio
@@ -2937,10 +3069,12 @@ async def test_changed_managed_document_is_preserved_and_reported_as_conflict(ho
     first = await settled(host.service, task["id"], ("completed", "partial", "failed"))
     kb = await host.knowledge.get_kb(first["outputs"]["knowledge_base"]["id"])
     own = next(
-        doc for doc in await kb.list_documents() if doc.doc_name == "messages:own.md"
+        doc
+        for doc in await kb.list_documents()
+        if doc.doc_name == "Fixture work handbook.md"
     )
-    chunk = (await kb.get_chunks_by_doc_id(own.doc_id))[0]
-    await kb.delete_chunk(chunk["chunk_id"], own.doc_id)
+    for chunk in await kb.get_chunks_by_doc_id(own.doc_id):
+        await kb.delete_chunk(chunk["chunk_id"], own.doc_id)
     host.employee.pages["messages"][1]["items"][0]["text"] += " A changed source."
     repeated = await host.service.start("fixture")
     await settled(host.service, repeated["id"])
@@ -2951,7 +3085,7 @@ async def test_changed_managed_document_is_preserved_and_reported_as_conflict(ho
     assert result["outputs"]["knowledge_base"]["status"] == "conflict", result
     assert await kb.get_document(own.doc_id) is not None
     assert await kb.get_chunks_by_doc_id(own.doc_id) == []
-    assert len(await kb.list_documents()) == 3
+    assert len(await kb.list_documents()) == 1
 
 
 @pytest.mark.asyncio
@@ -3046,6 +3180,22 @@ async def test_new_initialization_waits_for_terminal_checkpoint_then_gets_a_new_
 async def test_superseded_application_cannot_restore_older_persona_or_knowledge(
     host, recover_paused
 ):
+    original_model = host.model.text_chat
+
+    async def summarize(**kwargs):
+        response = await original_model(**kwargs)
+        payload = json.loads(kwargs["prompt"])
+        if "materials" in payload and any(
+            "Newer source version." in item["text"] for item in payload["materials"]
+        ):
+            value = json.loads(response.completion_text)
+            value["knowledge"][0]["sections"][0]["text"] = (
+                "Confirmed newer dispatch procedure."
+            )
+            response.completion_text = json.dumps(value)
+        return response
+
+    host.model.text_chat = summarize
     host.employee.pages["documents"] = [page()]
     remote = enable_memory(host) if recover_paused else None
     first = await host.service.start("fixture")
@@ -3085,7 +3235,8 @@ async def test_superseded_application_cannot_restore_older_persona_or_knowledge(
         (document.doc_id, await kb.get_chunks_by_doc_id(document.doc_id))
         for document in await kb.list_documents()
     ]
-    assert "Newer source version." in str(expected_documents)
+    assert "Confirmed newer dispatch procedure." in str(expected_documents)
+    assert "Newer source version." not in str(expected_documents)
     expected_config = copy.deepcopy(dict(host.acm.default_conf))
 
     resumed = host.service
@@ -3168,7 +3319,7 @@ async def test_memory_stops_after_one_failed_native_archive_retry(host):
     assert result["outputs"]["memory"]["status"] == "failed", result
     assert [call["operation"] for call in remote.calls].count("tasks.retry") == 1
     assert [call["operation"] for call in remote.calls].count("ingest_turn") == 1
-    assert result["progress"]["memory"] == {"completed": 0, "total": 1}
+    assert result["progress"]["memory"] == {"completed": 0, "total": 1, "failed": 1}
 
 
 @pytest.mark.asyncio
@@ -3354,3 +3505,99 @@ async def test_employee_resources_stay_unique_across_models_and_display_name_cha
     assert repeated["outputs"]["knowledge_base"]["id"] == kb_id
     assert (await host.knowledge.get_kb(kb_id)).kb.kb_name == original_kb_name
     assert len(await host.persona.get_all_personas()) == 2
+
+
+@pytest.mark.asyncio
+async def test_partial_analysis_retry_adds_only_new_memory_and_keeps_completed_receipts(
+    host, monkeypatch
+):
+    monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 18000)
+    host.employee.pages["messages"] = [
+        page(
+            [
+                material(f"messages:increment-{index}", str(index) * 6000)
+                for index in range(3)
+            ]
+        )
+    ]
+    host.employee.pages["documents"] = [page()]
+    remote = enable_memory(host)
+    remote.finish.set()
+    failing = True
+    leaves = []
+
+    async def summarize(**kwargs):
+        payload = json.loads(kwargs["prompt"])
+        if "candidates" in payload:
+            return bounded_analysis_response(payload)
+        ids = tuple(item["source_id"] for item in payload["materials"])
+        leaves.append(ids)
+        second = "messages:increment-2" in ids
+        if failing and second:
+            return LLMResponse(role="assistant", completion_text="invalid-json")
+        value = {kind: [] for kind in ("knowledge", "profile", "style", "memories")}
+        value["memories"] = [
+            {
+                "text": "Second stable preference"
+                if second
+                else "First stable preference",
+                "source_ids": [ids[0]],
+                "as_of": None,
+                "status": "current",
+            }
+        ]
+        return LLMResponse(role="assistant", completion_text=json.dumps(value))
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    assert ready["status"] == "ready" and ready["progress"]["analysis"]["failed"] == 1
+    await host.service.use_collected(task["id"], "fixture")
+    first = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert first["outputs"]["memory"]["status"] == "completed", first
+    assert first["outputs"]["memory"]["completed"] == 1
+    receipts = copy.deepcopy(host.service._tasks[task["id"]]["_application"]["memory"])
+    assert len(receipts) == 1 and receipts[0]["completed"]
+    calls = copy.deepcopy(host.employee.calls)
+    previous_leaves = len(leaves)
+    failing = False
+    await host.service.retry(task["id"])
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["memory"]["status"] == "completed", result
+    assert result["outputs"]["memory"]["completed"] == 2
+    assert leaves[previous_leaves:] == [("messages:increment-2",)]
+    assert host.employee.calls == calls
+    assert [call["operation"] for call in remote.calls].count("ingest_turn") == 2
+    assert len(remote.sources) == 2
+    retained = host.service._tasks[task["id"]]["_application"]["memory"]
+    assert retained[0] == receipts[0] and all(
+        receipt["completed"] for receipt in retained
+    )
+
+
+@pytest.mark.asyncio
+async def test_all_noise_analysis_finishes_without_inventing_persona_or_memories(host):
+    remote = enable_memory(host)
+    remote.finish.set()
+
+    async def noise(**kwargs):
+        return LLMResponse(
+            role="assistant",
+            completion_text=json.dumps(
+                {kind: [] for kind in ("knowledge", "profile", "style", "memories")}
+            ),
+        )
+
+    host.model.text_chat = noise
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    assert ready["status"] == "ready", ready
+    assert ready["draft"]["knowledge"] == [] and ready["draft"]["facts"] == []
+    assert ready["draft"]["persona_prompt"] == ""
+    await host.service.use_collected(task["id"], "fixture")
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["status"] != "failed", result
+    assert result["outputs"]["knowledge_base"]["completed"] == 0
+    assert result["outputs"]["memory"]["status"] == "completed"
+    assert result["outputs"]["memory"]["completed"] == 0 and not remote.calls
+    assert len(await host.persona.get_all_personas()) == 1

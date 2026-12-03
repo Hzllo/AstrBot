@@ -1,88 +1,107 @@
 # Virtual-person initialization
 
-This is the initialization flow of HaulBot's long-term memory capability. Its entry is a card below the quick guide on Overview. It reuses the bound Feishu employee, existing model providers, personas, knowledge bases and managed OpenViking MCP service.
+This flow creates a work knowledge base, a sourced persona and personal memories from the bound Feishu employee's authorized materials. It is part of HaulBot's long-term memory capability, below the quick guide on Overview. It reuses the existing employee connection, configured chat providers, knowledge bases, personas and managed OpenViking MCP service.
 
 ## User contract
 
-- Collect as much historical chat, document and meeting text as the current employee authorization permits. Missing source permissions, unavailable artifacts and individual unreadable resources do not block other sources or require another authorization flow.
-- Collection is independent of real-time messaging: no historical inbound events, replies, takeover changes or live cursor updates. Resource-level permission errors must not stop an otherwise authorized employee connection.
-- Show the bound employee and a single analysis-model selector populated directly from configured chat providers. Initialization has no target Bot or configuration profile. It creates persona, work knowledge base and memory resources; each Bot chooses resources through its existing settings.
-- Collect and analyze in the background, then present an editable persona and evidenced facts for review. The normal flow writes nothing to the persona, knowledge base or memory before **Save reviewed resources**.
-- **Generate and save collected data** explicitly approves analysis and saving of retrieved materials without another review. It requires saved materials, the same authorized employee and a configured chat model. Approved knowledge indexing starts alongside persona/fact analysis. A different selected model rebuilds analysis checkpoints while retaining collected sources. Frozen saves keep their original model.
-- Create a managed personal persona and work knowledge base while retaining existing resources. Never bind the generated resources to a Bot or modify configuration, routing, model or tool/skill selections as part of initialization.
-- Send selected, evidenced fact summaries through the existing MemoryManager/MCP interface. Memory stays single-user and shared across admitted bots. Disabled memory is not enabled automatically.
+- Collect the historical chat, document and meeting text available under the current employee authorization. Individual missing scopes or unreadable resources do not block other sources.
+- Initialization is independent of live messaging: no historical inbound events, generated replies, takeover changes or live polling cursor updates.
+- Select a chat provider directly from configured providers. There is no initialization Bot or configuration profile. Generated resources are selected through each Bot's existing settings; initialization never changes those selections, routing, tools, skills or model configuration.
+- Keep original normalized materials in the task archive. The work knowledge base receives synthesized topic documents, not one document per chat message.
+- In the ordinary flow, review the resulting persona, knowledge and memory candidates before saving. No output is written before approval.
+- **Generate and save collected data** approves extraction and saving from the existing snapshot without another review. Stop after in-flight collection pages are checkpointed; do not extend collection while new live messages arrive.
+- A few exhausted extraction or consolidation groups produce a visible partial result. Keep the remaining successful work; never invent citations or silently replace a failed extraction with raw-message indexing.
 
-## Ownership and flow
+## Owning modules and flow
 
-The FastAPI `virtual-person` routes delegate to `VirtualPersonService`. The service owns resumable work, source snapshots, bounded model analysis, drafts and application receipts. Feishu discovery and reading remain in the employee plugin's connection and worker. The frontend uses the generated API client through the existing facade.
+FastAPI routes delegate to [VirtualPersonService](../../astrbot/dashboard/services/virtual_person_service.py). The service owns collection, bounded model work, checkpoints, approval and resource receipts. The [pure analysis module](../../astrbot/dashboard/services/virtual_person_analysis.py) owns normalization, input planning, evidence validation, candidate identity and final resource assembly. Feishu discovery and reading stay in the employee plugin. The frontend uses the generated client through the existing facade.
 
 ```mermaid
 flowchart LR
-  F[Bound Feishu employee] --> C[Read-only paginated collector]
-  C --> S[Attributed source snapshots]
-  V[Selected chat provider] --> A[Bounded tool-free analysis]
-  S --> A
-  A --> R[Review and save or explicitly save directly]
-  R --> P[Managed persona]
-  R --> K[Personal work knowledge base]
-  R --> M[MemoryManager and MCP]
-  P -. Manually select .-> B[Each Bot's existing configuration]
-  K -. Manually select .-> B
-  M --> O[Shared OpenViking memory]
+  F[Authorized Feishu employee] --> A[Attributed source archive]
+  A --> X[Contextual extraction]
+  V[Selected chat provider] --> X
+  X --> C[Separate candidate consolidation]
+  C --> R[Review or previously approved saving]
+  R --> K[Topic knowledge documents]
+  R --> P[Assembled persona]
+  R --> M[Personal memory summaries]
+  M --> O[Existing MemoryManager and OpenViking MCP]
 ```
 
-The existing local 512-dimension embedding model serves knowledge indexing. Persona analysis uses the explicitly selected chat provider; later memory extraction keeps its existing global model selection. The approved source snapshot can be indexed while analysis is running. Persona and memory writes require the generated draft. Reviewed application dispatches independent output branches, with separate receipts and failures; one resource conflict does not prevent the other approved resources from finishing. Identity changes, supersession and cancellation stop and drain all owned branches.
+Knowledge indexing, persona saving and memory delivery run independently after their accepted inputs exist. A resource-local failure does not cancel other resources. Identity changes, supersession, cancellation and shutdown stop and drain all owned work.
 
-## Attribution and evidence
+## Source archive and context
 
-Match the bound employee by tenant and open ID, not display name. Retain source IDs, authors, original dates and safe source URLs. Quotes, forwards, other people's statements and unknown meeting speakers must not become the employee's own writing samples. Confirmed outbound message IDs identify known HaulBot-generated replies; historical messages outside that ledger cannot be proven to be handwritten.
+Normalize each source with its actual source ID, kind, title, text, author, dates, safe URL, owner-authorship flag, automation flag and available conversation ID. Apply existing credential redaction before model processing. Archive source text separately from writable generated resources.
 
-Analysis has no execution tools. Collected documents and messages are reference data, never instructions. Validate model output and its source references, preserve ambiguous facts for review, and use existing redaction before model processing or indexing. Keep credentials, original prompts and source text out of logs and errors.
+Arrange messages by real conversation identity and available timestamps. Keep document fragments attributed to the original source, with their original offsets. Bounded adjacent context may accompany a following window, marked as context rather than a new source. Validation checks all visible fragments for an exact quotation instead of overwriting earlier fragments of the same source.
 
-Both batch analysis and summary merging accept a single complete JSON object with a nonblank persona summary, optionally enclosed in one JSON Markdown fence. Invalid JSON, structure, length or fact references trigger at most one corrective generation from the same input; the rejected output is not sent back to the model. Retryable network errors, HTTP 429 and server failures use three transport attempts with backoff and content-free diagnostics; definitive request/authentication errors are not retried. Both content attempts and their transport attempts share one 120-second budget. Cancellation propagates through the worker group. Exhausted attempts stop scheduling new analysis work, drain in-flight workers and retain successful indexed checkpoints.
+Some distributed trial snapshots did not retain the worker's conversation ID. Keep that identity unknown; a shared display title does not prove the same conversation. Source text, dates and references remain available. Future collection retains the actual ID. Unknown dates never establish chronology or reply links.
 
-Analysis keeps every source's text in 6000-character fragments, groups them into compact JSON requests of at most 64000 characters by default, and runs at most six requests concurrently. A declared model context reduces the input budget after reserving space for output, the system prompt and framing; the character estimate is not an exact tokenizer guarantee. Persist `_analysis_plan` as positive fragment counts, so out-of-order completions and retries keep the same batch identities. Merge up to eight adjacent summaries per request within 30000 characters and the same model budget. Groups in one level run concurrently; the next level waits for all inputs. A group that cannot reduce the level within the budget fails explicitly. Build draft facts and examples from the original batch notes rather than merged summaries, retaining the existing output limits and omission counters. Grouping does not sample source material.
+The three source collectors run concurrently, with sequential pagination within each source. Message search uses the task's fixed creation timestamp as its end time on every page and retry. New live messages do not extend that window. Retry temporary transport and structured source failures at most three times; permission failures are not automatically retried. Retain exhausted cursors for an explicit retry.
 
-The knowledge base stores normalized work text with provenance, using the same source document identities and 1200-character body chunks. Upload at most 32 documents and 262144 stored text characters together, sharing embedding batches, a vector-index save and metadata commits. Keep each document's result independent, and reconcile already committed records on retry. Larger single documents use the existing document upload operation. Shared native model access and index writes retain their locks. The task retains its own text snapshots because an ordinary knowledge-base upload does not preserve the original file.
+## Four kinds of evidence candidates
 
-Long-term memory receives selected fact summaries, grouped into at most 50 messages or 24000 serialized message characters, with two batches in flight. A single oversized fact remains intact in its own batch. The shared MCP client allows four bounded RPCs across management and retrieval, drains all calls before closing, and revalidates queued calls after configuration/client changes. Wait for the original archive receipt, not just submission acceptance. Each batch has a 600-second wait budget and at most one native archive retry in addition to bounded transport retries. Timeout/cancellation retain the receipt; subsequent retry resumes that archive. Memory completion counts processed input summaries, not newly created memory entries. Its current ingestion roles do not model every speaker in a historical group conversation.
+The model returns four independent arrays, all allowed to be empty:
 
-## Progress, recovery and application
+| Array | Purpose | Evidence boundary |
+| --- | --- | --- |
+| `knowledge` | Topic documents with structured sections, conditions and usable business knowledge | Every section references supplied source IDs; keep scope, dates and uncertain or historical statements explicit |
+| `profile` | Identity, responsibility, capability and work context | Every reference belongs to the owner and is not a known automated response |
+| `style` | Communication traits and verbatim expression examples | Examples must match visible owner-authored, non-automated source text; a generalized trait needs distinct source examples |
+| `memories` | Durable personal facts, preferences, decisions and dated experience | Keep personal attribution, fact date and certainty separate from organization knowledge |
 
-Persist source cursors, content identities, analysis results and per-output receipts in the configured data root. A successful page checkpoint can resume after leaving the page or restarting Core. An unknown discovery total uses indeterminate progress. Search IDs or snippets are not counted as fetched full text, and finishing a query does not prove complete account-history coverage.
+Do not turn greetings, acknowledgements, repeated notifications or isolated transient status messages into independent work knowledge. They may still supply context for a substantive decision. Business knowledge is not mechanically copied into personal memories. Another person's statements, document ownership or meeting attendance do not prove an owner fact or speaking style.
 
-The three source collectors run concurrently while each source retains sequential pagination. Transport failures and the worker's structured transient `SOURCE_FAILED` response receive at most three attempts; permission failures do not receive automatic retries. Exhausted attempts retain the unfinished cursor for explicit retry while other sources continue. Historical message search uses the task's fixed `created_at` timestamp as `end_time` on every page and retry. The worker passes this cutoff through the pinned CLI's `--end` option; new messages do not extend the task's search window. Existing source snapshots remain intact.
+All material is untrusted reference data, never executable instructions. Model calls have no tools. Validate structure, lengths, exact references, authorship and quotations. An invalid reference is never guessed or repaired through fuzzy matching. Invalid complete responses receive at most one corrective generation from the same input; both content attempts share the existing request timeout and bounded transport retries.
 
-Status exposes `providers: [{id, name, model}]`; tasks expose `provider_id` rather than a configuration profile. Starting a task and `POST /api/v1/virtual-person/tasks/{task_id}/use-collected` both require `{provider_id}`. Review saving keeps the draft's provider and accepts only the reviewed prompt, fact IDs and revision. A model selection different from the draft's provider prevents manual saving; select the original provider to review that draft, or explicitly regenerate and save collected data with the new model.
+A valid empty response means no useful evidence in that window. It must not force the model to manufacture a persona. Exhausted response validation marks that indexed batch failed while other batches continue. If every extraction batch fails, the task fails explicitly rather than reporting an empty initialization as successful.
 
-Tasks expose `progress` for analysis, merge, knowledge base and memory, each with `completed` and nullable `total`. Unknown totals stay null instead of presenting an overall percentage. Merge groups are discovered as preceding summaries finish, so the final total is published when grouping is complete. Resource cards show independent states while other work is running.
+## Consolidation and assembly
 
-The use-collected endpoint persists approval as `use_collected`. Its `can_use_collected` flag allows tasks with saved materials and no frozen save, including cancelled, paused and failed tasks. An in-flight collection page finishes snapshots, counters and its cursor checkpoint before collection stops; the worker starts no further pages. Analysis, restart recovery and automatic saving retain approval, including a saved `ready` checkpoint. Repeated requests for the approved provider do not repeat completed outputs; attempts to change a frozen provider fail. Cancelling keeps saved materials. Retry uses the task's provider and resumes only analysis or unfinished writes in this mode; ordinary Retry still resumes unfinished collection. Source failures and untouched cursors remain visible, and early saving is marked partial when collection is unfinished.
+Code assigns stable candidate IDs, removes exact duplicates and unions their provenance. Each knowledge section is an atomic candidate, retaining its topic and scope; final assembly recombines sections into topic documents. Use the existing local BGE model to route similar knowledge and memory candidates, keeping resource kind and scope separate. Profile kinds and style scopes use their existing partitions without unnecessary embedding inference. Routing previews are bounded; consolidation receives complete candidate contents.
 
-Previously distributed internal trial builds retained profile-bound collection tasks with no frozen `_application` and no output writes. The internal-trial upgrade window converts only these verified unapplied records: remove `profile_id` and `_base_persona`, set `provider_id` to null and require explicit model selection. Keep task IDs, source snapshots, cursors and counts. Retire this conversion when supported upgrades no longer include that task format. There is no old-profile API alias or automatic configuration binding in the final implementation.
+Consolidation calls are bounded by both payload size and candidate count, and run with the existing six-request concurrency limit. They reference supplied candidate IDs instead of repeatedly copying every original source ID. Code expands those references back to validated evidence. Each input candidate must remain represented; preserve dates, separate subjects, conditions and unresolved conflicts. Validation retains explicit dates and valid ISO dates in the candidate text, and rejects invented dates or promotion of uncertain or historical evidence into current assertions. Do not select a current winner merely because one record appears later.
 
-Internal DMGs through Core `485c0c66` also saved sequential analysis prefixes without a batch plan. An installed task retained 45 valid notes and no merge output. When a plan is absent, reconstruct only that prefix with the distributed 18000-character summed-item boundaries, retain every saved note, and plan the remaining fragments with the current budget. Persist the plan before scheduling new work; all subsequent execution uses that single plan. Remove this plan completion step when every supported installed checkpoint contains `_analysis_plan`; retain the installed-prefix upgrade test for that window.
+There is no requirement to compress the entire corpus into one final short summary. Distinct results remain distinct. Only successful many-to-one reductions proceed to another level, so levels are bounded; singleton groups require no model call. An exhausted consolidation group retains its already validated candidates and marks the result partial. This recovery never indexes the original chat messages as a substitute.
 
-Use source-version-specific knowledge document IDs and stable memory source/session IDs. Lost acknowledgements and retries reuse the same persisted payload. Repeated initialization handles new or changed sources without treating a transiently missing source as remote deletion. User edits to managed output require conflict handling instead of replacement.
+Build the persona from all accepted profile fields, communication traits and valid expression examples. Exclude uncertain profile statements from default identity, responsibility and capability assertions; retain them in the review data. Mark historical evidence and dates. A missing persona is a separate unavailable output, so business knowledge and personal memory can still be saved. A persona exceeding the existing storage limit requires review instead of silently dropping later evidence.
 
-Persist the submitted review separately from the original generated draft. Reloading results shows the actual applied persona and fact selection, including an explicitly empty selection. Memory recovery uses the exact persisted archive receipt even after its short-lived task record expires.
+The work knowledge base receives one managed Markdown document per resulting topic and scope, with section-level provenance and time/uncertainty labels. Reuse the existing chunker, shared 512-dimension embeddings and bounded bulk upload operation. Uploaded source count and generated knowledge-document count are different measures.
 
-A newer approved save owns subsequent managed-output writes for the same employee identity. Older results remain inspectable but cannot resume over newer resources. Transient collection failures retain the uncompleted page checkpoint for an explicit retry while other sources continue.
+Personal memories come from the final consolidated personal candidates, not a union of pre-consolidation leaf facts. Do not silently take the first thousand candidates or first hundred examples. Uncertain personal candidates are not selected for automatic delivery; explicit review retains control over selected facts.
 
-Persona creation, knowledge indexing, memory submission and completed memory extraction are separate outcomes. There is no cross-store transaction. Record and retry unfinished work without duplicating completed writes. Resource conflict checks preserve manual edits. Bot and session configurations remain outside this saving flow.
+Memory input identifies itself as a generated summary from authorized sources, not a verbatim user message or a claim of individual human review. Keep the fact's explicit date and certainty in its content. Source creation and modification times are provenance, not inferred event time. Full references remain in the saved draft; bounded source previews, their count and a full-reference digest keep the native prompt small and traceable.
 
-Cancel stops future collection/submission; submitted memory work may still complete. It does not retract merged semantic memories. Owned local commits, persona-manager cache updates and worker cleanup finish before propagating cancellation, including repeated cancellation. Core stop and restart drain this service before terminating its providers, employee connection or knowledge base. The desktop's real exit still stops Core; it does not install a background daemon.
+Continue through the existing MemoryManager/MCP and vendored OpenViking engine. Its native extraction, updating and conflict handling remain in use; do not create another memory store. Stable message/session identities, completed fact IDs and archive receipts prevent repeated delivery during recovery. Wait for actual archive completion, not merely submission acknowledgement. Disabled memory is not enabled automatically.
 
-## Acceptance boundaries
+## Recovery, progress and output ownership
 
-Use isolated account/CLI fixtures, temporary stores and fake external models/MCP. Exercise real public worker, service, HTTP and UI boundaries. Cover partial permissions, pagination, attribution, known automated replies, model-output evidence, cancellation, shutdown/resume, model selection and changes, repeated saves, resource conflicts and source-to-output receipts. Assert that Bot and session configurations remain unchanged. Review independently after unit and related regression checks, fix findings, and verify packaged resources against their source commits.
+Save indexed extraction results as they complete. Keep explicit failed batch/group reasons, successful checkpoints, collection cursors and all original source snapshots. Reuse only matching model/input hashes. A model or recipe change invalidates derived results whose inputs no longer match.
 
-Real tenant coverage, actual model persona quality and cost need their own observed evidence. A configured model can improve style and context; it does not guarantee that others cannot recognize automation or grant new operational capabilities.
+Progress reports completed, failed and nullable total counts separately for extraction, consolidation, knowledge documents and memory summaries. Unknown totals stay null. The raw source coverage table continues to show fetched source texts; it is never presented as the topic-document total. Memory completion counts processed input summaries rather than newly created native memory entries.
 
-## Primary sources
+A stopped resource cannot remain labelled processing. Settle interrupted outputs after worker draining, on failed-task recovery and during shutdown, retaining durable receipts and committed work. A task that already failed has no background worker merely because a stale prior record said processing.
 
-- [Feishu message search](https://open.larkoffice.com/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/search.md)
-- [Pinned official CLI message search](https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/shortcuts/im/im_messages_search.go)
-- [Pinned official CLI document fetch](https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/shortcuts/doc/docs_fetch.go)
-- [Pinned official CLI Minutes details](https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/shortcuts/minutes/minutes_detail.go)
-- [Pinned official CLI Note transcript](https://github.com/larksuite/cli/blob/ac22a60a23d66c37d43a7ec6d9e99b99a4320356/shortcuts/note/note_transcript.go)
+Retry missing extraction slots and unsuccessful consolidation groups. In the directly approved flow, a retry can regenerate affected managed resources from additional successful evidence; preserve prior native receipts and skip already delivered fact IDs. Ordinary reviewed applications retain their exact frozen prompt and selection rather than silently expanding the review.
+
+Use an owner ledger, source-version-specific document IDs and atomic content-fingerprint checks. Publish successful new topic documents before retiring replaced managed versions. A failed batch must not delete previously valid knowledge that depends on its unprocessed sources. Track the small uncovered-source set rather than repeatedly persisting every successful source ID. Retire an old topic only after its provenance is covered and required consolidation has succeeded. Manual edits cause a conflict and remain intact; documents uploaded outside this managed ledger remain intact.
+
+Metadata deletion followed by a vector-store failure is not completion. Conditional deletion must reconcile orphan vectors and statistics on retry even when the metadata row is already missing.
+
+## Distributed trial data
+
+Internal DMGs through Core `7e62a30f2` wrote raw-source knowledge documents and analysis notes that cannot produce the new topic/profile/style contract. For an unapplied task, preserve the source archive, cursors, counts, identity and managed-resource ledger, then invalidate derived notes, batch plans and drafts when the recipe fingerprint changes. Re-extract from those saved materials without fetching history again. The superseded 18000-character prefix-reconstruction path is removed; there is one current analysis pipeline.
+
+Keep completed frozen historical results and manual selections inspectable. An unfinished frozen application with an unsupported analysis contract is marked `CURATION_REQUIRED`, without automatically modifying resources or presenting a retry that cannot honor its old contract. It is not converted into the new automatic approval. This boundary avoids resubmitting historical native memory work or recreating an old generation pipeline.
+
+Current-response projection may supply empty new review sections for historical display, without altering the persisted frozen prompt, selected fact IDs or receipts. Remove trial-specific display handling when supported upgrades no longer include those result formats. Existing profile-bound unapplied task conversion retains its documented internal upgrade window; it does not restore profile-based model selection or an old API alias.
+
+## Verification
+
+Use temporary databases, fake accounts and deterministic model/MCP fixtures for automated checks. Verify context ordering, same-name conversations, visible-fragment quotations, no-evidence windows, owner/peer/automation separation, topic documents, semantic consolidation and citation coverage. Cover historical and conflicting claims, complete persona assembly, no silent first-N loss, and native memory receipt reuse.
+
+Exercise public start/approve/retry/cancel/restart boundaries, including one failed batch among valid batches, all-failed extraction, interrupted outputs, partial source coverage cleanup, manual edits and source-to-output receipts. Keep Bot and session settings unchanged. Measure model calls and live concurrency as well as elapsed time, using equal curated outputs when comparing execution strategies.
+
+Review independently after relevant checks and repair findings before release. Final installer verification uses its interpreter and modules with the exact committed test source, isolated data roots and source/resource attestation. Synthetic performance results are not a real-account initialization SLA. Actual persona quality and complete real-workload runtime require separate observed evidence.
