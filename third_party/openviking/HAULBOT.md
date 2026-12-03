@@ -22,6 +22,11 @@ HaulBot changes:
   the latest unrelated task. Ordinary capture retries one original turn, while initialization
   and explicit remember use an individual stable batch session. A replay spanning separate
   original archives is rejected rather than being represented by an incorrect single receipt.
+- Resolve retained task references through the owner-only `tasks.receipts` management operation.
+  It reads the source session's original Phase 1 or recovery task IDs and verifies archived
+  message identities and their original checksum. Pending, completed and failed receipts survive
+  Task expiry; missing or ambiguous evidence fails explicitly. This read-only operation neither
+  resubmits messages nor changes memory or conversation data.
 - Recognize the real HaulBot memory-read tool in the original Experience lineage collector.
 - Project successful MCP retrieval and ingestion events into the original usage audit for statistics.
 - Support ordinary API-key OpenAI Responses models as the native `openai-responses` provider.

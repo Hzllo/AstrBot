@@ -23,6 +23,20 @@ Keep the technical `astrbot` Python namespace, plugin declarations, API routes, 
 The [bundled official knowledge base](official-knowledge-base.md) defines its source location,
 background import, managed-document update/deletion rules and Desktop manifest contract.
 
+### Installed memory checkpoints
+
+Distributed internal DMGs wrote memory delivery preferences as `{cursor, tasks}` before commit
+`3dff14b7` changed the active format to `{cursor, archives}`. Overwrite installation retains those
+preferences; this installed data is the evidence for the narrowly scoped conversion, although
+product `master` does not yet contain this feature. Before delivering new events, Core resolves
+retained task IDs through the owner-only `tasks.receipts` MCP operation against their original
+session archives. It preserves the cursor and pending/failed archives, removes proven completed
+references, then atomically replaces the preference and deletes `tasks`. Missing or ambiguous
+evidence leaves the original preference intact; it never resets progress or resubmits old history.
+Remove this converter when the internal upgrade window for DMGs writing `tasks` closes and every
+supported installed checkpoint uses `archives`. Keep overwrite-upgrade regression coverage while
+that upgrade window remains supported.
+
 ## Verification and review
 
 Run unit tests for changed behavior, then affected regression checks. Review the final diff independently for the requirement and coding standards, fix failures on the requirement branch, then repeat affected checks. Do not describe untested model accounts, plugin installs, OS versions or installers as accepted.

@@ -492,13 +492,12 @@ async def test_native_retrieval_usage_includes_agent_recall_and_file_search_once
     ]
 
 
-def _managed_session(root, tracker):
+def _managed_session(root, tracker, *, sid="hb-" + "a" * 32):
     """Real native append/dedup/Phase 1/archive reads with external queue replaced."""
     from openviking.message import Message
     from openviking.session.archive_store import ArchiveStore
     from openviking.session.session import Session
 
-    sid = "hb-" + "a" * 32
     uri = f"viking://user/owner/sessions/{sid}"
     ctx = SimpleNamespace(account_id="haulbot", user=SimpleNamespace(user_id="owner"))
 
@@ -573,7 +572,12 @@ def _managed_session(root, tracker):
         messages = list(session._messages)
         await session._write_phase1_marker(
             archive_uri,
-            queue_message={"task_id": task.task_id},
+            queue_message={
+                "task_id": task.task_id,
+                "session_id": sid,
+                "session_uri": uri,
+                "archive_uri": archive_uri,
+            },
             original_messages=messages,
             archived_messages=messages,
             retained_messages=[],
@@ -598,7 +602,7 @@ def _managed_session(root, tracker):
                 account_id="haulbot",
                 user_id="owner",
             )
-        else:
+        elif state.status == "completed":
             await files.write_file(
                 archive_uri + "/.done", b'{"enable_working_memory":false}'
             )
@@ -691,6 +695,406 @@ async def test_managed_replay_proves_original_archive_after_lost_ack_and_tracker
         assert fixture.state.commits == 0
     finally:
         await tracker.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archive_status", ["pending", "completed", "failed"])
+@pytest.mark.parametrize("expire_tracker", [False, True])
+async def test_managed_task_receipts_survive_restart_and_expiry_without_writes(
+    native_runtime, tmp_path, monkeypatch, archive_status, expire_tracker
+):
+    from openviking.server import haulbot_memory
+    from openviking.service import task_tracker as tracker_module
+    from openviking.service.task_store_sqlite import SQLiteTaskWorkStore
+    from openviking.service.task_tracker import TaskTracker
+
+    database_path = tmp_path / "native-tasks.db"
+    tracker = TaskTracker(SQLiteTaskWorkStore(params={"path": str(database_path)}))
+    await tracker.load()
+    monkeypatch.setenv("HAULBOT_MANAGED_MEMORY", "1")
+    fixture = _managed_session(tmp_path / "session", tracker)
+    fixture.state.status = archive_status
+    try:
+        original = await haulbot_memory.dispatch(
+            fixture.service, fixture.ctx, "ingest_turn", _ingest_payload(fixture.sid)
+        )
+        fixture.state.status = "completed"
+        unrelated = await haulbot_memory.dispatch(
+            fixture.service,
+            fixture.ctx,
+            "ingest_turn",
+            _ingest_payload(fixture.sid, "unrelated-turn"),
+        )
+        await tracker.close()
+        tracker = TaskTracker(SQLiteTaskWorkStore(params={"path": str(database_path)}))
+        await tracker.load()
+        if expire_tracker:
+            later = tracker_module.time.time() + tracker.TTL_FAILED + 10
+            with monkeypatch.context() as clock_patch:
+                clock_patch.setattr(tracker_module.time, "time", lambda: later)
+                await tracker.delete_expired()
+            assert (
+                await tracker.get(
+                    unrelated["task_id"], account_id="haulbot", user_id="owner"
+                )
+                is None
+            )
+            if archive_status != "pending":
+                assert (
+                    await tracker.get(
+                        original["task_id"], account_id="haulbot", user_id="owner"
+                    )
+                    is None
+                )
+        fixture = _managed_session(tmp_path / "session", tracker)
+        fixture.files.write_file = AsyncMock(wraps=fixture.files.write_file)
+        monkeypatch.setattr(
+            haulbot_memory,
+            "get_task_tracker",
+            MagicMock(side_effect=AssertionError("Receipts cannot depend on Task TTL")),
+        )
+        result = await haulbot_memory.dispatch(
+            fixture.service,
+            fixture.ctx,
+            "tasks.receipts",
+            {
+                "session_id": fixture.sid,
+                "task_ids": [unrelated["task_id"], original["task_id"]],
+            },
+        )
+        assert result == [
+            {
+                "task_id": unrelated["task_id"],
+                "session_id": fixture.sid,
+                "archive_id": "archive_002",
+                "status": "completed",
+            },
+            {
+                "task_id": original["task_id"],
+                "session_id": fixture.sid,
+                "archive_id": "archive_001",
+                "status": archive_status,
+            },
+        ]
+        fixture.service.sessions.open.assert_awaited_once_with(
+            fixture.sid, fixture.ctx, auto_create=False
+        )
+        fixture.files.write_file.assert_not_awaited()
+        fixture.session._save_meta.assert_not_awaited()
+        assert fixture.state.commits == 0
+    finally:
+        await tracker.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("archive_status", ["pending", "completed", "failed"])
+async def test_installed_task_checkpoint_reaches_native_receipts_without_reingestion(
+    native_runtime, tmp_path, monkeypatch, database, archive_status
+):
+    from mcp.types import CallToolResult, TextContent
+    from openviking.server import haulbot_memory
+    from openviking.service import task_tracker as tracker_module
+    from openviking.service.task_store_sqlite import SQLiteTaskWorkStore
+    from openviking.service.task_tracker import TaskTracker
+
+    from astrbot.core.agent.conversation_events import ConversationEventWriter
+    from astrbot.core.memory.capture import event_messages, source_session_id
+    from astrbot.core.memory.manager import MemoryManager
+
+    store = database.conversation_store
+    cid = (await store.create(umo="fixture", platform_id="fixture")).conversation_id
+    sid = source_session_id(cid)
+    writer = ConversationEventWriter(store, await store.read(cid))
+    await writer.start_turn({"haulbot_memory": {"allowed": True}})
+    turn_id = writer.turn_id
+    await writer.append_message({"role": "user", "content": "An acknowledged fact."})
+    await writer.finish_turn("completed")
+    events = await store.events(cid)
+    before = [event.model_dump() for event in events]
+    database_path = tmp_path / "native-tasks.db"
+    tracker = TaskTracker(SQLiteTaskWorkStore(params={"path": str(database_path)}))
+    await tracker.load()
+    monkeypatch.setenv("HAULBOT_MANAGED_MEMORY", "1")
+    fixture = _managed_session(tmp_path / "native-session", tracker, sid=sid)
+    fixture.state.status = archive_status
+    try:
+        original = await haulbot_memory.dispatch(
+            fixture.service,
+            fixture.ctx,
+            "ingest_turn",
+            {
+                "session_id": sid,
+                "messages": event_messages(events, turn_id, "completed"),
+            },
+        )
+        await database.insert_preference_or_update(
+            "haulbot_memory",
+            cid,
+            "delivery",
+            {"cursor": writer.head_seq, "tasks": [original["task_id"]]},
+        )
+        await tracker.close()
+        tracker = TaskTracker(SQLiteTaskWorkStore(params={"path": str(database_path)}))
+        await tracker.load()
+        later = tracker_module.time.time() + tracker.TTL_FAILED + 10
+        with monkeypatch.context() as clock_patch:
+            clock_patch.setattr(tracker_module.time, "time", lambda: later)
+            await tracker.delete_expired()
+        if archive_status != "pending":
+            assert (
+                await tracker.get(
+                    original["task_id"], account_id="haulbot", user_id="owner"
+                )
+                is None
+            )
+        fixture = _managed_session(tmp_path / "native-session", tracker, sid=sid)
+        fixture.service.sessions.get = AsyncMock(return_value=fixture.session)
+        fixture.files.write_file = AsyncMock(wraps=fixture.files.write_file)
+        calls = []
+
+        async def native_bridge(name, arguments, timeout):
+            assert name == "haulbot_manage"
+            operation = arguments["operation"]
+            assert operation in {"tasks.receipts", "sessions.archive"}
+            calls.append(operation)
+            result = await haulbot_memory.dispatch(
+                fixture.service, fixture.ctx, operation, arguments["arguments"]
+            )
+            return CallToolResult(
+                content=[TextContent(type="text", text=json.dumps(result))]
+            )
+
+        config = {"long_term_memory": {"enabled": True, "profile_id": "default"}}
+        expected = {
+            "cursor": writer.head_seq,
+            "archives": []
+            if archive_status == "completed"
+            else [{"session_id": sid, "archive_id": "archive_001"}],
+        }
+        for _ in range(2):
+            memory = MemoryManager(
+                MagicMock(),
+                SimpleNamespace(default_conf=config, confs={"default": config}),
+                SimpleNamespace(inst_map={}, provider_insts=[]),
+                database,
+            )
+            memory._state, memory._model = "ready", {"model": "fixture"}
+            memory._client = SimpleNamespace(
+                call_tool_with_reconnect=AsyncMock(side_effect=native_bridge)
+            )
+            await memory._deliver()
+            assert (
+                await database.get_preference("haulbot_memory", cid, "delivery")
+            ).value == expected
+            assert memory.status()["pending"] == int(archive_status == "pending")
+            assert memory.status()["failed"] == int(archive_status == "failed")
+        assert calls == ["tasks.receipts"] + ["sessions.archive"] * (
+            0 if archive_status == "completed" else 2
+        )
+        assert [event.model_dump() for event in await store.events(cid)] == before
+        fixture.files.write_file.assert_not_awaited()
+        assert fixture.state.commits == 0
+    finally:
+        await tracker.close()
+
+
+@pytest.mark.asyncio
+async def test_managed_task_receipts_prove_recovery_owners_and_isolate_sessions(
+    native_runtime, tmp_path, monkeypatch
+):
+    from openviking.server import haulbot_memory
+    from openviking.service.task_store_sqlite import SQLiteTaskWorkStore
+    from openviking.service.task_tracker import TaskTracker
+    from openviking_cli.exceptions import FailedPreconditionError
+
+    tracker = TaskTracker(
+        SQLiteTaskWorkStore(params={"path": str(tmp_path / "tasks.db")})
+    )
+    await tracker.load()
+    monkeypatch.setenv("HAULBOT_MANAGED_MEMORY", "1")
+    fixture = _managed_session(tmp_path / "first", tracker)
+    try:
+        original = await haulbot_memory.dispatch(
+            fixture.service, fixture.ctx, "ingest_turn", _ingest_payload(fixture.sid)
+        )
+        meta_uri = original["archive_uri"] + "/.meta.json"
+        meta = json.loads(await fixture.files.read_file(meta_uri))
+        meta["recovery"] = {
+            "task_id": "recovery-task",
+            "previous_task_id": "previous-recovery-task",
+        }
+        await fixture.files.write_file(meta_uri, json.dumps(meta))
+        task_ids = [original["task_id"], "previous-recovery-task", "recovery-task"]
+        result = await haulbot_memory.dispatch(
+            fixture.service,
+            fixture.ctx,
+            "tasks.receipts",
+            {"session_id": fixture.sid, "task_ids": task_ids},
+        )
+        assert result == [
+            {
+                "task_id": task_id,
+                "session_id": fixture.sid,
+                "archive_id": "archive_001",
+                "status": "failed",
+            }
+            for task_id in task_ids
+        ]
+        other = _managed_session(tmp_path / "second", tracker, sid="hb-" + "b" * 32)
+        await haulbot_memory.dispatch(
+            other.service, other.ctx, "ingest_turn", _ingest_payload(other.sid)
+        )
+        with pytest.raises(FailedPreconditionError):
+            await haulbot_memory.dispatch(
+                other.service,
+                other.ctx,
+                "tasks.receipts",
+                {"session_id": other.sid, "task_ids": [original["task_id"]]},
+            )
+    finally:
+        await tracker.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        "unknown_task",
+        "multiple_archives",
+        "missing_phase1",
+        "not_ready",
+        "missing_checksum",
+        "missing_messages",
+        "corrupt_messages",
+        "raw_mismatch",
+        "wrong_ids",
+        "wrong_session",
+        "wrong_archive",
+    ],
+)
+async def test_managed_task_receipts_reject_unproven_or_ambiguous_archives(
+    native_runtime, tmp_path, monkeypatch, invalid
+):
+    from openviking.server import haulbot_memory
+    from openviking.service.task_store_sqlite import SQLiteTaskWorkStore
+    from openviking.service.task_tracker import TaskTracker
+    from openviking_cli.exceptions import FailedPreconditionError
+
+    tracker = TaskTracker(
+        SQLiteTaskWorkStore(params={"path": str(tmp_path / "tasks.db")})
+    )
+    await tracker.load()
+    monkeypatch.setenv("HAULBOT_MANAGED_MEMORY", "1")
+    fixture = _managed_session(tmp_path / "session", tracker)
+    try:
+        original = await haulbot_memory.dispatch(
+            fixture.service, fixture.ctx, "ingest_turn", _ingest_payload(fixture.sid)
+        )
+        archive_uri = original["archive_uri"]
+        task_id = original["task_id"]
+        if invalid == "unknown_task":
+            task_id = "unknown-task"
+        elif invalid == "missing_messages":
+            fixture.files.path(archive_uri + "/messages.jsonl").unlink()
+        elif invalid == "raw_mismatch":
+            await fixture.files.write_file(archive_uri + "/messages.jsonl", b"")
+        else:
+            if invalid == "multiple_archives":
+                duplicate = await haulbot_memory.dispatch(
+                    fixture.service,
+                    fixture.ctx,
+                    "ingest_turn",
+                    _ingest_payload(fixture.sid, "duplicate-task"),
+                )
+                archive_uri = duplicate["archive_uri"]
+            meta_uri = archive_uri + "/.meta.json"
+            meta = json.loads(await fixture.files.read_file(meta_uri))
+            if invalid == "missing_phase1":
+                meta.pop("phase1")
+            elif invalid == "not_ready":
+                meta["phase1"]["status"] = "preparing"
+            elif invalid == "missing_checksum":
+                meta["phase1"].pop("messages_sha256")
+            elif invalid == "wrong_ids":
+                meta["phase1"]["archived_message_ids"] = ["different-message"]
+            elif invalid == "wrong_session":
+                meta["phase1"]["queue_message"]["session_id"] = "hb-" + "b" * 32
+            elif invalid == "wrong_archive":
+                meta["phase1"]["queue_message"]["archive_uri"] = archive_uri + "0"
+            elif invalid == "corrupt_messages":
+                raw = b"not-json\n"
+                await fixture.files.write_file(archive_uri + "/messages.jsonl", raw)
+                meta["phase1"]["messages_sha256"] = hashlib.sha256(raw).hexdigest()
+            else:
+                meta["phase1"]["queue_message"]["task_id"] = task_id
+            await fixture.files.write_file(meta_uri, json.dumps(meta))
+        fixture.files.write_file = AsyncMock(wraps=fixture.files.write_file)
+        with pytest.raises(FailedPreconditionError):
+            await haulbot_memory.dispatch(
+                fixture.service,
+                fixture.ctx,
+                "tasks.receipts",
+                {"session_id": fixture.sid, "task_ids": [task_id]},
+            )
+        fixture.files.write_file.assert_not_awaited()
+    finally:
+        await tracker.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "task_ids", [None, [], [""], [" "], [1], ["x" * 129], ["task"] * 1001]
+)
+async def test_managed_task_receipts_validate_task_ids_before_opening_session(
+    native_runtime, monkeypatch, task_ids
+):
+    from openviking.server.haulbot_memory import dispatch
+    from openviking_cli.exceptions import InvalidArgumentError
+
+    monkeypatch.setenv("HAULBOT_MANAGED_MEMORY", "1")
+    sessions = SimpleNamespace(open=AsyncMock())
+    with pytest.raises(InvalidArgumentError):
+        await dispatch(
+            SimpleNamespace(sessions=sessions),
+            SimpleNamespace(user=SimpleNamespace(user_id="owner")),
+            "tasks.receipts",
+            {"session_id": "hb-" + "a" * 32, "task_ids": task_ids},
+        )
+    sessions.open.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_managed_task_receipts_require_owner_and_retained_source_session(
+    native_runtime, monkeypatch
+):
+    from openviking.server.haulbot_memory import dispatch
+    from openviking_cli.exceptions import (
+        FailedPreconditionError,
+        InvalidArgumentError,
+        NotFoundError,
+        PermissionDeniedError,
+    )
+
+    monkeypatch.setenv("HAULBOT_MANAGED_MEMORY", "1")
+    sid = "hb-" + "a" * 32
+    sessions = SimpleNamespace(
+        open=AsyncMock(side_effect=NotFoundError(sid, "session"))
+    )
+    service = SimpleNamespace(sessions=sessions)
+    ctx = SimpleNamespace(user=SimpleNamespace(user_id="other"))
+    arguments = {"session_id": sid, "task_ids": ["retained-task"]}
+    with pytest.raises(PermissionDeniedError):
+        await dispatch(service, ctx, "tasks.receipts", arguments)
+    sessions.open.assert_not_awaited()
+    ctx.user.user_id = "owner"
+    with pytest.raises(InvalidArgumentError):
+        await dispatch(
+            service, ctx, "tasks.receipts", {**arguments, "session_id": "other"}
+        )
+    sessions.open.assert_not_awaited()
+    with pytest.raises(FailedPreconditionError):
+        await dispatch(service, ctx, "tasks.receipts", arguments)
+    sessions.open.assert_awaited_once_with(sid, ctx, auto_create=False)
 
 
 @pytest.mark.asyncio

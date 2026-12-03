@@ -38,6 +38,353 @@ def manager(tmp_path, database=None):
     return result
 
 
+@pytest.mark.asyncio
+async def test_overwrite_install_preserves_existing_delivery_cursor(tmp_path, database):
+    """An installed checkpoint remains usable without replaying earlier turns."""
+    await database.insert_preference_or_update(
+        "haulbot_memory",
+        "existing-conversation",
+        "delivery",
+        {"cursor": 17, "tasks": []},
+    )
+    memory = manager(tmp_path, database)
+    memory._model = {"model": "test"}
+    memory.call = AsyncMock()
+
+    await memory._deliver()
+
+    stored = await database.get_preference(
+        "haulbot_memory", "existing-conversation", "delivery"
+    )
+    assert stored.value == {"cursor": 17, "archives": []}
+    memory.call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_overwrite_install_recovers_pending_receipts_without_replaying_history(
+    tmp_path, database
+):
+    cid = "existing-conversation"
+    sid = source_session_id(cid)
+    original = {"cursor": 17, "tasks": ["done-task", "pending-task", "failed-task"]}
+    await database.insert_preference_or_update(
+        "haulbot_memory", cid, "delivery", original
+    )
+    await database.insert_preference_or_update(
+        "user", "owner", "fixture", {"keep": True}
+    )
+    memory = manager(tmp_path, database)
+    memory._model = {"model": "test"}
+    statuses = {"archive_002": "pending", "archive_003": "failed"}
+
+    async def respond(operation, arguments):
+        if operation == "tasks.receipts":
+            assert arguments == {"session_id": sid, "task_ids": original["tasks"]}
+            return [
+                {
+                    "task_id": "failed-task",
+                    "session_id": sid,
+                    "archive_id": "archive_003",
+                    "status": "failed",
+                },
+                {
+                    "task_id": "done-task",
+                    "session_id": sid,
+                    "archive_id": "archive_001",
+                    "status": "completed",
+                },
+                {
+                    "task_id": "pending-task",
+                    "session_id": sid,
+                    "archive_id": "archive_002",
+                    "status": "pending",
+                },
+            ]
+        assert operation == "sessions.archive"
+        assert arguments["session_id"] == sid
+        return {
+            "archive_id": arguments["archive_id"],
+            "status": statuses[arguments["archive_id"]],
+        }
+
+    memory.call = AsyncMock(side_effect=respond)
+    await memory._deliver()
+    stored = await database.get_preference("haulbot_memory", cid, "delivery")
+    assert stored.value == {
+        "cursor": 17,
+        "archives": [
+            {"session_id": sid, "archive_id": "archive_002"},
+            {"session_id": sid, "archive_id": "archive_003"},
+        ],
+    }
+    assert memory.status()["pending"] == memory.status()["failed"] == 1
+    memory = manager(tmp_path, database)
+    memory._model = {"model": "test"}
+    memory.call = AsyncMock(side_effect=respond)
+    statuses.update(archive_002="completed", archive_003="completed")
+    await memory._deliver()
+    assert [call.args[0] for call in memory.call.await_args_list] == [
+        "sessions.archive",
+        "sessions.archive",
+    ]
+    assert (await database.get_preference("haulbot_memory", cid, "delivery")).value == {
+        "cursor": 17,
+        "archives": [],
+    }
+    assert (await database.get_preference("user", "owner", "fixture")).value == {
+        "keep": True
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "missing",
+        "duplicate",
+        "unknown",
+        "session",
+        "archive",
+        "status",
+        "shape",
+        "timeout",
+    ],
+)
+async def test_overwrite_install_incomplete_proof_preserves_original_state(
+    tmp_path, database, monkeypatch, failure
+):
+    cid = "existing-conversation"
+    original = {"cursor": 17, "tasks": ["pending-task", "other-task"]}
+    await database.insert_preference_or_update(
+        "haulbot_memory", cid, "delivery", original
+    )
+    memory = manager(tmp_path, database)
+    memory._model = {"model": "test"}
+    result = [
+        {
+            "task_id": task_id,
+            "session_id": source_session_id(cid),
+            "archive_id": f"archive_00{index}",
+            "status": "pending",
+        }
+        for index, task_id in enumerate(original["tasks"], 1)
+    ]
+    if failure == "missing":
+        result.pop()
+    elif failure == "duplicate":
+        result[1] = dict(result[0])
+    elif failure == "unknown":
+        result[1]["task_id"] = "unrequested-task"
+    elif failure == "session":
+        result[1]["session_id"] = source_session_id("another-conversation")
+    elif failure == "archive":
+        result[1]["archive_id"] = "../archive_001"
+    elif failure == "status":
+        result[1]["status"] = "unknown"
+    elif failure == "shape":
+        result[1] = None
+    memory.call = AsyncMock(return_value=result)
+    if failure == "timeout":
+        memory.call.side_effect = TimeoutError("No durable receipt returned")
+    events = AsyncMock()
+    monkeypatch.setattr(database.conversation_store, "events", events)
+
+    with pytest.raises((ValueError, TimeoutError)):
+        await memory._deliver()
+
+    assert (
+        await database.get_preference("haulbot_memory", cid, "delivery")
+    ).value == original
+    assert [call.args[0] for call in memory.call.await_args_list] == ["tasks.receipts"]
+    events.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tasks", [None, "task", [None], [""], [" "], ["x" * 129]])
+async def test_overwrite_install_invalid_checkpoint_is_not_discarded(
+    tmp_path, database, tasks
+):
+    original = {"cursor": 17, "tasks": tasks}
+    await database.insert_preference_or_update(
+        "haulbot_memory", "cid", "delivery", original
+    )
+    memory = manager(tmp_path, database)
+    memory._model = {"model": "test"}
+    memory.call = AsyncMock()
+    with pytest.raises(ValueError, match="invalid task IDs"):
+        await memory._deliver()
+    assert (
+        await database.get_preference("haulbot_memory", "cid", "delivery")
+    ).value == original
+    memory.call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_overwrite_install_resolves_all_batches_before_saving(
+    tmp_path, database, monkeypatch
+):
+    cid = "cid"
+    sid = source_session_id(cid)
+    tasks = [f"task-{index}" for index in range(1001)]
+    original = {"cursor": 17, "tasks": [*tasks, tasks[0]], "retained": "fixture"}
+    await database.insert_preference_or_update(
+        "haulbot_memory", cid, "delivery", original
+    )
+    memory = manager(tmp_path, database)
+    memory._model = {"model": "test"}
+
+    async def respond(operation, arguments):
+        if operation == "sessions.archive":
+            return {"archive_id": "archive_001", "status": "pending"}
+        assert operation == "tasks.receipts"
+        assert 1 <= len(arguments["task_ids"]) <= 1000
+        return [
+            {
+                "task_id": task_id,
+                "session_id": sid,
+                "archive_id": "archive_001",
+                "status": "pending",
+            }
+            for task_id in arguments["task_ids"]
+        ]
+
+    memory.call = AsyncMock(
+        side_effect=[
+            await respond("tasks.receipts", {"task_ids": tasks[:1000]}),
+            TimeoutError("Second batch was interrupted"),
+        ]
+    )
+    with pytest.raises(TimeoutError):
+        await memory._deliver()
+    assert (
+        await database.get_preference("haulbot_memory", cid, "delivery")
+    ).value == original
+
+    saved = database.insert_preference_or_update
+    memory.call = AsyncMock(side_effect=respond)
+    monkeypatch.setattr(
+        database,
+        "insert_preference_or_update",
+        AsyncMock(side_effect=OSError("Checkpoint save was interrupted")),
+    )
+    with pytest.raises(OSError):
+        await memory._deliver()
+    assert (
+        await database.get_preference("haulbot_memory", cid, "delivery")
+    ).value == original
+
+    monkeypatch.setattr(database, "insert_preference_or_update", saved)
+    memory.call.reset_mock()
+    await memory._deliver()
+    assert [call.args[0] for call in memory.call.await_args_list] == [
+        "tasks.receipts",
+        "tasks.receipts",
+        "sessions.archive",
+    ]
+    assert memory.call.await_args_list[1].args[1]["task_ids"] == [tasks[-1]]
+    assert (await database.get_preference("haulbot_memory", cid, "delivery")).value == {
+        "cursor": 17,
+        "retained": "fixture",
+        "archives": [{"session_id": sid, "archive_id": "archive_001"}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_overwrite_install_initialization_clears_error_without_changing_models(
+    tmp_path, database, monkeypatch
+):
+    await database.insert_preference_or_update(
+        "haulbot_memory", "cid", "delivery", {"cursor": 17, "tasks": []}
+    )
+    memory = manager(tmp_path, database)
+    model = {
+        "model": "fixture-model",
+        "provider_id": "fixture",
+        "protocol": "responses",
+    }
+    memory._project_model = lambda: ({"model": "fixture-model"}, model)
+    memory._error = "Memory initialization or delivery failed (KeyError)"
+    memory._start = AsyncMock()
+    memory._stop = AsyncMock()
+    memory.call = AsyncMock()
+    assert (await memory.capture_permission(SimpleNamespace(cid="cid", head_seq=30)))[
+        "allowed"
+    ]
+
+    async def finish_cycle(seconds):
+        memory._closed = True
+
+    monkeypatch.setattr("astrbot.core.memory.manager.asyncio.sleep", finish_cycle)
+    await memory.initialize()
+    await memory._task
+    assert memory.status()["state"] == "ready"
+    assert memory.status()["last_error"] is None
+    assert memory.status()["model"] == model
+    assert (
+        await database.get_preference("haulbot_memory", "cid", "delivery")
+    ).value == {"cursor": 17, "archives": []}
+    memory.call.assert_not_awaited()
+    await memory.close()
+
+
+@pytest.mark.asyncio
+async def test_overwrite_install_delivers_only_new_events_after_lost_ack(
+    tmp_path, database
+):
+    from astrbot.core.agent.conversation_events import ConversationEventWriter
+
+    store = database.conversation_store
+    conversation = await store.create(umo="owner", platform_id="fixture")
+    cid = conversation.conversation_id
+    memory = manager(tmp_path, database)
+    memory._model = {"model": "test"}
+
+    async def turn(text):
+        writer = ConversationEventWriter(store, await store.read(cid))
+        permission = await memory.capture_permission(writer)
+        await writer.start_turn({"haulbot_memory": permission})
+        await writer.append_message({"role": "user", "content": text})
+        await writer.finish_turn("completed")
+        return writer
+
+    earlier = await turn("This turn was already delivered before the update.")
+    await database.insert_preference_or_update(
+        "haulbot_memory", cid, "delivery", {"cursor": earlier.head_seq, "tasks": []}
+    )
+    latest = await turn("This new turn should still reach memory.")
+    memory.call = AsyncMock(side_effect=TimeoutError("Native acknowledgment was lost"))
+    with pytest.raises(TimeoutError):
+        await memory._deliver()
+    original_request = memory.call.await_args
+    assert original_request.args[0] == "ingest_turn"
+    assert [
+        part["text"]
+        for message in original_request.args[1]["messages"]
+        for part in message["parts"]
+    ] == ["This new turn should still reach memory."]
+    assert (await database.get_preference("haulbot_memory", cid, "delivery")).value == {
+        "cursor": earlier.head_seq,
+        "archives": [],
+    }
+    memory = manager(tmp_path, database)
+    memory._model = {"model": "test"}
+    memory.call = AsyncMock(
+        return_value={
+            "status": "completed",
+            "archive_uri": f"viking://user/owner/sessions/{source_session_id(cid)}/history/archive_002",
+        }
+    )
+    await memory._deliver()
+    assert memory.call.await_args == original_request
+    memory.call.reset_mock()
+    await memory._deliver()
+    memory.call.assert_not_awaited()
+    assert (await database.get_preference("haulbot_memory", cid, "delivery")).value == {
+        "cursor": latest.head_seq,
+        "archives": [],
+    }
+
+
 def event(kind, seq, payload, eid=None):
     return SimpleNamespace(
         type=kind,

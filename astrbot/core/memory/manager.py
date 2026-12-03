@@ -491,6 +491,53 @@ class MemoryManager:
 
         await asyncio.to_thread(write)
 
+    async def _restore_delivery_archives(self, cid: str, state: dict) -> dict:
+        """Convert installed task checkpoints only after proving their native archives."""
+        if "archives" in state:
+            return state
+        tasks = state.get("tasks")
+        if not isinstance(tasks, list) or any(
+            not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 128
+            for task_id in tasks
+        ):
+            raise ValueError("Memory delivery checkpoint contains invalid task IDs")
+        tasks = list(dict.fromkeys(tasks))
+        sid = source_session_id(cid)
+        archives = []
+        for offset in range(0, len(tasks), 1000):
+            batch = tasks[offset : offset + 1000]
+            result = await self.call(
+                "tasks.receipts", {"session_id": sid, "task_ids": batch}
+            )
+            if not isinstance(result, list) or len(result) != len(batch):
+                raise ValueError("Memory returned incomplete task archive receipts")
+            receipts = {}
+            requested = set(batch)
+            for receipt in result:
+                if (
+                    not isinstance(receipt, dict)
+                    or not isinstance(receipt.get("task_id"), str)
+                    or receipt["task_id"] not in requested
+                    or receipt["task_id"] in receipts
+                    or receipt.get("session_id") != sid
+                    or not isinstance(receipt.get("archive_id"), str)
+                    or not re.fullmatch(r"archive_[0-9]+", receipt["archive_id"])
+                    or receipt.get("status") not in ("pending", "completed", "failed")
+                ):
+                    raise ValueError("Memory returned an invalid task archive receipt")
+                receipts[receipt["task_id"]] = receipt
+            for task_id in batch:
+                receipt = receipts[task_id]
+                archive = {"session_id": sid, "archive_id": receipt["archive_id"]}
+                if receipt["status"] != "completed" and archive not in archives:
+                    archives.append(archive)
+        restored = {key: value for key, value in state.items() if key != "tasks"}
+        restored["archives"] = archives
+        await self.db.insert_preference_or_update(
+            "haulbot_memory", cid, "delivery", restored
+        )
+        return restored
+
     async def _deliver(self) -> None:
         if self._model is None:
             return
@@ -498,8 +545,8 @@ class MemoryManager:
         self._pending = 0
         self._failed = 0
         for record in records:
-            state = dict(record.value)
             cid = record.scope_id
+            state = await self._restore_delivery_archives(cid, dict(record.value))
             events = []
             cursor = state.get("cursor", 0)
             while True:

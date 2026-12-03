@@ -971,6 +971,77 @@ class Session:
             raise FailedPreconditionError("Managed delivery has no unique durable archive receipt")
         return receipt
 
+    async def get_haulbot_task_receipts(self, task_ids: List[str]) -> List[Dict[str, Any]]:
+        """Resolve retained task references from native archives after Task expiry."""
+        requested = set(task_ids)
+        receipts: Dict[str, Dict[str, Any]] = {}
+        for state in await self._archives.scan_states():
+            meta = await self._archives.read_meta(state.archive_uri)
+            phase1 = meta.get("phase1")
+            phase1 = phase1 if isinstance(phase1, dict) else {}
+            queue = phase1.get("queue_message")
+            queue = queue if isinstance(queue, dict) else {}
+            recovery = meta.get("recovery")
+            recovery = recovery if isinstance(recovery, dict) else {}
+            owners = {
+                owner
+                for owner in (
+                    queue.get("task_id"),
+                    recovery.get("task_id"),
+                    recovery.get("previous_task_id"),
+                )
+                if isinstance(owner, str) and owner
+            }
+            matched = requested & owners
+            if not matched:
+                continue
+            archived = phase1.get("archived_message_ids")
+            checksum = phase1.get("messages_sha256")
+            if (
+                phase1.get("status") != "ready"
+                or not isinstance(queue.get("task_id"), str)
+                or not queue["task_id"]
+                or queue.get("session_id") != self.session_id
+                or queue.get("session_uri") != self._session_uri
+                or queue.get("archive_uri") != state.archive_uri
+                or not re.fullmatch(r"archive_[0-9]+", state.archive_id)
+                or not isinstance(archived, list)
+                or not archived
+                or not all(isinstance(mid, str) and mid for mid in archived)
+                or not re.fullmatch(r"[0-9a-f]{64}", str(checksum))
+            ):
+                raise FailedPreconditionError("Managed task archive receipt is incomplete")
+            try:
+                raw = await self._viking_fs.read_file(
+                    f"{state.archive_uri}/messages.jsonl", ctx=self.ctx
+                )
+                messages = await self._archives.read_messages(state.archive_uri)
+            except Exception as exc:
+                if _is_storage_not_found(exc) or isinstance(exc, _ArchiveMessagesCorruptError):
+                    raise FailedPreconditionError(
+                        "Managed task archive messages are unavailable"
+                    ) from exc
+                raise
+            if (
+                hashlib.sha256(raw.encode("utf-8")).hexdigest() != checksum
+                or [message.id for message in messages] != archived
+            ):
+                raise FailedPreconditionError(
+                    "Managed task archive messages changed after publication"
+                )
+            for task_id in matched:
+                if task_id in receipts:
+                    raise FailedPreconditionError("Managed task has multiple archive receipts")
+                receipts[task_id] = {
+                    "task_id": task_id,
+                    "session_id": self.session_id,
+                    "archive_id": state.archive_id,
+                    "status": state.state,
+                }
+        if receipts.keys() != requested:
+            raise FailedPreconditionError("Managed task has no unique durable archive receipt")
+        return [receipts[task_id] for task_id in task_ids]
+
     async def _append_messages_authoritatively(
         self, messages: List[Message], *, idempotent: bool = False
     ) -> None:

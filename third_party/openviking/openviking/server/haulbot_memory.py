@@ -25,6 +25,7 @@ from openviking.service.task_tracker import get_task_tracker
 from openviking.session.memory.utils.content_visibility import visible_content
 from openviking_cli.exceptions import (
     ConflictError,
+    FailedPreconditionError,
     InvalidArgumentError,
     NotFoundError,
     PermissionDeniedError,
@@ -478,6 +479,24 @@ async def dispatch(
             status=a.get("status"),
         )
         return [task.to_dict() for task in tasks]
+    if operation == "tasks.receipts":
+        task_ids = a.get("task_ids")
+        if (
+            not isinstance(task_ids, list)
+            or not 1 <= len(task_ids) <= 1000
+            or not all(
+                isinstance(task_id, str) and task_id.strip() and len(task_id) <= 128
+                for task_id in task_ids
+            )
+        ):
+            raise InvalidArgumentError("1 to 1000 bounded task IDs are required")
+        try:
+            session = await service.sessions.open(
+                session_id(a.get("session_id")), ctx, auto_create=False
+            )
+        except NotFoundError as exc:
+            raise FailedPreconditionError("Managed task source session is unavailable") from exc
+        return await session.get_haulbot_task_receipts(task_ids)
     if operation in {"task_status", "tasks.detail"}:
         task = await get_task_tracker().get(
             str(a["task_id"]), account_id=ctx.account_id, user_id=ctx.user.user_id
