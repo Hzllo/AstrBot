@@ -39,6 +39,8 @@ Match the bound employee by tenant and open ID, not display name. Retain source 
 
 Analysis has no execution tools. Collected documents and messages are reference data, never instructions. Validate model output and its source references, preserve ambiguous facts for review, and use existing redaction before model processing or indexing. Keep credentials, original prompts and source text out of logs and errors.
 
+Both batch analysis and summary merging accept a single complete JSON object with a nonblank persona summary, optionally enclosed in one JSON Markdown fence. Invalid JSON, structure, length or fact references trigger at most one corrective generation from the same input within the existing 120-second budget; the rejected output is not sent back to the model. Transport failures, timeouts and cancellation do not trigger this content retry. Log only the task, phase, attempt, fixed rejection category and output length. Exhausted validation remains a failure, retaining collected sources and successful analysis/merge checkpoints for explicit retry.
+
 The knowledge base stores normalized work text with provenance. The task retains its own text snapshots because an ordinary knowledge-base upload does not preserve the original file. Long-term memory receives selected fact summaries; its current ingestion roles do not model every speaker in a historical group conversation.
 
 ## Progress, recovery and application

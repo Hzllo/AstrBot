@@ -27,6 +27,7 @@ from astrbot.dashboard.responses import ApiError
 
 from .virtual_person_analysis import (
     SYSTEM_PROMPT,
+    AnalysisValidationError,
     analysis_batches,
     combine_analysis,
     digest,
@@ -1331,7 +1332,9 @@ class VirtualPersonService:
     async def _analysis_note(
         self, record: dict, model: Provider, payload: dict, allowed: dict, cache: dict
     ) -> dict:
+        self._check_work(record)
         await self._identity(record)
+        self._check_work(record)
         config = getattr(model, "provider_config", {})
         signature = [
             model.get_model(),
@@ -1343,18 +1346,46 @@ class VirtualPersonService:
         prompt = json.dumps(payload, ensure_ascii=False)
         if len(prompt) >= 30000:
             raise _error("ANALYSIS_LIMIT")
+        system_prompt = SYSTEM_PROMPT
         async with asyncio.timeout(120):
-            response = await model.text_chat(
-                prompt=prompt,
-                system_prompt=SYSTEM_PROMPT,
-                func_tool=None,
-                contexts=[],
-                request_max_retries=1,
-            )
-        try:
-            note = parse_analysis(response.completion_text, allowed)
-        except (ValueError, TypeError, AttributeError, KeyError) as exc:
-            raise _error("INVALID_ANALYSIS") from exc
+            for attempt in range(2):
+                if attempt:
+                    await self._identity(record)
+                self._check_work(record)
+                response = await model.text_chat(
+                    prompt=prompt,
+                    system_prompt=system_prompt,
+                    func_tool=None,
+                    contexts=[],
+                    request_max_retries=1,
+                )
+                self._check_work(record)
+                text = response.completion_text
+                try:
+                    note = parse_analysis(text, allowed)
+                except AnalysisValidationError as exc:
+                    logger.warning(
+                        "Virtual-person analysis rejected task_id=%s phase=%s "
+                        "attempt=%s reason=%s output_chars=%s",
+                        record["id"],
+                        "merge" if "analyses" in payload else "batch",
+                        attempt + 1,
+                        str(exc),
+                        len(text) if isinstance(text, str) else 0,
+                    )
+                    if attempt:
+                        raise _error("INVALID_ANALYSIS") from exc
+                    system_prompt = SYSTEM_PROMPT + (
+                        f"\nThe previous output failed validation ({exc}). "
+                        "Regenerate from the same input. Return only a complete JSON "
+                        "object matching all field types and length limits. Use only "
+                        "exact supplied source IDs; never invent or repair IDs. "
+                        "Use empty arrays when evidence is unavailable."
+                    )
+                else:
+                    break
+        await self._identity(record)
+        self._check_work(record)
         note.update(_source_ids=list(allowed), _input_hash=key)
         cache[key] = copy.deepcopy(note)
         return note

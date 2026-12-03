@@ -1071,6 +1071,296 @@ async def test_bounded_merge_uses_late_batches_in_the_unified_persona(host):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "invalid", ["format", "empty", "wrong_type", "blank_persona", "unknown_evidence"]
+)
+async def test_analysis_corrects_one_invalid_response_without_replaying_it(
+    host, monkeypatch, caplog, invalid
+):
+    original = host.model.text_chat
+    timeout = asyncio.timeout
+    analysis_timeouts = []
+
+    def bounded(delay):
+        if delay == 120:
+            analysis_timeouts.append(delay)
+        return timeout(delay)
+
+    monkeypatch.setattr(module.asyncio, "timeout", bounded)
+
+    async def summarize(**kwargs):
+        response = await original(**kwargs)
+        if len(host.model.calls) == 1:
+            if invalid == "format":
+                response.completion_text = "synthetic-invalid-response"
+            elif invalid == "empty":
+                response.completion_text = None
+            elif invalid == "wrong_type":
+                response.completion_text = 123
+            else:
+                value = json.loads(response.completion_text)
+                if invalid == "blank_persona":
+                    value["persona_prompt"] = " \n\t"
+                else:
+                    value["facts"][0]["source_ids"] = ["synthetic-invalid-response"]
+                response.completion_text = json.dumps(value)
+        return response
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    result = await settled(host.service, task["id"])
+    assert result["status"] == "ready", result
+    assert len(host.model.calls) == 2
+    first, corrected = host.model.calls
+    assert first["prompt"] == corrected["prompt"]
+    assert all(
+        call["contexts"] == [] and call["func_tool"] is None
+        for call in (first, corrected)
+    )
+    assert "synthetic-invalid-response" not in str(corrected)
+    assert analysis_timeouts == [120]
+    assert len(host.service._tasks[task["id"]]["_analysis"]) == 1
+    warnings = [
+        entry.getMessage()
+        for entry in caplog.records
+        if "Virtual-person analysis rejected" in entry.getMessage()
+    ]
+    reason = {
+        "format": "invalid_json",
+        "empty": "empty_output",
+        "wrong_type": "empty_output",
+        "blank_persona": "invalid_structure",
+        "unknown_evidence": "invalid_evidence",
+    }[invalid]
+    assert len(warnings) == 1 and f"reason={reason}" in warnings[0]
+    assert "output_chars=" in warnings[0]
+    if invalid in {"empty", "wrong_type"}:
+        assert "output_chars=0" in warnings[0]
+    assert "synthetic-invalid-response" not in caplog.text
+    await host.service.cancel(task["id"])
+    repeated = await host.service.start("fixture")
+    cached = await settled(host.service, repeated["id"])
+    assert cached["status"] == "ready" and cached["draft"] == result["draft"]
+    assert len(host.model.calls) == 2 and analysis_timeouts == [120]
+    assert all(output["completed"] == 0 for output in cached["outputs"].values())
+
+
+@pytest.mark.asyncio
+async def test_analysis_stops_after_two_invalid_responses_and_keeps_sources(host):
+    original = host.model.text_chat
+
+    async def summarize(**kwargs):
+        response = await original(**kwargs)
+        response.completion_text = "synthetic-invalid-response"
+        return response
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    result = await settled(host.service, task["id"])
+    record = host.service._tasks[task["id"]]
+    assert result["status"] == "failed" and result["stage"] == "INVALID_ANALYSIS"
+    assert len(host.model.calls) == 2
+    assert len(record["_materials"]) == 3 and not record["_analysis"]
+    assert all(output["completed"] == 0 for output in result["outputs"].values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [ConnectionError, TimeoutError])
+async def test_analysis_transport_failure_does_not_trigger_content_correction(
+    host, caplog, failure
+):
+    original = host.model.text_chat
+
+    async def summarize(**kwargs):
+        await original(**kwargs)
+        raise failure("Synthetic transport failure")
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    result = await settled(host.service, task["id"])
+    assert result["status"] == "failed" and result["stage"] == "INITIALIZATION_FAILED"
+    assert len(host.model.calls) == 1
+    assert host.service._tasks[task["id"]]["_analysis"] == []
+    assert "Virtual-person analysis rejected" not in caplog.text
+
+
+def bounded_analysis_response(payload):
+    references = (
+        [item["source_id"] for item in payload["materials"]]
+        if "materials" in payload
+        else [
+            source_id
+            for note in payload["analyses"]
+            for fact in note["facts"]
+            for source_id in fact["source_ids"]
+        ]
+    )
+    return LLMResponse(
+        role="assistant",
+        completion_text=json.dumps(
+            {
+                "persona_prompt": "Use concise replies.",
+                "responsibilities": [],
+                "capabilities": [],
+                "work_topics": [],
+                "facts": [
+                    {
+                        "text": "Uses concise replies",
+                        "source_ids": list(dict.fromkeys(references)),
+                        "supported": True,
+                    }
+                ],
+                "examples": [],
+            }
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_analysis_retry_keeps_completed_batches_without_collecting_again(host):
+    host.employee.pages["messages"] = [
+        page(
+            [
+                material(f"messages:batch-{index}", str(index) * 6000)
+                for index in range(5)
+            ]
+        )
+    ]
+    host.employee.pages["documents"] = [page()]
+    calls = []
+    fail = True
+
+    async def summarize(**kwargs):
+        payload = json.loads(kwargs["prompt"])
+        calls.append(copy.deepcopy(payload))
+        if (
+            fail
+            and "materials" in payload
+            and payload["materials"][0]["source_id"] == "messages:batch-2"
+        ):
+            return LLMResponse(role="assistant", completion_text="invalid-json")
+        return bounded_analysis_response(payload)
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    failed = await settled(host.service, task["id"])
+    record = host.service._tasks[task["id"]]
+    assert failed["status"] == "failed" and failed["stage"] == "INVALID_ANALYSIS"
+    assert len(calls) == 3
+    completed = copy.deepcopy(record["_analysis"])
+    assert len(completed) == 1
+    retained = {
+        key: copy.deepcopy(record[key]) for key in ("_materials", "_sources", "counts")
+    }
+    collection_calls = copy.deepcopy(host.employee.calls)
+    fail = False
+    await host.service.retry(task["id"])
+    ready = await settled(host.service, task["id"])
+    assert ready["status"] == "ready", ready
+    assert host.employee.calls == collection_calls
+    assert {key: record[key] for key in retained} == retained
+    assert record["_analysis"][:1] == completed
+    assert calls[0] not in calls[3:]
+    assert len(record["_analysis"]) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["format", "blank_persona"])
+async def test_analysis_merge_corrects_invalid_response_with_the_same_evidence(
+    host, invalid
+):
+    host.employee.pages["messages"] = [
+        page(
+            [
+                material(f"messages:batch-{index}", str(index) * 6000)
+                for index in range(3)
+            ]
+        )
+    ]
+    host.employee.pages["documents"] = [page()]
+    merges = []
+
+    async def summarize(**kwargs):
+        payload = json.loads(kwargs["prompt"])
+        if "analyses" in payload:
+            merges.append(copy.deepcopy(kwargs))
+            if len(merges) == 1:
+                response = bounded_analysis_response(payload)
+                if invalid == "format":
+                    response.completion_text = "invalid-json"
+                else:
+                    value = json.loads(response.completion_text)
+                    value["persona_prompt"] = " \n\t"
+                    response.completion_text = json.dumps(value)
+                return response
+        return bounded_analysis_response(payload)
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    result = await settled(host.service, task["id"])
+    assert result["status"] == "ready", result
+    assert len(merges) == 2 and merges[0]["prompt"] == merges[1]["prompt"]
+    record = host.service._tasks[task["id"]]
+    assert len(record["_analysis"]) == 2 and len(record["_merges"][0]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("valid_response", [False, True])
+async def test_analysis_account_change_blocks_retry_and_successful_cache(
+    host, valid_response
+):
+    original = host.model.text_chat
+
+    async def summarize(**kwargs):
+        response = await original(**kwargs)
+        host.employee.identity["open_id"] = "different-employee"
+        if not valid_response:
+            response.completion_text = "invalid-json"
+        return response
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    result = await settled(host.service, task["id"])
+    assert result["status"] == "paused" and result["stage"] == "ACCOUNT_CHANGED", result
+    assert len(host.model.calls) == 1
+    assert host.service._tasks[task["id"]]["_analysis"] == []
+
+
+@pytest.mark.asyncio
+async def test_analysis_cancellation_stops_correction_without_caching(host):
+    original = host.model.text_chat
+    correcting, release = asyncio.Event(), asyncio.Event()
+
+    async def summarize(**kwargs):
+        response = await original(**kwargs)
+        if len(host.model.calls) == 1:
+            response.completion_text = "invalid-json"
+        else:
+            correcting.set()
+            await release.wait()
+        return response
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    waiting = asyncio.create_task(correcting.wait())
+    try:
+        await asyncio.wait(
+            [waiting, host.service._workers[task["id"]]],
+            timeout=5,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        assert correcting.is_set(), await host.service.task(task["id"])
+        cancelled = await host.service.cancel(task["id"])
+        assert cancelled["status"] == "cancelled"
+        assert len(host.model.calls) == 2
+        assert host.service._tasks[task["id"]]["_analysis"] == []
+    finally:
+        release.set()
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_lost_memory_ack_retries_frozen_data_without_duplicate_outputs(host):
     remote = enable_memory(host)
     remote.lose_ack = True
