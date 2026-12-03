@@ -151,13 +151,12 @@ class NativeAgentSession(AgentSession):
                 if memory is not None and self.is_main:
                     try:
                         permission = await memory.capture_permission(
-                            event, writer, prompt=req.prompt
+                            writer, prompt=req.prompt
                         )
-                        if permission is not None:
-                            trigger["haulbot_memory"] = permission
-                            event.set_extra(
-                                "haulbot_memory_admitted", permission["allowed"]
-                            )
+                        trigger["haulbot_memory"] = permission
+                        event.set_extra(
+                            "haulbot_memory_admitted", permission["allowed"]
+                        )
                     except Exception as exc:
                         logger.warning(
                             "Memory admission unavailable error_type=%s",

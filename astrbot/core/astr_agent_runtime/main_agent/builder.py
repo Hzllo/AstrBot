@@ -148,7 +148,7 @@ async def build_main_agent(
     await knowledge_base.apply_knowledge_base(event, req, plugin_context, config)
     from astrbot.core.memory.agent import apply_memory
 
-    await apply_memory(event, req, plugin_context)
+    await apply_memory(req, plugin_context)
 
     # Session plugin filtering precedes builtins, which have their own settings.
     if req.func_tool is not None:

@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+from typing import TYPE_CHECKING
 
 from astrbot.core import logger
 from astrbot.core.agent.message import TextPart
 from astrbot.core.agent.tool import FunctionTool
+
+if TYPE_CHECKING:
+    from astrbot.core.provider.entities import ProviderRequest
+    from astrbot.core.star.context import Context
 
 
 class MemoryTool(FunctionTool):
@@ -44,7 +49,6 @@ class MemoryTool(FunctionTool):
         manager = getattr(context.context.context, "memory_manager", None)
         if (
             manager is None
-            or not manager.allows(event)
             or not manager.status()["enabled"]
             or manager.status()["state"] != "ready"
         ):
@@ -53,10 +57,15 @@ class MemoryTool(FunctionTool):
             text = str(arguments["content"])
             if len(text) > 16000:
                 return "The memory exceeds the supported length."
-            source = str(event.message_obj.message_id)
-            operation_id = (
-                source + ":remember:" + hashlib.sha256(text.encode()).hexdigest()
+            source = json.dumps(
+                [
+                    event.unified_msg_origin,
+                    str(event.message_obj.message_id),
+                    hashlib.sha256(text.encode()).hexdigest(),
+                ],
+                ensure_ascii=False,
             )
+            operation_id = "remember:" + hashlib.sha256(source.encode()).hexdigest()
             from .capture import redact, source_session_id
 
             result = await manager.call(
@@ -88,12 +97,11 @@ class MemoryTool(FunctionTool):
         )
 
 
-async def apply_memory(event, req, context) -> None:
+async def apply_memory(req: ProviderRequest, context: Context) -> None:
     """Add source-attributed recalled data without persisting it as new user input."""
     manager = getattr(context, "memory_manager", None)
     if (
         manager is None
-        or not manager.allows(event)
         or not manager.status()["enabled"]
         or manager.status()["state"] != "ready"
     ):

@@ -17,6 +17,10 @@ Data lives in `~/.haulbot`: `data/` holds configuration, plugins, conversations,
 
 Memory extraction follows the selected configuration profile's default model and supports OpenAI-compatible Chat Completions and Responses. It starts with **Default configuration**; select another profile on the Long-term Memory page when needed. The installer supplies the shared local embedding model, while extraction uses your existing model service configuration.
 
+Long-term memory follows HaulBot's existing conversation admission rules. Authorized conversations entering the native main Agent, including internal chat and Feishu private/group chats, recall memory before a request and submit extraction asynchronously through MCP after the turn. OpenViking decides whether to create memories; a retrieval count does not indicate that a new memory was written.
+
+These conversations share the existing single-user memory store across channels and bots, while source conversations remain separately archived. The memory switch controls automatic recall and capture; persona tool selection controls explicit memory tools. Capture starts with new turns, without importing past conversations automatically.
+
 ## Theme and plugin version requirements
 
 Use **Options → Theme** in the top-right menu to choose Light, Dark, or System. System clears the desktop window's appearance override and updates the page when the system appearance changes. Light and Dark keep the selected appearance.

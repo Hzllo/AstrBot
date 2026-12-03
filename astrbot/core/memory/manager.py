@@ -11,6 +11,7 @@ import socket
 import sys
 from datetime import timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -21,6 +22,9 @@ from astrbot.core.provider.provider import Provider
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 from .capture import event_messages, source_session_id
+
+if TYPE_CHECKING:
+    from astrbot.core.agent.conversation_events import ConversationEventWriter
 
 
 class MemoryOperationError(ValueError):
@@ -163,21 +167,10 @@ class MemoryManager:
                 await self._stop()
         return self.status()
 
-    def allows(self, event) -> bool:
-        """Only authenticated local ChatUI conversations may use the owner's memory."""
-        if event.get_platform_name() != "webchat":
-            return False
-        owner = self.config_manager.default_conf.get("dashboard", {}).get("username")
-        return (
-            bool(owner) and event.get_sender_id() == owner and not event.get_group_id()
-        )
-
     async def capture_permission(
-        self, event, writer, *, prompt: str | None = None
-    ) -> dict | None:
-        """Persist the source registration before atomically recording turn permission."""
-        if not self.allows(event):
-            return None
+        self, writer: ConversationEventWriter, *, prompt: str | None = None
+    ) -> dict:
+        """Snapshot memory consent for a turn admitted by Core's existing pipeline."""
         cid = writer.cid
         record = await self.db.get_preference("haulbot_memory", cid, "delivery")
         if record is None:

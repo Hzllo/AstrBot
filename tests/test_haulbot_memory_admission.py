@@ -1,0 +1,282 @@
+"""Existing transport and pipeline admission governs native memory activity."""
+
+import asyncio
+import copy
+import json
+from functools import partial
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+import pytest_asyncio
+from mcp.types import CallToolResult, TextContent
+
+from astrbot.builtin_stars.haulbot_feishu_employee.adapter import FeishuEmployeeAdapter
+from astrbot.builtin_stars.haulbot_feishu_employee.connection import EmployeeConnection
+from astrbot.core.agent_input import admit_agent_input, prepare_agent_input
+from astrbot.core.astr_agent_runtime import AstrAgentRuntime
+from astrbot.core.astr_agent_runtime import session as native_session
+from astrbot.core.config.default import DEFAULT_CONFIG
+from astrbot.core.conversation_mgr import ConversationManager
+from astrbot.core.memory.agent import MemoryTool
+from astrbot.core.memory.manager import MemoryManager
+from astrbot.core.message.components import Plain
+from astrbot.core.pipeline.context import PipelineContext
+from astrbot.core.pipeline.session_status_check.stage import SessionStatusCheckStage
+from astrbot.core.pipeline.waking_check.stage import WakingCheckStage
+from astrbot.core.pipeline.whitelist_check.stage import WhitelistCheckStage
+from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
+from astrbot.core.platform.message_type import MessageType
+from astrbot.core.platform.platform_metadata import PlatformMetadata
+from astrbot.core.provider.entities import LLMResponse
+from astrbot.core.provider.func_tool_manager import FunctionToolManager
+from astrbot.core.provider.provider import Provider
+from astrbot.core.star.context import Context
+
+
+@pytest_asyncio.fixture
+async def admission_host(tmp_path, monkeypatch, database, request):
+    config = copy.deepcopy(DEFAULT_CONFIG)
+    config["dashboard"]["username"] = "owner"
+    config["long_term_memory"]["enabled"] = getattr(request, "param", True)
+    config["provider_settings"]["streaming_response"] = False
+    config["provider_settings"]["datetime_system_prompt"] = False
+    config["agent"]["config"]["model"]["provider_id"] = "offline"
+    tools = FunctionToolManager()
+    tools.func_list = [
+        MemoryTool(operation) for operation in ("search", "read", "remember")
+    ]
+    provider = MagicMock(spec=Provider)
+    provider.provider_config = {"id": "offline", "modalities": ["text", "tool_use"]}
+    provider.get_model.return_value = "offline"
+    provider.meta.return_value = SimpleNamespace(type="fixture")
+    provider.text_chat = AsyncMock(
+        return_value=LLMResponse(role="assistant", completion_text="Offline reply")
+    )
+    context = MagicMock(spec=Context)
+    context.get_config.side_effect = lambda **_: config
+    context.get_llm_tool_manager.return_value = tools
+    context.get_using_provider_async = AsyncMock(return_value=provider)
+    context.get_provider_by_id.return_value = provider
+    context.get_current_chat_provider_id = AsyncMock(return_value="offline")
+    context.provider_manager = SimpleNamespace(llm_tools=tools)
+    context.conversation_manager = ConversationManager(database)
+    context.persona_manager = SimpleNamespace(
+        resolve_selected_persona=AsyncMock(return_value=(None, None, False))
+    )
+    memory = MemoryManager(
+        context,
+        SimpleNamespace(default_conf=config, confs={"default": config}),
+        context.provider_manager,
+        database,
+    )
+    memory._state = "ready"
+    memory._model = {"id": "offline"}
+
+    async def mcp_response(name, arguments, timeout):
+        if name == "search":
+            text = "Fixture memory"
+        else:
+            assert name == "haulbot_manage"
+            assert arguments["operation"] == "ingest_turn"
+            text = json.dumps({"status": "completed"})
+        return CallToolResult(content=[TextContent(type="text", text=text)])
+
+    client = SimpleNamespace(
+        call_tool_with_reconnect=AsyncMock(side_effect=mcp_response)
+    )
+    memory._client = client
+    context.memory_manager = memory
+    subagents = MagicMock()
+    subagents.store.find_native_conversation.return_value = None
+    runtime = AstrAgentRuntime(context, agent_configs=MagicMock(), subagents=subagents)
+    monkeypatch.setattr(native_session.Metric, "upload", AsyncMock())
+    pipeline_context = PipelineContext(
+        config, SimpleNamespace(context=context), "default"
+    )
+    gates = [WakingCheckStage(), WhitelistCheckStage(), SessionStatusCheckStage()]
+    for gate in gates:
+        await gate.initialize(pipeline_context)
+    monkeypatch.setattr(
+        "astrbot.builtin_stars.haulbot_feishu_employee.connection.get_astrbot_plugin_data_path",
+        lambda: str(tmp_path),
+    )
+    connection = EmployeeConnection()
+    monkeypatch.setattr(FeishuEmployeeAdapter, "shared_account", connection)
+    adapter = FeishuEmployeeAdapter(
+        {
+            "id": "employee",
+            "group_targets": [{"id": "oc_chat", "name": "Group"}],
+            "private_targets": [{"id": "ou_peer", "name": "Peer"}],
+        },
+        {},
+        asyncio.Queue(),
+    )
+    connection.employee_status = {
+        "account": {"open_id": "self", "tenant_key": "tenant"}
+    }
+
+    def event(kind="group", **changes):
+        if kind == "webchat":
+            message = AstrBotMessage()
+            message.type = MessageType.FRIEND_MESSAGE
+            message.self_id = "webchat"
+            message.sender = MessageMember("owner", "Owner")
+            message.message = [Plain("Remember the fixture preference")]
+            message.message_str = "Remember the fixture preference"
+            message.message_id = "web-message"
+            return AstrMessageEvent(
+                message.message_str,
+                message,
+                PlatformMetadata(id="webchat", name="webchat", description="Web"),
+                "webchat!owner!fixture",
+            )
+        data = {
+            "bot_id": "employee",
+            "message_id": "incoming",
+            "chat_id": "oc_chat" if kind == "group" else "oc_private",
+            "chat_type": "group" if kind == "group" else "p2p",
+            "peer_id": "ou_peer",
+            "message_type": "text",
+            "content": json.dumps({"text": "Fixture preference"}),
+            "sender_id": "ou_peer",
+            "self_id": "self",
+            "tenant_key": "tenant",
+            "mentions": [{"id": "self", "name": "Employee"}] if kind == "group" else [],
+            **changes,
+        }
+        return adapter.create_inbound_event(data)
+
+    async def dispatch(source):
+        for gate in gates:
+            await gate.process(source)
+            if source.is_stopped():
+                return None
+        input = await prepare_agent_input(context, source, streaming=False)
+        if input is None:
+            return None
+        session = await runtime.open_session(source.unified_msg_origin, input=input)
+        turn = await session.run_turn(
+            input, admit=partial(admit_agent_input, context, input)
+        )
+        result = await asyncio.wait_for(turn.result(), 10)
+        await memory._deliver()
+        return result
+
+    yield SimpleNamespace(
+        event=event,
+        dispatch=dispatch,
+        memory=memory,
+        provider=provider,
+        context=context,
+        config=config,
+        gates=gates,
+        database=database,
+        client=client,
+    )
+    await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["group", "private", "webchat"])
+async def test_authorized_native_turn_recalls_and_captures_memory(admission_host, kind):
+    host = admission_host
+    source = host.event(kind)
+    result = await host.dispatch(source)
+    assert result is not None and result.text == "Offline reply", result
+    calls = host.client.call_tool_with_reconnect.await_args_list
+    assert [call.args[0] for call in calls] == ["search", "haulbot_manage"]
+    assert calls[1].args[1]["operation"] == "ingest_turn"
+    arguments = calls[1].args[1]["arguments"]
+    assert {message["role"] for message in arguments["messages"]} == {
+        "user",
+        "assistant",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "changes"),
+    [
+        ("group", {"tenant_key": "another-tenant"}),
+        ("group", {"self_id": "another-account"}),
+        ("group", {"bot_id": "another-bot"}),
+        ("group", {"chat_id": "oc_outside"}),
+        ("private", {"peer_id": "ou_outside"}),
+    ],
+)
+async def test_transport_rejects_untrusted_sources_before_memory(
+    admission_host, kind, changes
+):
+    host = admission_host
+    with pytest.raises(ValueError):
+        host.event(kind, **changes)
+    host.provider.text_chat.assert_not_awaited()
+    host.client.call_tool_with_reconnect.assert_not_awaited()
+    assert await host.database.get_preferences(scope="haulbot_memory") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "rejection", ["whitelist", "blacklist", "asleep", "provider_disabled"]
+)
+async def test_existing_pipeline_rejections_never_reach_memory(
+    admission_host, rejection
+):
+    host = admission_host
+    source = host.event(mentions=[] if rejection == "asleep" else [{"id": "self"}])
+    if rejection == "whitelist":
+        host.gates[1].whitelist = {"another:GroupMessage:session"}
+    elif rejection == "blacklist":
+        host.config["platform_settings"]["id_blacklist"] = [source.unified_msg_origin]
+    elif rejection == "provider_disabled":
+        host.config["provider_settings"]["enable"] = False
+    assert await host.dispatch(source) is None
+    host.provider.text_chat.assert_not_awaited()
+    host.client.call_tool_with_reconnect.assert_not_awaited()
+    assert await host.database.get_preferences(scope="haulbot_memory") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("selection", [[], ["haulbot_memory_search"]])
+async def test_persona_tool_selection_remains_effective_while_automatic_memory_runs(
+    admission_host, selection
+):
+    host = admission_host
+    host.context.persona_manager.resolve_selected_persona.return_value = (
+        "fixture",
+        {"prompt": "", "tools": selection, "skills": []},
+        False,
+    )
+    result = await host.dispatch(host.event())
+    assert result is not None and result.text == "Offline reply"
+    available = host.provider.text_chat.await_args.kwargs.get("func_tool")
+    names = set(available.names()) if available else set()
+    assert names & {
+        "haulbot_memory_search",
+        "haulbot_memory_read",
+        "haulbot_memory_remember",
+    } == set(selection)
+    assert [
+        call.args[0] for call in host.client.call_tool_with_reconnect.await_args_list
+    ] == ["search", "haulbot_manage"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admission_host", [False], indirect=True)
+async def test_global_memory_switch_keeps_normal_chat_but_disables_recall_and_capture(
+    admission_host,
+):
+    host = admission_host
+    result = await host.dispatch(host.event())
+    assert result is not None and result.text == "Offline reply"
+    host.provider.text_chat.assert_awaited_once()
+    host.client.call_tool_with_reconnect.assert_not_awaited()
+    records = await host.database.get_preferences(
+        scope="haulbot_memory", key="delivery"
+    )
+    assert len(records) == 1
+    events = await host.database.conversation_store.events(records[0].scope_id)
+    start = next(event for event in events if event.type == "turn.started")
+    assert start.payload["trigger"]["haulbot_memory"]["allowed"] is False

@@ -11,7 +11,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from mcp.types import CallToolResult, TextContent
 
-from astrbot.core.memory.agent import apply_memory
+from astrbot.core.agent.tool import ToolSet
+from astrbot.core.memory.agent import MemoryTool, apply_memory
 from astrbot.core.memory.capture import event_messages, redact, source_session_id
 from astrbot.core.memory.manager import MemoryManager, MemoryOperationError
 from astrbot.core.provider.sources.openai_responses_source import (
@@ -110,18 +111,16 @@ def test_secret_redaction_and_stable_source_session():
 
 
 @pytest.mark.asyncio
-async def test_admission_is_local_owner_only_and_registers_before_start(
-    tmp_path, database
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_admitted_turn_registers_current_memory_setting_before_start(
+    tmp_path, database, enabled
 ):
     memory = manager(tmp_path, database)
-    trigger = MagicMock()
-    trigger.get_platform_name.return_value = "webchat"
-    trigger.get_sender_id.return_value = "owner"
-    trigger.get_group_id.return_value = ""
+    memory._config["enabled"] = enabled
     writer = SimpleNamespace(cid="cid", head_seq=7)
-    permission = await memory.capture_permission(trigger, writer)
+    permission = await memory.capture_permission(writer)
     assert permission == {
-        "allowed": True,
+        "allowed": enabled,
         "owner": "owner",
         "version": 1,
         "run_id": memory._run_id,
@@ -129,11 +128,6 @@ async def test_admission_is_local_owner_only_and_registers_before_start(
     assert (await database.get_preference("haulbot_memory", "cid", "delivery")).value[
         "cursor"
     ] == 7
-    trigger.get_platform_name.return_value = "feishu"
-    assert await memory.capture_permission(trigger, writer) is None
-    trigger.get_platform_name.return_value = "webchat"
-    trigger.get_sender_id.return_value = "another"
-    assert not memory.allows(trigger)
 
 
 @pytest.mark.asyncio
@@ -214,26 +208,105 @@ async def test_mcp_is_the_access_boundary_and_returns_real_json(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_recall_is_temporary_and_external_source_loses_memory_tools(tmp_path):
+async def test_recalled_context_is_temporary_and_keeps_selected_tools(tmp_path):
     memory = manager(tmp_path)
-    memory._state = "ready"
-    memory.raw_tool = AsyncMock(
-        return_value=CallToolResult(
-            content=[TextContent(type="text", text="remembered fact")]
+    memory._client = SimpleNamespace(
+        call_tool_with_reconnect=AsyncMock(
+            return_value=CallToolResult(
+                content=[TextContent(type="text", text="remembered fact")]
+            )
+        )
+    )
+    tools = ToolSet(tools=[MemoryTool(op) for op in ("search", "read", "remember")])
+    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=tools)
+    await apply_memory(req, SimpleNamespace(memory_manager=memory))
+    assert req.extra_user_content_parts[0]._no_save
+    assert "reference data" in req.extra_user_content_parts[0].text
+    assert req.func_tool.names() == [
+        "haulbot_memory_search",
+        "haulbot_memory_read",
+        "haulbot_memory_remember",
+    ]
+    assert memory._client.call_tool_with_reconnect.await_args.args[0] == "search"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "enabled,state", [(False, "ready"), (True, "starting"), (True, "error")]
+)
+async def test_disabled_or_unready_memory_skips_recall_and_tool_calls(
+    tmp_path, enabled, state
+):
+    memory = manager(tmp_path)
+    memory._config["enabled"] = enabled
+    memory._state = state
+    client = SimpleNamespace(call_tool_with_reconnect=AsyncMock())
+    memory._client = client
+    tools = ToolSet(tools=[MemoryTool(op) for op in ("search", "read", "remember")])
+    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=tools)
+    await apply_memory(req, SimpleNamespace(memory_manager=memory))
+    assert not req.extra_user_content_parts and req.func_tool.empty()
+    context = SimpleNamespace(
+        context=SimpleNamespace(
+            event=None, context=SimpleNamespace(memory_manager=memory)
+        )
+    )
+    for operation, arguments in [
+        ("search", {"query": "query"}),
+        ("read", {"uri": "viking://user/owner/memories/item.md"}),
+        ("remember", {"content": "A preference"}),
+    ]:
+        assert await MemoryTool(operation).call(context, **arguments) == (
+            "Memory is not available for this conversation."
+        )
+    client.call_tool_with_reconnect.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recall_failure_keeps_the_request_usable(tmp_path):
+    memory = manager(tmp_path)
+    memory._client = SimpleNamespace(
+        call_tool_with_reconnect=AsyncMock(side_effect=RuntimeError("Fixture failure"))
+    )
+    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
+    await apply_memory(req, SimpleNamespace(memory_manager=memory))
+    assert req.prompt == "query" and req.extra_user_content_parts == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation,arguments",
+    [
+        ("search", {"query": "shipping preference"}),
+        ("read", {"uri": "viking://user/owner/memories/preferences/item.md"}),
+        ("remember", {"content": "An explicitly requested preference"}),
+    ],
+)
+async def test_admitted_feishu_conversation_can_call_memory_tools(
+    tmp_path, operation, arguments
+):
+    memory = manager(tmp_path)
+    memory._client = SimpleNamespace(
+        call_tool_with_reconnect=AsyncMock(
+            return_value=CallToolResult(
+                content=[TextContent(type="text", text='{"ok":true}')]
+            )
         )
     )
     trigger = MagicMock()
-    trigger.get_platform_name.return_value = "webchat"
-    trigger.get_sender_id.return_value = "owner"
-    trigger.get_group_id.return_value = ""
-    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
-    await apply_memory(trigger, req, SimpleNamespace(memory_manager=memory))
-    assert req.extra_user_content_parts[0]._no_save
-    assert "reference data" in req.extra_user_content_parts[0].text
-    trigger.get_platform_name.return_value = "feishu"
-    req.func_tool = MagicMock()
-    await apply_memory(trigger, req, SimpleNamespace(memory_manager=memory))
-    assert req.func_tool.remove_tool.call_count == 3
+    trigger.get_platform_name.return_value = "feishu_employee"
+    trigger.get_sender_id.return_value = "authorized-peer"
+    trigger.get_group_id.return_value = "authorized-group"
+    trigger.message_obj.message_id = "source-message"
+    trigger.unified_msg_origin = "feishu_employee:GroupMessage:authorized-group"
+    context = SimpleNamespace(
+        context=SimpleNamespace(
+            event=trigger, context=SimpleNamespace(memory_manager=memory)
+        )
+    )
+    result = await MemoryTool(operation).call(context, **arguments)
+    assert result != "Memory is not available for this conversation."
+    assert memory._client.call_tool_with_reconnect.await_count == 1
 
 
 def test_native_dedup_rejects_changed_content_and_preserves_distinct_parts():
@@ -327,14 +400,14 @@ async def test_model_configuration_clears_the_previous_error(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_remember_uses_stable_native_delivery_not_random_mcp_session(tmp_path):
-    from astrbot.core.memory.agent import MemoryTool
-
+async def test_remember_retries_are_stable_and_conversations_do_not_collide(tmp_path):
     memory = manager(tmp_path)
     memory._state = "ready"
-    memory.allows = lambda _: True
     memory.call = AsyncMock(return_value={"task_id": "task"})
-    trigger = SimpleNamespace(message_obj=SimpleNamespace(message_id="source-message"))
+    trigger = SimpleNamespace(
+        message_obj=SimpleNamespace(message_id="source-message"),
+        unified_msg_origin="webchat:FriendMessage:owner",
+    )
     context = SimpleNamespace(
         context=SimpleNamespace(
             event=trigger, context=SimpleNamespace(memory_manager=memory)
@@ -345,9 +418,13 @@ async def test_remember_uses_stable_native_delivery_not_random_mcp_session(tmp_p
     await tool.call(context, content="A stable preference")
     assert memory.call.await_args_list[0] == memory.call.await_args_list[1]
     assert memory.call.await_args.args[0] == "ingest_turn"
-    assert memory.call.await_args.args[1]["messages"][0]["source_id"].startswith(
-        "source-message:remember:"
-    )
+    first = memory.call.await_args.args[1]
+    trigger.unified_msg_origin = "feishu_employee:GroupMessage:" + "group" * 100
+    await tool.call(context, content="A stable preference")
+    second = memory.call.await_args.args[1]
+    assert first["session_id"] != second["session_id"]
+    assert first["messages"][0]["source_id"] != second["messages"][0]["source_id"]
+    assert len(second["messages"][0]["source_id"]) <= 200
 
 
 @pytest.mark.asyncio
