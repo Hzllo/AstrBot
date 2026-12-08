@@ -2309,6 +2309,65 @@ test("Drive shortcuts enter the window by their target document's time", async (
   });
 });
 
+test("Drive shortcuts keep their own time when the target query fails", async (t) => {
+  const before = "900000000";
+  const s = await session(t, {
+    read_responses: {
+      "drive +search": { error: true },
+      "/open-apis/drive/v1/files": {
+        files: [
+          {
+            token: "shortcutOld",
+            type: "shortcut",
+            name: "Old shortcut",
+            modified_time: before,
+            shortcut_info: { target_token: "oldTarget", target_type: "docx" },
+          },
+          {
+            token: "shortcutNew",
+            type: "shortcut",
+            name: "New shortcut",
+            modified_time: editedInWindow,
+            shortcut_info: { target_token: "newTarget", target_type: "docx" },
+          },
+        ],
+        has_more: false,
+      },
+      "/open-apis/drive/v1/metas/batch_query": { error: true },
+      oldTarget: {
+        document: { document_id: "oldTarget", content: "Old target" },
+      },
+      newTarget: {
+        document: { document_id: "newTarget", content: "New target" },
+      },
+      "wiki +space-list": { spaces: [], has_more: false },
+      "wiki nodes": { items: [], has_more: false },
+    },
+  });
+  await s.ready({ routes: [] });
+  const texts = [];
+  const stats = {};
+  let cursor = null;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const response = await s.request("initialization.collect", {
+      start_time: initializationStart,
+      end_time: initializationEnd,
+      source: "documents",
+      cursor,
+    });
+    assert.equal(response.ok, true);
+    texts.push(...response.result.items.map((item) => item.text));
+    for (const [key, amount] of Object.entries(response.result.stats || {}))
+      stats[key] = (stats[key] || 0) + amount;
+    cursor = response.result.next_cursor;
+    if (!cursor) break;
+  }
+  assert.equal(cursor, null);
+  assert.deepEqual(texts, ["New target"]);
+  assert.equal(stats.documents_drive_shortcut_target_unavailable, 1);
+  assert.equal(stats.documents_drive_outside_window, 1);
+});
+
 test("initialization can discover readable Drive and personal Wiki documents when search scope is absent", async (t) => {
   const s = await session(t, {
     read_responses: {

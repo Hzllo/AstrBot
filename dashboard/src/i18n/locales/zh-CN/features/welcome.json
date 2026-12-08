@@ -333,7 +333,8 @@
       "PERSONA_WRITE_FAILED": "人格设定未完成保存。",
       "PERSONA_TOO_LONG": "生成的人格超过 3,000 字，纠正一次后仍超限，本轮未生成人格；可重试，或留空先保存其他资源。",
       "PERSONA_GENERATION_FAILED": "人格生成未通过校验，本轮未生成人格；可重试，或留空先保存其他资源。",
-      "EMPLOYEE_BINDING_FAILED": "人格和知识库已保存，但未能应用到飞书数字员工的配置，请在机器人配置中手动选择。"
+      "EMPLOYEE_BINDING_FAILED": "人格和知识库已保存，但未能应用到飞书数字员工的配置，请在机器人配置中手动选择。",
+      "CATEGORIZATION_FAILED": "知识专题分类未完成，专题暂未分类；可点“重试未完成部分”重新分类。"
     },
     "taskAccount": "本轮员工：{name}",
     "retryDraftConfirm": "重新读取未完成来源会重新生成草稿，当前未应用的人格编辑和事实选择将被替换。是否继续？",

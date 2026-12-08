@@ -3,7 +3,7 @@
     <details class="virtual-person-curation-section" open>
       <summary>{{ t('knowledge', { count: props.draft.knowledge.length, categories: props.draft.categories.length }) }}</summary>
       <p class="text-body-2 text-medium-emphasis mt-2">{{ t('knowledgeHint') }}</p>
-      <article v-for="topic in props.draft.knowledge" :key="topic.id" class="mt-4">
+      <article v-for="(topic, topicIndex) in props.draft.knowledge" :key="`${topic.id}:${topicIndex}`" class="mt-4">
         <h3 class="text-subtitle-1 font-weight-medium">{{ topic.title }}</h3>
         <p v-if="topic.category" class="text-caption text-medium-emphasis">{{ t('categoryLabel', { category: topic.category }) }}</p>
         <p v-if="topic.scope" class="text-caption text-medium-emphasis">{{ t('scopeLabel', { scope: topic.scope }) }}</p>

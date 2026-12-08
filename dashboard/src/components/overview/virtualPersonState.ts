@@ -13,6 +13,11 @@ export function virtualPersonRunning(task: VirtualPersonTask | null) {
   return Boolean(task && (['collecting', 'analyzing', 'applying'].includes(task.status) || task.stage === 'waiting_employee' || task.use_collected && task.status === 'ready'));
 }
 
+// Count characters by code point, as the server limits the persona.
+export function virtualPersonCharacters(text: string | null | undefined) {
+  return [...(text || '')].length;
+}
+
 export function virtualPersonCanApply(task: VirtualPersonTask | null, providerId: string) {
   return Boolean(task?.can_apply && task.review === null && task.provider_id === providerId);
 }

@@ -101,7 +101,7 @@ async def test_retrieval_query_carries_group_name_recent_lines_and_speaker(adapt
     )
     assert first.message_obj.group.group_name == "Ops group"
     assert first.get_extra(RETRIEVAL_QUERY_EXTRA) == (
-        "群聊：Ops group\nColleague: Is it ready?"
+        "Colleague: Is it ready?\n群聊：Ops group"
     )
     await adapter.send_chain(MessageChain([Plain("Tomorrow.")]), first.target, first)
     second = adapter.create_inbound_event(
@@ -112,12 +112,46 @@ async def test_retrieval_query_carries_group_name_recent_lines_and_speaker(adapt
         )
     )
     assert second.get_extra(RETRIEVAL_QUERY_EXTRA) == (
-        "群聊：Ops group\nColleague: Is it ready?\n我: Tomorrow.\nColleague: That batch?"
+        "Colleague: That batch?\n群聊：Ops group\n我: Tomorrow.\nColleague: Is it ready?"
     )
     # The model still sees only the original message.
     assert second.message_str == "That batch?"
     other_thread = adapter.create_inbound_event(inbound(thread_id="other"))
     assert other_thread.get_extra(RETRIEVAL_QUERY_EXTRA) == "Colleague: hello"
+
+
+@pytest.mark.asyncio
+async def test_retrieval_query_leads_with_the_current_line_and_stays_short(adapter):
+    from astrbot.core.platform.astr_message_event import RETRIEVAL_QUERY_EXTRA
+
+    for index in range(3):
+        event = adapter.create_inbound_event(
+            inbound(
+                message_id=f"m{index}",
+                chat_name="Ops group",
+                content=json.dumps({"text": f"Line {index} " + "x" * 300}),
+            )
+        )
+    query = event.get_extra(RETRIEVAL_QUERY_EXTRA)
+    lines = query.split("\n")
+    assert lines[0].startswith("Colleague: Line 2") and lines[1] == "群聊：Ops group"
+    assert lines[2].startswith("Colleague: Line 1") and lines[3].startswith("Colleague: Line 0")
+    assert all(len(line) <= 150 for line in lines) and len(query) <= 500
+    nameless = adapter.create_inbound_event(
+        inbound(message_id="anon", sender_name="", thread_id="anon-thread")
+    )
+    assert nameless.get_extra(RETRIEVAL_QUERY_EXTRA) == "对方: hello"
+    assert "colleague" not in nameless.get_extra(RETRIEVAL_QUERY_EXTRA)
+
+
+def test_recent_lines_keep_only_the_latest_sessions(adapter, monkeypatch):
+    from astrbot.builtin_stars.haulbot_feishu_employee import adapter as module
+
+    monkeypatch.setattr(module, "RECENT_SESSIONS", 3)
+    for index in range(5):
+        adapter.create_inbound_event(inbound(message_id=f"s{index}", thread_id=f"t{index}"))
+    assert len(adapter._recent) == 3
+    assert [key.rsplit("/", 1)[1] for key in adapter._recent] == ["t2", "t3", "t4"]
 
 
 @pytest.mark.asyncio

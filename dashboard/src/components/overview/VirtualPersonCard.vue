@@ -141,7 +141,7 @@
         <v-form id="virtual-person-review-form" ref="reviewForm" validate-on="blur" @submit.prevent="applyReviewed">
           <v-textarea ref="personaInput" v-model="state.personaPrompt" :label="t('personaPrompt')" name="persona_prompt" variant="outlined" :rows="canSkipPersona && !state.personaPrompt ? 4 : 9" auto-grow
             :readonly="!canApply || Boolean(state.busy)" :rules="promptRules" :required="!canSkipPersona" :aria-describedby="canSkipPersona ? 'virtual-person-optional-prompt' : undefined" />
-          <p class="text-caption text-medium-emphasis mb-2">{{ t('personaLength', { count: formatCount(state.personaPrompt.length) }) }}</p>
+          <p class="text-caption text-medium-emphasis mb-2">{{ t('personaLength', { count: formatCount(virtualPersonCharacters(state.personaPrompt)) }) }}</p>
           <v-checkbox v-model="state.applyToEmployee" :label="t('applyToEmployee')" :hint="t('applyToEmployeeHint')" persistent-hint name="apply_to_employee"
             :disabled="!canApply || Boolean(state.busy)" density="compact" class="mb-2" />
           <VirtualPersonCuration :draft="state.task.draft" />
@@ -195,7 +195,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { virtualPersonApi } from '@/api/v1';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { askForConfirmation as askForConfirmationDialog, useConfirmDialog } from '@/utils/confirmDialog';
-import { createVirtualPersonState, virtualPersonCanApply, virtualPersonCanSkipPersona, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonRunning } from './virtualPersonState';
+import { createVirtualPersonState, virtualPersonCanApply, virtualPersonCharacters, virtualPersonCanSkipPersona, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonRunning } from './virtualPersonState';
 import VirtualPersonCuration from './VirtualPersonCuration.vue';
 import VirtualPersonEvidenceMeta from './VirtualPersonEvidenceMeta.vue';
 import VirtualPersonProgress from './VirtualPersonProgress.vue';
@@ -218,7 +218,7 @@ const canApply = computed(() => virtualPersonCanApply(state.task, state.selected
 const canSkipPersona = computed(() => virtualPersonCanSkipPersona(state.task));
 const promptRules = computed(() => [
   (value: string) => canSkipPersona.value || Boolean(value?.trim()) || t('promptRequired'),
-  (value: string) => (value?.length || 0) <= 3000 || t('promptTooLong'),
+  (value: string) => virtualPersonCharacters(value) <= 3000 || t('promptTooLong'),
 ]);
 const locked = computed(() => running.value || Boolean(state.task?.can_apply));
 const selectedProvider = computed(() => state.data?.providers.find(provider => provider.id === state.selectedProviderId));

@@ -544,17 +544,52 @@ async def test_partial_source_coverage_retires_only_successfully_rebuilt_knowled
 
 
 @pytest.mark.asyncio
-async def test_failed_consolidation_keeps_a_previously_curated_topic(curated):
+async def test_failed_topic_writing_keeps_a_previously_curated_topic(curated):
     host = curated
     await import_topics(host)
     previous = (await host.kb.list_documents())[0]
     host.record["draft"]["knowledge"] = []
     host.record["_knowledge_total"] = 0
     host.record["_analysis_uncovered_sources"] = []
-    host.record["_merge_failures"] = {"0:0": "INVALID_ANALYSIS"}
+    host.record["_merge_failures"] = {"topic:fixture": "INVALID_ANALYSIS"}
     output = await import_topics(host)
     assert output["status"] == "completed" and output["completed"] == 0
     assert await host.kb.get_document(previous.doc_id) is not None
     host.record["_merge_failures"] = {}
     await import_topics(host)
     assert await host.kb.get_document(previous.doc_id) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("complete", [True, False])
+async def test_old_topic_citing_sources_outside_this_round_retires_after_full_collection(
+    curated, complete
+):
+    host = curated
+    old = await owned_document(host, "knowledge:old-topic")
+    host.owner["documents"]["knowledge:old-topic"]["source_ids"] = [
+        "messages:source",
+        "messages:outside-window",
+    ]
+    host.record["_sources"] = {
+        source: {"done": True, "retry": not complete and source == "documents", "failure_code": None}
+        for source in ("messages", "documents", "meetings")
+    }
+    output = await import_topics(host)
+    assert output["status"] == "completed"
+    assert (await host.kb.get_document(old.doc_id) is None) is complete
+
+
+@pytest.mark.asyncio
+async def test_only_topic_writing_failures_hold_back_retirement(curated):
+    host = curated
+    old = await owned_document(host, "knowledge:old-topic")
+    host.owner["documents"]["knowledge:old-topic"]["source_ids"] = ["messages:source"]
+    host.record["_merge_failures"] = {"persona": "PERSONA_TOO_LONG"}
+    await import_topics(host)
+    assert await host.kb.get_document(old.doc_id) is None
+    kept = await owned_document(host, "knowledge:kept-topic")
+    host.owner["documents"]["knowledge:kept-topic"]["source_ids"] = ["messages:source"]
+    host.record["_merge_failures"] = {"topic:abc": "INVALID_ANALYSIS"}
+    await import_topics(host)
+    assert await host.kb.get_document(kept.doc_id) is not None

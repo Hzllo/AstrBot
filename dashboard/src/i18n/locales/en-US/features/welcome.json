@@ -333,7 +333,8 @@
       "PERSONA_WRITE_FAILED": "The persona could not be saved.",
       "PERSONA_TOO_LONG": "The generated persona exceeded 3,000 characters after one correction, so no persona was produced. Retry, or leave it empty and save the other resources.",
       "PERSONA_GENERATION_FAILED": "The generated persona failed validation, so no persona was produced. Retry, or leave it empty and save the other resources.",
-      "EMPLOYEE_BINDING_FAILED": "The persona and knowledge base were saved but could not be applied to the Feishu employee configuration. Select them in the bot configuration manually."
+      "EMPLOYEE_BINDING_FAILED": "The persona and knowledge base were saved but could not be applied to the Feishu employee configuration. Select them in the bot configuration manually.",
+      "CATEGORIZATION_FAILED": "Topic classification did not finish, so topics are uncategorized for now. Use Retry unfinished parts to classify them again."
     },
     "taskAccount": "Employee for this run: {name}",
     "retryDraftConfirm": "Retrying unfinished sources regenerates the draft and replaces your unapplied persona edits and fact selection. Continue?",

@@ -401,6 +401,12 @@ async def host(tmp_path, monkeypatch, database):
     knowledge = kb_mgr.KnowledgeBaseManager(providers)
     await knowledge.initialize()
     memory = SimpleNamespace(status=lambda: {"enabled": False, "state": "disabled"})
+    reloads = []
+
+    async def reload_pipeline_scheduler(conf_id):
+        # Record which routes existed when a profile's pipeline was (re)built.
+        reloads.append((conf_id, dict(router.umop_to_conf_id)))
+
     core = SimpleNamespace(
         astrbot_config=config,
         astrbot_config_mgr=acm,
@@ -408,6 +414,8 @@ async def host(tmp_path, monkeypatch, database):
         kb_manager=knowledge,
         provider_manager=providers,
         memory_manager=memory,
+        reload_pipeline_scheduler=reload_pipeline_scheduler,
+        pipeline_scheduler_mapping={},
     )
     service = VirtualPersonService(core, database)
     await service.initialize()
@@ -421,6 +429,7 @@ async def host(tmp_path, monkeypatch, database):
         knowledge=knowledge,
         root=tmp_path,
         db=database,
+        reloads=reloads,
     )
     await service.close()
     await knowledge.terminate()
@@ -1022,6 +1031,7 @@ async def test_collection_logs_numeric_statistics_and_continues_to_analysis(
                 "documents_search_dated": 3,
                 "documents_search_outside_window": 1,
                 "documents_drive_shortcut_target_time": 2,
+                "documents_drive_shortcut_target_unavailable": 1,
                 "documents_wiki_dated": 1,
                 "documents_wiki_outside_window": 1,
                 "documents_wiki_undated": 1,
@@ -1048,11 +1058,13 @@ async def test_collection_logs_numeric_statistics_and_continues_to_analysis(
         "documents_undated": 1,
     }
     assert stats["document_times"]["drive"]["shortcut_target_time"] == 2
+    assert stats["document_times"]["drive"]["shortcut_target_unavailable"] == 1
     assert stats["document_times"]["wiki"] == {
         "dated": 1,
         "undated": 1,
         "outside_window": 1,
         "shortcut_target_time": 0,
+        "shortcut_target_unavailable": 0,
     }
     assert stats["chat"]["group"] == 1 and stats["chat"]["p2p"] == 1
     assert stats["coverage"]["chat_name_in_group"] == 1.0
@@ -3914,3 +3926,245 @@ async def test_all_noise_analysis_finishes_without_inventing_persona_or_memories
     assert result["outputs"]["memory"]["status"] == "completed"
     assert result["outputs"]["memory"]["completed"] == 0 and not remote.calls
     assert len(await host.persona.get_all_personas()) == 1
+
+
+async def applied(host, **arguments):
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    await host.service.apply(task["id"], memory_fact_ids=[], **arguments)
+    return await settled(host.service, task["id"], ("completed", "partial", "failed"))
+
+
+def employee_route(host, kind="GroupMessage"):
+    return host.acm.get_conf_info(f"employee-bot:{kind}:probe", follow_route=True)["id"]
+
+
+@pytest.mark.asyncio
+async def test_new_employee_profile_gets_a_pipeline_before_its_route(host):
+    result = await applied(host)
+    routed = employee_route(host)
+    assert routed != "default" and result["employee_profiles"]
+    built = [routes for conf_id, routes in host.reloads if conf_id == routed]
+    # The first rebuild happens while no route points at the new profile yet.
+    assert built and routed not in built[0].values()
+    # A later save of an existing employee profile rebuilds its pipeline again.
+    await applied(host)
+    assert len([conf for conf, _ in host.reloads if conf == routed]) >= 3
+
+
+@pytest.mark.asyncio
+async def test_copied_profile_leaves_out_global_sections(host):
+    default = host.acm.confs["default"]
+    default["provider"] = [{"id": "fixture-model", "key": ["fixture-api-key"]}]
+    default["provider_sources"] = [{"id": "fixture-source", "key": "fixture-source-key"}]
+    default["dashboard"]["jwt_secret"] = "fixture-jwt-secret"
+    await applied(host)
+    routed = employee_route(host)
+    text = open(host.acm.confs[routed].config_path, encoding="utf-8-sig").read()
+    for secret in ("fixture-api-key", "fixture-source-key", "fixture-jwt-secret", "Fixture Bot"):
+        assert secret not in text
+    copied = json.loads(text)
+    assert copied["platform"] == [] and copied["provider"] == []
+    assert copied["agent"]["config"]["model"] == default["agent"]["config"]["model"]
+
+
+@pytest.mark.asyncio
+async def test_employee_sharing_a_custom_profile_gets_its_own_copy(host):
+    shared = await host.acm.create_conf(
+        config=copy.deepcopy(dict(host.acm.confs["default"])), name="Shared"
+    )
+    host.core.astrbot_config["platform"].append(
+        {"id": "other-bot", "name": "Other Bot", "type": "aiocqhttp"}
+    )
+    for bot in ("employee-bot", "other-bot"):
+        await host.acm.ucr.update_route(f"{bot}:*:*", shared)
+    before = copy.deepcopy(dict(host.acm.confs[shared]))
+    result = await applied(host)
+    routed = employee_route(host)
+    assert routed not in {shared, "default"}
+    assert employee_route(host, "FriendMessage") == routed
+    assert dict(host.acm.confs[shared]) == before
+    assert host.acm.get_conf_info("other-bot:GroupMessage:x", follow_route=True)["id"] == shared
+    assert result["employee_profiles"] == ["飞书数字员工 · Fixture Bot"]
+    count = len(host.acm.get_conf_list())
+    await applied(host)
+    assert len(host.acm.get_conf_list()) == count, "A second save must not copy again"
+
+
+@pytest.mark.asyncio
+async def test_unreachable_employee_route_rolls_back_and_retries_only_binding(host):
+    # A more specific route listed first keeps group messages on the default profile.
+    await host.acm.ucr.update_route("employee-bot:GroupMessage:*", "default")
+    routes = dict(host.acm.ucr.umop_to_conf_id)
+    profiles = len(host.acm.get_conf_list())
+    baseline = copy.deepcopy(dict(host.acm.confs["default"]))
+    result = await applied(host)
+    assert {"source": "task", "code": "EMPLOYEE_BINDING_FAILED", "count": 1} in result["issues"]
+    assert not result.get("employee_profiles") and result["can_retry"]
+    assert dict(host.acm.ucr.umop_to_conf_id) == routes
+    assert len(host.acm.get_conf_list()) == profiles
+    assert dict(host.acm.confs["default"]) == baseline
+    await host.acm.ucr.delete_route("employee-bot:GroupMessage:*")
+    calls = len(host.model.calls)
+    task_id = result["id"]
+    await host.service.retry(task_id)
+    retried = await settled(host.service, task_id, ("completed", "partial", "failed"))
+    assert retried["employee_profiles"] and len(host.model.calls) == calls
+    assert not any(issue["code"] == "EMPLOYEE_BINDING_FAILED" for issue in retried["issues"])
+
+
+@pytest.mark.asyncio
+async def test_failed_profile_save_restores_the_previous_profile(host, monkeypatch):
+    await applied(host)
+    routed = employee_route(host)
+    host.acm.confs[routed]["kb_names"] = ["manual"]
+    before = copy.deepcopy(dict(host.acm.confs[routed]))
+    original = host.core.reload_pipeline_scheduler
+
+    async def failing(conf_id):
+        await original(conf_id)
+        if conf_id == routed and host.acm.confs[routed]["kb_names"] != ["manual"]:
+            raise RuntimeError("Synthetic pipeline failure")
+
+    host.core.reload_pipeline_scheduler = failing
+    result = await applied(host)
+    assert any(issue["code"] == "EMPLOYEE_BINDING_FAILED" for issue in result["issues"])
+    assert dict(host.acm.confs[routed]) == before
+
+
+@pytest.mark.asyncio
+async def test_binding_uses_the_current_kb_name_and_drops_other_owners(host):
+    first = await applied(host)
+    routed = employee_route(host)
+    kb_id = first["outputs"]["knowledge_base"]["id"]
+    await host.knowledge.update_kb(kb_id, kb_name="Renamed knowledge")
+    await host.db.insert_preference_or_update(
+        "virtual_person",
+        "previous-account",
+        "owner",
+        {"kb_name": "Previous account knowledge", "kb_id": None},
+    )
+    host.acm.confs[routed]["kb_names"] = [
+        *host.acm.confs[routed]["kb_names"],
+        "Previous account knowledge",
+    ]
+    await applied(host)
+    names = host.acm.confs[routed]["kb_names"]
+    assert "Renamed knowledge" in names and "Previous account knowledge" not in names
+    assert "handbook" in names
+
+
+@pytest.mark.asyncio
+async def test_same_titled_topics_share_one_document_and_retire_next_round(
+    host, monkeypatch
+):
+    round_text = {"value": "first"}
+
+    async def summarize(**kwargs):
+        if is_extraction(kwargs):
+            line = fresh_lines(kwargs)[0]
+            value = {kind: [] for kind in analysis_module.KINDS}
+            value["knowledge"] = [
+                {
+                    "topic": "Same topic",
+                    "text": f"{round_text['value']} point {index}",
+                    "refs": [line["ref"]],
+                    "as_of": None,
+                    "status": "current",
+                }
+                for index in range(2)
+            ]
+            return LLMResponse(role="assistant", completion_text=json.dumps(value))
+        return bounded_analysis_response(kwargs)
+
+    host.model.text_chat = summarize
+    first = await applied(host)
+    kb = await host.knowledge.get_kb(first["outputs"]["knowledge_base"]["id"])
+    assert len(first["draft"]["knowledge"]) == 1
+    assert len(first["draft"]["knowledge"][0]["sections"]) == 2
+    assert len(await kb.list_documents()) == 1
+    round_text["value"] = "second"
+    # Changed sources give the new round fresh extraction instead of a cached one.
+    host.employee.pages["messages"][1]["items"][0]["text"] = "I prefer short replies."
+    second = await applied(host)
+    assert second["outputs"]["knowledge_base"]["status"] == "completed", second
+    documents = await kb.list_documents()
+    assert len(documents) == 1
+    text = str(await kb.get_chunks_by_doc_id(documents[0].doc_id))
+    assert "second point" in text and "first point" not in text
+
+
+@pytest.mark.asyncio
+async def test_persona_failure_does_not_block_retiring_old_topics(host):
+    first = await applied(host)
+    kb = await host.knowledge.get_kb(first["outputs"]["knowledge_base"]["id"])
+    [old] = await kb.list_documents()
+    original = host.model.text_chat
+
+    async def summarize(**kwargs):
+        response = await original(**kwargs)
+        value = json.loads(response.completion_text)
+        if is_extraction(kwargs):
+            value["knowledge"][0]["text"] = "A changed procedure."
+        if kwargs["system_prompt"].startswith(analysis_module.PERSONA_PROMPT):
+            value["personality"] = ["x" * 200] * 5
+            value["reply"] = dict.fromkeys(value["reply"], "y" * 400)
+        response.completion_text = json.dumps(value)
+        return response
+
+    host.model.text_chat = summarize
+    # A changed owner line gives the persona a new input instead of a cached result.
+    host.employee.pages["messages"][1]["items"][0]["text"] = "I prefer short replies."
+    second = await applied(host)
+    assert second["draft"]["persona_error"] == "PERSONA_TOO_LONG"
+    documents = await kb.list_documents()
+    assert [doc.doc_id for doc in documents] != [old.doc_id] and len(documents) == 1
+
+
+@pytest.mark.asyncio
+async def test_persona_crash_is_a_retryable_persona_failure(host, monkeypatch):
+    original = host.model.text_chat
+    crash = {"on": True}
+
+    async def summarize(**kwargs):
+        if crash["on"] and kwargs["system_prompt"].startswith(
+            analysis_module.PERSONA_PROMPT
+        ):
+            raise RuntimeError("Synthetic persona crash")
+        return await original(**kwargs)
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    assert ready["draft"]["persona_error"] == "PERSONA_GENERATION_FAILED"
+    assert not any(issue["code"] == "CONSOLIDATION_PARTIAL" for issue in ready["issues"])
+    assert ready["can_retry"]
+    crash["on"] = False
+    await host.service.retry(task["id"])
+    retried = await settled(host.service, task["id"])
+    assert retried["draft"]["persona_prompt"] and not retried["draft"]["persona_error"]
+
+
+@pytest.mark.asyncio
+async def test_failed_classification_is_reported_and_retried(host):
+    original = host.model.text_chat
+    fail = {"on": True}
+
+    async def summarize(**kwargs):
+        response = await original(**kwargs)
+        if fail["on"] and kwargs["system_prompt"].startswith(
+            analysis_module.CATEGORY_PROMPT
+        ):
+            response.completion_text = "invalid-json"
+        return response
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    assert any(issue["code"] == "CATEGORIZATION_FAILED" for issue in ready["issues"])
+    assert ready["draft"]["categories"] == [] and ready["can_retry"]
+    fail["on"] = False
+    await host.service.retry(task["id"])
+    retried = await settled(host.service, task["id"])
+    assert retried["draft"]["categories"] == ["Fixture category"]
+    assert not any(issue["code"] == "CATEGORIZATION_FAILED" for issue in retried["issues"])

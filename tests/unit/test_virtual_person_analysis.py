@@ -630,14 +630,7 @@ def test_persona_renders_five_fixed_sections_with_verbatim_examples():
     [
         ({"personality": ["Only one"]}, "invalid_structure"),
         ({"who": "x" * 61}, "invalid_structure"),
-        (
-            {"examples": [{"situation": "s", "sample": "s1", "quote": "invented"}]},
-            "invalid_evidence",
-        ),
-        (
-            {"examples": [{"situation": "s", "sample": "s9", "quote": "我"}]},
-            "invalid_evidence",
-        ),
+        ({"examples": "not a list"}, "invalid_structure"),
         (
             {
                 "personality": ["x" * 200] * 5,
@@ -814,3 +807,75 @@ def test_collection_stats_count_coverage_without_source_content():
     for hidden in ("secret", "Fixture ops group", "ou_peer", "messages:1"):
         assert hidden not in serialized
     assert analysis.collection_stats([])["extraction_windows"] == 0
+
+
+def test_topics_with_the_same_category_and_title_become_one_document():
+    point = {"source_ids": ["messages:a"], "as_of": None, "status": "current"}
+    topics = [
+        {"title": "Pricing", "category": "Sales", "scope": "", "points": [{**point, "text": "One"}]},
+        {"title": "Pricing", "category": "Sales", "scope": "East", "points": [{**point, "text": "Two"}]},
+        {"title": "Pricing", "category": "Ops", "scope": "", "points": [{**point, "text": "Three"}]},
+    ]
+    draft = analysis.build_draft(
+        topics=topics,
+        facts=[],
+        persona={"prompt": "", "error": None},
+        observations=[],
+        materials=[source("messages:a", "Body")],
+    )
+    assert len(draft["knowledge"]) == 2
+    assert len({topic["id"] for topic in draft["knowledge"]}) == 2
+    [sales] = [topic for topic in draft["knowledge"] if topic["category"] == "Sales"]
+    assert [section["text"] for section in sales["sections"]] == ["One", "Two"]
+    assert sales["scope"] == "East"
+
+
+def test_relation_memory_identity_follows_its_content():
+    meta = {"name": "Colleague", "last_seen": "2025-03-05T08:00:00+00:00"}
+    first = analysis.relation_fact(
+        "person:ou_peer", meta, {"role": "Ops", "topics": "", "tone": ""}, [], "zh-CN"
+    )
+    second = analysis.relation_fact(
+        "person:ou_peer", meta, {"role": "Sales", "topics": "", "tone": ""}, [], "zh-CN"
+    )
+    assert first["id"] != second["id"]
+
+
+def test_persona_drops_an_unmatched_example_and_keeps_a_verbatim_one():
+    samples = [{"id": "s1", "source_id": "messages:o2", "chat": "私聊", "text": "我确认下再回你"}]
+    invented = [{"situation": "s", "sample": "s1", "quote": "invented"}]
+    persona = analysis.parse_persona(persona_output(examples=invented), samples, "zh-CN")
+    headings = [line for line in persona["prompt"].splitlines() if line.startswith("## ")]
+    assert headings == ["## 我是谁", "## 性格", "## 回复方式", "## 示范", "## 固定规则"]
+    assert persona["examples"] == [
+        {"situation": "私聊", "source_id": "messages:o2", "text": "我确认下再回你"}
+    ]
+    mixed = [*invented, {"situation": "Unsure", "sample": "s1", "quote": "我确认下"}]
+    kept = analysis.parse_persona(persona_output(examples=mixed), samples, "zh-CN")
+    assert [item["text"] for item in kept["examples"]] == ["我确认下"]
+
+
+def test_context_lines_alone_are_not_evidence():
+    materials = [
+        source(
+            f"messages:{index}",
+            "正文" * 2900,
+            context="chat-a",
+            created=f"2025-01-01T00:{index:02d}:00+00:00",
+        )
+        for index in range(8)
+    ]
+    batch = next(
+        batch
+        for batch in analysis.analysis_batches(materials)
+        if any(part.get("context_only") for part in batch)
+    )
+    context = next(n for n, part in enumerate(batch, 1) if part.get("context_only"))
+    fresh = next(n for n, part in enumerate(batch, 1) if not part.get("context_only"))
+    item = {"topic": "t", "text": "x", "as_of": None, "status": "current"}
+    with pytest.raises(analysis.AnalysisValidationError):
+        analysis.parse_analysis(output(knowledge=[{**item, "refs": [context]}]), batch)
+    note = analysis.parse_analysis(
+        output(knowledge=[{**item, "refs": [context, fresh]}]), batch
+    )
+    assert len(note["knowledge"]) == 1

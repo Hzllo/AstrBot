@@ -543,6 +543,8 @@ def _numbers(value: object, allowed: dict) -> list:
         not isinstance(value, list)
         or not value
         or any(type(item) is not int or item not in allowed for item in value)
+        # Context lines were extracted in the previous window; alone they are not evidence.
+        or all(allowed[item].get("context_only") for item in value)
     ):
         raise AnalysisValidationError("invalid_evidence")
     return list(dict.fromkeys(value))
@@ -864,7 +866,7 @@ def relation_fact(
     if last:
         text += translate("virtual_person_relation_last", locale, date=last)
     return {
-        "id": digest(["relation", subject]),
+        "id": digest(["relation", subject, text]),
         "kind": "relation",
         "text": text,
         "source_ids": sources,
@@ -1072,17 +1074,26 @@ def parse_persona(text: str | None, samples: list[dict], locale: str) -> dict:
         _keys(item, {"situation", "sample", "quote"})
         sample = index.get(item["sample"]) if isinstance(item["sample"], str) else None
         quote = _text(item["quote"], 80)
-        if sample is None or quote not in sample["text"]:
-            raise AnalysisValidationError("invalid_evidence")
-        examples.append(
-            {
-                "situation": _text(item["situation"], 120),
-                "source_id": sample["source_id"],
-                "text": quote,
-            }
-        )
+        # An unmatched quote is dropped, not repaired; the rest of the persona stands.
+        if sample is not None and quote in sample["text"]:
+            examples.append(
+                {
+                    "situation": _text(item["situation"], 120),
+                    "source_id": sample["source_id"],
+                    "text": quote,
+                }
+            )
     if len(examples) > 5:
         raise AnalysisValidationError("invalid_structure")
+    if not examples and samples:
+        # Keep the five fixed sections: fall back to one verbatim owner sample.
+        examples.append(
+            {
+                "situation": samples[0]["chat"] or "示例",
+                "source_id": samples[0]["source_id"],
+                "text": samples[0]["text"][:80],
+            }
+        )
 
     def heading(key: str) -> str:
         return "## " + translate(f"virtual_person_persona_{key}", locale)
@@ -1187,8 +1198,17 @@ def build_draft(
     index = {}
     for item in materials:
         index.setdefault(item["source_id"], item)
-    knowledge = []
+    merged: dict[tuple[str, str], dict] = {}
     for topic in topics:
+        # One document per category and title, so the ledger keeps every point.
+        key = (topic["category"], topic["title"])
+        if key in merged:
+            merged[key]["points"] = merged[key]["points"] + topic["points"]
+            merged[key]["scope"] = merged[key]["scope"] or topic["scope"]
+        else:
+            merged[key] = dict(topic)
+    knowledge = []
+    for topic in merged.values():
         heading = {
             status: translate(f"virtual_person_topic_{status}", locale)
             for status in STATUSES

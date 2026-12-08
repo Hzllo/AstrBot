@@ -26,7 +26,7 @@ vm.runInNewContext(
   }).outputText,
   scope,
 );
-const { createVirtualPersonState, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonRunning } = scope.exports;
+const { createVirtualPersonState, virtualPersonCharacters, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonRunning } = scope.exports;
 
 function task(overrides = {}) {
   return {
@@ -818,4 +818,10 @@ test("a retired run keeps its review, stops writes and explains how to continue 
     for (const [code, message] of Object.entries(messages))
       assert.equal(tm(`virtualPerson.issues.${code}`), message);
   }
+});
+
+test("persona length counts characters the way the server limits them", () => {
+  assert.equal(virtualPersonCharacters("我确认下😀"), 5);
+  assert.equal("我确认下😀".length, 6);
+  assert.equal(virtualPersonCharacters(null), 0);
 });

@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from astrbot.core import logger
+from astrbot.core.config.default import DEFAULT_CONFIG
 from astrbot.core.db.po import Persona
 from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.memory.capture import redact, source_session_id
@@ -103,6 +104,47 @@ ANALYSIS_CONTRACT = digest(
         f"window-{COLLECTION_WINDOW.days}d-documents-by-modified-lower-bound",
     ]
 )
+EMPLOYEE_PLATFORM = "feishu_employee"
+# Profile sections owned by the default profile: Bots, model credentials and system
+# settings. A copied employee profile takes stock defaults for them.
+GLOBAL_SECTIONS = frozenset(
+    {
+        "platform",
+        "provider",
+        "provider_sources",
+        "dashboard",
+        "callback_api_base",
+        "disable_metrics",
+        "http_proxy",
+        "no_proxy",
+        "log_file_enable",
+        "log_file_max_mb",
+        "log_file_path",
+        "log_level",
+        "pip_install_arg",
+        "pypi_index_url",
+        "temp_dir_max_size",
+        "timezone",
+        "trace_db_max_mb",
+        "trace_db_path",
+        "trace_enable",
+        "trace_retention_days",
+    }
+)
+
+
+def _profile_copy(source: dict) -> dict:
+    config = copy.deepcopy(DEFAULT_CONFIG)
+    config.update(
+        {
+            key: copy.deepcopy(value)
+            for key, value in source.items()
+            if key not in GLOBAL_SECTIONS
+        }
+    )
+    return config
+
+
 # Codes that end a whole worker rather than one batch or synthesis unit.
 STOPPING = {"ACCOUNT_CHANGED", "EMPLOYEE_UNAVAILABLE", "TASK_SUPERSEDED"}
 
@@ -505,6 +547,10 @@ class VirtualPersonService:
                 or record.get("use_collected")
                 and bool(
                     record.get("_analysis_failures") or record.get("_merge_failures")
+                )
+                or any(
+                    issue["code"] == "EMPLOYEE_BINDING_FAILED"
+                    for issue in record["issues"]
                 )
                 or any(
                     output["status"] != "completed"
@@ -1056,7 +1102,10 @@ class VirtualPersonService:
         materials = {item["source_id"]: item for item in await self._materials(record)}
         locale = get_config_locale(getattr(self.core, "astrbot_config", {}))
         analysis_failed = bool(record["_analysis_failures"])
-        merge_failed = bool(record.get("_merge_failures"))
+        # Only a failed topic document can leave old knowledge unreplaced.
+        merge_failed = any(
+            str(key).startswith("topic:") for key in record.get("_merge_failures", {})
+        )
         covered = (
             set(materials) - set(record["_analysis_uncovered_sources"])
             if "_analysis_uncovered_sources" in record
@@ -1064,12 +1113,21 @@ class VirtualPersonService:
             if analysis_failed
             else set(materials)
         )
+        # After a complete collection, a source absent from this round (outside the
+        # window or deleted) no longer needs a replacement before retirement.
+        complete = not analysis_failed and all(
+            progress.get("done", True)
+            and not progress.get("retry")
+            and not progress.get("failure_code")
+            for progress in record.get("_sources", {}).values()
+        )
 
         def can_retire(key: str, entry: dict) -> bool:
             if "source_ids" in entry:
+                cited = set(entry["source_ids"])
                 return (
-                    bool(entry["source_ids"])
-                    and set(entry["source_ids"]) <= covered
+                    bool(cited)
+                    and (cited & set(materials) if complete else cited) <= covered
                     and not merge_failed
                 )
             if key in materials:
@@ -1629,6 +1687,8 @@ class VirtualPersonService:
                 record["employee_profiles"] = await self._bind_employee(record, owner)
             except Exception as exc:
                 _report(record, "employee_binding", exc)
+                # Nothing was applied: the rollback restored the previous profiles.
+                record.pop("employee_profiles", None)
                 self._issue(record, "task", "EMPLOYEE_BINDING_FAILED")
         record["status"] = (
             "completed"
@@ -1645,56 +1705,136 @@ class VirtualPersonService:
     async def _bind_employee(self, record: dict, owner: dict) -> list[str]:
         """Select the saved persona and knowledge base for every Feishu employee Bot.
 
-        A Bot routed to the shared default profile first gets its own copy, so
-        other Bots keep their persona and knowledge bases.
+        An employee Bot whose profile is the default or is shared with any other
+        platform first gets its own copy, routed to it, so other Bots keep their
+        persona and knowledge bases. Any failure restores the previous profiles and
+        routes before it is reported.
         """
         outputs = record["outputs"]
         persona = (
             owner["persona_id"] if outputs["persona"]["status"] == "completed" else None
         )
-        kb_name = (
-            owner["kb_name"]
-            if outputs["knowledge_base"]["status"] == "completed"
-            else None
-        )
+        kb_name = None
+        if outputs["knowledge_base"]["status"] == "completed" and owner.get("kb_id"):
+            # The knowledge base may have been renamed since it was created.
+            kb = await self.core.kb_manager.get_kb(owner["kb_id"])
+            kb_name = kb.kb.kb_name if kb is not None else None
         if persona is None and kb_name is None:
             return []
         manager = self.core.astrbot_config_mgr
+        router = manager.ucr
         locale = get_config_locale(self.core.astrbot_config)
+        platforms = self.core.astrbot_config.get("platform", [])
+
+        def resolved(platform_id: str) -> dict[str, str]:
+            return {
+                info["id"]: info["name"]
+                for kind in ("FriendMessage", "GroupMessage")
+                for info in [
+                    manager.get_conf_info(
+                        f"{platform_id}:{kind}:probe", follow_route=True
+                    )
+                ]
+            }
+
+        shared = {"default"} | set(resolved("webchat"))
+        for bot in platforms:
+            if bot.get("type") != EMPLOYEE_PLATFORM and bot.get("id"):
+                shared |= set(resolved(bot["id"]))
+        stale = set()
+        for row in await self.db.get_preferences(scope="virtual_person", key="owner"):
+            # Results of a previously bound Feishu account stop being selected.
+            name = (row.value or {}).get("kb_name")
+            if name and name != owner["kb_name"]:
+                stale.add(name)
+        stale.discard(kb_name)
+        routes = dict(router.umop_to_conf_id)
+        snapshots: dict[str, dict] = {}
+        created: list[str] = []
         profiles: dict[str, str] = {}
-        for bot in self.core.astrbot_config.get("platform", []):
-            if bot.get("type") != "feishu_employee" or not bot.get("id"):
-                continue
-            for kind in ("FriendMessage", "GroupMessage"):
-                info = manager.get_conf_info(
-                    f"{bot['id']}:{kind}:probe", follow_route=True
-                )
-                if info["id"] == "default":
+        try:
+            for bot in platforms:
+                if bot.get("type") != EMPLOYEE_PLATFORM or not bot.get("id"):
+                    continue
+                current = resolved(bot["id"])
+                if set(current) & shared:
                     name = translate(
                         "virtual_person_employee_profile",
                         locale,
                         employee=bot.get("name") or bot["id"],
                     )
-                    conf_id = await manager.create_conf(
-                        config=copy.deepcopy(dict(manager.confs["default"])),
-                        name=name,
+                    source = (
+                        manager.confs.get(next(iter(current)))
+                        or manager.confs["default"]
                     )
-                    await manager.ucr.update_route(f"{bot['id']}:*:*", conf_id)
-                    info = {"id": conf_id, "name": name}
-                profiles[info["id"]] = info["name"]
-        for conf_id in profiles:
-            config = manager.confs[conf_id]
-            if persona is not None:
-                agent = config.setdefault("agent", {})
-                settings = agent.setdefault("config", {})
-                if agent.get("runtime") == "astrbot":
-                    settings.setdefault("persona", {})["persona_id"] = persona
-                else:
-                    settings["persona_id"] = persona
-            if kb_name is not None and kb_name not in config.get("kb_names", []):
-                config["kb_names"] = [*config.get("kb_names", []), kb_name]
-            await config.save_config_async()
+                    conf_id = await manager.create_conf(
+                        config=_profile_copy(source), name=name
+                    )
+                    created.append(conf_id)
+                    # A routed profile without a pipeline would drop every message.
+                    await self.core.reload_pipeline_scheduler(conf_id)
+                    await router.update_route(f"{bot['id']}:*:*", conf_id)
+                    current = resolved(bot["id"])
+                    if set(current) != {conf_id}:
+                        # A more specific route listed earlier still wins.
+                        raise _error("EMPLOYEE_BINDING_FAILED")
+                profiles.update(current)
+            for conf_id in profiles:
+                config = manager.confs[conf_id]
+                if conf_id not in created:
+                    snapshots[conf_id] = copy.deepcopy(dict(config))
+                if persona is not None:
+                    agent = config.setdefault("agent", {})
+                    settings = agent.setdefault("config", {})
+                    if agent.get("runtime") == "astrbot":
+                        settings.setdefault("persona", {})["persona_id"] = persona
+                    else:
+                        settings["persona_id"] = persona
+                names = [
+                    name for name in config.get("kb_names", []) if name not in stale
+                ]
+                if kb_name is not None and kb_name not in names:
+                    names.append(kb_name)
+                config["kb_names"] = names
+                await config.save_config_async()
+                await self.core.reload_pipeline_scheduler(conf_id)
+        except BaseException:
+            await self._restore_profiles(snapshots, routes, created)
+            raise
         return sorted(profiles.values())
+
+    async def _restore_profiles(
+        self, snapshots: dict[str, dict], routes: dict[str, str], created: list[str]
+    ) -> None:
+        """Put back profiles and routes changed by a failed employee binding."""
+        manager = self.core.astrbot_config_mgr
+        steps: list[Callable[[], Awaitable[object]]] = []
+        for conf_id, snapshot in snapshots.items():
+
+            async def restore(conf_id: str = conf_id, snapshot: dict = snapshot):
+                config = manager.confs[conf_id]
+                config.clear()
+                config.update(snapshot)
+                await config.save_config_async()
+                await self.core.reload_pipeline_scheduler(conf_id)
+
+            steps.append(restore)
+        steps.append(lambda: manager.ucr.update_routing_data(routes))
+        for conf_id in created:
+
+            async def remove(conf_id: str = conf_id):
+                await manager.delete_conf(conf_id)
+                self.core.pipeline_scheduler_mapping.pop(conf_id, None)
+
+            steps.append(remove)
+        for step in steps:
+            try:
+                await step()
+            except Exception as exc:
+                logger.warning(
+                    "Virtual-person employee rollback step failed error_type=%s",
+                    type(exc).__name__,
+                )
 
     async def start(self, provider_id: str) -> dict:
         await self.initialize()
@@ -2012,6 +2152,9 @@ class VirtualPersonService:
                 "shortcut_target_time": counters.get(
                     f"documents_{origin}_shortcut_target_time", 0
                 ),
+                "shortcut_target_unavailable": counters.get(
+                    f"documents_{origin}_shortcut_target_unavailable", 0
+                ),
             }
             for origin in DOCUMENT_ORIGINS
         }
@@ -2125,6 +2268,7 @@ class VirtualPersonService:
             "INITIALIZATION_FAILED",
             "CONSOLIDATION_PARTIAL",
             "CONSOLIDATION_ROUTING_FAILED",
+            "CATEGORIZATION_FAILED",
         ):
             self._set_stage_issue(record, code, 0)
         await self._save(record)
@@ -2177,13 +2321,14 @@ class VirtualPersonService:
         await self._save(record)
         logger.info(
             "Virtual-person extraction completed task_id=%s batches=%s failed_batches=%s "
-            "synthesis_calls=%s failed_synthesis=%s knowledge_documents=%s "
+            "synthesis_calls=%s failed_synthesis=%s knowledge=%s knowledge_documents=%s "
             "categories=%s persona_chars=%s concurrency=%s elapsed_seconds=%.3f",
             record["id"],
             len(batches),
             len(failures),
             record["_merge_total"],
             len(record["_merge_failures"]),
+            json.dumps(record["_knowledge_stats"], separators=(",", ":")),
             record["_knowledge_total"],
             len(record["draft"]["categories"]),
             len(record["draft"]["persona_prompt"]),
@@ -2309,7 +2454,11 @@ class VirtualPersonService:
                 slots[key] = {"_input_hash": input_hash, "_error": code}
             except Exception as exc:
                 _report(record, "consolidation_group", exc)
-                failed[key] = "CONSOLIDATION_PARTIAL"
+                failed[key] = (
+                    "PERSONA_GENERATION_FAILED"
+                    if key == "persona"
+                    else "CONSOLIDATION_PARTIAL"
+                )
                 slots[key] = {"_input_hash": input_hash, "_error": failed[key]}
             await self._save(record)
 
@@ -2365,8 +2514,19 @@ class VirtualPersonService:
         self._set_stage_issue(
             record,
             "CONSOLIDATION_PARTIAL",
-            len([key for key in failed if key != "persona"]),
+            len([key for key in failed if key not in {"persona", "categories"}]),
         )
+        # Uncategorized topics are visible and retryable, never silent.
+        self._set_stage_issue(
+            record, "CATEGORIZATION_FAILED", int("categories" in failed)
+        )
+        sizes = [len(cluster) for cluster in clusters]
+        record["_knowledge_stats"] = {
+            "points": len(atoms),
+            "clusters": len(clusters),
+            "single_point_clusters": sizes.count(1),
+            "largest_cluster": max(sizes, default=0),
+        }
         self._check_work(record)
         await self._identity(record)
         return await asyncio.to_thread(
@@ -2432,7 +2592,8 @@ class VirtualPersonService:
                     )
                     system_prompt += (
                         f"Keep the rendered persona under {PERSONA_CHARS} characters "
-                        "by writing fewer, shorter sentences."
+                        "by writing fewer, shorter sentences. Example quotes must be "
+                        "copied character for character from their sample."
                         if str(exc) == "persona_too_long"
                         else "Use only exact supplied reference numbers or ids; never "
                         "invent or guess them, and cover every supplied id when asked. "

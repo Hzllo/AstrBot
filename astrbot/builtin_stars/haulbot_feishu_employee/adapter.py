@@ -3,7 +3,7 @@
 import asyncio
 import hashlib
 import json
-from collections import deque
+from collections import OrderedDict, deque
 from copy import deepcopy
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -32,7 +32,10 @@ from .worker_client import WorkerError
 TYPE = "feishu_employee"
 # Two recent rounds (two lines each) widen retrieval beyond the latest short reply.
 RECENT_LINES = 4
-QUERY_CHARS = 4000
+RECENT_SESSIONS = 500
+# BGE reads only the first 512 tokens: lead with the current line and keep it short.
+LINE_CHARS = 150
+QUERY_CHARS = 500
 DEFAULT_CONFIG = {
     "type": TYPE,
     "id": TYPE,
@@ -151,7 +154,7 @@ class FeishuEmployeeAdapter(Platform):
         self._closed = False
         # shortcut: in-memory per session, empty after restart; persisted history would
         # need an async read before each event is created.
-        self._recent: dict[str, deque[str]] = {}
+        self._recent: OrderedDict[str, deque[str]] = OrderedDict()
 
     @property
     def worker(self):
@@ -325,7 +328,7 @@ class FeishuEmployeeAdapter(Platform):
             self._retrieval_query(
                 message.session_id,
                 group_name,
-                f"{message.sender.nickname or data['sender_id']}: {text.strip()}",
+                f"{message.sender.nickname or '对方'}: {text.strip()}",
             ),
         )
         event.set_extra("feishu_parent_id", str(data.get("parent_id") or ""))
@@ -334,14 +337,29 @@ class FeishuEmployeeAdapter(Platform):
             event.track_temporary_local_file(path)
         return event
 
-    def _retrieval_query(self, session_id: str, group_name: str, line: str) -> str:
-        """Join the group name, recent lines and this speaker's line, then remember it."""
+    def _remember(self, session_id: str, line: str) -> deque[str]:
         recent = self._recent.setdefault(session_id, deque(maxlen=RECENT_LINES))
-        query = "\n".join(
-            [*([f"群聊：{group_name}"] if group_name else []), *recent, line]
-        )
-        recent.append(line[:QUERY_CHARS])
-        return query[-QUERY_CHARS:]
+        self._recent.move_to_end(session_id)
+        while len(self._recent) > RECENT_SESSIONS:
+            self._recent.popitem(last=False)
+        recent.append(line[:LINE_CHARS])
+        return recent
+
+    def _retrieval_query(self, session_id: str, group_name: str, line: str) -> str:
+        """Lead with this line, then the group name and recent lines, newest first."""
+        earlier = list(self._recent.get(session_id, ()))
+        self._remember(session_id, line)
+        parts = [
+            line[:LINE_CHARS],
+            *([f"群聊：{group_name}"[:LINE_CHARS]] if group_name else []),
+            *reversed(earlier),
+        ]
+        query = parts[0]
+        for part in parts[1:]:
+            if len(query) + 1 + len(part) > QUERY_CHARS:
+                break
+            query += "\n" + part
+        return query
 
     async def handle_inbound(self, data):
         outcome, error = "completed", ""
@@ -426,9 +444,7 @@ class FeishuEmployeeAdapter(Platform):
                 )
         requests = []
         if event is not None and text.strip():
-            self._recent.setdefault(
-                event.session_id, deque(maxlen=RECENT_LINES)
-            ).append(f"我: {text.strip()}"[:QUERY_CHARS])
+            self._remember(event.session_id, f"我: {text.strip()}")
         for part in parts:
             index = event._output_index if event else 0
             if event:
