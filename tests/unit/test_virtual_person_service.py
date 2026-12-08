@@ -4168,3 +4168,21 @@ async def test_failed_classification_is_reported_and_retried(host):
     retried = await settled(host.service, task["id"])
     assert retried["draft"]["categories"] == ["Fixture category"]
     assert not any(issue["code"] == "CATEGORIZATION_FAILED" for issue in retried["issues"])
+
+
+@pytest.mark.asyncio
+async def test_specific_route_of_another_bot_marks_the_employee_profile_shared(host):
+    own = await host.acm.create_conf(
+        config=copy.deepcopy(dict(host.acm.confs["default"])), name="Employee only"
+    )
+    host.core.astrbot_config["platform"].append(
+        {"id": "other-bot", "name": "Other Bot", "type": "aiocqhttp"}
+    )
+    await host.acm.ucr.update_route("employee-bot:*:*", own)
+    # Probes do not match this one group's route, but it still uses the profile.
+    await host.acm.ucr.update_route("other-bot:GroupMessage:one-group", own)
+    before = copy.deepcopy(dict(host.acm.confs[own]))
+    result = await applied(host)
+    assert result["employee_profiles"]
+    assert employee_route(host) not in {own, "default"}
+    assert dict(host.acm.confs[own]) == before

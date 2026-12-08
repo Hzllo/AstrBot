@@ -145,6 +145,35 @@ def _profile_copy(source: dict) -> dict:
     return config
 
 
+# Collector issues that leave a source finished but its results incomplete.
+# Out-of-window and undated documents are ordinary skips.
+INCOMPLETE_ISSUES = frozenset(
+    {"INCOMPLETE_PAGINATION", "SEARCH_INCOMPLETE", "INVALID_SOURCE"}
+)
+
+
+def _collection_complete(record: dict) -> bool:
+    """Whether every source was read in full, so absent sources really are gone."""
+    sources = record.get("_sources")
+    counts = record.get("counts")
+    if not isinstance(sources, dict) or not isinstance(counts, dict):
+        return False
+    for source in SOURCES:
+        progress = sources.get(source)
+        if (
+            not isinstance(progress, dict)
+            or progress.get("done") is not True
+            or progress.get("retry")
+            or progress.get("failure_code")
+            or counts.get(source, {}).get("failed", 1) != 0
+        ):
+            return False
+    return not any(
+        issue["source"] in SOURCES and issue["code"] in INCOMPLETE_ISSUES
+        for issue in record.get("issues", [])
+    )
+
+
 # Codes that end a whole worker rather than one batch or synthesis unit.
 STOPPING = {"ACCOUNT_CHANGED", "EMPLOYEE_UNAVAILABLE", "TASK_SUPERSEDED"}
 
@@ -1115,12 +1144,7 @@ class VirtualPersonService:
         )
         # After a complete collection, a source absent from this round (outside the
         # window or deleted) no longer needs a replacement before retirement.
-        complete = not analysis_failed and all(
-            progress.get("done", True)
-            and not progress.get("retry")
-            and not progress.get("failure_code")
-            for progress in record.get("_sources", {}).values()
-        )
+        complete = not analysis_failed and _collection_complete(record)
 
         def can_retire(key: str, entry: dict) -> bool:
             if "source_ids" in entry:
@@ -1741,6 +1765,18 @@ class VirtualPersonService:
         for bot in platforms:
             if bot.get("type") != EMPLOYEE_PLATFORM and bot.get("id"):
                 shared |= set(resolved(bot["id"]))
+        employees = {
+            bot["id"]
+            for bot in platforms
+            if bot.get("type") == EMPLOYEE_PLATFORM and bot.get("id")
+        }
+        # Probes miss session-specific routes: any route not owned by an employee
+        # Bot (wildcards included) also marks its profile shared.
+        shared |= {
+            conf_id
+            for pattern, conf_id in router.umop_to_conf_id.items()
+            if pattern.split(":", 1)[0] not in employees
+        }
         stale = set()
         for row in await self.db.get_preferences(scope="virtual_person", key="owner"):
             # Results of a previously bound Feishu account stop being selected.

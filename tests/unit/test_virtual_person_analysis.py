@@ -848,8 +848,10 @@ def test_persona_drops_an_unmatched_example_and_keeps_a_verbatim_one():
     headings = [line for line in persona["prompt"].splitlines() if line.startswith("## ")]
     assert headings == ["## 我是谁", "## 性格", "## 回复方式", "## 示范", "## 固定规则"]
     assert persona["examples"] == [
-        {"situation": "私聊", "source_id": "messages:o2", "text": "我确认下再回你"}
+        {"situation": "示例", "source_id": "messages:o2", "text": "我确认下再回你"}
     ]
+    english = analysis.parse_persona(persona_output(examples=invented), samples, "en-US")
+    assert english["examples"][0]["situation"] == "Example"
     mixed = [*invented, {"situation": "Unsure", "sample": "s1", "quote": "我确认下"}]
     kept = analysis.parse_persona(persona_output(examples=mixed), samples, "zh-CN")
     assert [item["text"] for item in kept["examples"]] == ["我确认下"]

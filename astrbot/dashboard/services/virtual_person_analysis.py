@@ -1089,7 +1089,7 @@ def parse_persona(text: str | None, samples: list[dict], locale: str) -> dict:
         # Keep the five fixed sections: fall back to one verbatim owner sample.
         examples.append(
             {
-                "situation": samples[0]["chat"] or "示例",
+                "situation": translate("virtual_person_example_situation", locale),
                 "source_id": samples[0]["source_id"],
                 "text": samples[0]["text"][:80],
             }

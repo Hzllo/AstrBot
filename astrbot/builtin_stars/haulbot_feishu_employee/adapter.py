@@ -34,6 +34,7 @@ TYPE = "feishu_employee"
 RECENT_LINES = 4
 RECENT_SESSIONS = 500
 # BGE reads only the first 512 tokens: lead with the current line and keep it short.
+CURRENT_CHARS = 400
 LINE_CHARS = 150
 QUERY_CHARS = 500
 DEFAULT_CONFIG = {
@@ -350,7 +351,7 @@ class FeishuEmployeeAdapter(Platform):
         earlier = list(self._recent.get(session_id, ()))
         self._remember(session_id, line)
         parts = [
-            line[:LINE_CHARS],
+            line[:CURRENT_CHARS],
             *([f"群聊：{group_name}"[:LINE_CHARS]] if group_name else []),
             *reversed(earlier),
         ]

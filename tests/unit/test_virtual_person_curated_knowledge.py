@@ -571,13 +571,64 @@ async def test_old_topic_citing_sources_outside_this_round_retires_after_full_co
         "messages:source",
         "messages:outside-window",
     ]
-    host.record["_sources"] = {
-        source: {"done": True, "retry": not complete and source == "documents", "failure_code": None}
-        for source in ("messages", "documents", "meetings")
-    }
+    finished_sources(host)
+    host.record["_sources"]["documents"]["retry"] = not complete
     output = await import_topics(host)
     assert output["status"] == "completed"
     assert (await host.kb.get_document(old.doc_id) is None) is complete
+
+
+def finished_sources(host):
+    sources = ("messages", "documents", "meetings")
+    host.record["_sources"] = {
+        source: {"done": True, "retry": False, "failure_code": None}
+        for source in sources
+    }
+    host.record["counts"] = {
+        source: {"discovered": 1, "fetched": 1, "skipped": 0, "failed": 0}
+        for source in sources
+    }
+    # Ordinary window skips do not make a collection incomplete.
+    host.record["issues"] = [
+        {"source": "documents", "code": "OUTSIDE_WINDOW", "count": 2},
+        {"source": "documents", "code": "DOCUMENT_UNDATED", "count": 1},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "INCOMPLETE_PAGINATION",
+        "SEARCH_INCOMPLETE",
+        "INVALID_SOURCE",
+        "failed_item",
+        "missing_progress",
+        "missing_done",
+    ],
+)
+async def test_incomplete_collection_keeps_old_topics_citing_missing_sources(
+    curated, defect
+):
+    host = curated
+    old = await owned_document(host, "knowledge:old-topic")
+    host.owner["documents"]["knowledge:old-topic"]["source_ids"] = [
+        "messages:source",
+        "messages:not-collected",
+    ]
+    finished_sources(host)
+    if defect == "failed_item":
+        host.record["counts"]["messages"]["failed"] = 1
+    elif defect == "missing_progress":
+        del host.record["_sources"]
+    elif defect == "missing_done":
+        del host.record["_sources"]["meetings"]["done"]
+    else:
+        # The collector still marks the source done after these problems.
+        host.record["issues"].append({"source": "messages", "code": defect, "count": 1})
+    output = await import_topics(host)
+    assert output["status"] == "completed"
+    assert await host.kb.get_document(old.doc_id) is not None
 
 
 @pytest.mark.asyncio

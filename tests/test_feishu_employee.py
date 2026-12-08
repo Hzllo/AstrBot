@@ -129,19 +129,48 @@ async def test_retrieval_query_leads_with_the_current_line_and_stays_short(adapt
             inbound(
                 message_id=f"m{index}",
                 chat_name="Ops group",
-                content=json.dumps({"text": f"Line {index} " + "x" * 300}),
+                content=json.dumps({"text": f"Line {index} " + "x" * 100}),
             )
         )
     query = event.get_extra(RETRIEVAL_QUERY_EXTRA)
     lines = query.split("\n")
     assert lines[0].startswith("Colleague: Line 2") and lines[1] == "群聊：Ops group"
     assert lines[2].startswith("Colleague: Line 1") and lines[3].startswith("Colleague: Line 0")
-    assert all(len(line) <= 150 for line in lines) and len(query) <= 500
+    assert len(lines[0]) <= 400 and all(len(line) <= 150 for line in lines[1:])
+    assert len(query) <= 500
     nameless = adapter.create_inbound_event(
         inbound(message_id="anon", sender_name="", thread_id="anon-thread")
     )
     assert nameless.get_extra(RETRIEVAL_QUERY_EXTRA) == "对方: hello"
     assert "colleague" not in nameless.get_extra(RETRIEVAL_QUERY_EXTRA)
+
+
+def test_retrieval_query_keeps_most_of_a_long_current_line(adapter):
+    from astrbot.core.platform.astr_message_event import RETRIEVAL_QUERY_EXTRA
+
+    adapter.create_inbound_event(
+        inbound(
+            message_id="early",
+            chat_name="Ops group",
+            content=json.dumps({"text": "z" * 300}),
+        )
+    )
+    event = adapter.create_inbound_event(
+        inbound(
+            message_id="long",
+            chat_name="Ops group",
+            content=json.dumps({"text": "y" * 600}),
+        )
+    )
+    query = "Colleague: " + "y" * 389
+    assert event.get_extra(RETRIEVAL_QUERY_EXTRA) == query + "\n群聊：Ops group"
+    later = adapter.create_inbound_event(
+        inbound(message_id="later", chat_name="Ops group", content=json.dumps({"text": "ok"}))
+    )
+    context = later.get_extra(RETRIEVAL_QUERY_EXTRA).split("\n")[2:]
+    # Earlier lines are context: each is cut to 150 characters.
+    assert context == ["Colleague: " + "y" * 139, "Colleague: " + "z" * 139]
+    assert len(event.get_extra(RETRIEVAL_QUERY_EXTRA)) <= 500
 
 
 def test_recent_lines_keep_only_the_latest_sessions(adapter, monkeypatch):
