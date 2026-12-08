@@ -134,7 +134,7 @@ def normalize_material(item: dict, source: str, open_id: str) -> dict:
             and parts.password is None
         ):
             url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
-    return {
+    material = {
         "source_id": item["source_id"],
         "kind": source,
         "title": redact(str(item.get("title") or source))[:512],
@@ -149,6 +149,25 @@ def normalize_material(item: dict, source: str, open_id: str) -> dict:
         "context_id": context,
         "offset": offset,
     }
+    if source == "messages":
+        material.update(
+            chat_type=item.get("chat_type")
+            if item.get("chat_type") in {"p2p", "group"}
+            else None,
+            chat_name=_field(item.get("chat_name"), 512),
+            sender_name=_field(item.get("sender_name"), 200),
+            thread_id=_field(item.get("thread_id"), 256),
+            parent_id=_field(item.get("parent_id"), 256),
+            peer_id=_field(item.get("peer_id"), 256),
+        )
+    return material
+
+
+def _field(value: object, maximum: int) -> str | None:
+    """Keep an optional conversation label only when the source supplied one."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return str(redact(value.strip()))[:maximum]
 
 
 def analysis_budget(max_context_tokens: int = 0) -> int:
@@ -253,6 +272,46 @@ def analysis_batches(
         batches.append(batch)
         offset += count
     return batches
+
+
+def collection_stats(materials: list[dict], budget: int = ANALYSIS_CHARS) -> dict:
+    """Summarize collected sources as counts and ratios only, never their content."""
+    messages = [item for item in materials if item["kind"] == "messages"]
+    groups = [item for item in messages if item.get("chat_type") == "group"]
+    p2p = [item for item in messages if item.get("chat_type") == "p2p"]
+
+    def ratio(part: int, whole: int) -> float | None:
+        return round(part / whole, 4) if whole else None
+
+    def covered(items: list[dict], field: str) -> float | None:
+        return ratio(sum(bool(item.get(field)) for item in items), len(items))
+
+    windows = len(analysis_plan(analysis_parts(materials), budget)) if materials else 0
+    return {
+        "sources": {
+            kind: sum(item["kind"] == kind for item in materials)
+            for kind in ("messages", "documents", "meetings")
+        },
+        "text_chars": sum(len(item["text"]) for item in materials),
+        "message_chars": sum(len(item["text"]) for item in messages),
+        "chat": {
+            "group": len(groups),
+            "p2p": len(p2p),
+            "unknown": sum(item.get("chat_type") is None for item in messages),
+            "group_ratio": ratio(len(groups), len(messages)),
+        },
+        "coverage": {
+            "chat_name_in_group": covered(groups, "chat_name"),
+            "sender_name": covered(messages, "sender_name"),
+            "thread_id": covered(messages, "thread_id"),
+            "parent_id": covered(messages, "parent_id"),
+            "peer_id_in_p2p": covered(p2p, "peer_id"),
+        },
+        "budget_chars": budget,
+        "extraction_windows": windows,
+        # Consolidation calls depend on extraction output, so only the floor is known.
+        "min_model_calls": windows,
+    }
 
 
 def _object(text: str | None) -> dict:

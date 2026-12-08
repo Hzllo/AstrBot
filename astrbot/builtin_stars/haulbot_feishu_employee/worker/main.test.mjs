@@ -1,4 +1,7 @@
+const initializationStart = "2000-01-01T00:00:00.000Z";
 const initializationEnd = "2030-01-01T00:00:00.000Z";
+// Raw Wiki node listings carry unix-second edit times; this one is inside the test window.
+const editedInWindow = "1136160000";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import {
@@ -365,12 +368,15 @@ else if (args.includes('login')) {
 }
 
 else if (args.includes('/open-apis/authen/v1/user_info')) {const finish=()=>ok({open_id:state.owner||'ou_owner',tenant_key:state.tenant||'tenant_one',name:'Employee'});if(state.delay_user_info_ms)setTimeout(finish,state.delay_user_info_ms);else finish();}
-else if (state.read_responses && (['drive','docs','minutes','vc','note','wiki'].includes(args[0]) || args.some(arg=>Object.hasOwn(state.read_responses,arg)))) {
+else if (state.read_responses && (['drive','docs','minutes','vc','note','wiki'].includes(args[0]) || args.some(arg=>arg.startsWith('/open-apis/wiki/')||Object.hasOwn(state.read_responses,arg)))) {
  const commandKey=args.slice(0,2).join(' ');
- const key=Object.hasOwn(state.read_responses,commandKey)?commandKey:args.find(arg=>Object.hasOwn(state.read_responses,arg));
- const spec=state.read_responses[key];
+ // Raw Wiki API paths: the personal library alias, and per-space node listings.
+ const wikiNodes=args.map(arg=>/^[/]open-apis[/]wiki[/]v2[/]spaces[/]([0-9A-Za-z_]+)[/]nodes$/.exec(arg)).find(Boolean);
+ const wikiLibrary=args.includes('/open-apis/wiki/v2/spaces/my_library');
+ const key=wikiNodes?'wiki nodes':wikiLibrary?'wiki library':Object.hasOwn(state.read_responses,commandKey)?commandKey:args.find(arg=>Object.hasOwn(state.read_responses,arg));
+ const spec=wikiLibrary&&!Object.hasOwn(state.read_responses,key)?{space:{space_id:'7000'}}:state.read_responses[key];
  const params=args.includes('--params')?JSON.parse(value('--params')):{};
- const scope=args.includes('--space-id')?value('--space-id')+'/'+(args.includes('--parent-node-token')?value('--parent-node-token'):''):(params.folder_token||'');
+ const scope=wikiNodes?wikiNodes[1]+'/'+(params.parent_node_token||''):(params.folder_token||'');
  const pageToken=args.includes('--page-token')?value('--page-token'):(params.page_token||'');
  const response=spec?.__pages?spec.__pages[scope+':'+pageToken]:spec;
  if(response?.hang_read)setInterval(()=>{},1000);
@@ -378,6 +384,9 @@ else if (state.read_responses && (['drive','docs','minutes','vc','note','wiki'].
  if(response?.resource_error){console.log(JSON.stringify({ok:false,error:{type:'api',subtype:'not_found',message:response.resource_error}}));process.exit(1);}
  if(response?.credential_error){console.log(JSON.stringify({ok:false,error:{type:'authentication',message:'Unauthorized: employee credential expired'}}));process.exit(1);}
  if(!response || response.error){console.log(JSON.stringify({ok:false,error:{type:'authorization',subtype:'permission_denied',message:'fake-secret permission denied'}}));process.exit(1);}
+ // Unless a fixture states otherwise, discovered documents were edited inside the test window.
+ for(const file of response.files||[]) if(!('modified_time' in file)) file.modified_time='1136160000';
+ for(const row of response.results||[]) if(row.result_meta&&!('update_time' in row.result_meta)) row.result_meta.update_time='1136160000';
  if(response.__transcript){const path=require('node:path');const output=path.resolve(args.includes('--output')?value('--output'):path.join(value('--output-dir'),'transcript.txt'));fs.mkdirSync(path.dirname(output),{recursive:true});fs.writeFileSync(output,response.__transcript);delete response.__transcript;if(response.minutes)response.minutes[0].artifacts.transcript_file=output;else response.transcript_file=output;}
  ok(response);
 }
@@ -1967,6 +1976,7 @@ test("initialization reads old messages one page at a time without activating li
     name: "Employee",
   });
   const first = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "messages",
   });
@@ -1980,6 +1990,7 @@ test("initialization reads old messages one page at a time without activating li
   await s.restart();
   await s.configure({ routes: [] });
   const second = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "messages",
     cursor: first.result.next_cursor,
@@ -2046,12 +2057,14 @@ test("initialization continues past a forbidden document without stopping live r
   await s.ready({ poll_interval_ms: 1000 });
   await s.request("start");
   const discovered = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "documents",
   });
   assert.equal(discovered.ok, true);
   assert.equal(discovered.result.discovered, 2);
   const forbidden = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "documents",
     cursor: discovered.result.next_cursor,
@@ -2063,6 +2076,7 @@ test("initialization continues past a forbidden document without stopping live r
   ]);
   assert.ok(forbidden.result.next_cursor);
   const readable = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "documents",
     cursor: forbidden.result.next_cursor,
@@ -2142,6 +2156,7 @@ test("initialization discovers independent Minutes and Note content without reco
   let cursor = null;
   for (let calls = 0; calls < 20; calls += 1) {
     const response = await s.request("initialization.collect", {
+      start_time: initializationStart,
       end_time: initializationEnd,
       source: "meetings",
       cursor,
@@ -2192,11 +2207,12 @@ test("initialization can discover readable Drive and personal Wiki documents whe
         document: { document_id: "driveDoc", content: "Drive content" },
       },
       "wiki +space-list": { spaces: [], has_more: false },
-      "wiki +node-list": {
-        nodes: [
+      "wiki nodes": {
+        items: [
           {
             obj_token: "personalDoc",
             obj_type: "docx",
+            obj_edit_time: editedInWindow,
             title: "Personal notes",
             has_child: false,
           },
@@ -2216,6 +2232,7 @@ test("initialization can discover readable Drive and personal Wiki documents whe
   let cursor = null;
   for (let attempt = 0; attempt < 12; attempt += 1) {
     const response = await s.request("initialization.collect", {
+      start_time: initializationStart,
       end_time: initializationEnd,
       source: "documents",
       cursor,
@@ -2231,7 +2248,12 @@ test("initialization can discover readable Drive and personal Wiki documents whe
     .trim()
     .split("\n")
     .map(JSON.parse);
-  assert.ok(calls.some((args) => args.includes("my_library")));
+  assert.ok(
+    calls.some((args) => args.includes("/open-apis/wiki/v2/spaces/my_library")),
+  );
+  assert.ok(
+    calls.some((args) => args.includes("/open-apis/wiki/v2/spaces/7000/nodes")),
+  );
   assert.equal(
     calls.some((args) => args.includes("login")),
     false,
@@ -2282,6 +2304,7 @@ test("initialization style samples exclude quoted voices and mark only confirmed
     ],
   });
   const response = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "messages",
   });
@@ -2363,6 +2386,7 @@ test("initialization reads complete unified transcript files and rejects outside
   let cursor = null;
   for (let attempt = 0; attempt < 20; attempt += 1) {
     const response = await s.request("initialization.collect", {
+      start_time: initializationStart,
       end_time: initializationEnd,
       source: "meetings",
       cursor,
@@ -2387,6 +2411,7 @@ test("initialization pauses for a truly expired credential instead of treating i
   await s.ready({ poll_interval_ms: 1000 });
   await s.request("start");
   const response = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "documents",
   });
@@ -2422,10 +2447,12 @@ test("initialization never follows a transcript directory symlink outside privat
     process.platform === "win32" ? "junction" : "dir",
   );
   const discovery = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "meetings",
   });
   const result = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "meetings",
     cursor: discovery.result.next_cursor,
@@ -2453,6 +2480,7 @@ test("initialization reports a cycling search cursor instead of repeating histor
   });
   await s.ready({ routes: [] });
   let response = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "messages",
   });
@@ -2461,6 +2489,7 @@ test("initialization reports a cycling search cursor instead of repeating histor
   );
   for (let page = 0; page < 2; page += 1)
     response = await s.request("initialization.collect", {
+      start_time: initializationStart,
       end_time: initializationEnd,
       source: "messages",
       cursor: response.result.next_cursor,
@@ -2533,23 +2562,25 @@ test("initialization unions exhausted search, recursive Drive, team Wiki and per
           ":space-next": { spaces: [{ space_id: "702" }], has_more: false },
         },
       },
-      "wiki +node-list": {
+      "wiki nodes": {
         __pages: {
-          "my_library/:": {
-            nodes: [
+          "7000/:": {
+            items: [
               {
                 obj_token: "personalOnly",
                 obj_type: "docx",
+                obj_edit_time: editedInWindow,
                 title: "Personal",
               },
             ],
             has_more: false,
           },
           "701/:": {
-            nodes: [
+            items: [
               {
                 obj_token: "teamFirst",
                 obj_type: "docx",
+                obj_edit_time: editedInWindow,
                 title: "Team first",
                 node_token: "nodeOne",
                 has_child: true,
@@ -2559,20 +2590,35 @@ test("initialization unions exhausted search, recursive Drive, team Wiki and per
             page_token: "node-next",
           },
           "701/:node-next": {
-            nodes: [
-              { obj_token: "teamNext", obj_type: "docx", title: "Team next" },
+            items: [
+              {
+                obj_token: "teamNext",
+                obj_type: "docx",
+                obj_edit_time: editedInWindow,
+                title: "Team next",
+              },
             ],
             has_more: false,
           },
           "701/nodeOne:": {
-            nodes: [
-              { obj_token: "teamDeep", obj_type: "docx", title: "Deep team" },
+            items: [
+              {
+                obj_token: "teamDeep",
+                obj_type: "docx",
+                obj_edit_time: editedInWindow,
+                title: "Deep team",
+              },
             ],
             has_more: false,
           },
           "702/:": {
-            nodes: [
-              { obj_token: "teamOther", obj_type: "docx", title: "Other team" },
+            items: [
+              {
+                obj_token: "teamOther",
+                obj_type: "docx",
+                obj_edit_time: editedInWindow,
+                title: "Other team",
+              },
             ],
             has_more: false,
           },
@@ -2599,6 +2645,7 @@ test("initialization unions exhausted search, recursive Drive, team Wiki and per
   let cursor = null;
   for (let call = 0; call < 40; call += 1) {
     const response = await s.request("initialization.collect", {
+      start_time: initializationStart,
       end_time: initializationEnd,
       source: "documents",
       cursor,
@@ -2645,7 +2692,14 @@ test("initialization unions exhausted search, recursive Drive, team Wiki and per
     3,
   );
   assert.equal(calls.filter((args) => args.includes("+space-list")).length, 2);
-  assert.equal(calls.filter((args) => args.includes("+node-list")).length, 5);
+  assert.equal(
+    calls.filter((args) =>
+      args.some((arg) =>
+        /^\/open-apis\/wiki\/v2\/spaces\/\d+\/nodes$/.test(arg),
+      ),
+    ).length,
+    5,
+  );
 });
 
 test("initialization keeps document discovery paths independent after empty or incomplete pages and denied sources", async (t) => {
@@ -2674,14 +2728,26 @@ test("initialization keeps document discovery paths independent after empty or i
           },
         },
         "wiki +space-list": { spaces: [{ space_id: "703" }], has_more: false },
-        "wiki +node-list": {
+        "wiki nodes": {
           __pages: {
-            "my_library/:": {
-              nodes: [{ obj_token: "partialPersonalDoc", obj_type: "docx" }],
+            "7000/:": {
+              items: [
+                {
+                  obj_token: "partialPersonalDoc",
+                  obj_type: "docx",
+                  obj_edit_time: editedInWindow,
+                },
+              ],
               has_more: true,
             },
             "703/:": {
-              nodes: [{ obj_token: "accessibleTeamDoc", obj_type: "docx" }],
+              items: [
+                {
+                  obj_token: "accessibleTeamDoc",
+                  obj_type: "docx",
+                  obj_edit_time: editedInWindow,
+                },
+              ],
               has_more: false,
             },
           },
@@ -2705,8 +2771,14 @@ test("initialization keeps document discovery paths independent after empty or i
         },
         "/open-apis/drive/v1/files": { error: true },
         "wiki +space-list": { error: true },
-        "wiki +node-list": {
-          nodes: [{ obj_token: "personalStillReadable", obj_type: "docx" }],
+        "wiki nodes": {
+          items: [
+            {
+              obj_token: "personalStillReadable",
+              obj_type: "docx",
+              obj_edit_time: editedInWindow,
+            },
+          ],
           has_more: false,
         },
       },
@@ -2737,6 +2809,7 @@ test("initialization keeps document discovery paths independent after empty or i
       let cursor = null;
       for (let call = 0; call < 25; call += 1) {
         const response = await s.request("initialization.collect", {
+          start_time: initializationStart,
           end_time: initializationEnd,
           source: "documents",
           cursor,
@@ -2801,12 +2874,14 @@ test("initialization replays only a failed message page after explicit retry and
   };
   await s.update({ read_responses: reads });
   const first = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "messages",
   });
   const cursor = structuredClone(first.result.next_cursor);
   assert.equal(first.result.items[0].source_id, "messages:om_before_failure");
   const failed = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "messages",
     cursor,
@@ -2815,10 +2890,12 @@ test("initialization replays only a failed message page after explicit retry and
   assert.equal(failed.error.code, "SOURCE_FAILED");
   assert.equal(JSON.stringify(failed).includes("private detail"), false);
   const discovered = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "documents",
   });
   const document = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "documents",
     cursor: discovered.result.next_cursor,
@@ -2840,6 +2917,7 @@ test("initialization replays only a failed message page after explicit retry and
   };
   await s.update({ read_responses: reads });
   const recovered = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "messages",
     cursor,
@@ -2891,6 +2969,7 @@ test("initialization retries an ID-only message detail failure before advancing 
   await s.ready({ routes: [] });
   const collect = (cursor) =>
     s.request("initialization.collect", {
+      start_time: initializationStart,
       end_time: initializationEnd,
       source: "messages",
       cursor,
@@ -2983,6 +3062,7 @@ test("initialization retains a pending document and directory page for explicit 
   await s.ready({ routes: [] });
   const collect = (cursor) =>
     s.request("initialization.collect", {
+      start_time: initializationStart,
       end_time: initializationEnd,
       source: "documents",
       cursor,
@@ -3069,6 +3149,7 @@ test("initialization replays failed meeting discovery and embedded artifact erro
   await s.ready({ routes: [] });
   const collect = (cursor) =>
     s.request("initialization.collect", {
+      start_time: initializationStart,
       end_time: initializationEnd,
       source: "meetings",
       cursor,
@@ -3139,7 +3220,7 @@ test("initialization replays failed meeting discovery and embedded artifact erro
   );
 });
 
-test("initialization binds every message page to one fixed task end time", async (t) => {
+test("initialization binds every message page to one fixed task window", async (t) => {
   const s = await session(t, {
     pages: {
       "": { messages: [], has_more: true, page_token: "fixed-next" },
@@ -3147,24 +3228,41 @@ test("initialization binds every message page to one fixed task end time", async
     },
   });
   await s.ready({ routes: [] });
-  const missing = await s.request("initialization.collect", {
-    source: "messages",
-  });
-  assert.equal(missing.error.code, "INVALID_REQUEST");
+  for (const window of [
+    {},
+    { end_time: initializationEnd },
+    { start_time: initializationStart },
+    { start_time: initializationEnd, end_time: initializationEnd },
+    { start_time: "2000-01-01T00:00:00", end_time: initializationEnd },
+  ]) {
+    const invalid = await s.request("initialization.collect", {
+      source: "messages",
+      ...window,
+    });
+    assert.equal(invalid.error.code, "INVALID_REQUEST");
+  }
   const first = await s.request("initialization.collect", {
     source: "messages",
+    start_time: initializationStart,
     end_time: initializationEnd,
   });
+  assert.equal(first.result.next_cursor.start_time, initializationStart);
   assert.equal(first.result.next_cursor.end_time, initializationEnd);
-  const changed = await s.request("initialization.collect", {
-    source: "messages",
-    cursor: first.result.next_cursor,
-    end_time: "2030-01-02T00:00:00.000Z",
-  });
-  assert.equal(changed.error.code, "INVALID_REQUEST");
+  for (const window of [
+    { start_time: initializationStart, end_time: "2030-01-02T00:00:00.000Z" },
+    { start_time: "2000-01-02T00:00:00.000Z", end_time: initializationEnd },
+  ]) {
+    const changed = await s.request("initialization.collect", {
+      source: "messages",
+      cursor: first.result.next_cursor,
+      ...window,
+    });
+    assert.equal(changed.error.code, "INVALID_REQUEST");
+  }
   const second = await s.request("initialization.collect", {
     source: "messages",
     cursor: first.result.next_cursor,
+    start_time: initializationStart,
     end_time: initializationEnd,
   });
   assert.equal(second.result.next_cursor, null);
@@ -3175,9 +3273,313 @@ test("initialization binds every message page to one fixed task end time", async
     .filter((args) => args.includes("+messages-search"));
   assert.equal(queries.length, 2);
   assert.deepEqual(
-    queries.map((args) => args[args.indexOf("--end") + 1]),
-    ["2030-01-01T08:00:00+08:00", "2030-01-01T08:00:00+08:00"],
+    queries.map((args) => [
+      args[args.indexOf("--start") + 1],
+      args[args.indexOf("--end") + 1],
+    ]),
+    [
+      ["2000-01-01T08:00:00+08:00", "2030-01-01T08:00:00+08:00"],
+      ["2000-01-01T08:00:00+08:00", "2030-01-01T08:00:00+08:00"],
+    ],
   );
+});
+
+test("initialization keeps conversation fields from message search", async (t) => {
+  const s = await session(t, {
+    pages: {
+      "": {
+        messages: [
+          {
+            message_id: "om_group_reply",
+            chat_id: "oc_fixture_group",
+            chat_type: "topic",
+            chat_name: "Fixture project group",
+            msg_type: "text",
+            content: "Synthetic group reply",
+            create_time: "2020-01-02T03:04:05Z",
+            sender: {
+              id: "ou_friend",
+              name: "Fixture Peer",
+              sender_type: "user",
+            },
+            thread_id: "omt_fixture_thread",
+          },
+          {
+            message_id: "om_private_reply",
+            chat_id: "oc_fixture_private",
+            chat_type: "p2p",
+            chat_partner: { open_id: "ou_friend" },
+            msg_type: "text",
+            content: "Synthetic private reply",
+            create_time: "2020-01-02T03:05:05Z",
+            sender: { id: "ou_owner", name: "Employee", sender_type: "user" },
+            reply_to: "om_fixture_parent",
+          },
+          {
+            message_id: "om_unknown_chat",
+            chat_id: "oc_fixture_unknown",
+            msg_type: "text",
+            content: "Synthetic message without chat context",
+            create_time: "2020-01-02T03:06:05Z",
+            sender: { id: "ou_friend", sender_type: "user" },
+          },
+        ],
+        has_more: false,
+      },
+    },
+  });
+  await s.ready({ routes: [] });
+  const page = await s.request("initialization.collect", {
+    source: "messages",
+    start_time: initializationStart,
+    end_time: initializationEnd,
+  });
+  const fields = ({
+    chat_type,
+    chat_name,
+    sender_name,
+    thread_id,
+    parent_id,
+    peer_id,
+    title,
+  }) => ({
+    chat_type,
+    chat_name,
+    sender_name,
+    thread_id,
+    parent_id,
+    peer_id,
+    title,
+  });
+  assert.deepEqual(page.result.items.map(fields), [
+    {
+      chat_type: "group",
+      chat_name: "Fixture project group",
+      sender_name: "Fixture Peer",
+      thread_id: "omt_fixture_thread",
+      parent_id: null,
+      peer_id: null,
+      title: "Fixture project group",
+    },
+    {
+      chat_type: "p2p",
+      chat_name: null,
+      sender_name: "Employee",
+      thread_id: null,
+      parent_id: "om_fixture_parent",
+      peer_id: "ou_friend",
+      title: "Message",
+    },
+    {
+      chat_type: null,
+      chat_name: null,
+      sender_name: null,
+      thread_id: null,
+      parent_id: null,
+      peer_id: null,
+      title: "Message",
+    },
+  ]);
+});
+
+test("initialization admits documents by last edit and windows meeting searches", async (t) => {
+  const recent = String(Date.parse("2020-06-01T00:00:00Z") / 1000);
+  const old = String(Date.parse("1999-06-01T00:00:00Z") / 1000);
+  const future = String(Date.parse("2035-06-01T00:00:00Z") / 1000);
+  const s = await session(t, {
+    read_responses: {
+      "drive +search": {
+        results: [
+          ["editedRecently", old, recent],
+          ["createdRecently", recent, undefined],
+          ["editedLongAgo", recent, old],
+          ["undated", null, null],
+          ["editedAfterCreation", old, future],
+        ].map(([token, created, updated]) => ({
+          title: token,
+          result_meta: {
+            token,
+            doc_types: "DOCX",
+            ...(created === undefined ? {} : { create_time: created }),
+            ...(updated === undefined ? {} : { update_time: updated }),
+          },
+        })),
+        has_more: false,
+      },
+      "/open-apis/drive/v1/files": { files: [], has_more: false },
+      "wiki +space-list": { spaces: [], has_more: false },
+      "wiki nodes": { items: [], has_more: false },
+      "minutes +search": { items: [], has_more: false },
+      "vc +search": { items: [], has_more: false },
+    },
+  });
+  await s.ready({ routes: [] });
+  const window = {
+    start_time: initializationStart,
+    end_time: initializationEnd,
+  };
+  const discovered = await s.request("initialization.collect", {
+    source: "documents",
+    ...window,
+  });
+  assert.equal(discovered.result.discovered, 5);
+  assert.equal(discovered.result.skipped, 2);
+  assert.deepEqual(discovered.result.issues, [
+    { code: "OUTSIDE_WINDOW", count: 1 },
+    { code: "DOCUMENT_UNDATED", count: 1 },
+  ]);
+  assert.deepEqual(discovered.result.stats, {
+    documents_search_dated: 4,
+    documents_search_outside_window: 1,
+    documents_search_undated: 1,
+  });
+  // Documents have only a lower bound: an edit after task creation is still collected.
+  assert.deepEqual(
+    discovered.result.next_cursor.pending.map((item) => item.token),
+    ["editedRecently", "createdRecently", "editedAfterCreation"],
+  );
+  let cursor = null;
+  do {
+    const page = await s.request("initialization.collect", {
+      source: "meetings",
+      cursor,
+      ...window,
+    });
+    cursor = page.result.next_cursor;
+  } while (cursor);
+  const searches = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse)
+    .filter((args) => ["minutes", "vc"].includes(args[0]));
+  assert.equal(searches.length, 4);
+  assert.ok(
+    searches.every(
+      (args) =>
+        args[args.indexOf("--start") + 1] === "2000-01-01T08:00:00+08:00" &&
+        args[args.indexOf("--end") + 1] === "2030-01-01T08:00:00+08:00",
+    ),
+  );
+});
+
+test("initialization windows Wiki nodes by the raw API edit and creation times", async (t) => {
+  const recent = String(Date.parse("2020-06-01T00:00:00Z") / 1000);
+  const old = String(Date.parse("1999-06-01T00:00:00Z") / 1000);
+  const s = await session(t, {
+    read_responses: {
+      "drive +search": { results: [], has_more: false },
+      "/open-apis/drive/v1/files": { files: [], has_more: false },
+      "wiki library": { space: { space_id: "7001" } },
+      "wiki +space-list": { spaces: [{ space_id: "7001" }], has_more: false },
+      // Raw nodes API item shape: unix-second strings, no URL.
+      "wiki nodes": {
+        items: [
+          {
+            node_token: "nodeInside",
+            obj_token: "wikiInside",
+            obj_type: "docx",
+            title: "Inside",
+            has_child: false,
+            obj_create_time: old,
+            obj_edit_time: recent,
+          },
+          {
+            node_token: "nodeOutside",
+            obj_token: "wikiOutside",
+            obj_type: "docx",
+            title: "Outside",
+            has_child: false,
+            obj_create_time: old,
+            obj_edit_time: old,
+          },
+          {
+            node_token: "nodeUndated",
+            obj_token: "wikiUndated",
+            obj_type: "docx",
+            title: "Undated",
+            has_child: false,
+          },
+        ],
+        has_more: false,
+      },
+      wikiInside: {
+        document: { document_id: "wikiInside", content: "Inside content" },
+      },
+    },
+  });
+  await s.ready({ routes: [] });
+  const items = [];
+  const issues = [];
+  const stats = {};
+  let cursor = null;
+  for (let call = 0; call < 20; call += 1) {
+    const response = await s.request("initialization.collect", {
+      source: "documents",
+      start_time: initializationStart,
+      end_time: initializationEnd,
+      cursor,
+    });
+    assert.equal(response.ok, true);
+    items.push(...response.result.items.map((item) => item.source_id));
+    issues.push(...response.result.issues.map((item) => item.code));
+    for (const [key, amount] of Object.entries(response.result.stats))
+      stats[key] = (stats[key] || 0) + amount;
+    cursor = response.result.next_cursor;
+    if (!cursor) break;
+  }
+  assert.equal(cursor, null);
+  assert.deepEqual(items, ["documents:wikiInside"]);
+  assert.deepEqual(issues.sort(), ["DOCUMENT_UNDATED", "OUTSIDE_WINDOW"]);
+  assert.deepEqual(stats, {
+    documents_wiki_dated: 2,
+    documents_wiki_outside_window: 1,
+    documents_wiki_undated: 1,
+  });
+  const calls = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  // The library's resolved space is listed once even when +space-list repeats it.
+  assert.equal(
+    calls.filter((args) =>
+      args.includes("/open-apis/wiki/v2/spaces/7001/nodes"),
+    ).length,
+    1,
+  );
+  assert.equal(
+    calls.some((args) => args.includes("+node-list")),
+    false,
+  );
+});
+
+test("initialization counts minutes and vc search errors by type only", async (t) => {
+  const s = await session(t, {
+    read_responses: {
+      "minutes +search": { error: true },
+      "vc +search": { resource_error: "fixture meeting search missing" },
+    },
+  });
+  await s.ready({ routes: [] });
+  const stats = {};
+  let cursor = null;
+  for (let call = 0; call < 10; call += 1) {
+    const response = await s.request("initialization.collect", {
+      source: "meetings",
+      start_time: initializationStart,
+      end_time: initializationEnd,
+      cursor,
+    });
+    assert.equal(response.ok, true);
+    for (const [key, amount] of Object.entries(response.result.stats))
+      stats[key] = (stats[key] || 0) + amount;
+    cursor = response.result.next_cursor;
+    if (!cursor) break;
+  }
+  assert.deepEqual(stats, {
+    meetings_minutes_search_SOURCE_UNAVAILABLE: 2,
+    meetings_vc_search_COLLECTION_FAILED: 2,
+  });
+  assert.doesNotMatch(JSON.stringify(stats), /fixture|secret|permission/i);
 });
 
 test("initialization skips a missing document without making it a resumable network failure", async (t) => {
@@ -3203,10 +3605,12 @@ test("initialization skips a missing document without making it a resumable netw
   });
   await s.ready({ routes: [] });
   const discovery = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "documents",
   });
   const missing = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "documents",
     cursor: discovery.result.next_cursor,
@@ -3214,6 +3618,7 @@ test("initialization skips a missing document without making it a resumable netw
   assert.equal(missing.ok, true);
   assert.equal(missing.result.failed, 1);
   const next = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "documents",
     cursor: missing.result.next_cursor,
@@ -3229,6 +3634,7 @@ test("initialization exposes a timed-out CLI page as an explicit retry without a
   });
   await s.ready({ routes: [] });
   const timedOut = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "documents",
   });
@@ -3238,6 +3644,7 @@ test("initialization exposes a timed-out CLI page as an explicit retry without a
     read_responses: { "drive +search": { results: [], has_more: false } },
   });
   const resumed = await s.request("initialization.collect", {
+    start_time: initializationStart,
     end_time: initializationEnd,
     source: "documents",
   });

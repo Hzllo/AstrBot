@@ -482,20 +482,26 @@ class EmployeeConnection:
         }
 
     async def collect_initialization_page(
-        self, source: str, cursor: dict | None = None, *, end_time: str
+        self,
+        source: str,
+        cursor: dict | None = None,
+        *,
+        start_time: str,
+        end_time: str,
     ) -> dict:
         """Read one bounded source page independently of live reply state.
 
         Args:
             source: Messages, documents or meetings.
             cursor: The previous worker-owned checkpoint, persisted verbatim.
+            start_time: Fixed window start as a timezone-aware ISO timestamp.
             end_time: Fixed task creation time as a timezone-aware ISO timestamp.
 
         Returns:
             Source items, safe coverage issues and an optional next checkpoint.
 
         Raises:
-            ValueError: The source or checkpoint has an invalid shape.
+            ValueError: The source, checkpoint or time window is invalid.
             WorkerError: The worker or the bound employee identity is unavailable.
         """
         if source not in {"messages", "documents", "meetings"} or (
@@ -503,19 +509,30 @@ class EmployeeConnection:
         ):
             raise ValueError("A valid initialization source and cursor are required.")
         try:
-            cutoff = datetime.fromisoformat(end_time.replace("Z", "+00:00"))
+            window = [
+                datetime.fromisoformat(value.replace("Z", "+00:00"))
+                for value in (start_time, end_time)
+            ]
+            valid = all(value.tzinfo is not None for value in window) and (
+                window[0] < window[1]
+            )
         except (AttributeError, TypeError, ValueError) as exc:
             raise ValueError(
-                "A fixed timezone-aware initialization end time is required."
+                "A fixed timezone-aware initialization time window is required."
             ) from exc
-        if cutoff.tzinfo is None:
+        if not valid:
             raise ValueError(
-                "A fixed timezone-aware initialization end time is required."
+                "A fixed timezone-aware initialization time window is required."
             )
         await self.ensure_started()
         return await self.worker.request(
             "initialization.collect",
-            {"source": source, "cursor": cursor, "end_time": end_time},
+            {
+                "source": source,
+                "cursor": cursor,
+                "start_time": start_time,
+                "end_time": end_time,
+            },
             timeout=45,
         )
 

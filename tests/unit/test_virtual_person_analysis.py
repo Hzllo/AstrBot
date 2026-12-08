@@ -269,6 +269,94 @@ def test_normalization_keeps_actual_context_and_does_not_derive_it_from_title():
     assert analysis.normalize_material(item, "messages", "owner")["context_id"] is None
 
 
+def test_normalization_keeps_message_conversation_fields_only_for_messages():
+    item = source("one", "Fixture text", context="fixture-chat")
+    item.update(
+        chat_type="group",
+        chat_name="  Fixture project group ",
+        sender_name="Fixture Peer",
+        thread_id="omt_fixture",
+        parent_id="",
+        peer_id="ou_fixture_peer",
+    )
+    normalized = analysis.normalize_material(item, "messages", "owner")
+    assert {
+        key: normalized[key]
+        for key in (
+            "chat_type",
+            "chat_name",
+            "sender_name",
+            "thread_id",
+            "parent_id",
+            "peer_id",
+        )
+    } == {
+        "chat_type": "group",
+        "chat_name": "Fixture project group",
+        "sender_name": "Fixture Peer",
+        "thread_id": "omt_fixture",
+        "parent_id": None,
+        "peer_id": "ou_fixture_peer",
+    }
+    item["chat_type"] = "topic"
+    assert analysis.normalize_material(item, "messages", "owner")["chat_type"] is None
+    document = {**item, "kind": "documents"}
+    normalized = analysis.normalize_material(document, "documents", "owner")
+    assert "chat_name" not in normalized and "sender_name" not in normalized
+
+
+def test_collection_stats_count_coverage_without_source_content():
+    group = {
+        **source("m1", "Fixture group body", context="chat-a"),
+        "chat_type": "group",
+        "chat_name": "Fixture Room",
+        "sender_name": "Fixture Peer",
+        "thread_id": "thread-1",
+        "parent_id": None,
+    }
+    private = {
+        **source("m2", "Fixture private body", context="chat-b"),
+        "chat_type": "p2p",
+        "chat_name": None,
+        "sender_name": None,
+        "thread_id": None,
+        "parent_id": "parent-1",
+        "peer_id": "ou_fixture_peer",
+    }
+    unnamed = {**group, "source_id": "m3", "chat_name": None, "thread_id": None}
+    document = {**source("d1", "Fixture document body"), "kind": "documents"}
+    materials = [group, private, unnamed, document]
+
+    stats = analysis.collection_stats(materials)
+
+    assert stats["sources"] == {"messages": 3, "documents": 1, "meetings": 0}
+    assert stats["text_chars"] == sum(len(item["text"]) for item in materials)
+    assert stats["message_chars"] == stats["text_chars"] - len(document["text"])
+    assert stats["chat"] == {"group": 2, "p2p": 1, "unknown": 0, "group_ratio": 0.6667}
+    assert stats["coverage"] == {
+        "chat_name_in_group": 0.5,
+        "sender_name": 0.6667,
+        "thread_id": 0.3333,
+        "parent_id": 0.3333,
+        "peer_id_in_p2p": 1.0,
+    }
+    windows = len(analysis.analysis_plan(analysis.analysis_parts(materials)))
+    assert stats["extraction_windows"] == stats["min_model_calls"] == windows == 1
+    rendered = json.dumps(stats)
+    for item in materials:
+        for field in (
+            "text",
+            "chat_name",
+            "sender_name",
+            "source_id",
+            "context_id",
+            "peer_id",
+        ):
+            if item.get(field):
+                assert item[field] not in rendered
+    assert analysis.collection_stats([])["extraction_windows"] == 0
+
+
 def test_parts_sort_real_contexts_by_time_and_keep_exact_source_ids():
     later = source("later", "Later", context="chat-a")
     earlier = source("earlier", "Earlier", context="chat-a")

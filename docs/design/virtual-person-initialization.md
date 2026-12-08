@@ -2,9 +2,11 @@
 
 This flow creates a work knowledge base, a sourced persona and personal memories from the bound Feishu employee's authorized materials. It is part of HaulBot's long-term memory capability, below the quick guide on Overview. It reuses the existing employee connection, configured chat providers, knowledge bases, personas and managed OpenViking MCP service.
 
+> Optimization plan (approved, in progress): [虚拟人初始化逻辑优化方案](virtual-person-init-optimization.md). Clauses it supersedes are rewritten here as each task lands.
+
 ## User contract
 
-- Collect the historical chat, document and meeting text available under the current employee authorization. Individual missing scopes or unreadable resources do not block other sources.
+- Collect the chat, document and meeting text available under the current employee authorization from the year before the task was created. Individual missing scopes or unreadable resources do not block other sources.
 - Initialization is independent of live messaging: no historical inbound events, generated replies, takeover changes or live polling cursor updates.
 - Select a chat provider directly from configured providers. There is no initialization Bot or configuration profile. Generated resources are selected through each Bot's existing settings; initialization never changes those selections, routing, tools, skills or model configuration.
 - Keep original normalized materials in the task archive. The work knowledge base receives synthesized topic documents, not one document per chat message.
@@ -39,7 +41,9 @@ Arrange messages by real conversation identity and available timestamps. Keep do
 
 Some distributed trial snapshots did not retain the worker's conversation ID. Keep that identity unknown; a shared display title does not prove the same conversation. Source text, dates and references remain available. Future collection retains the actual ID. Unknown dates never establish chronology or reply links.
 
-The three source collectors run concurrently, with sequential pagination within each source. Message search uses the task's fixed creation timestamp as its end time on every page and retry. New live messages do not extend that window. Retry temporary transport and structured source failures at most three times; permission failures are not automatically retried. Retain exhausted cursors for an explicit retry.
+The three source collectors run concurrently, with sequential pagination within each source. A task freezes its window when created: the end is the creation timestamp and the start is 365 days earlier. Message, Minutes and meeting searches pass both bounds on every page and retry; documents enter by last edit time, falling back to creation time, with only the lower bound: a document edited after task creation is fetched at its current version. Undated documents are skipped before their body is fetched; out-of-window and undated documents are counted separately. Wiki nodes are listed through the raw nodes API because the pinned CLI's node-list shortcut omits their times. Worker cursors carry the window and reject a different one. Analysis, retry and use of collected materials read only archived sources inside the frozen window; tasks created before the window existed must be collected again. New live messages do not extend the window. Message sources keep the chat type, group name, sender name, thread ID, reply parent ID and, for private chats, the peer's open ID that search returns; search does not return a root ID. Mentions are not kept separately because search already renders them into the text. Retry temporary transport and structured source failures at most three times; permission failures are not automatically retried. Retain exhausted cursors for an explicit retry.
+
+A collect-only dry run stops after collection without calling a model. It stores and logs (`VP_DRY_RUN_STATS`) numbers only: source counts and characters, chat ratios, conversation-field coverage, per-origin document time coverage, out-of-window and undated document counts, pages and earliest item per source, Minutes/VC error types, and estimated extraction windows. Loading a task from an older contract logs its resulting status and stage the same way. The owner may then generate from the collected archive.
 
 ## Four kinds of evidence candidates
 

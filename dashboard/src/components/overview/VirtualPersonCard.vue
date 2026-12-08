@@ -43,6 +43,7 @@
           {{ t(state.task ? 'startAgain' : 'start') }}
         </v-btn>
       </form>
+      <v-checkbox v-if="!locked" v-model="state.collectOnly" :label="t('collectOnly')" :disabled="Boolean(state.busy)" density="compact" hide-details class="mt-2" />
       <p v-if="!selectedProvider" class="text-warning mt-2">{{ t('modelHint') }} <router-link to="/providers">{{ t('manageModels') }}</router-link></p>
       <p v-if="state.task?.can_apply && state.selectedProviderId !== state.task.provider_id" class="text-body-2 text-warning mt-2">{{ t('draftModelHint') }}</p>
       <p class="text-body-2 text-medium-emphasis mt-2">{{ t('resourceHint') }}</p>
@@ -96,6 +97,10 @@
             </li>
           </ul>
           <p v-else class="text-body-2 mt-3">{{ t('noIssues') }}</p>
+          <template v-if="state.task.collection_stats">
+            <p class="text-body-2 font-weight-medium mt-3">{{ t('collectionStats') }}</p>
+            <pre class="virtual-person-stats text-caption">{{ JSON.stringify(state.task.collection_stats, null, 2) }}</pre>
+          </template>
           <p class="text-caption text-medium-emphasis mt-3">{{ t('updatedAt', { time: formatDate(state.task.updated_at) }) }}</p>
         </details>
 
@@ -278,6 +283,7 @@ onUnmounted(model.dispose);
 .virtual-person-facts { border: 0; padding: 0; min-inline-size: 0; }
 .virtual-person-fact-source { margin-inline-start: 40px; }
 .virtual-person-example { border-inline-start: 2px solid rgb(var(--v-theme-primary)); padding-inline-start: 14px; white-space: pre-wrap; }
+.virtual-person-stats { white-space: pre-wrap; overflow-wrap: anywhere; margin-block-start: 8px; }
 .virtual-person-evidence { border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); padding-block-start: 14px; overflow-wrap: anywhere; }
 .virtual-person-evidence p { white-space: pre-wrap; }
 @media (max-width: 960px) { .virtual-person-setup { grid-template-columns: 1fr; gap: 12px; } .virtual-person-start { justify-self: start; } }

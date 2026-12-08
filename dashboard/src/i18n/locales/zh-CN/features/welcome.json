@@ -259,6 +259,7 @@
       "paused": "已保存进度，等待继续",
       "cancelled": "已取消后续处理",
       "finishing_collection": "正在保存当前页，随后使用已获取资料",
+      "collected": "资料已收集完毕，未进入提炼；可查看详情里的统计",
       "consolidating": "正在归并主题与长期事实"
     },
     "outputStates": {
@@ -298,6 +299,8 @@
       "EMPLOYEE_UNAVAILABLE": "员工连接当前不可用，已保存进度",
       "ACCOUNT_CHANGED": "绑定员工身份已变化，请查看飞书连接",
       "NO_MATERIALS": "没有取得可用于归纳的资料",
+      "OUTSIDE_WINDOW": "文档在一年窗口外，已跳过",
+      "DOCUMENT_UNDATED": "文档没有修改或创建时间，已跳过",
       "INVALID_ANALYSIS": "模型归纳结果缺少有效内容或来源依据",
       "ANALYSIS_LIMIT": "资料归纳达到处理限制，已保留取得的材料",
       "MEMORY_DISABLED": "长期记忆未启用，其他结果已保留",
@@ -335,6 +338,8 @@
     "retryDraftConfirm": "重新读取未完成来源会重新生成草稿，当前未应用的人格编辑和事实选择将被替换。是否继续？",
     "useCollected": "使用已获取资料生成并保存",
     "useCollectedHint": "停止后续采集，先提炼和归并现有资料，再自动保存人格、主题知识和筛选后的记忆，无需再次审阅。失败批次会单独列出，已验证部分仍可使用。",
+    "collectOnly": "只采集并统计（干跑，不进入提炼）",
+    "collectionStats": "干跑统计（只含数字）",
     "retryHint": "沿用本轮模型继续未完成的采集，或重试失败的分析和写入；已完成结果会保留。",
     "retryCollectedHint": "沿用本轮模型，仅重试已获取资料的分析和写入，不再采集；已完成结果会保留。",
     "manageModels": "管理模型提供商",

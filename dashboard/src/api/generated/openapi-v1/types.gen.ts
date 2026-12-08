@@ -907,6 +907,7 @@ export type VirtualPersonProgressCount = {
 
 export type VirtualPersonStartRequest = {
     provider_id: string;
+    collect_only?: boolean;
 };
 
 export type VirtualPersonStatusResponse = {
@@ -929,6 +930,10 @@ export type VirtualPersonTaskResponse = {
 export type VirtualPersonTaskResult = {
     progress: VirtualPersonProgress;
     [key: string]: unknown | VirtualPersonProgress;
+};
+
+export type VirtualPersonUseCollectedRequest = {
+    provider_id: string;
 };
 
 export type LoginData = {
@@ -4476,7 +4481,7 @@ export type RetryVirtualPersonTaskResponse = (VirtualPersonTaskResponse);
 export type RetryVirtualPersonTaskError = (ErrorEnvelope | HTTPValidationError);
 
 export type UseCollectedVirtualPersonTaskData = {
-    body: VirtualPersonStartRequest;
+    body: VirtualPersonUseCollectedRequest;
     path: {
         task_id: string;
     };

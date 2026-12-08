@@ -274,10 +274,10 @@ test("the API facade sends only provider_id for starting and using collected mat
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText, facade);
   const signal = new AbortController().signal;
-  await facade.exports.virtualPersonApi.start('model-2', signal);
+  await facade.exports.virtualPersonApi.start('model-2', true, signal);
   await facade.exports.virtualPersonApi.useCollected('initialization-1', 'model-1', signal);
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ['start', { body: { provider_id: 'model-2' }, signal: {} }],
+    ['start', { body: { provider_id: 'model-2', collect_only: true }, signal: {} }],
     ['useCollected', { path: { task_id: 'initialization-1' }, body: { provider_id: 'model-1' }, signal: {} }],
   ]);
   assert.equal(calls[0][1].signal, signal);

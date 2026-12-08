@@ -70,6 +70,9 @@ export interface VirtualPersonTask {
   can_retry: boolean;
   can_use_collected: boolean;
   use_collected: boolean;
+  collect_only?: boolean;
+  // Counts and ratios from a collect-only dry run; never source content.
+  collection_stats?: Record<string, unknown> | null;
 }
 
 export interface VirtualPersonStatus {
@@ -89,7 +92,7 @@ type Response<T> = Promise<{ data: ApiEnvelope<T> }>;
 
 export interface VirtualPersonApi {
   status(signal?: AbortSignal): Response<VirtualPersonStatus>;
-  start(providerId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
+  start(providerId: string, collectOnly: boolean, signal?: AbortSignal): Response<VirtualPersonTask>;
   task(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   cancel(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   retry(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;

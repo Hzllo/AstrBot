@@ -259,6 +259,7 @@
       "paused": "Progress saved; waiting to resume",
       "cancelled": "Future processing cancelled",
       "finishing_collection": "Saving the current page before using collected data",
+      "collected": "Collection finished without distillation; see statistics in details",
       "consolidating": "Consolidating topics and lasting facts"
     },
     "outputStates": {
@@ -298,6 +299,8 @@
       "EMPLOYEE_UNAVAILABLE": "Employee connection is unavailable; progress is saved",
       "ACCOUNT_CHANGED": "Connected employee identity changed; check Feishu connection",
       "NO_MATERIALS": "No usable materials were retrieved",
+      "OUTSIDE_WINDOW": "Document outside the one-year window, skipped",
+      "DOCUMENT_UNDATED": "Document has no edit or creation time, skipped",
       "INVALID_ANALYSIS": "Model summary lacked valid content or source evidence",
       "ANALYSIS_LIMIT": "Analysis reached a processing limit; retrieved materials are kept",
       "MEMORY_DISABLED": "Long-term memory is disabled; other results are kept",
@@ -335,6 +338,8 @@
     "retryDraftConfirm": "Retrying unfinished sources regenerates the draft and replaces your unapplied persona edits and fact selection. Continue?",
     "useCollected": "Generate and save collected data",
     "useCollectedHint": "Stop further collection, distill and consolidate retrieved materials, then save the persona, topic knowledge and filtered memories without another review. Failed batches are reported separately; validated results remain usable.",
+    "collectOnly": "Collect and count only (dry run, no distillation)",
+    "collectionStats": "Dry-run statistics (numbers only)",
     "retryHint": "Keep the model for this run and continue unfinished collection or retry failed analysis and saving. Completed results are retained.",
     "retryCollectedHint": "Keep the model for this run and retry only analysis and saving of collected material, without further collection. Completed results are retained.",
     "manageModels": "Manage model providers",

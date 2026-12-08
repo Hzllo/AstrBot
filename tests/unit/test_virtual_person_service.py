@@ -5,6 +5,7 @@ import copy
 import json
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -28,6 +29,9 @@ from astrbot.dashboard.services import virtual_person_analysis as analysis_modul
 from astrbot.dashboard.services import virtual_person_service as module
 from astrbot.dashboard.services.virtual_person_service import VirtualPersonService
 
+# Fixture sources fall inside every task's one-year collection window.
+RECENT = (datetime.now(UTC) - timedelta(days=30)).replace(microsecond=0).isoformat()
+
 
 def material(source_id, text, *, sender="employee", automation=False, kind="messages"):
     return {
@@ -36,7 +40,7 @@ def material(source_id, text, *, sender="employee", automation=False, kind="mess
         "title": source_id,
         "text": text,
         "url": "https://example.com/source",
-        "created_at": "2025-01-02T03:04:05+00:00",
+        "created_at": RECENT,
         "modified_at": None,
         "sender_id": sender,
         "owner_authored": True,
@@ -44,7 +48,7 @@ def material(source_id, text, *, sender="employee", automation=False, kind="mess
     }
 
 
-def page(items=(), *, cursor=None, issues=(), skipped=0, failed=0):
+def page(items=(), *, cursor=None, issues=(), skipped=0, failed=0, stats=None):
     return {
         "items": list(items),
         "next_cursor": cursor,
@@ -52,6 +56,7 @@ def page(items=(), *, cursor=None, issues=(), skipped=0, failed=0):
         "discovered": len(items) + skipped + failed,
         "skipped": skipped,
         "failed": failed,
+        "stats": stats or {},
     }
 
 
@@ -86,12 +91,16 @@ class EmployeeFixture:
         }
         self.calls = []
         self.end_times = []
+        self.start_times = []
         self.block = None
 
     async def initialization_identity(self):
         return copy.deepcopy(self.identity)
 
-    async def collect_initialization_page(self, source, cursor=None, *, end_time):
+    async def collect_initialization_page(
+        self, source, cursor=None, *, start_time, end_time
+    ):
+        self.start_times.append(start_time)
         self.end_times.append(end_time)
         self.calls.append((source, copy.deepcopy(cursor)))
         if self.block is not None:
@@ -776,7 +785,7 @@ async def test_concurrent_sources_checkpoint_all_inflight_pages_before_use_colle
     arrivals, active, calls = [set(), set()], set(), []
     original = host.employee.collect_initialization_page
 
-    async def fetch(source, cursor=None, *, end_time):
+    async def fetch(source, cursor=None, *, start_time, end_time):
         index = (cursor or {}).get("page", 0)
         assert index < 2, "A new page started after use-collected approval"
         assert source not in active, "Pagination within one source must stay sequential"
@@ -787,7 +796,9 @@ async def test_concurrent_sources_checkpoint_all_inflight_pages_before_use_colle
             entered[index].set()
         try:
             await release[index].wait()
-            return await original(source, cursor, end_time=end_time)
+            return await original(
+                source, cursor, start_time=start_time, end_time=end_time
+            )
         finally:
             active.remove(source)
 
@@ -911,6 +922,124 @@ async def test_public_progress_exposes_unknown_totals_and_completed_work(host):
 
 
 @pytest.mark.asyncio
+async def test_collect_only_logs_numeric_statistics_then_reuses_the_archive(
+    host, monkeypatch
+):
+    lines = []
+    monkeypatch.setattr(
+        module.logger, "info", lambda message, *args: lines.append(message % args)
+    )
+    stale = material("messages:stale", "Fixture stale body")
+    stale["created_at"] = "2000-01-01T00:00:00+00:00"
+    named = material("messages:named", "Fixture named body", sender="peer")
+    named.update(
+        chat_type="group", chat_name="Fixture Room", sender_name="Fixture Peer"
+    )
+    private = material("messages:private", "Fixture private body", sender="peer")
+    private.update(chat_type="p2p", peer_id="ou_fixture_peer")
+    host.employee.pages["messages"][1]["items"] += [stale, named, private]
+    host.employee.pages["documents"] = [
+        page(
+            issues=[
+                {"code": "OUTSIDE_WINDOW", "count": 2},
+                {"code": "DOCUMENT_UNDATED", "count": 1},
+            ],
+            skipped=3,
+            stats={
+                "documents_search_dated": 3,
+                "documents_search_outside_window": 1,
+                "documents_wiki_dated": 1,
+                "documents_wiki_outside_window": 1,
+                "documents_wiki_undated": 1,
+                "Bad key!": 9,
+            },
+        )
+    ]
+    host.employee.pages["meetings"] = [
+        page(stats={"meetings_vc_search_SOURCE_UNAVAILABLE": 2})
+    ]
+
+    task = await host.service.start("fixture", collect_only=True)
+    stopped = await settled(host.service, task["id"])
+
+    assert (stopped["status"], stopped["stage"]) == ("cancelled", "collected")
+    assert host.model.calls == []
+    assert stopped["can_use_collected"] and not stopped["collect_only"]
+    stats = stopped["collection_stats"]
+    assert stats["sources"] == {"messages": 5, "documents": 0, "meetings": 0}
+    assert stats["outside_window"] == {
+        "archived_dropped": {"messages": 1, "documents": 0, "meetings": 0},
+        "documents_skipped": 2,
+        "documents_undated": 1,
+        "server_filtered": "unavailable",
+    }
+    assert stats["document_times"] == {
+        "search": {
+            "dated": 3,
+            "undated": 0,
+            "outside_window": 1,
+            "time_coverage": 1.0,
+        },
+        "drive": {
+            "dated": 0,
+            "undated": 0,
+            "outside_window": 0,
+            "time_coverage": None,
+        },
+        "wiki": {
+            "dated": 1,
+            "undated": 1,
+            "outside_window": 1,
+            "time_coverage": 0.5,
+        },
+    }
+    assert stats["chat"]["group"] == 1 and stats["chat"]["p2p"] == 1
+    assert stats["chat"]["unknown"] == 3
+    assert stats["coverage"]["chat_name_in_group"] == 1.0
+    assert stats["coverage"]["sender_name"] == 0.2
+    assert stats["coverage"]["peer_id_in_p2p"] == 1.0
+    record = host.service._tasks[task["id"]]
+    assert stats["window"] == {
+        "start": record["start_time"],
+        "end": record["created_at"],
+    }
+    messages = stats["progress"]["messages"]
+    # The out-of-window message the source still returned is the earliest seen.
+    assert messages["pages"] == 2 and messages["earliest"] == stale["created_at"]
+    assert messages["earliest_after_start_minutes"] < 0
+    assert stats["progress"]["meetings"]["errors"] == {
+        "meetings_vc_search_SOURCE_UNAVAILABLE": 2
+    }
+    assert stats["progress"]["documents"]["errors"] == {}
+    assert stats["extraction_windows"] == stats["min_model_calls"] >= 1
+    assert stats["counts"]["documents"]["skipped"] == 3
+    [line] = [line for line in lines if line.startswith("VP_DRY_RUN_STATS ")]
+    assert json.loads(line.split(" stats=", 1)[1]) == stats
+    for secret in ("Fixture", "fixture-secret", "concise", "messages:", "ou_"):
+        assert secret not in line
+
+    await host.service.use_collected(task["id"], "fixture")
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["use_collected"] and host.model.calls
+
+
+def test_documents_keep_only_the_lower_window_bound():
+    record = {
+        "start_time": "2025-01-01T00:00:00+00:00",
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    edited_later = material("documents:later", "Body", kind="documents")
+    edited_later.update(modified_at="2026-02-01T00:00:00+00:00")
+    message_later = material("messages:later", "Body")
+    message_later.update(created_at="2026-02-01T00:00:00+00:00")
+    edited_before = {**edited_later, "modified_at": "2024-12-31T23:59:00+00:00"}
+
+    assert module._in_window(edited_later, record)
+    assert not module._in_window(message_later, record)
+    assert not module._in_window(edited_before, record)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["ready", "cancelled", "paused", "failed"])
 async def test_use_collected_generates_and_applies_saved_materials_once(host, status):
     remote = enable_memory(host)
@@ -957,11 +1086,11 @@ async def test_use_collected_stops_after_the_inflight_page_is_saved(host):
     )
     entered, release = asyncio.Event(), asyncio.Event()
 
-    async def fetch(source, cursor=None, *, end_time):
+    async def fetch(source, cursor=None, *, start_time, end_time):
         if source == "messages" and cursor == {"page": 1}:
             entered.set()
             await release.wait()
-        return await original(source, cursor, end_time=end_time)
+        return await original(source, cursor, start_time=start_time, end_time=end_time)
 
     host.employee.collect_initialization_page = fetch
     task = await host.service.start("fixture")
@@ -995,11 +1124,13 @@ async def test_use_collected_does_not_start_a_page_after_its_identity_check(host
     entered, release = asyncio.Event(), asyncio.Event()
     collector = None
 
-    async def fetch(source, cursor=None, *, end_time):
+    async def fetch(source, cursor=None, *, start_time, end_time):
         nonlocal collector
         if source == "messages" and cursor is None:
             collector = asyncio.current_task()
-        return await original_page(source, cursor, end_time=end_time)
+        return await original_page(
+            source, cursor, start_time=start_time, end_time=end_time
+        )
 
     async def identity():
         if asyncio.current_task() is collector:
@@ -1052,11 +1183,11 @@ async def test_use_collected_survives_restart_without_resuming_collection(host):
     )
     entered = asyncio.Event()
 
-    async def fetch(source, cursor=None, *, end_time):
+    async def fetch(source, cursor=None, *, start_time, end_time):
         if source == "messages" and cursor == {"page": 1}:
             entered.set()
             await asyncio.Event().wait()
-        return await original(source, cursor, end_time=end_time)
+        return await original(source, cursor, start_time=start_time, end_time=end_time)
 
     host.employee.collect_initialization_page = fetch
     task = await host.service.start("fixture")
@@ -1148,11 +1279,13 @@ async def test_direct_approval_save_failure_preserves_the_latest_page_without_wr
     page_entered, page_release = asyncio.Event(), asyncio.Event()
     save_entered, save_release = asyncio.Event(), asyncio.Event()
 
-    async def fetch(source, cursor=None, *, end_time):
+    async def fetch(source, cursor=None, *, start_time, end_time):
         if cursor == {"page": 1}:
             page_entered.set()
             await page_release.wait()
-        return await original_page(source, cursor, end_time=end_time)
+        return await original_page(
+            source, cursor, start_time=start_time, end_time=end_time
+        )
 
     host.employee.collect_initialization_page = fetch
     task = await host.service.start("fixture")
@@ -1268,11 +1401,11 @@ async def test_close_recovers_after_checkpoint_and_waits_for_same_employee(
     entered = asyncio.Event()
     collect = host.employee.collect_initialization_page
 
-    async def blocked(source, cursor=None, *, end_time):
+    async def blocked(source, cursor=None, *, start_time, end_time):
         if source == "messages" and cursor == {"page": 1}:
             entered.set()
             await asyncio.Event().wait()
-        return await collect(source, cursor, end_time=end_time)
+        return await collect(source, cursor, start_time=start_time, end_time=end_time)
 
     host.employee.collect_initialization_page = blocked
     task = await host.service.start("fixture")
@@ -1737,7 +1870,7 @@ async def test_memory_waits_for_native_receipt_and_preserves_owner_reviewed_sele
     assert {message["created_at"] for message in remote.sources.values()} == {None}
     assert "generated initialization summary" in str(remote.sources).lower()
     assert "owner-reviewed" not in str(remote.sources).lower()
-    assert "2025-01-02T03:04:05+00:00" in str(remote.sources)
+    assert RECENT in str(remote.sources)
     assert "An automated sample" not in str(remote.sources)
     remote.finish.set()
     applied = await settled(
@@ -2028,7 +2161,8 @@ async def test_synthetic_initialization_performance_acceptance(host, monkeypatch
     host.employee.pages["documents"] = [page()]
     for label, concurrency, budget, expected_batches in (
         ("baseline", 1, 18000, 240),
-        ("optimized", 6, 64000, 48),
+        # Conversation fields count toward the window budget until T3 trims them.
+        ("optimized", 6, 64000, 54),
     ):
         monkeypatch.setattr(module, "ANALYSIS_CONCURRENCY", concurrency)
         monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", budget)
@@ -2677,12 +2811,12 @@ async def test_retry_recovers_transient_source_failure_without_replaying_complet
     original = host.employee.collect_initialization_page
     failed = False
 
-    async def fetch(source, cursor=None, *, end_time):
+    async def fetch(source, cursor=None, *, start_time, end_time):
         nonlocal failed
         if source == "messages" and cursor == {"page": 1} and not failed:
             failed = True
             raise RuntimeError("An external failure containing private fixture data")
-        return await original(source, cursor, end_time=end_time)
+        return await original(source, cursor, start_time=start_time, end_time=end_time)
 
     host.employee.collect_initialization_page = fetch
     task = await host.service.start("fixture")
@@ -2715,12 +2849,12 @@ async def test_source_issue_codes_and_counts_survive_retry_of_a_later_rpc(host):
     original = host.employee.collect_initialization_page
     failed = False
 
-    async def fetch(source, cursor=None, *, end_time):
+    async def fetch(source, cursor=None, *, start_time, end_time):
         nonlocal failed
         if source == "messages" and cursor == {"page": 1} and not failed:
             failed = True
             raise RuntimeError("A transient external failure")
-        return await original(source, cursor, end_time=end_time)
+        return await original(source, cursor, start_time=start_time, end_time=end_time)
 
     host.employee.collect_initialization_page = fetch
     task = await host.service.start("fixture")
@@ -2761,7 +2895,7 @@ async def test_source_failed_rpc_retries_the_current_page_automatically(
     attempts = []
     failed = False
 
-    async def fetch(source, cursor=None, *, end_time):
+    async def fetch(source, cursor=None, *, start_time, end_time):
         nonlocal failed
         attempts.append((source, copy.deepcopy(cursor)))
         if source == "messages" and cursor == {"page": 1} and not failed:
@@ -2769,7 +2903,7 @@ async def test_source_failed_rpc_retries_the_current_page_automatically(
             raise WorkerError(
                 "Initialization source temporarily failed", code="SOURCE_FAILED"
             )
-        return await original(source, cursor, end_time=end_time)
+        return await original(source, cursor, start_time=start_time, end_time=end_time)
 
     host.employee.collect_initialization_page = fetch
     task = await host.service.start("fixture")
@@ -2810,11 +2944,13 @@ async def test_exhausted_source_rpc_keeps_its_cursor_for_user_retry(
     attempts = []
     fail = True
 
-    async def fetch(source, cursor=None, *, end_time):
+    async def fetch(source, cursor=None, *, start_time, end_time):
         attempts.append((source, copy.deepcopy(cursor)))
         if fail and source == "messages" and cursor == {"page": 1}:
             raise WorkerError("Synthetic collection failure", code=code)
-        return await fetch_page(source, cursor, end_time=end_time)
+        return await fetch_page(
+            source, cursor, start_time=start_time, end_time=end_time
+        )
 
     host.employee.collect_initialization_page = fetch
     task = await host.service.start("fixture")
@@ -3369,8 +3505,10 @@ async def test_account_change_pauses_history_and_cannot_be_retried_as_another_em
 ):
     original = host.employee.collect_initialization_page
 
-    async def change_account(source, cursor=None, *, end_time):
-        result = await original(source, cursor, end_time=end_time)
+    async def change_account(source, cursor=None, *, start_time, end_time):
+        result = await original(
+            source, cursor, start_time=start_time, end_time=end_time
+        )
         host.employee.identity["open_id"] = "different-employee"
         return result
 
@@ -3383,6 +3521,40 @@ async def test_account_change_pauses_history_and_cannot_be_retried_as_another_em
         await host.service.retry(task["id"])
     assert caught.value.data == {"code": "ACCOUNT_CHANGED"}
     assert await host.knowledge.list_kbs() == []
+
+
+@pytest.mark.asyncio
+async def test_initialization_freezes_one_year_window_and_analyzes_only_inside_it(
+    host,
+):
+    stale = (datetime.now(UTC) - timedelta(days=400)).isoformat()
+    old_message = material("messages:old", "Synthetic note from long ago")
+    old_message["created_at"] = stale
+    host.employee.pages["messages"][1]["items"].append(old_message)
+    unedited = material(
+        "documents:unedited", "Synthetic unedited manual", kind="documents"
+    )
+    edited = material("documents:edited", "Synthetic edited manual", kind="documents")
+    for document in (unedited, edited):
+        document.update(created_at=stale, owner_authored=False, sender_id="")
+    edited["modified_at"] = RECENT
+    host.employee.pages["documents"] = [page([unedited, edited])]
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    assert ready["status"] == "ready", ready
+    created = datetime.fromisoformat(task["created_at"])
+    assert created - datetime.fromisoformat(task["start_time"]) == timedelta(days=365)
+    assert set(host.employee.start_times) == {task["start_time"]}
+    assert set(host.employee.end_times) == {task["created_at"]}
+    prompts = "".join(call["prompt"] for call in host.model.calls)
+    assert "Synthetic edited manual" in prompts
+    assert "Synthetic unedited manual" not in prompts
+    assert "Synthetic note from long ago" not in prompts
+    # Retry and "use collected" read the same frozen window from the archive.
+    record = host.service._tasks[task["id"]]
+    archived = {item["source_id"] for item in await host.service._materials(record)}
+    assert "documents:edited" in archived
+    assert {"documents:unedited", "messages:old"}.isdisjoint(archived)
 
 
 @pytest.mark.asyncio

@@ -184,3 +184,35 @@ async def test_old_completed_load_preserves_resources_and_frozen_selection(
     assert not public["can_retry"] and not public["can_apply"]
     assert archive.read_bytes() == archived
     assert_no_resource_writes(service, resources)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["collecting", "analyzing", "paused", "ready"])
+async def test_windowless_unapplied_load_is_superseded_without_resuming(
+    tmp_path, monkeypatch, status
+):
+    original = frozen_task(current=False, status=status)
+    del original["_application"]
+    original.update(draft=None, use_collected=False)
+    service, db, archive, archived, resources = load_service(
+        original, tmp_path, monkeypatch
+    )
+    lines = []
+    monkeypatch.setattr(
+        module.logger, "info", lambda message, *args: lines.append(message % args)
+    )
+    await service.initialize()
+    loaded = service._tasks[original["id"]]
+    assert (loaded["status"], loaded["stage"]) == ("failed", "TASK_SUPERSEDED")
+    # The dry-run checklist reads the upgrade outcome as status codes only.
+    assert lines == [
+        f"VP_DRY_RUN_STATS task_id={original['id']} "
+        'upgrade={"status":"failed","stage":"TASK_SUPERSEDED"}'
+    ]
+    public = await service.task(original["id"])
+    assert not any(
+        public[key] for key in ("can_retry", "can_use_collected", "can_apply")
+    )
+    assert await service._materials(loaded) == []
+    assert archive.read_bytes() == archived
+    assert_no_resource_writes(service, resources)

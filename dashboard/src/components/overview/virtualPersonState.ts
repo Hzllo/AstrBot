@@ -40,6 +40,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     data: null as VirtualPersonStatus | null,
     task: null as VirtualPersonTask | null,
     selectedProviderId: '',
+    collectOnly: false,
     personaPrompt: '',
     memoryFactIds: [] as string[],
     draftRevision: '',
@@ -180,7 +181,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     const providerId = state.selectedProviderId;
     const provider = state.data?.providers.find(item => item.id === providerId);
     if (!state.data?.account.authorized || !provider || virtualPersonRunning(state.task)) return;
-    await perform('start', signal => api.start(providerId, signal));
+    await perform('start', signal => api.start(providerId, state.collectOnly, signal));
   }
 
   async function cancel() {

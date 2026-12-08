@@ -8,6 +8,7 @@ from astrbot.dashboard.schemas import (
     VirtualPersonStartRequest,
     VirtualPersonStatusResponse,
     VirtualPersonTaskResponse,
+    VirtualPersonUseCollectedRequest,
 )
 from astrbot.dashboard.services.virtual_person_service import VirtualPersonService
 
@@ -87,7 +88,7 @@ async def retry(
     response_model=VirtualPersonTaskResponse,
 )
 async def use_collected(
-    payload: VirtualPersonStartRequest,
+    payload: VirtualPersonUseCollectedRequest,
     task_id: str = Path(pattern=r"^[a-f0-9]{32}$"),
     service: VirtualPersonService = Depends(get_service),
 ):

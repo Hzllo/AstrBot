@@ -82,7 +82,13 @@ function page() {
     discovered: 0,
     skipped: 0,
     failed: 0,
+    // Numeric dry-run counters only; never content, names or identifiers.
+    stats: {},
   };
+}
+
+function count(result, key) {
+  result.stats[key] = (result.stats[key] || 0) + 1;
 }
 
 function advancePage(result, checkpoint, data, field = "page_token") {
@@ -136,17 +142,34 @@ function issue(result, error) {
     count: 1,
   });
   result.failed += 1;
+  return error.code || initializationFailure(error.message || "");
 }
 
 const token = (value) =>
   typeof value === "string" && /^[A-Za-z0-9][\w-]{0,255}$/.test(value);
 
-function queueDocument(state, result, value) {
+function queueDocument(state, result, value, origin) {
   if (
     !["docx", "wiki", "doc"].includes(String(value.type).toLowerCase()) ||
     !token(value.token)
   ) {
     result.skipped += 1;
+    return;
+  }
+  // Documents enter the window by last edit; creation time only when no edit time exists.
+  // Only the lower bound applies: edits after task creation are fetched at their current version.
+  const changed = iso(value.modified_at) || iso(value.created_at);
+  if (!changed) {
+    result.skipped += 1;
+    result.issues.push({ code: "DOCUMENT_UNDATED", count: 1 });
+    count(result, `documents_${origin}_undated`);
+    return;
+  }
+  count(result, `documents_${origin}_dated`);
+  if (changed < state.start_time) {
+    result.skipped += 1;
+    result.issues.push({ code: "OUTSIDE_WINDOW", count: 1 });
+    count(result, `documents_${origin}_outside_window`);
     return;
   }
   state.document_tokens ||= [];
@@ -201,14 +224,19 @@ async function discoverDocumentTree(worker, state, result) {
           }
         } else {
           result.discovered += 1;
-          queueDocument(state, result, {
-            token: file.shortcut_info?.target_token || file.token,
-            type: file.shortcut_info?.target_type || file.type,
-            title: file.name,
-            url: file.url,
-            created_at: file.created_time,
-            modified_at: file.modified_time,
-          });
+          queueDocument(
+            state,
+            result,
+            {
+              token: file.shortcut_info?.target_token || file.token,
+              type: file.shortcut_info?.target_type || file.type,
+              title: file.name,
+              url: file.url,
+              created_at: file.created_time,
+              modified_at: file.modified_time,
+            },
+            "drive",
+          );
         }
       }
       if (!advancePage(result, folder, data, "next_page_token"))
@@ -218,10 +246,29 @@ async function discoverDocumentTree(worker, state, result) {
       state.folders.shift();
     }
     if (!state.folders.length) {
-      state.stage = "wiki_spaces";
-      state.nodes = [{ space_id: "my_library", parent: "", page_token: "" }];
+      state.stage = "wiki_library";
+      state.nodes = [];
       state.page_token = "";
     }
+  } else if (state.stage === "wiki_library") {
+    // Raw node listing needs the personal library's real space_id, as the CLI resolves it.
+    try {
+      const { data } = await read(worker, [
+        "api",
+        "GET",
+        "/open-apis/wiki/v2/spaces/my_library",
+      ]);
+      if (!token(data?.space?.space_id))
+        throw fail("COLLECTION_FAILED", "Invalid Wiki library response");
+      state.nodes.push({
+        space_id: data.space.space_id,
+        parent: "",
+        page_token: "",
+      });
+    } catch (error) {
+      issue(result, error);
+    }
+    state.stage = "wiki_spaces";
   } else if (state.stage === "wiki_spaces") {
     const args = ["wiki", "+space-list", "--page-size", "50"];
     if (state.page_token) args.push("--page-token", state.page_token);
@@ -230,7 +277,10 @@ async function discoverDocumentTree(worker, state, result) {
       if (!Array.isArray(data.spaces))
         throw fail("COLLECTION_FAILED", "Invalid Wiki space response");
       for (const space of data.spaces)
-        if (token(space.space_id))
+        if (
+          token(space.space_id) &&
+          !state.nodes.some((node) => node.space_id === space.space_id)
+        )
           state.nodes.push({
             space_id: space.space_id,
             parent: "",
@@ -241,32 +291,40 @@ async function discoverDocumentTree(worker, state, result) {
       issue(result, error);
       state.stage = "wiki_nodes";
     }
+  } else if (state.stage === "wiki_nodes" && !state.nodes.length) {
+    state.stage = "done";
   } else if (state.stage === "wiki_nodes") {
     const node = state.nodes[0];
-    const args = [
-      "wiki",
-      "+node-list",
-      "--space-id",
-      node.space_id,
-      "--page-size",
-      "50",
-    ];
-    if (node.parent) args.push("--parent-node-token", node.parent);
-    if (node.page_token) args.push("--page-token", node.page_token);
+    // The pinned CLI's `wiki +node-list` drops obj_edit_time/obj_create_time; the raw API keeps them.
     try {
-      const { data } = await read(worker, args);
-      if (!Array.isArray(data.nodes))
+      const { data } = await read(worker, [
+        "api",
+        "GET",
+        `/open-apis/wiki/v2/spaces/${node.space_id}/nodes`,
+        "--params",
+        JSON.stringify({
+          page_size: 50,
+          ...(node.parent ? { parent_node_token: node.parent } : {}),
+          ...(node.page_token ? { page_token: node.page_token } : {}),
+        }),
+      ]);
+      if (!Array.isArray(data.items))
         throw fail("COLLECTION_FAILED", "Invalid Wiki node response");
-      for (const item of data.nodes) {
+      for (const item of data.items) {
         result.discovered += 1;
-        queueDocument(state, result, {
-          token: item.obj_token,
-          type: item.obj_type,
-          title: item.title,
-          url: item.url,
-          created_at: item.obj_create_time,
-          modified_at: item.obj_edit_time,
-        });
+        queueDocument(
+          state,
+          result,
+          {
+            token: item.obj_token,
+            type: item.obj_type,
+            title: item.title,
+            url: item.url,
+            created_at: item.obj_create_time,
+            modified_at: item.obj_edit_time,
+          },
+          "wiki",
+        );
         const key = `${node.space_id}:${item.node_token}`;
         if (
           item.has_child === true &&
@@ -353,14 +411,19 @@ async function collectDocuments(worker, state) {
       result.discovered = data.results.length;
       for (const row of data.results) {
         const meta = row.result_meta || {};
-        queueDocument(state, result, {
-          token: meta.token,
-          type: meta.doc_types || row.doc_type || "",
-          title: row.title || row.title_highlighted,
-          url: meta.url,
-          created_at: meta.create_time,
-          modified_at: meta.update_time,
-        });
+        queueDocument(
+          state,
+          result,
+          {
+            token: meta.token,
+            type: meta.doc_types || row.doc_type || "",
+            title: row.title || row.title_highlighted,
+            url: meta.url,
+            created_at: meta.create_time,
+            modified_at: meta.update_time,
+          },
+          "search",
+        );
       }
       if (data.notice)
         result.issues.push({ code: "SEARCH_INCOMPLETE", count: 1 });
@@ -610,7 +673,15 @@ async function collectMeetings(worker, state) {
       ["vc", "+search", "--participant-ids", state.open_id],
       ["vc", "+search", "--organizer-ids", state.open_id],
     ];
-    const args = [...stages[state.stage], "--page-size", "30"];
+    const args = [
+      ...stages[state.stage],
+      "--start",
+      toLarkSearchIso(new Date(state.start_time)),
+      "--end",
+      toLarkSearchIso(new Date(state.end_time)),
+      "--page-size",
+      "30",
+    ];
     if (state.page_token) args.push("--page-token", state.page_token);
     try {
       const { data } = await read(worker, args);
@@ -640,7 +711,11 @@ async function collectMeetings(worker, state) {
         state.stage += 1;
       }
     } catch (error) {
-      issue(result, error);
+      // Error type only, so a dry run shows whether minutes/vc accept the window.
+      count(
+        result,
+        `meetings_${state.stage < 2 ? "minutes" : "vc"}_search_${issue(result, error)}`,
+      );
       state.stage += 1;
       state.page_token = "";
       state.tokens = [];
@@ -692,21 +767,25 @@ export async function initializationIdentity(worker) {
 
 export async function collectInitializationPage(
   worker,
-  { source, cursor = null, end_time },
+  { source, cursor = null, start_time, end_time },
 ) {
-  const fixedEnd =
-    typeof end_time === "string" && /(?:Z|[+-]\d{2}:\d{2})$/.test(end_time)
-      ? iso(end_time)
+  const fixed = (value) =>
+    typeof value === "string" && /(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+      ? iso(value)
       : null;
+  const fixedStart = fixed(start_time);
+  const fixedEnd = fixed(end_time);
   if (
     !sources.has(source) ||
+    !fixedStart ||
     !fixedEnd ||
+    fixedStart >= fixedEnd ||
     (cursor !== null &&
       (!cursor || typeof cursor !== "object" || Array.isArray(cursor)))
   )
     throw fail(
       "INVALID_REQUEST",
-      "A valid initialization source, cursor and fixed end time are required",
+      "A valid initialization source, cursor and fixed time window are required",
     );
   const identity = await initializationIdentity(worker);
   if (!identity.authorized)
@@ -724,10 +803,13 @@ export async function collectInitializationPage(
       "IDENTITY_MISMATCH",
       "The initialization cursor belongs to another employee",
     );
-  if (cursor?.end_time && cursor.end_time !== fixedEnd)
+  if (
+    cursor &&
+    (cursor.start_time !== fixedStart || cursor.end_time !== fixedEnd)
+  )
     throw fail(
       "INVALID_REQUEST",
-      "The initialization end time must remain fixed",
+      "The initialization time window must remain fixed",
     );
   const state = cursor
     ? structuredClone(cursor)
@@ -737,6 +819,7 @@ export async function collectInitializationPage(
         tenant_key: identity.tenant_key,
         page_token: "",
       };
+  state.start_time = fixedStart;
   state.end_time = fixedEnd;
   const result = page();
   if (source === "documents") return collectDocuments(worker, state);
@@ -747,6 +830,8 @@ export async function collectInitializationPage(
     "+messages-search",
     "--query",
     "",
+    "--start",
+    toLarkSearchIso(new Date(fixedStart)),
     "--end",
     toLarkSearchIso(new Date(fixedEnd)),
     "--page-size",
@@ -780,6 +865,9 @@ export async function collectInitializationPage(
           continue;
         }
         const sender = message.sender?.id || null;
+        // Search output (CLI 1.0.100) carries thread_id, or reply_to when the reply is outside a thread; never root_id.
+        const chatType =
+          message.chat_type === "topic" ? "group" : message.chat_type;
         result.items.push({
           source_id: `messages:${message.message_id}`,
           kind: source,
@@ -796,6 +884,13 @@ export async function collectInitializationPage(
             !/<quote\b|<blockquote\b|^>/im.test(message.content),
           automation: worker.state.isConfirmedOutbound(message.message_id),
           context_id: String(message.chat_id || ""),
+          chat_type: ["p2p", "group"].includes(chatType) ? chatType : null,
+          chat_name: chatType === "group" ? message.chat_name || null : null,
+          sender_name: message.sender?.name || null,
+          thread_id: message.thread_id || null,
+          parent_id: message.reply_to || null,
+          peer_id:
+            chatType === "p2p" ? message.chat_partner?.open_id || null : null,
         });
       }
     }

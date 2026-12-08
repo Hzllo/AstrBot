@@ -6388,7 +6388,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/VirtualPersonStartRequest'
+              $ref: '#/components/schemas/VirtualPersonUseCollectedRequest'
       security:
       - BearerAuth: []
       responses:
@@ -6787,11 +6787,27 @@ components:
           maxLength: 128
           minLength: 1
           title: Provider Id
+        collect_only:
+          type: boolean
+          title: Collect Only
+          default: false
       additionalProperties: false
       type: object
       required:
       - provider_id
       title: VirtualPersonStartRequest
+    VirtualPersonUseCollectedRequest:
+      properties:
+        provider_id:
+          type: string
+          maxLength: 128
+          minLength: 1
+          title: Provider Id
+      additionalProperties: false
+      type: object
+      required:
+      - provider_id
+      title: VirtualPersonUseCollectedRequest
     VirtualPersonApplyRequest:
       properties:
         persona_prompt:

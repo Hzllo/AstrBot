@@ -10,7 +10,7 @@ import re
 import tempfile
 import traceback
 from collections.abc import Awaitable, Callable, Iterable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -42,6 +42,7 @@ from .virtual_person_analysis import (
     analysis_parts,
     analysis_plan,
     build_draft,
+    collection_stats,
     consolidation_payload,
     digest,
     flatten_candidates,
@@ -68,7 +69,44 @@ MEMORY_BATCH_CHARS = 24000
 MEMORY_BATCH_TIMEOUT = 600
 KNOWLEDGE_BATCH_DOCUMENTS = 32
 KNOWLEDGE_BATCH_CHARS = 262144
-ANALYSIS_CONTRACT = digest([SYSTEM_PROMPT, CONSOLIDATION_PROMPT, "context-evidence-v2"])
+COLLECTION_WINDOW = timedelta(days=365)
+DOCUMENT_ORIGINS = ("search", "drive", "wiki")
+# The window rule is part of the recipe: derived analysis of other windows is invalid.
+# Per-task bounds stay out so unchanged in-window sources still reuse analysis by input hash.
+ANALYSIS_CONTRACT = digest(
+    [
+        SYSTEM_PROMPT,
+        CONSOLIDATION_PROMPT,
+        "context-evidence-v2",
+        f"window-{COLLECTION_WINDOW.days}d-documents-by-modified-lower-bound",
+    ]
+)
+
+
+def _in_window(material: dict, record: dict) -> bool:
+    """Keep archived sources inside the task's frozen window.
+
+    Documents use their last edit time and only the lower bound: a document
+    edited after task creation is still fetched, at its current version.
+    Meetings may lack a time because their discovery search is already windowed
+    by the source; records created before the window existed keep nothing.
+    """
+    start = record.get("start_time")
+    if start is None:
+        return False
+    if material["kind"] == "documents":
+        when = material.get("modified_at") or material.get("created_at")
+        return when is not None and datetime.fromisoformat(
+            start
+        ) <= datetime.fromisoformat(when)
+    when = material.get("created_at")
+    if when is None:
+        return material["kind"] == "meetings"
+    return (
+        datetime.fromisoformat(start)
+        <= datetime.fromisoformat(when)
+        <= datetime.fromisoformat(record["created_at"])
+    )
 
 
 def _candidate_groups(
@@ -267,7 +305,11 @@ class VirtualPersonService:
         ]
         for output in record["outputs"].values():
             output.update(status="pending", completed=0, failed=0, error=None)
-        if record["status"] not in ACTIVE | {"paused", "cancelled"}:
+        if "start_time" not in record:
+            # Archives collected before the one-year window lack conversation fields;
+            # the owner starts a new collection instead of resuming or reusing them.
+            record.update(status="failed", stage="TASK_SUPERSEDED")
+        elif record["status"] not in ACTIVE | {"paused", "cancelled"}:
             record.update(status="failed", stage="CURATION_REQUIRED")
         return True
 
@@ -291,6 +333,15 @@ class VirtualPersonService:
                     await self._persist(record["id"], "task", record)
                 if self._adopt_analysis_contract(record):
                     await self._persist(record["id"], "task", record)
+                    # Upgrade outcome for the dry-run checklist: status codes only.
+                    logger.info(
+                        "VP_DRY_RUN_STATS task_id=%s upgrade=%s",
+                        record["id"],
+                        json.dumps(
+                            {"status": record["status"], "stage": record["stage"]},
+                            separators=(",", ":"),
+                        ),
+                    )
                 if (
                     record.get("_application")
                     and record.get("_analysis_contract") != ANALYSIS_CONTRACT
@@ -1664,7 +1715,7 @@ class VirtualPersonService:
         record["stage"] = "finished"
         await self._save(record)
 
-    async def start(self, provider_id: str) -> dict:
+    async def start(self, provider_id: str, collect_only: bool = False) -> dict:
         await self.initialize()
         async with self._lock:
             if self._closed:
@@ -1703,15 +1754,19 @@ class VirtualPersonService:
                     ]:
                         return self._public(record)
                     raise _error("TASK_BUSY")
+            created = datetime.now(UTC)
             record = {
                 "id": uuid4().hex,
                 "status": "collecting",
                 "stage": "messages",
                 "provider_id": provider_id,
                 "account_name": str(identity.get("name") or ""),
-                "created_at": _now(),
-                "updated_at": _now(),
+                "start_time": (created - COLLECTION_WINDOW).isoformat(),
+                "created_at": created.isoformat(),
+                "updated_at": created.isoformat(),
                 "use_collected": False,
+                "collect_only": collect_only,
+                "collection_stats": None,
                 "counts": {
                     source: dict.fromkeys(
                         ("discovered", "fetched", "skipped", "failed"), 0
@@ -1730,6 +1785,10 @@ class VirtualPersonService:
                         "done": False,
                         "retry": False,
                         "failure_code": None,
+                        # Dry-run statistics: page count, oldest item and worker counters.
+                        "pages": 0,
+                        "earliest": None,
+                        "counters": {},
                     }
                     for source in SOURCES
                 },
@@ -1811,12 +1870,13 @@ class VirtualPersonService:
         names = list(record["_materials"].values())
 
         def read() -> list[dict]:
-            return [
+            materials = (
                 json.loads(
                     (self.root / record["id"] / name).read_text(encoding="utf-8")
                 )
                 for name in names
-            ]
+            )
+            return [item for item in materials if _in_window(item, record)]
 
         reading = asyncio.create_task(asyncio.to_thread(read))
         return await finish_owned(reading)
@@ -1842,6 +1902,7 @@ class VirtualPersonService:
                         return await connection.collect_initialization_page(
                             source,
                             copy.deepcopy(progress["cursor"]),
+                            start_time=record["start_time"],
                             end_time=record["created_at"],
                         )
                     except Exception as exc:
@@ -1888,6 +1949,12 @@ class VirtualPersonService:
                         issues.append({"code": "INVALID_SOURCE"})
                         continue
                     source_id = normalized["source_id"]
+                    if normalized["created_at"] and (
+                        progress["earliest"] is None
+                        or datetime.fromisoformat(normalized["created_at"])
+                        < datetime.fromisoformat(progress["earliest"])
+                    ):
+                        progress["earliest"] = normalized["created_at"]
                     snapshot = await self._snapshot(record, normalized)
                     updates[source_id] = snapshot
                 # A page's counters and cursor become durable together, after all snapshots.
@@ -1896,6 +1963,12 @@ class VirtualPersonService:
                     counts[key] += amount
                 counts["fetched"] += len(set(updates) - set(record["_materials"]))
                 record["_materials"].update(updates)
+                progress["pages"] += 1
+                for key, amount in dict(page.get("stats") or {}).items():
+                    if re.fullmatch(r"[A-Za-z0-9_]{1,96}", str(key)):
+                        progress["counters"][key] = progress["counters"].get(
+                            key, 0
+                        ) + max(0, int(amount))
                 for issue in issues:
                     self._issue(
                         record,
@@ -1919,6 +1992,86 @@ class VirtualPersonService:
             len(record["_materials"]),
             monotonic() - started,
         )
+
+    async def _finish_collection_only(self, record: dict) -> None:
+        """Stop a dry run after collection; the owner may still use the archive."""
+        materials = await self._materials(record)
+        model = self._provider(record["provider_id"])
+        try:
+            budget = analysis_budget(
+                getattr(model, "provider_config", {}).get("max_context_tokens", 0)
+            )
+            stats = await asyncio.to_thread(collection_stats, materials, budget)
+        except (ValueError, TypeError) as exc:
+            raise _error("ANALYSIS_LIMIT") from exc
+        kept = {item["source_id"] for item in materials}
+        dropped = [key for key in record["_materials"] if key not in kept]
+        counters = record["_sources"]["documents"]["counters"]
+        stats["outside_window"] = {
+            # Returned by a source despite the window; messages and meetings are
+            # filtered by the server, so their true out-of-window totals are unknowable.
+            "archived_dropped": {
+                kind: sum(key.startswith(f"{kind}:") for key in dropped)
+                for kind in SOURCES
+            },
+            "documents_skipped": sum(
+                counters.get(f"documents_{origin}_outside_window", 0)
+                for origin in DOCUMENT_ORIGINS
+            ),
+            "documents_undated": sum(
+                counters.get(f"documents_{origin}_undated", 0)
+                for origin in DOCUMENT_ORIGINS
+            ),
+            "server_filtered": "unavailable",
+        }
+        stats["document_times"] = {
+            origin: {
+                "dated": counters.get(f"documents_{origin}_dated", 0),
+                "undated": counters.get(f"documents_{origin}_undated", 0),
+                "outside_window": counters.get(f"documents_{origin}_outside_window", 0),
+            }
+            for origin in DOCUMENT_ORIGINS
+        }
+        for value in stats["document_times"].values():
+            seen = value["dated"] + value["undated"]
+            value["time_coverage"] = round(value["dated"] / seen, 4) if seen else None
+        start = datetime.fromisoformat(record["start_time"])
+        stats["progress"] = {
+            source: {
+                "pages": progress["pages"],
+                "earliest": progress["earliest"],
+                "earliest_after_start_minutes": None
+                if progress["earliest"] is None
+                else round(
+                    (
+                        datetime.fromisoformat(progress["earliest"]) - start
+                    ).total_seconds()
+                    / 60
+                ),
+                "failure_code": progress["failure_code"],
+                "errors": {
+                    key: amount
+                    for key, amount in progress["counters"].items()
+                    if not key.startswith("documents_")
+                },
+            }
+            for source, progress in record["_sources"].items()
+        }
+        stats["window"] = {"start": record["start_time"], "end": record["created_at"]}
+        stats["counts"] = copy.deepcopy(record["counts"])
+        record.update(
+            collect_only=False,
+            collection_stats=stats,
+            status="cancelled",
+            stage="collected",
+        )
+        # Log before the save that makes the stopped task visible to pollers.
+        logger.info(
+            "VP_DRY_RUN_STATS task_id=%s stats=%s",
+            record["id"],
+            json.dumps(stats, sort_keys=True, separators=(",", ":")),
+        )
+        await self._save(record)
 
     def _set_stage_issue(self, record: dict, code: str, count: int) -> None:
         record["issues"] = [
@@ -2306,6 +2459,9 @@ class VirtualPersonService:
             else:
                 if not record.get("use_collected"):
                     await self._collect(record)
+                if record.get("collect_only") and not record.get("use_collected"):
+                    await self._finish_collection_only(record)
+                    return
                 await self._analyze(record)
             if record.get("use_collected"):
                 try:
