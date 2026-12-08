@@ -548,6 +548,7 @@ test("one poll loop routes A and B groups and only C's selected private peer exa
     message_id,
     chat_id,
     chat_type,
+    ...(chat_type === "group" ? { chat_name: `Group ${chat_id}` } : {}),
     msg_type: "text",
     content: "question",
     create_time: new Date().toISOString(),
@@ -592,6 +593,15 @@ test("one poll loop routes A and B groups and only C's selected private peer exa
   assert.equal(
     s.events.find((e) => e.data?.message_id === "om_c").data.peer_id,
     "ou_person",
+  );
+  // Group replies carry the searched group name; private chats have none.
+  assert.equal(
+    s.events.find((e) => e.data?.message_id === "om_a").data.chat_name,
+    "Group oc_one",
+  );
+  assert.equal(
+    s.events.find((e) => e.data?.message_id === "om_c").data.chat_name,
+    "",
   );
   const calls = (await readFile(s.log, "utf8"))
     .trim()
@@ -2193,6 +2203,110 @@ test("initialization discovers independent Minutes and Note content without reco
     calls.some((args) => args.includes("login")),
     false,
   );
+});
+
+test("Drive shortcuts enter the window by their target document's time", async (t) => {
+  const before = "900000000";
+  const s = await session(t, {
+    read_responses: {
+      "drive +search": { error: true },
+      "/open-apis/drive/v1/files": {
+        files: [
+          {
+            token: "shortcutA",
+            type: "shortcut",
+            name: "Old shortcut, edited target",
+            modified_time: before,
+            shortcut_info: {
+              target_token: "editedTarget",
+              target_type: "docx",
+            },
+          },
+          {
+            token: "shortcutB",
+            type: "shortcut",
+            name: "New shortcut, stale target",
+            modified_time: editedInWindow,
+            shortcut_info: { target_token: "staleTarget", target_type: "docx" },
+          },
+          {
+            token: "shortcutC",
+            type: "shortcut",
+            name: "Target time unavailable",
+            modified_time: editedInWindow,
+            shortcut_info: {
+              target_token: "unknownTarget",
+              target_type: "docx",
+            },
+          },
+        ],
+        has_more: false,
+      },
+      "/open-apis/drive/v1/metas/batch_query": {
+        metas: [
+          {
+            doc_token: "editedTarget",
+            doc_type: "docx",
+            create_time: before,
+            latest_modify_time: editedInWindow,
+          },
+          {
+            doc_token: "staleTarget",
+            doc_type: "docx",
+            create_time: before,
+            latest_modify_time: before,
+          },
+        ],
+      },
+      editedTarget: {
+        document: { document_id: "editedTarget", content: "Edited target" },
+      },
+      staleTarget: {
+        document: { document_id: "staleTarget", content: "Stale target" },
+      },
+      unknownTarget: {
+        document: { document_id: "unknownTarget", content: "Unknown target" },
+      },
+      "wiki +space-list": { spaces: [], has_more: false },
+      "wiki nodes": { items: [], has_more: false },
+    },
+  });
+  await s.ready({ routes: [] });
+  const texts = [];
+  const stats = {};
+  let cursor = null;
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const response = await s.request("initialization.collect", {
+      start_time: initializationStart,
+      end_time: initializationEnd,
+      source: "documents",
+      cursor,
+    });
+    assert.equal(response.ok, true);
+    texts.push(...response.result.items.map((item) => item.text));
+    for (const [key, amount] of Object.entries(response.result.stats || {}))
+      stats[key] = (stats[key] || 0) + amount;
+    cursor = response.result.next_cursor;
+    if (!cursor) break;
+  }
+  assert.equal(cursor, null);
+  assert.deepEqual(texts.sort(), ["Edited target", "Unknown target"]);
+  assert.equal(stats.documents_drive_shortcut_target_time, 2);
+  assert.equal(stats.documents_drive_outside_window, 1);
+  const calls = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map(JSON.parse);
+  const query = calls.find((args) =>
+    args.includes("/open-apis/drive/v1/metas/batch_query"),
+  );
+  assert.deepEqual(JSON.parse(query[query.indexOf("--data") + 1]), {
+    request_docs: [
+      { doc_token: "editedTarget", doc_type: "docx" },
+      { doc_token: "staleTarget", doc_type: "docx" },
+      { doc_token: "unknownTarget", doc_type: "docx" },
+    ],
+  });
 });
 
 test("initialization can discover readable Drive and personal Wiki documents when search scope is absent", async (t) => {

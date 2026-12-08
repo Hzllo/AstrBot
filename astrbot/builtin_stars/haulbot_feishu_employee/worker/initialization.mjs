@@ -82,7 +82,7 @@ function page() {
     discovered: 0,
     skipped: 0,
     failed: 0,
-    // Numeric dry-run counters only; never content, names or identifiers.
+    // Numeric collection diagnostics only; never content, names or identifiers.
     stats: {},
   };
 }
@@ -199,6 +199,48 @@ function beginDocumentTree(state) {
   state.visited = [];
 }
 
+// Shortcut rows carry the shortcut's own times; one metadata query per folder page
+// reads the targets' times. Without them the shortcut's times still apply.
+async function shortcutTargetTimes(worker, files, result) {
+  const docs = files
+    .filter(
+      (file) =>
+        token(file.shortcut_info?.target_token) &&
+        ["docx", "doc", "wiki"].includes(
+          String(file.shortcut_info?.target_type).toLowerCase(),
+        ),
+    )
+    .map((file) => ({
+      doc_token: file.shortcut_info.target_token,
+      doc_type: String(file.shortcut_info.target_type).toLowerCase(),
+    }));
+  const times = new Map();
+  if (!docs.length) return times;
+  try {
+    const { data } = await read(worker, [
+      "api",
+      "POST",
+      "/open-apis/drive/v1/metas/batch_query",
+      "--data",
+      JSON.stringify({ request_docs: docs.slice(0, 200) }),
+    ]);
+    for (const meta of Array.isArray(data?.metas) ? data.metas : [])
+      if (meta?.latest_modify_time || meta?.create_time) {
+        times.set(meta.doc_token, meta);
+        count(result, "documents_drive_shortcut_target_time");
+      }
+  } catch (error) {
+    if (
+      ["AUTH_REQUIRED", "IDENTITY_MISMATCH", "ACCOUNT_CHANGED"].includes(
+        error.code,
+      )
+    )
+      throw error;
+    count(result, "documents_drive_shortcut_target_unavailable");
+  }
+  return times;
+}
+
 async function discoverDocumentTree(worker, state, result) {
   if (state.stage === "drive") {
     const folder = state.folders[0];
@@ -216,6 +258,7 @@ async function discoverDocumentTree(worker, state, result) {
       ]);
       if (!Array.isArray(data.files))
         throw fail("COLLECTION_FAILED", "Invalid Drive folder response");
+      const targets = await shortcutTargetTimes(worker, data.files, result);
       for (const file of data.files) {
         if (file.type === "folder") {
           if (token(file.token) && !state.visited.includes(file.token)) {
@@ -224,6 +267,8 @@ async function discoverDocumentTree(worker, state, result) {
           }
         } else {
           result.discovered += 1;
+          // A shortcut enters the window by its target's time when Drive returns it.
+          const target = targets.get(file.shortcut_info?.target_token);
           queueDocument(
             state,
             result,
@@ -232,8 +277,10 @@ async function discoverDocumentTree(worker, state, result) {
               type: file.shortcut_info?.target_type || file.type,
               title: file.name,
               url: file.url,
-              created_at: file.created_time,
-              modified_at: file.modified_time,
+              created_at: target ? target.create_time : file.created_time,
+              modified_at: target
+                ? target.latest_modify_time
+                : file.modified_time,
             },
             "drive",
           );
@@ -711,10 +758,13 @@ async function collectMeetings(worker, state) {
         state.stage += 1;
       }
     } catch (error) {
-      // Error type only, so a dry run shows whether minutes/vc accept the window.
+      // Error type only, so collection diagnostics show whether minutes/vc accept the window.
       count(
         result,
-        `meetings_${state.stage < 2 ? "minutes" : "vc"}_search_${issue(result, error)}`,
+        `meetings_${state.stage < 2 ? "minutes" : "vc"}_search_${issue(
+          result,
+          error,
+        )}`,
       );
       state.stage += 1;
       state.page_token = "";
