@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+from collections import deque
 from copy import deepcopy
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -21,12 +22,17 @@ from astrbot.api.platform import (
     PlatformMetadata,
 )
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.platform.astr_message_event import RETRIEVAL_QUERY_EXTRA
+from astrbot.core.platform.astrbot_message import Group
 from astrbot.core.platform.register import platform_cls_map, register_platform_adapter
 
 from .connection import EmployeeConnection, bot_route, normalize_bot_config
 from .worker_client import WorkerError
 
 TYPE = "feishu_employee"
+# Two recent rounds (two lines each) widen retrieval beyond the latest short reply.
+RECENT_LINES = 4
+QUERY_CHARS = 4000
 DEFAULT_CONFIG = {
     "type": TYPE,
     "id": TYPE,
@@ -143,6 +149,9 @@ class FeishuEmployeeAdapter(Platform):
         self.connection = self.shared_account
         self._inbound_tasks: set[asyncio.Task] = set()
         self._closed = False
+        # shortcut: in-memory per session, empty after restart; persisted history would
+        # need an async read before each event is created.
+        self._recent: dict[str, deque[str]] = {}
 
     @property
     def worker(self):
@@ -279,6 +288,9 @@ class FeishuEmployeeAdapter(Platform):
             data["sender_id"], str(data.get("sender_name", ""))
         )
         message.group_id = data["chat_id"] if data["chat_type"] == "group" else ""
+        group_name = str(data.get("chat_name") or "")
+        if message.group_id:
+            message.group = Group(message.group_id, group_name or None)
         message.message_id = str(data["message_id"])
         message.message, message.message_str, message.raw_message = (
             components,
@@ -308,11 +320,28 @@ class FeishuEmployeeAdapter(Platform):
         }
         event = EmployeeMessageEvent(message, self, target)
         event.set_extra("_session_resolved", True)
+        event.set_extra(
+            RETRIEVAL_QUERY_EXTRA,
+            self._retrieval_query(
+                message.session_id,
+                group_name,
+                f"{message.sender.nickname or data['sender_id']}: {text.strip()}",
+            ),
+        )
         event.set_extra("feishu_parent_id", str(data.get("parent_id") or ""))
         event.set_extra("feishu_root_id", str(data.get("root_id") or ""))
         for path in paths:
             event.track_temporary_local_file(path)
         return event
+
+    def _retrieval_query(self, session_id: str, group_name: str, line: str) -> str:
+        """Join the group name, recent lines and this speaker's line, then remember it."""
+        recent = self._recent.setdefault(session_id, deque(maxlen=RECENT_LINES))
+        query = "\n".join(
+            [*([f"群聊：{group_name}"] if group_name else []), *recent, line]
+        )
+        recent.append(line[:QUERY_CHARS])
+        return query[-QUERY_CHARS:]
 
     async def handle_inbound(self, data):
         outcome, error = "completed", ""
@@ -396,6 +425,10 @@ class FeishuEmployeeAdapter(Platform):
                     "This Feishu employee channel supports text, images and files."
                 )
         requests = []
+        if event is not None and text.strip():
+            self._recent.setdefault(
+                event.session_id, deque(maxlen=RECENT_LINES)
+            ).append(f"我: {text.strip()}"[:QUERY_CHARS])
         for part in parts:
             index = event._output_index if event else 0
             if event:

@@ -1,7 +1,10 @@
 """Default system plugin registering the employee channel and authenticated API."""
 
 from astrbot.api import star
+from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.provider import ProviderRequest
 from astrbot.api.web import error_response, json_response, request
+from astrbot.core.agent.message import TextPart
 from astrbot.core.platform.register import unregister_platform_adapters_by_module
 
 from .adapter import TYPE, register_adapter
@@ -42,6 +45,33 @@ class Main(star.Star):
             for config in manager.platforms_config:
                 if config.get("type") == TYPE and config.get("enable"):
                     await manager.resume_platform(config)
+
+    @filter.on_llm_request()
+    async def employee_reply_context(
+        self, event: AstrMessageEvent, req: ProviderRequest
+    ) -> None:
+        """Tell the employee's model who is speaking and in which group.
+
+        Applies only to this platform, whatever the profile's identifier and
+        group-name switches are, so other Bots keep their configured prompts.
+        """
+        if event.get_platform_name() != TYPE:
+            return
+        settings = self.context.get_config(umo=event.unified_msg_origin).get(
+            "provider_settings", {}
+        )
+        lines = []
+        if not settings.get("identifier") and event.get_sender_name():
+            lines.append(f"发言人：{event.get_sender_name()}")
+        group = event.message_obj.group
+        if group and group.group_name and not settings.get("group_name_display"):
+            lines.append(f"群聊：{group.group_name}")
+        if lines:
+            req.extra_user_content_parts.append(
+                TextPart(
+                    text="<system_reminder>" + "\n".join(lines) + "</system_reminder>"
+                )
+            )
 
     def _account(self):
         if not request.username:

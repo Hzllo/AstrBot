@@ -37,7 +37,10 @@ from astrbot.core.message.components import File, Image, Plain, Record, Reply, V
 from astrbot.core.pipeline.process_stage.method.agent_sub_stages import (
     webchat as webchat_build,
 )
-from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.platform.astr_message_event import (
+    RETRIEVAL_QUERY_EXTRA,
+    AstrMessageEvent,
+)
 from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.provider import Provider
 from astrbot.core.provider.entities import ProviderRequest, ProviderType
@@ -552,6 +555,27 @@ class TestApplyKb:
         assert dump_messages([message]) == [
             {"role": "user", "content": [{"type": "text", "text": "test question"}]}
         ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "extension", [None, "Earlier line\nSpeaker: test question"]
+    )
+    async def test_apply_kb_queries_the_prompt_unless_the_event_extends_it(
+        self, mock_event, mock_context, extension
+    ):
+        """Only a platform-set retrieval query extension changes the KB query."""
+        mock_event.get_extra.side_effect = lambda key, default=None: (
+            extension if key == RETRIEVAL_QUERY_EXTRA else default
+        )
+        req = ProviderRequest(prompt="test question")
+        config = ama.MainAgentBuildConfig(tool_call_timeout=60, kb_agentic_mode=False)
+        retrieve = AsyncMock(return_value=None)
+        with patch.object(knowledge_base_build, "retrieve_knowledge_base", retrieve):
+            await knowledge_base_build.apply_knowledge_base(
+                mock_event, req, mock_context, config
+            )
+        assert retrieve.await_args.kwargs["query"] == (extension or "test question")
+        assert req.prompt == "test question"
 
     @pytest.mark.asyncio
     async def test_apply_kb_with_agentic_mode(self, mock_event, mock_context):

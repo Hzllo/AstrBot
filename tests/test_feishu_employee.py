@@ -92,6 +92,66 @@ def test_event_preserves_identity_thread_and_real_mention(adapter):
     assert event.get_extra("feishu_parent_id") == "parent"
 
 
+@pytest.mark.asyncio
+async def test_retrieval_query_carries_group_name_recent_lines_and_speaker(adapter):
+    from astrbot.core.platform.astr_message_event import RETRIEVAL_QUERY_EXTRA
+
+    first = adapter.create_inbound_event(
+        inbound(chat_name="Ops group", content=json.dumps({"text": "Is it ready?"}))
+    )
+    assert first.message_obj.group.group_name == "Ops group"
+    assert first.get_extra(RETRIEVAL_QUERY_EXTRA) == (
+        "群聊：Ops group\nColleague: Is it ready?"
+    )
+    await adapter.send_chain(MessageChain([Plain("Tomorrow.")]), first.target, first)
+    second = adapter.create_inbound_event(
+        inbound(
+            message_id="next",
+            chat_name="Ops group",
+            content=json.dumps({"text": "That batch?"}),
+        )
+    )
+    assert second.get_extra(RETRIEVAL_QUERY_EXTRA) == (
+        "群聊：Ops group\nColleague: Is it ready?\n我: Tomorrow.\nColleague: That batch?"
+    )
+    # The model still sees only the original message.
+    assert second.message_str == "That batch?"
+    other_thread = adapter.create_inbound_event(inbound(thread_id="other"))
+    assert other_thread.get_extra(RETRIEVAL_QUERY_EXTRA) == "Colleague: hello"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "platform, settings, expected",
+    [
+        ("feishu_employee", {}, "<system_reminder>发言人：Colleague\n群聊：Ops group</system_reminder>"),
+        ("feishu_employee", {"identifier": True, "group_name_display": True}, None),
+        ("aiocqhttp", {}, None),
+    ],
+)
+async def test_reply_prompt_names_speaker_and_group_only_for_the_employee(
+    platform, settings, expected
+):
+    from astrbot.builtin_stars.haulbot_feishu_employee.main import Main
+    from astrbot.core.provider.entities import ProviderRequest
+
+    context = SimpleNamespace(
+        get_config=lambda umo=None: {"provider_settings": settings}
+    )
+    plugin = Main(context)
+    event = SimpleNamespace(
+        get_platform_name=lambda: platform,
+        get_sender_name=lambda: "Colleague",
+        unified_msg_origin="bot:GroupMessage:chat",
+        message_obj=SimpleNamespace(group=SimpleNamespace(group_name="Ops group")),
+    )
+    req = ProviderRequest(prompt="hello")
+    await plugin.employee_reply_context(event, req)
+    assert [part.text for part in req.extra_user_content_parts] == (
+        [expected] if expected else []
+    )
+
+
 @pytest.mark.parametrize(
     "changes",
     [

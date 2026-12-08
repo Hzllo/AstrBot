@@ -7,7 +7,10 @@ from astrbot.core.astr_agent_runtime.tools.knowledge_base_tools import (
     KnowledgeBaseQueryTool,
     retrieve_knowledge_base,
 )
-from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.platform.astr_message_event import (
+    RETRIEVAL_QUERY_EXTRA,
+    AstrMessageEvent,
+)
 from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.star.context import Context
 
@@ -37,7 +40,7 @@ async def apply_knowledge_base(
             return
         try:
             kb_result = await retrieve_knowledge_base(
-                query=req.prompt,
+                query=event.get_extra(RETRIEVAL_QUERY_EXTRA) or req.prompt,
                 umo=event.unified_msg_origin,
                 context=plugin_context,
             )

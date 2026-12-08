@@ -78,6 +78,13 @@ def event_context(event: "AstrMessageEvent") -> Iterator[None]:
                 current_message_event.reset(event_token)
 
 
+RETRIEVAL_QUERY_EXTRA = "retrieval_query"
+"""Event extra a platform may set to widen knowledge and memory retrieval queries.
+
+When absent, retrieval uses the request prompt unchanged.
+"""
+
+
 class AstrMessageEvent(abc.ABC):
     event_kind: str = "message"
     trace_name: str = "AstrMessageEvent"

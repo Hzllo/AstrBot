@@ -17,6 +17,7 @@ from astrbot.core.agent.tool import ToolSet
 from astrbot.core.memory.agent import MemoryTool, apply_memory
 from astrbot.core.memory.capture import event_messages, redact, source_session_id
 from astrbot.core.memory.manager import MemoryManager, MemoryOperationError
+from astrbot.core.platform.astr_message_event import RETRIEVAL_QUERY_EXTRA
 from astrbot.core.provider.sources.openai_responses_source import (
     ProviderOpenAIResponses,
 )
@@ -675,6 +676,32 @@ async def test_mcp_is_the_access_boundary_and_returns_real_json(tmp_path):
     assert client.call_tool_with_reconnect.await_count == 1
 
 
+# Events without a retrieval query extension: every platform except the Feishu employee.
+EVENT = SimpleNamespace(get_extra=lambda key, default=None: default)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extension", [None, "", "Earlier line\nSpeaker: query"])
+async def test_recall_query_uses_the_prompt_unless_the_event_extends_it(
+    tmp_path, extension
+):
+    memory = manager(tmp_path)
+    memory._client = SimpleNamespace(
+        call_tool_with_reconnect=AsyncMock(
+            return_value=CallToolResult(content=[TextContent(type="text", text="")])
+        )
+    )
+    event = SimpleNamespace(
+        get_extra=lambda key, default=None: (
+            extension if key == RETRIEVAL_QUERY_EXTRA else default
+        )
+    )
+    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
+    await apply_memory(event, req, SimpleNamespace(memory_manager=memory))
+    arguments = memory._client.call_tool_with_reconnect.await_args.args[1]
+    assert arguments["query"] == (extension or "query")
+
+
 @pytest.mark.asyncio
 async def test_recalled_context_is_temporary_and_keeps_selected_tools(tmp_path):
     memory = manager(tmp_path)
@@ -687,7 +714,7 @@ async def test_recalled_context_is_temporary_and_keeps_selected_tools(tmp_path):
     )
     tools = ToolSet(tools=[MemoryTool(op) for op in ("search", "read", "remember")])
     req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=tools)
-    await apply_memory(req, SimpleNamespace(memory_manager=memory))
+    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
     assert req.extra_user_content_parts[0]._no_save
     assert "reference data" in req.extra_user_content_parts[0].text
     assert req.func_tool.names() == [
@@ -712,7 +739,7 @@ async def test_disabled_or_unready_memory_skips_recall_and_tool_calls(
     memory._client = client
     tools = ToolSet(tools=[MemoryTool(op) for op in ("search", "read", "remember")])
     req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=tools)
-    await apply_memory(req, SimpleNamespace(memory_manager=memory))
+    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
     assert not req.extra_user_content_parts and req.func_tool.empty()
     context = SimpleNamespace(
         context=SimpleNamespace(
@@ -737,7 +764,7 @@ async def test_recall_failure_keeps_the_request_usable(tmp_path):
         call_tool_with_reconnect=AsyncMock(side_effect=RuntimeError("Fixture failure"))
     )
     req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
-    await apply_memory(req, SimpleNamespace(memory_manager=memory))
+    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
     assert req.prompt == "query" and req.extra_user_content_parts == []
 
 

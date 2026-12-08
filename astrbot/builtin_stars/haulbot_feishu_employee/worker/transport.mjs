@@ -838,6 +838,8 @@ export class FeishuWorker {
         message_id: detail.message_id,
         chat_id: detail.chat_id,
         chat_type: chatType,
+        // Search rows carry the group name; replies show it without a global switch.
+        chat_name: chatType === "group" ? String(row.chat_name || "") : "",
         peer_id: peerId,
         message_type: detail.msg_type,
         content: detail.body.content,

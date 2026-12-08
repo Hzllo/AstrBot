@@ -9,8 +9,10 @@ from typing import TYPE_CHECKING
 from astrbot.core import logger
 from astrbot.core.agent.message import TextPart
 from astrbot.core.agent.tool import FunctionTool
+from astrbot.core.platform.astr_message_event import RETRIEVAL_QUERY_EXTRA
 
 if TYPE_CHECKING:
+    from astrbot.core.platform.astr_message_event import AstrMessageEvent
     from astrbot.core.provider.entities import ProviderRequest
     from astrbot.core.star.context import Context
 
@@ -97,8 +99,17 @@ class MemoryTool(FunctionTool):
         )
 
 
-async def apply_memory(req: ProviderRequest, context: Context) -> None:
-    """Add source-attributed recalled data without persisting it as new user input."""
+async def apply_memory(
+    event: AstrMessageEvent, req: ProviderRequest, context: Context
+) -> None:
+    """Add source-attributed recalled data without persisting it as new user input.
+
+    Args:
+        event: Event whose retrieval query extension, when set, replaces the prompt
+            as the recall query.
+        req: Request receiving the temporary recalled context.
+        context: Services holding the memory manager.
+    """
     manager = getattr(context, "memory_manager", None)
     if (
         manager is None
@@ -115,7 +126,7 @@ async def apply_memory(req: ProviderRequest, context: Context) -> None:
         result = await manager.raw_tool(
             "search",
             {
-                "query": req.prompt[:8000],
+                "query": (event.get_extra(RETRIEVAL_QUERY_EXTRA) or req.prompt)[:8000],
                 "mode": "context",
                 "max_tokens": 1800,
                 "limit": 8,
