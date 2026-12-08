@@ -5636,7 +5636,7 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
         "/api/v1/virtual-person/tasks", headers=headers, json={"provider_id": "work"}
     )
     assert response.json()["data"]["id"] == task_id
-    service.start.assert_awaited_once_with(provider_id="work", collect_only=False)
+    service.start.assert_awaited_once_with(provider_id="work")
     response = await asgi_client.get(
         f"/api/v1/virtual-person/tasks/{task_id}", headers=headers
     )
@@ -5653,7 +5653,7 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
     )
     assert response.status_code == 200
     assert response.json()["data"]["status"] == "applying"
-    service.apply.assert_awaited_once_with(task_id, **review)
+    service.apply.assert_awaited_once_with(task_id, **review, apply_to_employee=None)
     for action in ("cancel", "retry", "use-collected"):
         response = await asgi_client.post(
             f"/api/v1/virtual-person/tasks/{task_id}/{action}",
@@ -5661,7 +5661,11 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
             json={"provider_id": "work"} if action == "use-collected" else None,
         )
         assert response.status_code == 200
-        expected = {"provider_id": "work"} if action == "use-collected" else {}
+        expected = (
+            {"provider_id": "work", "apply_to_employee": True}
+            if action == "use-collected"
+            else {}
+        )
         getattr(service, action.replace("-", "_")).assert_awaited_once_with(
             task_id, **expected
         )
@@ -5712,7 +5716,7 @@ async def test_virtual_person_apply_preserves_knowledge_only_review_and_all_fact
         json=review,
     )
     assert response.status_code == 200
-    service.apply.assert_awaited_once_with(task_id, **review)
+    service.apply.assert_awaited_once_with(task_id, **review, apply_to_employee=None)
 
 
 @pytest.mark.asyncio

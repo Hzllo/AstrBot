@@ -52,10 +52,8 @@ function task(overrides = {}) {
       persona_prompt: "Use concise, clear work replies.",
       persona_error: null,
       knowledge: [],
+      categories: ["Operations"],
       profile: [],
-      style: [],
-      responsibilities: ["Coordinate deliveries"],
-      capabilities: ["Explain transport status"],
       work_topics: ["Delivery exceptions"],
       facts: [
         { id: "fact-1", text: "Prefers concise updates", source_ids: ["messages:1"], supported: true, as_of: null, status: "current" },
@@ -75,6 +73,7 @@ function task(overrides = {}) {
     can_retry: false,
     can_use_collected: false,
     use_collected: false,
+    window: { start: "2025-12-01T00:00:00+00:00", end: "2026-12-01T00:00:00+00:00", documents_outside_window: 2, documents_undated: 1 },
     ...overrides,
   };
 }
@@ -91,7 +90,7 @@ function status(currentTask = task()) {
   };
 }
 
-for (const personaError of [null, "PERSONA_TOO_LARGE"]) {
+for (const personaError of [null, "PERSONA_TOO_LONG"]) {
   test(`knowledge-only review can save an empty persona (${personaError || "no profile evidence"})`, async (t) => {
     const original = task();
     const currentTask = task({
@@ -99,8 +98,8 @@ for (const personaError of [null, "PERSONA_TOO_LARGE"]) {
         ...original.draft,
         persona_prompt: "",
         persona_error: personaError,
-        profile: [{ kind: "capability", text: "Uncertain capability", source_ids: ["messages:1"], as_of: null, status: "uncertain" }],
-        knowledge: [{ id: "topic-1", title: "Delivery appointments", scope: "Operations", sections: [{ heading: "Booking", text: "Book before 16:00.", source_ids: ["messages:1"], as_of: "2026-12-03", status: "current" }] }],
+        profile: [{ text: "Coordinates deliveries", source_ids: ["messages:1"], as_of: null, status: "current" }],
+        knowledge: [{ id: "topic-1", title: "Delivery appointments", category: "Operations", scope: "Operations", sections: [{ heading: "Booking", text: "Book before 16:00.", source_ids: ["messages:1"], as_of: "2026-12-03", status: "current" }] }],
         facts: [],
       },
     });
@@ -258,7 +257,7 @@ test("a failed run displays paused outputs and retains real counts without conti
   assert.equal(reads, 1);
 });
 
-test("the API facade sends only provider_id for starting and using collected materials", async () => {
+test("the API facade starts with provider_id only and passes the employee choice when using collected materials", async () => {
   const calls = [];
   const generated = {
     client: { setConfig() {} },
@@ -274,11 +273,11 @@ test("the API facade sends only provider_id for starting and using collected mat
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText, facade);
   const signal = new AbortController().signal;
-  await facade.exports.virtualPersonApi.start('model-2', true, signal);
-  await facade.exports.virtualPersonApi.useCollected('initialization-1', 'model-1', signal);
+  await facade.exports.virtualPersonApi.start('model-2', signal);
+  await facade.exports.virtualPersonApi.useCollected('initialization-1', 'model-1', false, signal);
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ['start', { body: { provider_id: 'model-2', collect_only: true }, signal: {} }],
-    ['useCollected', { path: { task_id: 'initialization-1' }, body: { provider_id: 'model-1' }, signal: {} }],
+    ['start', { body: { provider_id: 'model-2' }, signal: {} }],
+    ['useCollected', { path: { task_id: 'initialization-1' }, body: { provider_id: 'model-1', apply_to_employee: false }, signal: {} }],
   ]);
   assert.equal(calls[0][1].signal, signal);
   assert.equal(calls[1][1].signal, signal);
@@ -290,7 +289,7 @@ test("applying sends the reviewed prompt, explicit facts and revision while reta
     status: "partial",
     can_apply: false,
     can_retry: true,
-    review: { persona_prompt: "My approved persona wording.", memory_fact_ids: ["fact-2"] },
+    review: { persona_prompt: "My approved persona wording.", memory_fact_ids: ["fact-2"], apply_to_employee: false },
     outputs: {
       persona: { status: "completed", id: "my-persona", completed: 1, failed: 0, error: null },
       knowledge_base: { status: "completed", id: "my-kb", completed: 4, failed: 0, error: null },
@@ -309,6 +308,8 @@ test("applying sends the reviewed prompt, explicit facts and revision while reta
   model.state.reviewOpen = true;
   model.state.personaPrompt = "My approved persona wording.";
   model.state.memoryFactIds = ["fact-2"];
+  assert.equal(model.state.applyToEmployee, true, "Applying to the employee is checked by default");
+  model.state.applyToEmployee = false;
 
   await model.apply();
 
@@ -316,6 +317,7 @@ test("applying sends the reviewed prompt, explicit facts and revision while reta
     persona_prompt: "My approved persona wording.",
     memory_fact_ids: ["fact-2"],
     expected_revision: "a".repeat(64),
+    apply_to_employee: false,
   } }]);
   assert.equal(model.state.task.status, "partial");
   assert.equal(model.state.task.outputs.persona.id, "my-persona");
@@ -468,8 +470,9 @@ test("using collected data follows server eligibility and sends one request with
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], current.id);
   assert.equal(calls[0][1], "model-2");
-  assert.equal(calls[0].length, 3);
-  assert.ok(calls[0][2] instanceof AbortSignal);
+  assert.equal(calls[0].length, 4);
+  assert.equal(calls[0][2], true, "Applying to the employee is checked by default");
+  assert.ok(calls[0][3] instanceof AbortSignal);
   requested.resolve(ok({ ...current, provider_id: "model-2", stage: "finishing_collection", can_use_collected: false, use_collected: true }));
   await Promise.all([first, repeated]);
   assert.equal(model.state.reviewOpen, false);
@@ -702,7 +705,7 @@ test("rebuilding the page restores the applied review including an intentionally
   const saved = task({
     status: "completed",
     can_apply: false,
-    review: { persona_prompt: "The employee's actual reviewed wording.", memory_fact_ids: [] },
+    review: { persona_prompt: "The employee's actual reviewed wording.", memory_fact_ids: [], apply_to_employee: true },
   });
   const firstPage = createVirtualPersonState({ status: async () => ok(status(saved)) });
   await firstPage.load();
@@ -722,7 +725,7 @@ test("an existing submitted review cannot be applied again as a newly edited dra
   let applications = 0;
   const model = createVirtualPersonState({
     status: async () => ok(status(task({
-      review: { persona_prompt: "Already reviewed wording.", memory_fact_ids: ["fact-2"] },
+      review: { persona_prompt: "Already reviewed wording.", memory_fact_ids: ["fact-2"], apply_to_employee: true },
     }))),
     apply: async () => { applications++; return ok(task()); },
   });
@@ -760,12 +763,12 @@ test("polling restores the submitted review while the original draft revision st
   assert.equal(model.state.task.status, "completed");
 });
 
-test("a superseded application retains its result, stops writes and safe application errors have product labels in every locale", async (t) => {
+test("a retired run keeps its review, stops writes and explains how to continue in every locale", async (t) => {
   let writes = 0;
   const model = createVirtualPersonState({
     status: async () => ok(status(task({
       status: "failed", stage: "TASK_SUPERSEDED", can_apply: false, can_retry: false,
-      review: { persona_prompt: "Historical reviewed wording.", memory_fact_ids: [] },
+      review: { persona_prompt: "Historical reviewed wording.", memory_fact_ids: [], apply_to_employee: true },
       issues: [{ source: "task", code: "TASK_SUPERSEDED", count: 1 }],
     }))),
     apply: async () => { writes++; },
@@ -781,22 +784,22 @@ test("a superseded application retains its result, stops writes and safe applica
 
   const expected = {
     "zh-CN": {
-      TASK_SUPERSEDED: "本轮已被更新的初始化结果取代，可查看历史结果，不能继续覆盖。",
+      TASK_SUPERSEDED: "本轮已停用，不能继续或重试：它的资料来自旧版本（没有按一年窗口采集），或已有更新的一轮初始化接替。请点“重新初始化”；已经保存到人格、知识库和记忆的内容不受影响。",
       APPLICATION_PUBLISH_FAILED: "本次资源保存未能开始，请稍后重试。",
       DOCUMENT_CONFLICT: "工作知识文档已被手工修改，原文已保留，请先处理冲突。",
     },
     "en-US": {
-      TASK_SUPERSEDED: "A newer initialization has superseded this run. Historical results remain available; this run cannot overwrite them.",
+      TASK_SUPERSEDED: "This run is retired and cannot continue or retry: its materials come from an older version (not collected within the one-year window), or a newer run took over. Use Initialize again. Content already saved to the persona, knowledge base and memory is unaffected.",
       APPLICATION_PUBLISH_FAILED: "Resource saving could not start. Please retry later.",
       DOCUMENT_CONFLICT: "A work knowledge document was edited manually. Its content is preserved; resolve the conflict before continuing.",
     },
     "ja-JP": {
-      TASK_SUPERSEDED: "この処理は新しい初期化結果に置き換えられました。過去の結果は表示できますが、上書きは再開できません。",
+      TASK_SUPERSEDED: "この実行は停止済みで、続行や再試行はできません。旧バージョンの資料（1 年の期間で取得されていない）か、より新しい実行に引き継がれています。「再初期化」を使ってください。人格・ナレッジベース・記憶に保存済みの内容は影響を受けません。",
       APPLICATION_PUBLISH_FAILED: "リソースの保存を開始できませんでした。後でもう一度お試しください。",
       DOCUMENT_CONFLICT: "業務ナレッジベースの文書に手動の変更があります。内容は保持されています。先に競合を解消してください。",
     },
     "ru-RU": {
-      TASK_SUPERSEDED: "Этот запуск заменён более новой инициализацией. Исторические результаты доступны для просмотра; продолжить перезапись нельзя.",
+      TASK_SUPERSEDED: "Этот запуск остановлен и не может продолжиться или повториться: его материалы собраны старой версией (не за годовой период) либо его заменил более новый запуск. Нажмите «Инициализировать снова». Уже сохранённые персона, база знаний и память не затрагиваются.",
       APPLICATION_PUBLISH_FAILED: "Не удалось начать сохранение ресурсов. Повторите попытку позже.",
       DOCUMENT_CONFLICT: "Рабочий документ базы знаний изменён вручную. Его содержимое сохранено; сначала разрешите конфликт.",
     },

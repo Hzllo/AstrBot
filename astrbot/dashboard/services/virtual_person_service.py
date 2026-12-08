@@ -16,8 +16,6 @@ from time import monotonic
 from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-import numpy as np
-
 from astrbot.core import logger
 from astrbot.core.db.po import Persona
 from astrbot.core.i18n import get_config_locale, translate
@@ -33,22 +31,43 @@ from astrbot.core.utils.network_utils import is_connection_error
 from astrbot.dashboard.responses import ApiError
 
 from .virtual_person_analysis import (
-    CONSOLIDATION_PROMPT,
-    MERGE_CHARS,
-    SYSTEM_PROMPT,
+    CATEGORY_PROMPT,
+    EXTRACTION_PROMPT,
+    PERSONA_CHARS,
+    PERSONA_PROMPT,
+    RELATION_PROMPT,
+    TOPIC_PROMPT,
     AnalysisValidationError,
     analysis_batches,
     analysis_budget,
     analysis_parts,
     analysis_plan,
+    atom_text,
     build_draft,
+    category_payload,
+    cluster_atoms,
     collection_stats,
-    consolidation_payload,
     digest,
-    flatten_candidates,
+    knowledge_atoms,
+    memory_facts,
     normalize_material,
     parse_analysis,
-    parse_consolidation,
+    parse_categories,
+    parse_persona,
+    parse_relation,
+    parse_topic,
+    persona_payload,
+    persona_samples,
+    profile_candidates,
+    profile_observations,
+    relation_fact,
+    relation_payload,
+    relation_subjects,
+    render_window,
+    single_topic,
+    speech_stats,
+    topic_markdown,
+    topic_payload,
 )
 
 if TYPE_CHECKING:
@@ -75,12 +94,17 @@ DOCUMENT_ORIGINS = ("search", "drive", "wiki")
 # Per-task bounds stay out so unchanged in-window sources still reuse analysis by input hash.
 ANALYSIS_CONTRACT = digest(
     [
-        SYSTEM_PROMPT,
-        CONSOLIDATION_PROMPT,
-        "context-evidence-v2",
+        EXTRACTION_PROMPT,
+        TOPIC_PROMPT,
+        CATEGORY_PROMPT,
+        RELATION_PROMPT,
+        PERSONA_PROMPT,
+        "compact-transcript-topics-persona-v3",
         f"window-{COLLECTION_WINDOW.days}d-documents-by-modified-lower-bound",
     ]
 )
+# Codes that end a whole worker rather than one batch or synthesis unit.
+STOPPING = {"ACCOUNT_CHANGED", "EMPLOYEE_UNAVAILABLE", "TASK_SUPERSEDED"}
 
 
 def _in_window(material: dict, record: dict) -> bool:
@@ -107,68 +131,6 @@ def _in_window(material: dict, record: dict) -> bool:
         <= datetime.fromisoformat(when)
         <= datetime.fromisoformat(record["created_at"])
     )
-
-
-def _candidate_groups(
-    candidates: list[dict], vectors: list[list[float]] | None, budget: int
-) -> list[list[dict]]:
-    """Route similar candidates together without merging their evidence in code."""
-    if not candidates:
-        return []
-    normalized = None
-    if vectors is not None:
-        normalized = np.asarray(vectors, dtype=np.float32)
-        if normalized.ndim != 2 or len(normalized) != len(candidates):
-            raise ValueError("Candidate embeddings do not match the input")
-        norms = np.linalg.norm(normalized, axis=1, keepdims=True)
-        if not np.isfinite(normalized).all() or np.any(norms <= 0):
-            raise ValueError("Candidate embeddings must be finite nonzero vectors")
-        normalized = normalized / norms
-    buckets: list[dict] = []
-    ordered = sorted(enumerate(candidates), key=lambda pair: pair[1]["id"])
-    for index, candidate in ordered:
-        value, kind = candidate["value"], candidate["kind"]
-        scope = value.get("kind", "") if kind == "profile" else value.get("scope", "")
-        partition = (kind, " ".join(scope.split()).casefold())
-        choices = [bucket for bucket in buckets if bucket["partition"] == partition]
-        selected = None
-        vector = normalized[index] if normalized is not None else None
-        if choices:
-            if vector is None or kind in {"profile", "style"}:
-                selected = choices[0]
-            else:
-                scores = [float(np.dot(bucket["center"], vector)) for bucket in choices]
-                nearest = int(np.argmax(scores))
-                if scores[nearest] >= 0.85:
-                    selected = choices[nearest]
-        if selected is None:
-            selected = {"partition": partition, "items": [], "center": vector}
-            buckets.append(selected)
-        selected["items"].append(candidate)
-        if vector is not None:
-            center = selected["center"] + vector
-            length = float(np.linalg.norm(center))
-            if length > 0:
-                selected["center"] = center / length
-    groups = []
-    for bucket in buckets:
-        group: list[dict] = []
-        for candidate in bucket["items"]:
-            trial = [*group, candidate]
-            size = len(
-                json.dumps(
-                    consolidation_payload(trial),
-                    ensure_ascii=False,
-                    separators=(",", ":"),
-                )
-            )
-            if group and (len(group) >= 8 or size > budget):
-                groups.append(group)
-                group = []
-            group.append(candidate)
-        if group:
-            groups.append(group)
-    return groups
 
 
 async def _parallel[T](
@@ -251,7 +213,7 @@ def _report(record: dict, operation: str, exc: Exception) -> None:
     )
 
 
-def _analysis_key(model: Provider, payload: dict, prompt: str = SYSTEM_PROMPT) -> str:
+def _analysis_key(model: Provider, payload: str, prompt: str) -> str:
     config = getattr(model, "provider_config", {})
     signature = [
         model.get_model(),
@@ -294,7 +256,7 @@ class VirtualPersonService:
             _analysis_plan=None,
             _analysis_total=None,
             _analysis_failures={},
-            _merges=[],
+            _merges={},
             _merge_total=None,
             _merge_failures={},
             _knowledge_total=None,
@@ -331,11 +293,14 @@ class VirtualPersonService:
                     await self._persist(record["id"], "task", record)
                 if record["status"] not in ACTIVE and _pause_outputs(record):
                     await self._persist(record["id"], "task", record)
+                if isinstance(record.get("_merges"), list):
+                    # Frozen historical results kept level lists; progress reads a mapping.
+                    record["_merges"] = {}
                 if self._adopt_analysis_contract(record):
                     await self._persist(record["id"], "task", record)
-                    # Upgrade outcome for the dry-run checklist: status codes only.
+                    # Upgrade outcome for collection diagnostics: status codes only.
                     logger.info(
-                        "VP_DRY_RUN_STATS task_id=%s upgrade=%s",
+                        "VP_TASK_UPGRADE task_id=%s upgrade=%s",
                         record["id"],
                         json.dumps(
                             {"status": record["status"], "stage": record["stage"]},
@@ -443,7 +408,7 @@ class VirtualPersonService:
         if result.get("draft"):
             view = result["draft"]
             requires_curation = "knowledge" not in view
-            for field in ("knowledge", "profile", "style"):
+            for field in ("knowledge", "profile", "categories", "examples"):
                 view.setdefault(field, [])
             view.setdefault(
                 "persona_error", "CURATION_REQUIRED" if requires_curation else None
@@ -456,6 +421,7 @@ class VirtualPersonService:
             {
                 "persona_prompt": application["persona_prompt"],
                 "memory_fact_ids": copy.deepcopy(application["fact_ids"]),
+                "apply_to_employee": application.get("apply_to_employee", False),
             }
             if application
             else None
@@ -471,11 +437,7 @@ class VirtualPersonService:
             },
             "merge": {
                 "completed": sum(
-                    note is not None
-                    and not note.get("_carried")
-                    and not note.get("_error")
-                    for level in record["_merges"]
-                    for note in level
+                    not note.get("_error") for note in record["_merges"].values()
                 ),
                 "total": record.get("_merge_total"),
                 "failed": len(record.get("_merge_failures", {})),
@@ -491,6 +453,23 @@ class VirtualPersonService:
                 "failed": record["outputs"]["memory"]["failed"],
             },
         }
+        counters = record["_sources"]["documents"].get("counters", {})
+        result["window"] = (
+            {
+                "start": record["start_time"],
+                "end": record["created_at"],
+                "documents_outside_window": sum(
+                    counters.get(f"documents_{origin}_outside_window", 0)
+                    for origin in DOCUMENT_ORIGINS
+                ),
+                "documents_undated": sum(
+                    counters.get(f"documents_{origin}_undated", 0)
+                    for origin in DOCUMENT_ORIGINS
+                ),
+            }
+            if record.get("start_time")
+            else None
+        )
         result["can_use_collected"] = (
             bool(record["_materials"])
             and application is None
@@ -532,7 +511,11 @@ class VirtualPersonService:
                     and not (
                         output["status"] == "unavailable"
                         and output["error"]
-                        in {"NO_PERSONA_EVIDENCE", "PERSONA_TOO_LARGE"}
+                        in {
+                            "NO_PERSONA_EVIDENCE",
+                            "PERSONA_TOO_LONG",
+                            "PERSONA_GENERATION_FAILED",
+                        }
                     )
                     for output in record["outputs"].values()
                 )
@@ -596,7 +579,9 @@ class VirtualPersonService:
                 await finish_owned(asyncio.gather(worker, return_exceptions=True))
             return self._public(record)
 
-    async def use_collected(self, task_id: str, provider_id: str) -> dict:
+    async def use_collected(
+        self, task_id: str, provider_id: str, apply_to_employee: bool = True
+    ) -> dict:
         """Approve generation and application using the task's saved materials."""
         await self.initialize()
         async with self._lock:
@@ -641,10 +626,11 @@ class VirtualPersonService:
 
             async def publish():
                 record["provider_id"] = provider_id
+                record["apply_to_employee"] = apply_to_employee
                 if changed_model:
                     record.update(
                         _analysis=[],
-                        _merges=[],
+                        _merges={},
                         draft=None,
                         _analysis_total=None,
                         _merge_total=None,
@@ -776,7 +762,7 @@ class VirtualPersonService:
                 record.update(
                     draft=None,
                     _analysis=[],
-                    _merges=[],
+                    _merges={},
                     _analysis_total=None,
                     _merge_total=None,
                     _analysis_plan=None,
@@ -808,6 +794,7 @@ class VirtualPersonService:
         persona_prompt: str | None = None,
         memory_fact_ids: list[str] | None = None,
         expected_revision: str | None = None,
+        apply_to_employee: bool | None = None,
     ) -> dict:
         await self.initialize()
         async with self._lock:
@@ -831,7 +818,7 @@ class VirtualPersonService:
             has_persona = bool(draft["persona_prompt"].strip())
             if (
                 not isinstance(prompt, str)
-                or len(prompt.strip()) > 32000
+                or len(prompt.strip()) > PERSONA_CHARS
                 or not prompt.strip()
                 and has_persona
                 and not draft.get("persona_error")
@@ -877,6 +864,10 @@ class VirtualPersonService:
                 "persona_prompt": prompt,
                 "fact_ids": selected,
                 "memory": candidate.pop("_pending_memory", []),
+                # Saving defaults to binding the results to the Feishu employee Bots.
+                "apply_to_employee": record.get("apply_to_employee", True)
+                if apply_to_employee is None
+                else apply_to_employee,
             }
             candidate.update(status="applying", stage="applying")
             owner["application_task_id"] = record["id"]
@@ -1063,6 +1054,7 @@ class VirtualPersonService:
         output["id"] = kb.kb.kb_id
         await self._save_owner(identity, owner)
         materials = {item["source_id"]: item for item in await self._materials(record)}
+        locale = get_config_locale(getattr(self.core, "astrbot_config", {}))
         analysis_failed = bool(record["_analysis_failures"])
         merge_failed = bool(record.get("_merge_failures"))
         covered = (
@@ -1162,7 +1154,6 @@ class VirtualPersonService:
             try:
                 topic_id = "knowledge:" + topic["id"]
                 source_ids = []
-                blocks = [f"# {topic['title']}", f"Scope: {topic['scope']}"]
                 for section in topic["sections"]:
                     references = section["source_ids"]
                     if not references or any(
@@ -1170,39 +1161,10 @@ class VirtualPersonService:
                     ):
                         raise _error("INVALID_SOURCE")
                     source_ids.extend(references)
-                    blocks.append(
-                        f"## {section['heading']}\n\n{section['text']}\n\n"
-                        + json.dumps(
-                            {
-                                "as_of": section["as_of"],
-                                "status": section["status"],
-                                "source_ids": references,
-                            },
-                            ensure_ascii=False,
-                            sort_keys=True,
-                        )
-                    )
                 if not source_ids:
                     raise _error("INVALID_SOURCE")
-                blocks.append("## Sources")
-                for source_id in dict.fromkeys(source_ids):
-                    blocks.append(
-                        json.dumps(
-                            {
-                                key: materials[source_id][key]
-                                for key in (
-                                    "source_id",
-                                    "title",
-                                    "url",
-                                    "created_at",
-                                    "modified_at",
-                                )
-                            },
-                            ensure_ascii=False,
-                            sort_keys=True,
-                        )
-                    )
-                markdown = "\n\n".join(blocks)
+                topic = {"category": "", **topic}
+                markdown = topic_markdown(topic, locale)
                 chunks = [
                     chunk.strip()
                     for chunk in await kb.chunker.chunk(
@@ -1213,7 +1175,11 @@ class VirtualPersonService:
                     if chunk and chunk.strip()
                 ]
                 file_name = (
-                    re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", topic["title"].strip())
+                    re.sub(
+                        r'[\\/:*?"<>|\x00-\x1f]',
+                        "_",
+                        markdown.partition("\n")[0].strip(),
+                    )
                     + ".md"
                 )
                 expected = digest(
@@ -1370,59 +1336,13 @@ class VirtualPersonService:
             if identifier not in delivered | covered
         ]
         if pending_ids:
-            materials = {
-                item["source_id"]: item for item in await self._materials(record)
-            }
             facts = {fact["id"]: fact for fact in record["draft"]["facts"]}
             batches: list[list[tuple[str, dict]]] = []
             batch: list[tuple[str, dict]] = []
             size = 0
             for fact_id in pending_ids:
-                fact = facts[fact_id]
-                source_ids = sorted(fact["source_ids"])
-                # Keep full provenance in the saved draft; bound the native prompt's previews.
-                evidence = [
-                    {
-                        key: materials[source_id][key]
-                        for key in (
-                            "source_id",
-                            "title",
-                            "url",
-                            "created_at",
-                            "modified_at",
-                        )
-                    }
-                    for source_id in source_ids[:8]
-                ]
-                content = (
-                    "Generated initialization summary from authorized source evidence. "
-                    "This is not a verbatim user statement.\n"
-                    + (
-                        "Uncertain inference explicitly selected for import.\n"
-                        if not fact["supported"]
-                        else ""
-                    )
-                    + fact["text"]
-                    + "\nFact time/status (unknown when absent): "
-                    + json.dumps(
-                        {
-                            "as_of": fact.get("as_of"),
-                            "status": fact.get("status", "uncertain"),
-                        },
-                        ensure_ascii=False,
-                    )
-                    + "\nEvidence reference (source dates do not establish event time): "
-                    + json.dumps(
-                        {
-                            "task_id": record["id"],
-                            "fact_id": fact_id,
-                            "source_count": len(source_ids),
-                            "all_source_ids_sha256": digest(source_ids),
-                            "source_previews": evidence,
-                        },
-                        ensure_ascii=False,
-                    )
-                )
+                # Clean fact sentences only; provenance stays in the draft by fact ID.
+                content = facts[fact_id]["text"]
                 message = {
                     "source_id": "virtual-person:" + digest([fact_id, content]),
                     "role": "user",
@@ -1703,6 +1623,13 @@ class VirtualPersonService:
                     operation.cancel()
             await finish_owned(asyncio.gather(*operations, return_exceptions=True))
         await self._identity(record)
+        if record["_application"].get("apply_to_employee"):
+            self._set_stage_issue(record, "EMPLOYEE_BINDING_FAILED", 0)
+            try:
+                record["employee_profiles"] = await self._bind_employee(record, owner)
+            except Exception as exc:
+                _report(record, "employee_binding", exc)
+                self._issue(record, "task", "EMPLOYEE_BINDING_FAILED")
         record["status"] = (
             "completed"
             if all(
@@ -1715,7 +1642,61 @@ class VirtualPersonService:
         record["stage"] = "finished"
         await self._save(record)
 
-    async def start(self, provider_id: str, collect_only: bool = False) -> dict:
+    async def _bind_employee(self, record: dict, owner: dict) -> list[str]:
+        """Select the saved persona and knowledge base for every Feishu employee Bot.
+
+        A Bot routed to the shared default profile first gets its own copy, so
+        other Bots keep their persona and knowledge bases.
+        """
+        outputs = record["outputs"]
+        persona = (
+            owner["persona_id"] if outputs["persona"]["status"] == "completed" else None
+        )
+        kb_name = (
+            owner["kb_name"]
+            if outputs["knowledge_base"]["status"] == "completed"
+            else None
+        )
+        if persona is None and kb_name is None:
+            return []
+        manager = self.core.astrbot_config_mgr
+        locale = get_config_locale(self.core.astrbot_config)
+        profiles: dict[str, str] = {}
+        for bot in self.core.astrbot_config.get("platform", []):
+            if bot.get("type") != "feishu_employee" or not bot.get("id"):
+                continue
+            for kind in ("FriendMessage", "GroupMessage"):
+                info = manager.get_conf_info(
+                    f"{bot['id']}:{kind}:probe", follow_route=True
+                )
+                if info["id"] == "default":
+                    name = translate(
+                        "virtual_person_employee_profile",
+                        locale,
+                        employee=bot.get("name") or bot["id"],
+                    )
+                    conf_id = await manager.create_conf(
+                        config=copy.deepcopy(dict(manager.confs["default"])),
+                        name=name,
+                    )
+                    await manager.ucr.update_route(f"{bot['id']}:*:*", conf_id)
+                    info = {"id": conf_id, "name": name}
+                profiles[info["id"]] = info["name"]
+        for conf_id in profiles:
+            config = manager.confs[conf_id]
+            if persona is not None:
+                agent = config.setdefault("agent", {})
+                settings = agent.setdefault("config", {})
+                if agent.get("runtime") == "astrbot":
+                    settings.setdefault("persona", {})["persona_id"] = persona
+                else:
+                    settings["persona_id"] = persona
+            if kb_name is not None and kb_name not in config.get("kb_names", []):
+                config["kb_names"] = [*config.get("kb_names", []), kb_name]
+            await config.save_config_async()
+        return sorted(profiles.values())
+
+    async def start(self, provider_id: str) -> dict:
         await self.initialize()
         async with self._lock:
             if self._closed:
@@ -1765,8 +1746,6 @@ class VirtualPersonService:
                 "created_at": created.isoformat(),
                 "updated_at": created.isoformat(),
                 "use_collected": False,
-                "collect_only": collect_only,
-                "collection_stats": None,
                 "counts": {
                     source: dict.fromkeys(
                         ("discovered", "fetched", "skipped", "failed"), 0
@@ -1785,7 +1764,7 @@ class VirtualPersonService:
                         "done": False,
                         "retry": False,
                         "failure_code": None,
-                        # Dry-run statistics: page count, oldest item and worker counters.
+                        # Collection diagnostics: page count, oldest item, worker counters.
                         "pages": 0,
                         "earliest": None,
                         "counters": {},
@@ -1794,7 +1773,7 @@ class VirtualPersonService:
                 },
                 "_materials": {},
                 "_analysis": [],
-                "_merges": [],
+                "_merges": {},
                 "_analysis_total": None,
                 "_analysis_contract": ANALYSIS_CONTRACT,
                 "_analysis_failures": {},
@@ -1993,17 +1972,19 @@ class VirtualPersonService:
             monotonic() - started,
         )
 
-    async def _finish_collection_only(self, record: dict) -> None:
-        """Stop a dry run after collection; the owner may still use the archive."""
-        materials = await self._materials(record)
-        model = self._provider(record["provider_id"])
+    async def _log_collection(self, record: dict) -> None:
+        """Log collection diagnostics: numbers and error codes only, never content."""
         try:
+            materials = await self._materials(record)
+            model = self._provider(record["provider_id"])
             budget = analysis_budget(
                 getattr(model, "provider_config", {}).get("max_context_tokens", 0)
             )
             stats = await asyncio.to_thread(collection_stats, materials, budget)
-        except (ValueError, TypeError) as exc:
-            raise _error("ANALYSIS_LIMIT") from exc
+        except Exception as exc:
+            # Diagnostics never stop initialization.
+            _report(record, "collection_stats", exc)
+            return
         kept = {item["source_id"] for item in materials}
         dropped = [key for key in record["_materials"] if key not in kept]
         counters = record["_sources"]["documents"]["counters"]
@@ -2022,24 +2003,22 @@ class VirtualPersonService:
                 counters.get(f"documents_{origin}_undated", 0)
                 for origin in DOCUMENT_ORIGINS
             ),
-            "server_filtered": "unavailable",
         }
         stats["document_times"] = {
             origin: {
                 "dated": counters.get(f"documents_{origin}_dated", 0),
                 "undated": counters.get(f"documents_{origin}_undated", 0),
                 "outside_window": counters.get(f"documents_{origin}_outside_window", 0),
+                "shortcut_target_time": counters.get(
+                    f"documents_{origin}_shortcut_target_time", 0
+                ),
             }
             for origin in DOCUMENT_ORIGINS
         }
-        for value in stats["document_times"].values():
-            seen = value["dated"] + value["undated"]
-            value["time_coverage"] = round(value["dated"] / seen, 4) if seen else None
         start = datetime.fromisoformat(record["start_time"])
         stats["progress"] = {
             source: {
                 "pages": progress["pages"],
-                "earliest": progress["earliest"],
                 "earliest_after_start_minutes": None
                 if progress["earliest"] is None
                 else round(
@@ -2057,21 +2036,12 @@ class VirtualPersonService:
             }
             for source, progress in record["_sources"].items()
         }
-        stats["window"] = {"start": record["start_time"], "end": record["created_at"]}
         stats["counts"] = copy.deepcopy(record["counts"])
-        record.update(
-            collect_only=False,
-            collection_stats=stats,
-            status="cancelled",
-            stage="collected",
-        )
-        # Log before the save that makes the stopped task visible to pollers.
         logger.info(
-            "VP_DRY_RUN_STATS task_id=%s stats=%s",
+            "VP_COLLECTION_STATS task_id=%s stats=%s",
             record["id"],
             json.dumps(stats, sort_keys=True, separators=(",", ":")),
         )
-        await self._save(record)
 
     def _set_stage_issue(self, record: dict, code: str, count: int) -> None:
         record["issues"] = [
@@ -2081,6 +2051,19 @@ class VirtualPersonService:
         ]
         if count:
             self._issue(record, "task", code, count)
+
+    def _cache(self, record: dict) -> dict:
+        cache = {}
+        for previous in self._tasks.values():
+            if (
+                previous["_identity"] != record["_identity"]
+                or previous.get("_analysis_contract") != ANALYSIS_CONTRACT
+            ):
+                continue
+            for note in [*previous["_analysis"], *previous["_merges"].values()]:
+                if note is not None and not note.get("_error"):
+                    cache[note["_input_hash"]] = note
+        return cache
 
     async def _analyze(self, record: dict) -> None:
         started = monotonic()
@@ -2092,17 +2075,7 @@ class VirtualPersonService:
         model = self._provider(record["provider_id"])
         if model is None:
             raise _error("MODEL_UNAVAILABLE")
-        cache = {}
-        for previous in self._tasks.values():
-            if (
-                previous["_identity"] != record["_identity"]
-                or previous.get("_analysis_contract") != ANALYSIS_CONTRACT
-            ):
-                continue
-            for notes in [previous["_analysis"], *previous["_merges"]]:
-                for note in notes:
-                    if note is not None and not note.get("_error"):
-                        cache[note["_input_hash"]] = note
+        cache = self._cache(record)
         try:
             budget = analysis_budget(
                 getattr(model, "provider_config", {}).get("max_context_tokens", 0)
@@ -2114,6 +2087,9 @@ class VirtualPersonService:
             batches = await asyncio.to_thread(
                 analysis_batches, materials, budget, plan=plan
             )
+            transcripts = await asyncio.to_thread(
+                lambda: [render_window(batch)[0] for batch in batches]
+            )
         except (ValueError, TypeError) as exc:
             raise _error("ANALYSIS_LIMIT") from exc
         record.update(
@@ -2124,11 +2100,13 @@ class VirtualPersonService:
         )
         record["_analysis"].extend([None] * (len(batches) - len(record["_analysis"])))
         del record["_analysis"][len(batches) :]
-        for index, batch in enumerate(batches):
+        keys = [
+            _analysis_key(model, transcript, EXTRACTION_PROMPT)
+            for transcript in transcripts
+        ]
+        for index, key in enumerate(keys):
             note = record["_analysis"][index]
-            if note is not None and note["_input_hash"] != _analysis_key(
-                model, {"materials": batch}
-            ):
+            if note is not None and note["_input_hash"] != key:
                 record["_analysis"][index] = None
         failures = {
             str(index): code
@@ -2153,27 +2131,23 @@ class VirtualPersonService:
 
         async def analyze(index: int) -> None:
             batch = batches[index]
-            key = _analysis_key(model, {"materials": batch})
             try:
-                note = cache.get(key)
+                note = cache.get(keys[index])
                 if note is None:
                     note = await self._model_result(
                         record,
                         model,
-                        {"materials": batch},
-                        SYSTEM_PROMPT,
+                        transcripts[index],
+                        EXTRACTION_PROMPT,
                         lambda text: parse_analysis(text, batch),
+                        "extraction",
                     )
-                    note.update(_input_hash=key)
-                    cache[key] = copy.deepcopy(note)
+                    note.update(_input_hash=keys[index])
+                    cache[keys[index]] = copy.deepcopy(note)
                 record["_analysis"][index] = copy.deepcopy(note)
                 failures.pop(str(index), None)
             except ApiError as exc:
-                if exc.data["code"] in {
-                    "ACCOUNT_CHANGED",
-                    "EMPLOYEE_UNAVAILABLE",
-                    "TASK_SUPERSEDED",
-                }:
+                if exc.data["code"] in STOPPING:
                     raise
                 failures[str(index)] = exc.data["code"]
             except Exception as exc:
@@ -2197,192 +2171,225 @@ class VirtualPersonService:
         notes = [note for note in record["_analysis"] if note is not None]
         if not notes:
             raise _error("NO_VALID_ANALYSIS")
-        candidates = flatten_candidates(notes)
-        candidates = await self._consolidate(record, model, candidates, budget, cache)
-        self._check_work(record)
-        await self._identity(record)
-        record["draft"] = await asyncio.to_thread(
-            build_draft,
-            candidates,
-            materials,
-            get_config_locale(self.core.astrbot_config),
-        )
+        record["draft"] = await self._synthesize(record, model, notes, materials, cache)
         record["_knowledge_total"] = len(record["draft"]["knowledge"])
         record.update(status="ready", stage="ready")
         await self._save(record)
         logger.info(
             "Virtual-person extraction completed task_id=%s batches=%s failed_batches=%s "
-            "knowledge_documents=%s concurrency=%s elapsed_seconds=%.3f",
+            "synthesis_calls=%s failed_synthesis=%s knowledge_documents=%s "
+            "categories=%s persona_chars=%s concurrency=%s elapsed_seconds=%.3f",
             record["id"],
             len(batches),
             len(failures),
+            record["_merge_total"],
+            len(record["_merge_failures"]),
             record["_knowledge_total"],
+            len(record["draft"]["categories"]),
+            len(record["draft"]["persona_prompt"]),
             ANALYSIS_CONCURRENCY,
             monotonic() - started,
         )
 
-    async def _consolidate(
+    async def _embed(self, record: dict, texts: list[str]) -> list | None:
+        """Embed with the local BGE model; a failure falls back to exact grouping."""
+        if len(texts) < 2:
+            return None
+        embedding = await self.core.provider_manager.get_provider_by_id(
+            DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID
+        )
+        if embedding is None:
+            return None
+        try:
+            vectors = await embedding.get_embeddings_batch(
+                texts, batch_size=32, tasks_limit=2, max_retries=3
+            )
+            if len(vectors) != len(texts):
+                raise ValueError("Embedding count does not match the input")
+            return vectors
+        except Exception as exc:
+            _report(record, "consolidation_routing", exc)
+            self._set_stage_issue(record, "CONSOLIDATION_ROUTING_FAILED", 1)
+            return None
+
+    async def _synthesize(
         self,
         record: dict,
         model: Provider,
-        candidates: list[dict],
-        budget: int,
+        notes: list[dict],
+        materials: list[dict],
         cache: dict,
-    ) -> list[dict]:
+    ) -> dict:
+        """Write topics, relations and the persona, then classify topics."""
         record["stage"] = "consolidating"
         self._set_stage_issue(record, "CONSOLIDATION_ROUTING_FAILED", 0)
-        record["_merge_failures"] = {}
-        failed = record["_merge_failures"]
-        finished: list[dict] = []
-        pending = candidates
-        level = 0
-        while pending:
-            vectors = None
-            routed = [
-                (index, candidate)
-                for index, candidate in enumerate(pending)
-                if candidate["kind"] in {"knowledge", "memories"}
-            ]
-            if len(routed) > 1:
-                embedding = await self.core.provider_manager.get_provider_by_id(
-                    DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID
+        failed = record["_merge_failures"] = {}
+        slots = record["_merges"]
+        locale = get_config_locale(self.core.astrbot_config)
+        atoms = knowledge_atoms(notes)
+        vectors = await self._embed(record, [atom_text(atom) for atom in atoms])
+        try:
+            clusters = await asyncio.to_thread(cluster_atoms, atoms, vectors)
+        except ValueError as exc:
+            _report(record, "consolidation_routing", exc)
+            self._set_stage_issue(record, "CONSOLIDATION_ROUTING_FAILED", 1)
+            clusters = await asyncio.to_thread(cluster_atoms, atoms, None)
+        candidates = profile_candidates(notes)
+        profile_vectors = await self._embed(
+            record, [item["text"] for item in candidates]
+        )
+        try:
+            observations = profile_observations(candidates, profile_vectors)
+        except ValueError:
+            observations = profile_observations(candidates)
+        subjects = relation_subjects(materials)
+        grouped: dict[str, list[dict]] = {}
+        for note in notes:
+            for relation in note["relations"]:
+                if relation["subject"] in subjects:
+                    grouped.setdefault(relation["subject"], []).append(relation)
+        samples = persona_samples(materials)
+        stats = speech_stats(materials)
+
+        units: dict[str, tuple[str, str, Callable[[str | None], object]]] = {}
+        for cluster in clusters:
+            if len(cluster) > 1:
+                key = "topic:" + digest([atom["id"] for atom in cluster])
+                units[key] = (
+                    topic_payload(cluster),
+                    TOPIC_PROMPT,
+                    lambda text, cluster=cluster: parse_topic(text, cluster),
                 )
-                if embedding is not None:
-                    # Profile/style groups do not use vector similarity.
-                    previews = [
-                        json.dumps(
-                            consolidation_payload([candidate])["candidates"][0][
-                                "value"
-                            ],
-                            ensure_ascii=False,
-                        )[:1200]
-                        for _, candidate in routed
-                    ]
-                    try:
-                        routed_vectors = await embedding.get_embeddings_batch(
-                            previews, batch_size=32, tasks_limit=2, max_retries=3
-                        )
-                        dimension = len(routed_vectors[0])
-                        vectors = [[1.0] + [0.0] * (dimension - 1) for _ in pending]
-                        for (index, _), vector in zip(
-                            routed, routed_vectors, strict=True
-                        ):
-                            vectors[index] = vector
-                    except Exception as exc:
-                        _report(record, "consolidation_routing", exc)
-                        self._set_stage_issue(record, "CONSOLIDATION_ROUTING_FAILED", 1)
-                        vectors = None
+        for subject, relations in grouped.items():
+            if len(relations) > 1:
+                units["relation:" + subject] = (
+                    relation_payload(subjects[subject]["name"], relations),
+                    RELATION_PROMPT,
+                    parse_relation,
+                )
+        if samples:
+            units["persona"] = (
+                persona_payload(stats, samples, observations),
+                PERSONA_PROMPT,
+                lambda text: parse_persona(text, samples, locale),
+            )
+        for key in [key for key in slots if key not in units and key != "categories"]:
+            del slots[key]
+        if not atoms:
+            slots.pop("categories", None)
+        record["_merge_total"] = len(units) + bool(atoms)
+        await self._save(record)
+
+        async def run(key: str) -> None:
+            payload, prompt, parse = units[key]
+            input_hash = _analysis_key(model, payload, prompt)
+            known = slots.get(key)
+            if known and known["_input_hash"] == input_hash and not known.get("_error"):
+                return
+            if input_hash in cache:
+                slots[key] = copy.deepcopy(cache[input_hash])
+                return
             try:
-                groups = await asyncio.to_thread(
-                    _candidate_groups, pending, vectors, min(MERGE_CHARS, budget)
+                result = await self._model_result(
+                    record, model, payload, prompt, parse, key.partition(":")[0]
                 )
-            except ValueError as exc:
-                _report(record, "consolidation_routing", exc)
-                self._set_stage_issue(record, "CONSOLIDATION_ROUTING_FAILED", 1)
-                groups = await asyncio.to_thread(
-                    _candidate_groups, pending, None, min(MERGE_CHARS, budget)
-                )
-            if len(record["_merges"]) <= level:
-                record["_merges"].append([])
-            slots = record["_merges"][level]
-            del slots[len(groups) :]
-            slots.extend([None] * (len(groups) - len(slots)))
+                slots[key] = {"_input_hash": input_hash, "result": result}
+                cache[input_hash] = copy.deepcopy(slots[key])
+            except ApiError as exc:
+                if exc.data["code"] in STOPPING:
+                    raise
+                code = exc.data["code"]
+                if key == "persona":
+                    code = (
+                        "PERSONA_TOO_LONG"
+                        if str(exc.__cause__) == "persona_too_long"
+                        else "PERSONA_GENERATION_FAILED"
+                    )
+                failed[key] = code
+                slots[key] = {"_input_hash": input_hash, "_error": code}
+            except Exception as exc:
+                _report(record, "consolidation_group", exc)
+                failed[key] = "CONSOLIDATION_PARTIAL"
+                slots[key] = {"_input_hash": input_hash, "_error": failed[key]}
             await self._save(record)
 
-            async def merge(index: int) -> None:
-                group = groups[index]
-                payload = consolidation_payload(group)
-                key = digest(
-                    [_analysis_key(model, payload, CONSOLIDATION_PROMPT), group]
-                )
-                known = slots[index]
-                if (
-                    known is not None
-                    and known["_input_hash"] == key
-                    and not known.get("_error")
-                ):
-                    return
-                if len(group) == 1:
-                    slots[index] = {
-                        "_input_hash": key,
-                        "_carried": True,
-                        "candidates": group,
-                    }
-                    return
-                known = cache.get(key)
-                if known is not None:
-                    slots[index] = copy.deepcopy(known)
-                    return
-                try:
-                    result = await self._model_result(
-                        record,
-                        model,
-                        payload,
-                        CONSOLIDATION_PROMPT,
-                        lambda text: parse_consolidation(text, group),
-                    )
-                    slots[index] = {"_input_hash": key, "candidates": result}
-                    cache[key] = copy.deepcopy(slots[index])
-                except ApiError as exc:
-                    if exc.data["code"] in {
-                        "ACCOUNT_CHANGED",
-                        "EMPLOYEE_UNAVAILABLE",
-                        "TASK_SUPERSEDED",
-                    }:
-                        raise
-                    failed[f"{level}:{index}"] = exc.data["code"]
-                    slots[index] = {
-                        "_input_hash": key,
-                        "_error": exc.data["code"],
-                        "candidates": group,
-                    }
-                except Exception as exc:
-                    _report(record, "consolidation_group", exc)
-                    failed[f"{level}:{index}"] = "CONSOLIDATION_PARTIAL"
-                    slots[index] = {
-                        "_input_hash": key,
-                        "_error": "CONSOLIDATION_PARTIAL",
-                        "candidates": group,
-                    }
-                await self._save(record)
+        await _parallel(list(units), run, ANALYSIS_CONCURRENCY)
 
-            await _parallel(range(len(groups)), merge, ANALYSIS_CONCURRENCY)
-            next_pending = []
-            for group, slot in zip(groups, slots, strict=True):
-                assert slot is not None
-                result = slot["candidates"]
-                if len(group) > 1 and len(result) == 1 and not slot.get("_error"):
-                    next_pending.extend(result)
-                else:
-                    finished.extend(result)
-            level += 1
-            if len(next_pending) <= 1:
-                finished.extend(next_pending)
-                break
-            pending = next_pending
-        del record["_merges"][level:]
-        record["_merge_total"] = sum(
-            not slot.get("_carried")
-            for slots in record["_merges"]
-            for slot in slots
-            if slot is not None
+        def result(key: str) -> object | None:
+            slot = slots.get(key)
+            return None if slot is None or slot.get("_error") else slot["result"]
+
+        topics = []
+        for cluster in clusters:
+            written = (
+                result("topic:" + digest([atom["id"] for atom in cluster]))
+                if len(cluster) > 1
+                else None
+            )
+            # A failed group keeps its validated points as separate topics.
+            topics.extend(
+                [written] if written else [single_topic(atom) for atom in cluster]
+            )
+        topics.sort(key=lambda topic: (topic["title"], digest(topic)))
+        if topics:
+            titles = [topic["title"] for topic in topics]
+            units["categories"] = (
+                category_payload(titles),
+                CATEGORY_PROMPT,
+                lambda text: parse_categories(text, len(titles)),
+            )
+            await run("categories")
+        names = result("categories") or [""] * len(topics)
+        for topic, name in zip(topics, names, strict=True):
+            topic["category"] = name
+        facts = memory_facts(notes, locale)
+        for subject, relations in sorted(grouped.items()):
+            merged = (
+                result("relation:" + subject) if len(relations) > 1 else relations[0]
+            ) or max(
+                relations, key=lambda item: (len(item["source_ids"]), digest(item))
+            )
+            facts.append(
+                relation_fact(
+                    subject,
+                    subjects[subject],
+                    merged,
+                    sorted({s for item in relations for s in item["source_ids"]}),
+                    locale,
+                )
+            )
+        persona = result("persona") or {
+            "prompt": "",
+            "error": failed.get("persona", "NO_PERSONA_EVIDENCE"),
+        }
+        self._set_stage_issue(
+            record,
+            "CONSOLIDATION_PARTIAL",
+            len([key for key in failed if key != "persona"]),
         )
-        self._set_stage_issue(record, "CONSOLIDATION_PARTIAL", len(failed))
-        combined = {kind: [] for kind in ("knowledge", "profile", "style", "memories")}
-        for candidate in finished:
-            combined[candidate["kind"]].append(candidate["value"])
-        return flatten_candidates([combined])
+        self._check_work(record)
+        await self._identity(record)
+        return await asyncio.to_thread(
+            lambda: build_draft(
+                topics=topics,
+                facts=facts,
+                persona=persona,
+                observations=observations,
+                materials=materials,
+                locale=locale,
+            )
+        )
 
     async def _model_result[T](
         self,
         record: dict,
         model: Provider,
-        payload: dict,
+        prompt: str,
         base_prompt: str,
         parse: Callable[[str | None], T],
+        phase: str,
     ) -> T:
         self._check_work(record)
-        prompt = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         system_prompt = base_prompt
         async with asyncio.timeout(120):
             for attempt in range(2):
@@ -2412,7 +2419,7 @@ class VirtualPersonService:
                     logger.warning(
                         "Virtual-person extraction rejected task_id=%s phase=%s attempt=%s reason=%s output_chars=%s",
                         record["id"],
-                        "consolidation" if "candidates" in payload else "batch",
+                        phase,
                         attempt + 1,
                         str(exc),
                         len(text) if isinstance(text, str) else 0,
@@ -2421,13 +2428,15 @@ class VirtualPersonService:
                         raise _error("INVALID_ANALYSIS") from exc
                     system_prompt = base_prompt + (
                         f"\nThe previous output failed validation ({exc}). "
-                        "Regenerate the complete JSON using only exact supplied references. "
-                        "Never invent or guess source or input IDs."
+                        "Regenerate the complete JSON. "
                     )
                     system_prompt += (
-                        " Cover every supplied candidate ID with same-kind input_ids."
-                        if "candidates" in payload
-                        else " Use empty arrays when the source has no usable evidence."
+                        f"Keep the rendered persona under {PERSONA_CHARS} characters "
+                        "by writing fewer, shorter sentences."
+                        if str(exc) == "persona_too_long"
+                        else "Use only exact supplied reference numbers or ids; never "
+                        "invent or guess them, and cover every supplied id when asked. "
+                        "Use empty arrays when there is no usable evidence."
                     )
                 else:
                     await self._identity(record)
@@ -2459,9 +2468,7 @@ class VirtualPersonService:
             else:
                 if not record.get("use_collected"):
                     await self._collect(record)
-                if record.get("collect_only") and not record.get("use_collected"):
-                    await self._finish_collection_only(record)
-                    return
+                    await self._log_collection(record)
                 await self._analyze(record)
             if record.get("use_collected"):
                 try:

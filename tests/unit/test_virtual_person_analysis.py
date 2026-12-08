@@ -1,6 +1,5 @@
-"""Evidence-grounded topic, persona, style and memory extraction."""
+"""Compact transcripts, topic synthesis, relations and the fixed-form persona."""
 
-import copy
 import json
 
 import pytest
@@ -8,408 +7,183 @@ import pytest
 from astrbot.dashboard.services import virtual_person_analysis as analysis
 
 
-def source(identifier, text, *, owner=True, automation=False, context=None, offset=0):
+def source(
+    identifier,
+    text,
+    *,
+    owner=True,
+    automation=False,
+    context=None,
+    created="2025-01-01T00:00:00+00:00",
+    **fields,
+):
     return {
         "source_id": identifier,
         "kind": "messages",
         "title": "Same display title",
         "text": text,
         "url": None,
-        "created_at": "2025-01-01T00:00:00+00:00",
+        "created_at": created,
         "modified_at": None,
         "sender_id": "owner" if owner else "peer",
         "owner_authored": owner,
         "automation": automation,
         "context_id": context,
-        "offset": offset,
+        "offset": 0,
+        **fields,
     }
 
 
-def empty_note():
-    return {key: [] for key in ("knowledge", "profile", "style", "memories")}
-
-
-def claim(
-    text="Handles appointments", refs=None, *, kind=None, status="current", as_of=None
-):
-    result = {
-        "text": text,
-        "source_ids": refs or ["own-1"],
-        "as_of": as_of,
-        "status": status,
-    }
-    if kind is not None:
-        result["kind"] = kind
-    return result
-
-
-def temporal_note(kind, statements):
-    note = empty_note()
-    if kind == "knowledge":
-        note[kind] = [
-            {
-                "title": "Warehouse operations",
-                "scope": "Work",
-                "sections": [
-                    {"heading": f"Section {index}", **item}
-                    for index, item in enumerate(statements)
-                ],
-            }
-        ]
-    elif kind == "profile":
-        note[kind] = [{**item, "kind": "responsibility"} for item in statements]
-    else:
-        note[kind] = statements
-    return note
-
-
-def consolidation_statement(candidate, **changes):
-    item = copy.deepcopy(candidate["value"])
-    if candidate["kind"] == "knowledge":
-        item = item["sections"][0]
-    item.pop("source_ids")
-    item.update(input_ids=[candidate["id"]], **changes)
-    return item
-
-
-@pytest.fixture
-def sources():
-    return [
-        source("own-1", "Keep it brief. I handle appointments.", context="chat-a"),
-        source("own-2", "Please state the decision directly.", context="chat-a"),
-        source(
-            "peer", "Appointment requests need a date.", owner=False, context="chat-a"
-        ),
-        source(
-            "auto", "Automated appointment reminder.", automation=True, context="chat-a"
-        ),
-    ]
-
-
-@pytest.fixture
-def note():
-    return {
-        "knowledge": [
-            {
-                "title": "Appointment requests",
-                "scope": "Work",
-                "sections": [
-                    {
-                        "heading": "Required information",
-                        **claim(
-                            "A request needs an appointment date.", ["peer", "own-1"]
-                        ),
-                    }
-                ],
-            }
-        ],
-        "profile": [claim(kind="responsibility")],
-        "style": [
-            {
-                "trait": "Concise and direct",
-                "scope": "Work",
-                "examples": [
-                    {"source_id": "own-1", "quote": "Keep it brief."},
-                    {
-                        "source_id": "own-2",
-                        "quote": "Please state the decision directly.",
-                    },
-                ],
-            }
-        ],
-        "memories": [claim("Handles appointments")],
-    }
-
-
-@pytest.mark.parametrize("fence", [None, "json", "JSON", ""])
-def test_new_schema_accepts_exact_evidence_and_a_complete_json_fence(
-    note, sources, fence
-):
-    text = json.dumps(note, ensure_ascii=False)
-    if fence is not None:
-        text = f"```{fence}\r\n{text}\r\n```"
-    parsed = analysis.parse_analysis(text, sources)
-    assert parsed["profile"] == note["profile"]
-    assert parsed["knowledge"][0]["sections"][0]["source_ids"] == ["own-1", "peer"]
-    assert parsed["style"] == note["style"]
-
-
-def test_noise_and_material_without_owner_evidence_can_produce_empty_arrays(sources):
-    assert analysis.parse_analysis(json.dumps(empty_note()), sources) == empty_note()
-    draft = analysis.build_draft([], sources)
-    assert draft["persona_prompt"] == "" and draft["knowledge"] == []
-    assert draft["facts"] == [] and draft["evidence"] == []
-
-
-@pytest.mark.parametrize("separator", ["\u0085", "\u2028", "\u2029"])
-def test_fence_keeps_unicode_inside_evidenced_strings(note, sources, separator):
-    note["profile"][0]["text"] = f"Concise{separator}replies."
-    text = json.dumps(note, ensure_ascii=False)
-    assert (
-        analysis.parse_analysis(f"```json\n{text}\n```", sources)["profile"][0]["text"]
-        == note["profile"][0]["text"]
+def group_message(identifier, text, *, owner=True, minute=0, **fields):
+    return source(
+        identifier,
+        text,
+        owner=owner,
+        context="chat-a",
+        created=f"2025-01-01T00:{minute:02d}:00+00:00",
+        chat_type="group",
+        chat_name="Fixture ops group",
+        sender_name=None if owner else "Peer Name",
+        **fields,
     )
 
 
-@pytest.mark.parametrize(
-    "value",
-    [
-        None,
-        "",
-        "[]",
-        "{} {}",
-        '{"knowledge":',
-        '{"persona_prompt":"An obsolete response"}',
-    ],
-)
-def test_invalid_or_obsolete_model_shapes_are_rejected(value, sources):
-    with pytest.raises(analysis.AnalysisValidationError):
-        analysis.parse_analysis(value, sources)
+def output(**arrays):
+    return json.dumps({kind: arrays.get(kind, []) for kind in analysis.KINDS})
 
 
-@pytest.mark.parametrize("field", ["knowledge", "profile", "style", "memories"])
-def test_null_arrays_are_rejected(field, sources):
-    value = empty_note()
-    value[field] = None
-    with pytest.raises(analysis.AnalysisValidationError):
-        analysis.parse_analysis(json.dumps(value), sources)
-
-
-@pytest.mark.parametrize("field", ["profile", "memories"])
-@pytest.mark.parametrize(
-    "refs", [["invented"], ["peer"], ["own-1", "peer"], ["own-1", "auto"]]
-)
-def test_personal_facts_require_all_sources_to_be_owner_authored(field, refs, sources):
-    value = empty_note()
-    value[field] = [claim(refs=refs, kind="identity" if field == "profile" else None)]
-    with pytest.raises(analysis.AnalysisValidationError):
-        analysis.parse_analysis(json.dumps(value), sources)
-
-
-@pytest.mark.parametrize(
-    "reference,quote",
-    [
-        ("peer", "Appointment requests need a date."),
-        ("auto", "Automated appointment reminder."),
-        ("own-1", "An invented excerpt"),
-    ],
-)
-def test_style_does_not_accept_foreign_automated_or_invented_quotes(
-    reference, quote, sources
-):
-    value = empty_note()
-    value["style"] = [
-        {
-            "trait": "Direct",
-            "scope": "",
-            "examples": [{"source_id": reference, "quote": quote}],
-        }
+@pytest.fixture
+def window():
+    return [
+        group_message("messages:m1", "Can the shipment arrive early?", owner=False),
+        group_message(
+            "messages:m2",
+            "Yes, I will confirm with the fleet.",
+            minute=1,
+            parent_id="m1",
+        ),
+        group_message(
+            "messages:m3", "Reminder", owner=False, automation=True, minute=2
+        ),
     ]
-    with pytest.raises(analysis.AnalysisValidationError):
-        analysis.parse_analysis(json.dumps(value), sources)
-
-
-def test_single_source_style_keeps_samples_without_generalizing(sources):
-    value = empty_note()
-    value["style"] = [
-        {
-            "trait": "Always concise",
-            "scope": "Work",
-            "examples": [
-                {"source_id": "own-1", "quote": "Keep it brief."},
-                {"source_id": "own-1", "quote": "I handle appointments."},
-            ],
-        }
-    ]
-    result = analysis.parse_analysis(json.dumps(value), sources)
-    assert result["style"][0]["trait"] == ""
-    assert {tuple(item.items()) for item in result["style"][0]["examples"]} == {
-        tuple(item.items()) for item in value["style"][0]["examples"]
-    }
-
-
-@pytest.mark.parametrize("quote", ["Keep it brief.", "brief. I handle"])
-def test_verbatim_lookup_uses_all_visible_fragments_of_the_same_source(
-    note, sources, quote
-):
-    first, second = "Keep it brief.", " I handle appointments."
-    fragments = [
-        source("own-1", first),
-        source("own-1", second, offset=len(first)),
-        sources[1],
-        sources[2],
-    ]
-    note["style"][0]["examples"][0]["quote"] = quote
-    result = analysis.parse_analysis(json.dumps(note), fragments)
-    assert result["style"][0]["examples"][0]["quote"] == quote
-
-
-@pytest.mark.parametrize(
-    "field,value",
-    [
-        ("as_of", "2025-02-30"),
-        ("as_of", "tomorrow"),
-        ("status", "probably"),
-        ("kind", "personality_diagnosis"),
-    ],
-)
-def test_invalid_temporal_and_profile_categories_are_rejected(field, value, sources):
-    result = empty_note()
-    result["profile"] = [claim(kind="identity")]
-    result["profile"][0][field] = value
-    with pytest.raises(analysis.AnalysisValidationError):
-        analysis.parse_analysis(json.dumps(result), sources)
-
-
-def test_normalization_keeps_actual_context_and_does_not_derive_it_from_title():
-    item = source("one", "Fixture text", context="real-chat", offset=7)
-    normalized = analysis.normalize_material(item, "messages", "owner")
-    assert normalized["context_id"] == "real-chat" and normalized["offset"] == 7
-    del item["context_id"]
-    assert analysis.normalize_material(item, "messages", "owner")["context_id"] is None
 
 
 def test_normalization_keeps_message_conversation_fields_only_for_messages():
-    item = source("one", "Fixture text", context="fixture-chat")
-    item.update(
-        chat_type="group",
-        chat_name="  Fixture project group ",
-        sender_name="Fixture Peer",
-        thread_id="omt_fixture",
-        parent_id="",
-        peer_id="ou_fixture_peer",
-    )
+    item = {
+        "kind": "messages",
+        "source_id": "messages:one",
+        "text": "Body",
+        "sender_id": "owner",
+        "owner_authored": True,
+        "chat_type": "group",
+        "chat_name": " Ops ",
+        "sender_name": "Owner",
+        "thread_id": "omt_1",
+        "parent_id": "om_0",
+        "peer_id": "",
+    }
     normalized = analysis.normalize_material(item, "messages", "owner")
-    assert {
-        key: normalized[key]
-        for key in (
-            "chat_type",
-            "chat_name",
-            "sender_name",
-            "thread_id",
-            "parent_id",
-            "peer_id",
-        )
-    } == {
-        "chat_type": "group",
-        "chat_name": "Fixture project group",
-        "sender_name": "Fixture Peer",
-        "thread_id": "omt_fixture",
-        "parent_id": None,
-        "peer_id": "ou_fixture_peer",
-    }
-    item["chat_type"] = "topic"
-    assert analysis.normalize_material(item, "messages", "owner")["chat_type"] is None
-    document = {**item, "kind": "documents"}
-    normalized = analysis.normalize_material(document, "documents", "owner")
-    assert "chat_name" not in normalized and "sender_name" not in normalized
-
-
-def test_collection_stats_count_coverage_without_source_content():
-    group = {
-        **source("m1", "Fixture group body", context="chat-a"),
-        "chat_type": "group",
-        "chat_name": "Fixture Room",
-        "sender_name": "Fixture Peer",
-        "thread_id": "thread-1",
-        "parent_id": None,
-    }
-    private = {
-        **source("m2", "Fixture private body", context="chat-b"),
-        "chat_type": "p2p",
-        "chat_name": None,
-        "sender_name": None,
-        "thread_id": None,
-        "parent_id": "parent-1",
-        "peer_id": "ou_fixture_peer",
-    }
-    unnamed = {**group, "source_id": "m3", "chat_name": None, "thread_id": None}
-    document = {**source("d1", "Fixture document body"), "kind": "documents"}
-    materials = [group, private, unnamed, document]
-
-    stats = analysis.collection_stats(materials)
-
-    assert stats["sources"] == {"messages": 3, "documents": 1, "meetings": 0}
-    assert stats["text_chars"] == sum(len(item["text"]) for item in materials)
-    assert stats["message_chars"] == stats["text_chars"] - len(document["text"])
-    assert stats["chat"] == {"group": 2, "p2p": 1, "unknown": 0, "group_ratio": 0.6667}
-    assert stats["coverage"] == {
-        "chat_name_in_group": 0.5,
-        "sender_name": 0.6667,
-        "thread_id": 0.3333,
-        "parent_id": 0.3333,
-        "peer_id_in_p2p": 1.0,
-    }
-    windows = len(analysis.analysis_plan(analysis.analysis_parts(materials)))
-    assert stats["extraction_windows"] == stats["min_model_calls"] == windows == 1
-    rendered = json.dumps(stats)
-    for item in materials:
-        for field in (
-            "text",
-            "chat_name",
-            "sender_name",
-            "source_id",
-            "context_id",
-            "peer_id",
-        ):
-            if item.get(field):
-                assert item[field] not in rendered
-    assert analysis.collection_stats([])["extraction_windows"] == 0
-
-
-def test_parts_sort_real_contexts_by_time_and_keep_exact_source_ids():
-    later = source("later", "Later", context="chat-a")
-    earlier = source("earlier", "Earlier", context="chat-a")
-    earlier["created_at"] = "2024-12-31T23:00:00+00:00"
-    peer = source("other-chat", "Other", context="chat-b")
-    unknown = source("unknown", "Unknown")
-    parts = analysis.analysis_parts([later, peer, unknown, earlier])
-    identifiers = [item["source_id"] for item in parts]
-    assert identifiers.index("earlier") + 1 == identifiers.index("later")
-    assert (
-        next(item for item in parts if item["source_id"] == "unknown")["context_id"]
-        is None
+    assert normalized["chat_name"] == "Ops" and normalized["peer_id"] is None
+    assert normalized["owner_authored"] is True
+    document = analysis.normalize_material(
+        {**item, "kind": "documents"}, "documents", "owner"
     )
-    assert set(identifiers) == {
-        item["source_id"] for item in [later, earlier, peer, unknown]
+    assert "chat_name" not in document
+
+
+def test_parts_sort_conversations_and_threads_by_time():
+    later = source("later", "Later", context="chat-a")
+    earlier = source(
+        "earlier", "Earlier", context="chat-a", created="2024-12-31T23:00:00+00:00"
+    )
+    threaded = source("thread", "Thread", context="chat-a", thread_id="t1")
+    other = source("other", "Other", context="chat-b")
+    parts = analysis.analysis_parts([later, other, threaded, earlier])
+    order = [part["source_id"] for part in parts]
+    assert order.index("earlier") + 1 == order.index("later")
+    assert (
+        order.index("thread")
+        not in {
+            order.index("earlier") + 1,
+            order.index("later") - 1,
+        }
+        or order[-1] == "thread"
+    )
+
+
+def test_transcript_names_the_conversation_once_and_numbers_lines(window):
+    text, labels = analysis.render_window(analysis.analysis_parts(window))
+    lines = text.splitlines()
+    assert lines[0] == "=== 会话 c1 | 群聊「Fixture ops group」 ==="
+    assert text.count("Fixture ops group") == 1
+    assert lines[1].startswith("#1 [") and lines[1].endswith(
+        "Peer Name: Can the shipment arrive early?"
+    )
+    assert "我: Yes, I will confirm with the fleet. (回复 #1)" in lines[2]
+    assert "(自动)" in lines[3]
+    for hidden in ("messages:m1", "chat-a", "owner", "Same display title"):
+        assert hidden not in text
+    assert set(labels) == {"c1"}
+
+
+def test_documents_and_meetings_get_their_own_headers():
+    document = {
+        **source("documents:d1", "Manual body"),
+        "kind": "documents",
+        "title": "Pricing manual",
+        "modified_at": "2025-02-01T00:00:00+00:00",
     }
+    meeting = {**source("meetings:x", "Notes"), "kind": "meetings", "title": "Weekly"}
+    text, labels = analysis.render_window(analysis.analysis_parts([document, meeting]))
+    assert "=== 文档 c1「Pricing manual」 | 2025-02-0" in text
+    assert "=== 纪要 c2「Weekly」" in text
+    assert "#1\nManual body" in text and len(labels) == 2
 
 
-def test_batch_budget_preserves_source_text_and_carries_bounded_real_context():
+def test_batches_stay_within_the_window_and_carry_bounded_context():
     materials = [
-        source(f"source-{index}", '正文"\\\n' * 1400, context="chat-a")
+        source(
+            f"messages:{index}",
+            "正文" * 1400,
+            context="chat-a",
+            created=f"2025-01-01T00:{index:02d}:00+00:00",
+        )
         for index in range(20)
     ]
     batches = analysis.analysis_batches(materials)
     assert all(
-        len(json.dumps({"materials": batch}, ensure_ascii=False, separators=(",", ":")))
-        <= analysis.ANALYSIS_CHARS
+        len(analysis.render_window(batch)[0]) <= analysis.ANALYSIS_CHARS
         for batch in batches
     )
     for material in materials:
-        primary = {
+        fresh = {
             part["offset"]: part["text"]
             for batch in batches
             for part in batch
             if part["source_id"] == material["source_id"]
             and not part.get("context_only")
         }
-        assert (
-            "".join(primary[offset] for offset in sorted(primary)) == material["text"]
-        )
+        assert "".join(fresh[key] for key in sorted(fresh)) == material["text"]
     assert any(part.get("context_only") for batch in batches[1:] for part in batch)
-    unknown = [{**item, "context_id": None} for item in materials]
-    assert not any(
-        part.get("context_only")
-        for batch in analysis.analysis_batches(unknown)
-        for part in batch
+    assert "(上文)" in analysis.render_window(batches[1])[0]
+
+
+def test_compact_transcript_fits_far_more_messages_than_json():
+    materials = [
+        group_message(f"messages:{index}", "好的，我确认下", minute=index % 60)
+        for index in range(600)
+    ]
+    windows = len(analysis.analysis_plan(analysis.analysis_parts(materials)))
+    as_json = (
+        sum(len(json.dumps(item, ensure_ascii=False)) for item in materials)
+        / analysis.ANALYSIS_CHARS
     )
+    assert windows * 4 <= as_json
 
 
-def test_declared_context_and_saved_plans_are_validated():
-    assert analysis.analysis_budget(0) == 64000
-    assert analysis.analysis_budget(131072) == 64000
-    assert 0 < analysis.analysis_budget(32768) < 32768 - 12000
+def test_budget_and_saved_plans_are_validated():
+    assert analysis.analysis_budget(0) == analysis.ANALYSIS_CHARS
+    assert analysis.analysis_budget(131072) == analysis.ANALYSIS_CHARS
     with pytest.raises(ValueError):
         analysis.analysis_budget(8192)
     for counts in ([0, 2], [-1, 3], [True, 1], [1], [3]):
@@ -417,435 +191,626 @@ def test_declared_context_and_saved_plans_are_validated():
             analysis.analysis_batches([source("one", "x" * 12000)], plan=counts)
 
 
-def test_candidate_ids_ignore_provenance_but_keep_temporal_distinctions():
-    first, second = empty_note(), empty_note()
-    first["memories"] = [claim(refs=["own-1"], as_of="2024-01-01")]
-    second["memories"] = [
-        claim(refs=["own-2"], as_of="2024-01-01"),
-        claim(refs=["own-2"], as_of="2025-01-01"),
-    ]
-    candidates = analysis.flatten_candidates([first, second])
-    assert len(candidates) == 2
-    assert candidates == analysis.flatten_candidates([second, first])
-    old = next(item for item in candidates if item["value"]["as_of"] == "2024-01-01")
-    assert old["value"]["source_ids"] == ["own-1", "own-2"]
-
-
-def test_consolidation_uses_candidate_ids_and_expands_exact_original_sources(note):
-    candidates = analysis.flatten_candidates([note])
-    payload = analysis.consolidation_payload(candidates)
-    serialized = json.dumps(payload)
-    assert all(
-        identifier not in serialized for identifier in ("own-1", "own-2", "peer")
-    )
-    value = empty_note()
-    for candidate in candidates:
-        kind, content = candidate["kind"], copy.deepcopy(candidate["value"])
-        if kind == "knowledge":
-            for section in content["sections"]:
-                section.pop("source_ids")
-                section["input_ids"] = [candidate["id"]]
-        elif kind == "style":
-            content.pop("examples")
-            content["input_ids"] = [candidate["id"]]
-        else:
-            content.pop("source_ids")
-            content["input_ids"] = [candidate["id"]]
-        value[kind].append(content)
-    merged = analysis.parse_consolidation(json.dumps(value), candidates)
-    assert merged == candidates
-
-
-@pytest.mark.parametrize("invalid", ["unknown", "wrong_kind", "missing_coverage"])
-def test_consolidation_rejects_unknown_cross_kind_and_missing_inputs(invalid):
-    value = empty_note()
-    value["memories"] = [claim()]
-    candidates = analysis.flatten_candidates([value])
-    output = empty_note()
-    if invalid != "missing_coverage":
-        target = "profile" if invalid == "wrong_kind" else "memories"
-        item = claim(kind="identity" if target == "profile" else None)
-        item.pop("source_ids")
-        item["input_ids"] = [
-            "invented" if invalid == "unknown" else candidates[0]["id"]
-        ]
-        output[target] = [item]
-    with pytest.raises(analysis.AnalysisValidationError):
-        analysis.parse_consolidation(json.dumps(output), candidates)
-
-
-def test_consolidation_keeps_conflicting_dated_history_instead_of_last_wins():
-    value = empty_note()
-    value["memories"] = [
-        claim("Works in warehouse", as_of="2024-01-01"),
-        claim("Works in dispatch", as_of="2025-01-01"),
-    ]
-    candidates = analysis.flatten_candidates([value])
-    merged = empty_note()
-    merged["memories"] = [
-        {
-            "text": "Works in dispatch",
-            "as_of": "2025-01-01",
-            "status": "current",
-            "input_ids": [item["id"] for item in candidates],
-        }
-    ]
-    with pytest.raises(analysis.AnalysisValidationError, match="incomplete_coverage"):
-        analysis.parse_consolidation(json.dumps(merged), candidates)
-    merged["memories"] = [
-        {
-            "text": item["value"]["text"],
-            "as_of": item["value"]["as_of"],
-            "status": "historical"
-            if item["value"]["as_of"] == "2024-01-01"
-            else "current",
-            "input_ids": [item["id"]],
-        }
-        for item in candidates
-    ]
-    result = analysis.parse_consolidation(json.dumps(merged), candidates)
-    assert {item["value"]["as_of"] for item in result} == {"2024-01-01", "2025-01-01"}
-    assert {item["value"]["status"] for item in result} == {"historical", "current"}
-
-
-def test_consolidation_can_reuse_literal_dates_but_cannot_invent_them():
-    note = empty_note()
-    note["memories"] = [claim("Began dispatch work on 2025-01-01")]
-    candidates = analysis.flatten_candidates([note])
-    merged = empty_note()
-    merged["memories"] = [
-        {
-            "text": "Began dispatch work",
-            "as_of": "2025-01-01",
-            "status": "historical",
-            "input_ids": [candidates[0]["id"]],
-        }
-    ]
-    assert (
-        analysis.parse_consolidation(json.dumps(merged), candidates)[0]["value"][
-            "as_of"
-        ]
-        == "2025-01-01"
-    )
-    merged["memories"][0]["as_of"] = "2027-01-01"
-    with pytest.raises(analysis.AnalysisValidationError, match="invalid_evidence"):
-        analysis.parse_consolidation(json.dumps(merged), candidates)
-
-
-def test_consolidation_cannot_change_a_profile_category():
-    note = empty_note()
-    note["profile"] = [claim(kind="responsibility")]
-    candidates = analysis.flatten_candidates([note])
-    merged = empty_note()
-    merged["profile"] = [
-        {
-            "kind": "capability",
-            "text": "Handles appointments",
-            "as_of": None,
-            "status": "current",
-            "input_ids": [candidates[0]["id"]],
-        }
-    ]
-    with pytest.raises(analysis.AnalysisValidationError, match="invalid_evidence"):
-        analysis.parse_consolidation(json.dumps(merged), candidates)
-
-
-@pytest.mark.parametrize("kind", ["knowledge", "profile", "memories"])
-@pytest.mark.parametrize(
-    "original_status,promoted_status",
-    [("uncertain", "current"), ("uncertain", "historical"), ("historical", "current")],
-)
-def test_consolidation_cannot_promote_referenced_uncertain_or_historical_evidence(
-    kind, original_status, promoted_status
-):
-    candidates = analysis.flatten_candidates(
-        [temporal_note(kind, [claim(status=original_status)])]
-    )
-    merged = temporal_note(
-        kind, [consolidation_statement(candidates[0], status=promoted_status)]
-    )
-    with pytest.raises(analysis.AnalysisValidationError, match="invalid_evidence"):
-        analysis.parse_consolidation(json.dumps(merged), candidates)
-
-
-@pytest.mark.parametrize("kind", ["knowledge", "profile", "memories"])
-def test_consolidation_requires_every_literal_input_date_across_split_outputs(kind):
-    candidates = analysis.flatten_candidates(
-        [
-            temporal_note(
-                kind,
-                [
-                    claim(
-                        "Warehouse role since 2024-01-01; dispatch role since 2025-01-01"
-                    )
-                ],
-            )
-        ]
-    )
-    merged = temporal_note(
-        kind,
-        [
-            consolidation_statement(
-                candidates[0], text="Dispatch role", as_of="2025-01-01"
-            )
-        ],
-    )
-    with pytest.raises(analysis.AnalysisValidationError, match="incomplete_coverage"):
-        analysis.parse_consolidation(json.dumps(merged), candidates)
-    merged = temporal_note(
-        kind,
-        [
-            consolidation_statement(
-                candidates[0],
-                text="Warehouse role",
-                as_of="2024-01-01",
-                status="historical",
-            ),
-            consolidation_statement(
-                candidates[0], text="Dispatch role", as_of="2025-01-01"
-            ),
-        ],
-    )
-    accepted = analysis.parse_consolidation(json.dumps(merged), candidates)
-    dated = [
-        item
-        for candidate in accepted
-        for item in (
-            candidate["value"]["sections"]
-            if kind == "knowledge"
-            else [candidate["value"]]
-        )
-    ]
-    assert {item["as_of"] for item in dated} == {"2024-01-01", "2025-01-01"}
-
-
-@pytest.mark.parametrize("kind", ["knowledge", "profile", "memories"])
-def test_consolidation_cannot_invent_a_literal_date_in_output_text(kind):
-    candidates = analysis.flatten_candidates(
-        [temporal_note(kind, [claim("Warehouse role since 2024-01-01")])]
-    )
-    merged = temporal_note(
-        kind,
-        [
-            consolidation_statement(
-                candidates[0],
-                text="Warehouse role since 2024-01-01; dispatch role since 2027-01-01",
-            )
-        ],
-    )
-    with pytest.raises(analysis.AnalysisValidationError, match="invalid_evidence"):
-        analysis.parse_consolidation(json.dumps(merged), candidates)
-
-
-@pytest.mark.parametrize("kind", ["knowledge", "profile", "memories"])
-def test_literal_dates_next_to_chinese_are_preserved_without_requiring_invalid_dates(
-    kind,
-):
-    candidates = analysis.flatten_candidates(
-        [
-            temporal_note(
-                kind,
-                [
-                    claim(
-                        "曾于2025-01-01负责仓库，原记录另含无效日期2024-02-30。",
-                        status="historical",
-                    )
-                ],
-            )
-        ]
-    )
-    merged = temporal_note(
-        kind,
-        [consolidation_statement(candidates[0], text="曾负责仓库", as_of="2025-01-01")],
-    )
-    result = analysis.parse_consolidation(json.dumps(merged), candidates)
-    statement = result[0]["value"]
-    if kind == "knowledge":
-        statement = statement["sections"][0]
-    assert statement["as_of"] == "2025-01-01"
-    assert statement["status"] == "historical"
-
-
-@pytest.mark.parametrize("kind", ["profile", "memories"])
-def test_consolidation_keeps_current_evidence_separate_from_old_and_uncertain_claims(
-    kind,
-):
-    candidates = analysis.flatten_candidates(
-        [
-            temporal_note(
-                kind,
-                [
-                    claim(
-                        "Old warehouse role", as_of="2024-01-01", status="historical"
-                    ),
-                    claim("Current dispatch role", refs=["own-2"], as_of="2025-01-01"),
-                    claim("Possible management role", status="uncertain"),
-                ],
-            )
-        ]
-    )
-    merged = temporal_note(
-        kind, [consolidation_statement(candidate) for candidate in candidates]
-    )
-    accepted = analysis.parse_consolidation(json.dumps(merged), candidates)
-    assert {candidate["value"]["status"] for candidate in accepted} == {
-        "historical",
-        "current",
-        "uncertain",
-    }
-    merged = temporal_note(
-        kind,
-        [
+@pytest.mark.parametrize("fence", [None, "json", ""])
+def test_extraction_maps_reference_numbers_to_source_ids(window, fence):
+    batch = analysis.analysis_parts(window)
+    body = output(
+        knowledge=[
             {
-                "text": "2024-01-01 warehouse role; current dispatch role",
-                "as_of": "2025-01-01",
+                "topic": "Early delivery",
+                "text": "Confirm early delivery with the fleet.",
+                "refs": [1, 2],
+                "as_of": None,
                 "status": "current",
-                "input_ids": [candidate["id"] for candidate in candidates],
+            }
+        ],
+        memories=[
+            {
+                "text": "I coordinate the fleet.",
+                "refs": [2],
+                "as_of": None,
+                "status": "current",
             }
         ],
     )
-    with pytest.raises(analysis.AnalysisValidationError, match="invalid_evidence"):
-        analysis.parse_consolidation(json.dumps(merged), candidates)
-
-
-def test_knowledge_candidates_are_atomic_with_precise_dates_statuses_and_sources(
-    sources,
-):
-    note = temporal_note(
-        "knowledge",
-        [
-            claim("Current dispatch procedure", refs=["own-1"]),
-            claim(
-                "Past warehouse procedure",
-                refs=["own-2"],
-                as_of="2024-01-01",
-                status="historical",
-            ),
-            claim("Possible management procedure", refs=["peer"], status="uncertain"),
-        ],
-    )
-    candidates = analysis.flatten_candidates([note])
-    assert len(candidates) == 3
-    assert all(len(candidate["value"]["sections"]) == 1 for candidate in candidates)
-    merged = temporal_note(
-        "knowledge", [consolidation_statement(candidate) for candidate in candidates]
-    )
-    accepted = analysis.parse_consolidation(json.dumps(merged), candidates)
-    draft = analysis.build_draft(accepted, sources)
-    assert len(draft["knowledge"]) == 1
-    actual = {
-        section["text"]: (section["source_ids"], section["status"])
-        for section in draft["knowledge"][0]["sections"]
-    }
-    assert actual == {
-        "Current dispatch procedure": (["own-1"], "current"),
-        "Past warehouse procedure": (["own-2"], "historical"),
-        "Possible management procedure": (["peer"], "uncertain"),
-    }
-
-
-def test_visible_fragments_do_not_invent_missing_text_between_offsets(note, sources):
-    fragments = [
-        source("own-1", "Keep it brief."),
-        source("own-1", " I handle appointments.", offset=100),
-        sources[1],
-        sources[2],
-    ]
-    note["style"][0]["examples"][0]["quote"] = "brief. I handle"
-    with pytest.raises(analysis.AnalysisValidationError, match="invalid_evidence"):
-        analysis.parse_analysis(json.dumps(note), fragments)
-
-
-def test_unknown_knowledge_references_are_not_repaired(note, sources):
-    note["knowledge"][0]["sections"][0]["source_ids"] = ["peer-typo"]
-    with pytest.raises(analysis.AnalysisValidationError, match="invalid_evidence"):
-        analysis.parse_analysis(json.dumps(note), sources)
-
-
-def test_draft_keeps_all_facets_facts_and_examples_without_a_final_summary_limit():
-    note = empty_note()
-    note["profile"] = [
-        claim(f"Responsibility {index}: " + "x" * 280, kind="responsibility")
-        for index in range(50)
-    ]
-    note["memories"] = [claim(f"Fact {index}") for index in range(1001)]
-    note["style"] = [
-        {
-            "trait": "",
-            "scope": "",
-            "examples": [
-                {"source_id": "own-1", "quote": f"Sample {index}"}
-                for index in range(101)
-            ],
-        }
-    ]
-    draft = analysis.build_draft(
-        analysis.flatten_candidates([note]),
-        [source("own-1", "\n".join(f"Sample {index}" for index in range(101)))],
-        "en-US",
-    )
-    assert len(draft["facts"]) == 1001 and len(draft["examples"]) == 101
-    assert "Responsibility 0:" in draft["persona_prompt"]
-    assert "Responsibility 49:" in draft["persona_prompt"]
-    assert len(draft["persona_prompt"]) > 12000
-    assert "Responsibilities" in draft["persona_prompt"]
-
-
-def test_persona_overflow_is_independent_from_knowledge_and_memory(note, sources):
-    note["profile"] = [
-        claim(f"Facet {index}: " + "x" * 2000, kind="work_context")
-        for index in range(20)
-    ]
-    draft = analysis.build_draft(analysis.flatten_candidates([note]), sources)
-    assert (
-        draft["persona_error"] == "PERSONA_TOO_LARGE" and draft["persona_prompt"] == ""
-    )
-    assert draft["knowledge"] and draft["facts"]
-
-
-def test_uncertain_profile_stays_reviewable_without_becoming_persona_assertions(
-    sources,
-):
-    note = empty_note()
-    note["profile"] = [
-        claim(
-            "Possibly manages all operations", kind="responsibility", status="uncertain"
-        )
-    ]
-    draft = analysis.build_draft(analysis.flatten_candidates([note]), sources)
-    assert draft["profile"] == note["profile"]
-    assert draft["persona_prompt"] == "" and draft["responsibilities"] == []
+    if fence is not None:
+        body = f"```{fence}\n{body}\n```"
+    note = analysis.parse_analysis(body, batch)
+    assert note["knowledge"][0]["source_ids"] == ["messages:m1", "messages:m2"]
+    assert note["memories"][0]["source_ids"] == ["messages:m2"]
 
 
 @pytest.mark.parametrize(
-    "locale,heading", [("zh-CN", "工作职责"), ("en-US", "Responsibilities")]
+    "arrays",
+    [
+        {"memories": [{"text": "x", "refs": [1], "as_of": None, "status": "current"}]},
+        {"profile": [{"text": "x", "refs": [3], "as_of": None, "status": "current"}]},
+        {
+            "knowledge": [
+                {
+                    "topic": "t",
+                    "text": "x",
+                    "refs": [9],
+                    "as_of": None,
+                    "status": "current",
+                }
+            ]
+        },
+        {
+            "knowledge": [
+                {
+                    "topic": "t",
+                    "text": "x",
+                    "refs": ["1"],
+                    "as_of": None,
+                    "status": "current",
+                }
+            ]
+        },
+        {
+            "knowledge": [
+                {
+                    "topic": "t",
+                    "text": "x",
+                    "refs": [1],
+                    "as_of": "2025-02-30",
+                    "status": "current",
+                }
+            ]
+        },
+        {
+            "knowledge": [
+                {
+                    "topic": "t",
+                    "text": "x",
+                    "refs": [1],
+                    "as_of": None,
+                    "status": "final",
+                }
+            ]
+        },
+    ],
 )
-def test_persona_headings_follow_core_locale(sources, locale, heading):
-    note = empty_note()
-    note["profile"] = [claim(kind="responsibility")]
-    draft = analysis.build_draft(analysis.flatten_candidates([note]), sources, locale)
-    assert f"## {heading}" in draft["persona_prompt"]
+def test_foreign_automated_unknown_or_invalid_evidence_is_rejected(window, arrays):
+    with pytest.raises(analysis.AnalysisValidationError):
+        analysis.parse_analysis(output(**arrays), analysis.analysis_parts(window))
 
 
-def test_knowledge_has_stable_topic_identity_and_evidence_only_for_referenced_sources(
-    note, sources
-):
-    first = analysis.build_draft(
-        analysis.flatten_candidates([note]),
-        sources + [source("unused", "Never referenced")],
+@pytest.mark.parametrize(
+    "value", ["", "[]", "{}", json.dumps({"knowledge": None}), "x" * 12001]
+)
+def test_invalid_shapes_are_rejected(window, value):
+    with pytest.raises(analysis.AnalysisValidationError):
+        analysis.parse_analysis(value, analysis.analysis_parts(window))
+
+
+def busy_chat(owner_lines, *, chat_type="group", context="chat-a", peer=None):
+    lines = []
+    for index in range(owner_lines):
+        lines.append(
+            source(
+                f"messages:{context}:{index}",
+                f"Owner line {index}",
+                context=context,
+                chat_type=chat_type,
+                chat_name="Busy group" if chat_type == "group" else None,
+                peer_id=peer,
+                created=f"2025-01-0{1 + index // 60}T00:{index % 60:02d}:00+00:00",
+            )
+        )
+    lines.append(
+        source(
+            f"messages:{context}:peer",
+            "Peer line",
+            owner=False,
+            context=context,
+            chat_type=chat_type,
+            chat_name="Busy group" if chat_type == "group" else None,
+            peer_id=peer,
+            sender_name="Colleague",
+            created="2025-01-03T00:00:00+00:00",
+        )
     )
-    changed = copy.deepcopy(note)
-    changed["knowledge"][0]["sections"][0]["text"] += " Include the timezone."
-    second = analysis.build_draft(analysis.flatten_candidates([changed]), sources)
-    assert first["knowledge"][0]["id"] == second["knowledge"][0]["id"]
-    assert {item["source_id"] for item in first["evidence"]} == {
-        "own-1",
-        "own-2",
-        "peer",
+    if peer:
+        lines[-1]["sender_id"] = peer
+    return lines
+
+
+def test_relations_need_ten_owner_lines_and_keep_ranked_limits(monkeypatch):
+    subjects = analysis.relation_subjects(
+        busy_chat(10)
+        + busy_chat(9, context="chat-quiet")
+        + busy_chat(12, chat_type="p2p", context="chat-p", peer="ou_peer")
+    )
+    assert subjects["group:chat-a"]["name"] == "Busy group"
+    assert subjects["person:ou_peer"]["name"] == "Colleague"
+    assert subjects["person:ou_peer"]["last_seen"] == "2025-01-03T00:00:00+00:00"
+    assert "group:chat-quiet" not in subjects
+    monkeypatch.setitem(analysis.RELATION_LIMITS, "group", 1)
+    ranked = analysis.relation_subjects(busy_chat(10) + busy_chat(11, context="chat-b"))
+    assert [key for key in ranked if key.startswith("group:")] == ["group:chat-b"]
+
+
+def test_relation_notes_are_kept_only_for_marked_conversations():
+    batch = analysis.analysis_parts(busy_chat(10) + busy_chat(3, context="chat-z"))
+    text, labels = analysis.render_window(batch)
+    marked = [label for label, part in labels.items() if part.get("_relation")]
+    assert len(marked) == 1 and "| 关系 ===" in text
+    unmarked = next(label for label in labels if label not in marked)
+
+    def refs(label):
+        return [
+            number
+            for number, part in enumerate(batch, 1)
+            if part["context_id"] == labels[label]["context_id"]
+        ][:2]
+
+    relation = {"role": "Ops team", "topics": "Pickups", "tone": "Short"}
+    note = analysis.parse_analysis(
+        output(
+            relations=[
+                {"conversation": marked[0], **relation, "refs": refs(marked[0])},
+                {"conversation": unmarked, **relation, "refs": refs(unmarked)},
+            ]
+        ),
+        batch,
+    )
+    assert [item["subject"] for item in note["relations"]] == ["group:chat-a"]
+    with pytest.raises(analysis.AnalysisValidationError):
+        analysis.parse_analysis(
+            output(
+                relations=[
+                    {"conversation": marked[0], **relation, "refs": refs(unmarked)}
+                ]
+            ),
+            batch,
+        )
+
+
+def atom(identifier, topic, text, *, as_of=None, status="current"):
+    return {
+        "id": identifier,
+        "topic": topic,
+        "text": text,
+        "as_of": as_of,
+        "status": status,
+        "source_ids": [f"messages:{identifier}"],
     }
-    uncertain = empty_note()
-    uncertain["memories"] = [claim(status="uncertain")]
-    facts = analysis.build_draft(analysis.flatten_candidates([uncertain]), sources)[
-        "facts"
+
+
+def test_knowledge_is_clustered_globally_and_split_by_budget():
+    atoms = [
+        atom("a", "Pricing", "Quote rule"),
+        atom("b", "pricing rules", "Discount rule"),
+        atom("c", "Warehouse", "Pickup rule"),
     ]
-    assert facts[0]["supported"] is False and facts[0]["status"] == "uncertain"
+    vectors = [[1.0, 0.0], [0.95, 0.05], [0.0, 1.0]]
+    clusters = analysis.cluster_atoms(atoms, vectors)
+    assert [[item["id"] for item in cluster] for cluster in clusters] == [
+        ["a", "b"],
+        ["c"],
+    ]
+    many = [atom(str(index), "Pricing", "x" * 500) for index in range(80)]
+    split = analysis.cluster_atoms(many, [[1.0, 0.0]] * 80)
+    assert len(split) > 1 and sum(map(len, split)) == 80
+    assert all(
+        len(analysis.topic_payload(item)) <= analysis.TOPIC_CHARS for item in split
+    )
+    fallback = analysis.cluster_atoms(atoms, None)
+    assert len(fallback) == 3
+    with pytest.raises(ValueError):
+        analysis.cluster_atoms(atoms, [[0.0, 0.0]] * 3)
+
+
+def test_knowledge_atoms_union_provenance_of_exact_duplicates():
+    note = {
+        "knowledge": [atom("x", "Pricing", "Quote rule")],
+        "profile": [],
+        "memories": [],
+        "relations": [],
+    }
+    other = json.loads(json.dumps(note))
+    other["knowledge"][0]["source_ids"] = ["messages:other"]
+    [merged] = analysis.knowledge_atoms([note, other])
+    assert merged["source_ids"] == ["messages:other", "messages:x"]
+
+
+def topic_output(points, title="Pricing", scope=""):
+    return json.dumps({"title": title, "scope": scope, "points": points})
+
+
+def test_topic_document_covers_inputs_and_keeps_history_and_conflicts():
+    cluster = [
+        atom("a", "Pricing", "Quote in USD", as_of="2025-03-01"),
+        atom(
+            "b",
+            "Pricing",
+            "Quoted in CNY before",
+            as_of="2024-01-01",
+            status="historical",
+        ),
+        atom("c", "Pricing", "Maybe quote in EUR", status="uncertain"),
+    ]
+    topic = analysis.parse_topic(
+        topic_output(
+            [
+                {
+                    "text": "Quote in USD",
+                    "input_ids": ["p1"],
+                    "as_of": "2025-03-01",
+                    "status": "current",
+                },
+                {
+                    "text": "CNY before",
+                    "input_ids": ["p2"],
+                    "as_of": "2024-01-01",
+                    "status": "historical",
+                },
+                {
+                    "text": "EUR unresolved",
+                    "input_ids": ["p3"],
+                    "as_of": None,
+                    "status": "uncertain",
+                },
+            ]
+        ),
+        cluster,
+    )
+    assert [point["source_ids"] for point in topic["points"]] == [
+        ["messages:a"],
+        ["messages:b"],
+        ["messages:c"],
+    ]
+    invalid = [
+        [
+            {
+                "text": "Quote",
+                "input_ids": ["p1"],
+                "as_of": "2025-03-01",
+                "status": "current",
+            }
+        ],
+        [
+            {
+                "text": "All",
+                "input_ids": ["p1", "p2", "p3"],
+                "as_of": None,
+                "status": "current",
+            },
+        ],
+        [
+            {
+                "text": "Quote",
+                "input_ids": ["p1", "p2", "p3"],
+                "as_of": "2026-01-01",
+                "status": "uncertain",
+            },
+        ],
+        [{"text": "x", "input_ids": ["p9"], "as_of": None, "status": "uncertain"}],
+    ]
+    for points in invalid:
+        with pytest.raises(analysis.AnalysisValidationError):
+            analysis.parse_topic(topic_output(points), cluster)
+
+
+def test_categories_cover_every_topic_in_at_most_twelve():
+    assert analysis.parse_categories(
+        json.dumps(
+            {
+                "categories": [
+                    {"name": "Sales", "topics": [2, 1]},
+                    {"name": "Ops", "topics": [3]},
+                ]
+            }
+        ),
+        3,
+    ) == ["Sales", "Sales", "Ops"]
+    too_many = {"categories": [{"name": str(i), "topics": [i]} for i in range(1, 14)]}
+    for value, count in (
+        (too_many, 13),
+        ({"categories": [{"name": "A", "topics": [1]}]}, 2),
+        ({"categories": [{"name": "A", "topics": [1, 1]}]}, 1),
+        (
+            {
+                "categories": [
+                    {"name": "A", "topics": [1]},
+                    {"name": "B", "topics": [1]},
+                ]
+            },
+            1,
+        ),
+    ):
+        with pytest.raises(analysis.AnalysisValidationError):
+            analysis.parse_categories(json.dumps(value), count)
+
+
+def owner_messages():
+    texts = [
+        "好的",
+        "收到哈",
+        "我确认下再回你",
+        "OK 我看看这个 case 吧",
+        "明天上午到仓库！",
+    ]
+    items = []
+    for index in range(30):
+        items.append(
+            source(
+                f"messages:o{index}",
+                texts[index % len(texts)],
+                context=f"chat-{index % 3}",
+                chat_type="p2p" if index % 3 else "group",
+                # Each conversation gets one owner line per minute: consecutive bursts.
+                created=f"2025-01-01T00:{index // 3:02d}:00+00:00",
+            )
+        )
+    items.append(
+        source(
+            "messages:peer",
+            "Peer words",
+            owner=False,
+            chat_type="p2p",
+            context="chat-1",
+        )
+    )
+    items.append(
+        source(
+            "messages:bot",
+            "Auto words",
+            automation=True,
+            chat_type="p2p",
+            context="chat-1",
+        )
+    )
+    return items
+
+
+def test_speech_statistics_are_numbers_by_chat_type():
+    stats = analysis.speech_stats(owner_messages())
+    assert set(stats) == {"p2p", "group"}
+    assert stats["p2p"]["messages"] + stats["group"]["messages"] == 30
+    assert 0 < stats["group"]["particle_share"] <= 1
+    assert sum(stats["p2p"]["length_share"].values()) == pytest.approx(1, abs=0.01)
+    assert stats["group"]["burst_share"] > 0
+
+
+def test_persona_samples_are_owner_lines_spread_across_strata(monkeypatch):
+    samples = analysis.persona_samples(owner_messages())
+    assert {sample["source_id"] for sample in samples} <= {
+        f"messages:o{index}" for index in range(30)
+    }
+    assert {sample["chat"] for sample in samples} == {"私聊", "群聊"}
+    monkeypatch.setattr(analysis, "PERSONA_SAMPLES", 4)
+    assert len(analysis.persona_samples(owner_messages())) == 4
+
+
+def persona_output(**changes):
+    value = {
+        "who": "Fixture Owner, warehouse coordinator",
+        "personality": ["Direct", "Calm", "Careful"],
+        "reply": {
+            "length": "One or two short sentences.",
+            "tone": "Plain, with 哈 sometimes.",
+            "address": "Names peers directly.",
+            "group_private": "Shorter in groups.",
+            "uncertain": "Says 我确认下再回你.",
+        },
+        "examples": [{"situation": "When unsure", "sample": "s1", "quote": "我确认下"}],
+    }
+    value.update(changes)
+    return json.dumps(value, ensure_ascii=False)
+
+
+def test_persona_renders_five_fixed_sections_with_verbatim_examples():
+    samples = [
+        {
+            "id": "s1",
+            "source_id": "messages:o2",
+            "chat": "私聊",
+            "text": "我确认下再回你",
+        }
+    ]
+    persona = analysis.parse_persona(persona_output(), samples, "zh-CN")
+    headings = [
+        line for line in persona["prompt"].splitlines() if line.startswith("## ")
+    ]
+    assert headings == ["## 我是谁", "## 性格", "## 回复方式", "## 示范", "## 固定规则"]
+    assert "根据知识库" in persona["prompt"]
+    assert persona["examples"] == [
+        {"situation": "When unsure", "source_id": "messages:o2", "text": "我确认下"}
+    ]
+    assert len(persona["prompt"]) <= analysis.PERSONA_CHARS
+    english = analysis.parse_persona(persona_output(), samples, "en-US")
+    assert "## Who I am" in english["prompt"]
+    assert '- When unsure: "我确认下"' in english["prompt"]
+
+
+@pytest.mark.parametrize(
+    "changes, reason",
+    [
+        ({"personality": ["Only one"]}, "invalid_structure"),
+        ({"who": "x" * 61}, "invalid_structure"),
+        (
+            {"examples": [{"situation": "s", "sample": "s1", "quote": "invented"}]},
+            "invalid_evidence",
+        ),
+        (
+            {"examples": [{"situation": "s", "sample": "s9", "quote": "我"}]},
+            "invalid_evidence",
+        ),
+        (
+            {
+                "personality": ["x" * 200] * 5,
+                "reply": {
+                    key: "y" * 400
+                    for key in (
+                        "length",
+                        "tone",
+                        "address",
+                        "group_private",
+                        "uncertain",
+                    )
+                },
+            },
+            "persona_too_long",
+        ),
+    ],
+)
+def test_persona_rejects_invalid_or_overlong_output_without_truncating(changes, reason):
+    samples = [
+        {
+            "id": "s1",
+            "source_id": "messages:o2",
+            "chat": "私聊",
+            "text": "我确认下再回你",
+        }
+    ]
+    with pytest.raises(analysis.AnalysisValidationError) as error:
+        analysis.parse_persona(persona_output(**changes), samples, "zh-CN")
+    assert str(error.value) == reason
+
+
+def test_profile_observations_merge_meaning_and_rank_by_count():
+    note = {
+        "profile": [
+            {
+                "text": "Coordinates the warehouse",
+                "source_ids": ["messages:a"],
+                "as_of": None,
+                "status": "current",
+            },
+            {
+                "text": "Runs the warehouse",
+                "source_ids": ["messages:b"],
+                "as_of": None,
+                "status": "current",
+            },
+            {
+                "text": "Maybe a manager",
+                "source_ids": ["messages:c"],
+                "as_of": None,
+                "status": "uncertain",
+            },
+        ]
+    }
+    candidates = analysis.profile_candidates([note, note])
+    assert [item["count"] for item in candidates] == [2, 2]
+    merged = analysis.profile_observations(candidates, [[1.0, 0.0], [0.99, 0.01]])
+    assert len(merged) == 1 and merged[0]["count"] == 4
+    assert merged[0]["source_ids"] == ["messages:a", "messages:b"]
+
+
+def test_memory_and_relation_facts_are_clean_sentences():
+    note = {
+        "memories": [
+            {
+                "text": "I prefer morning pickups.",
+                "source_ids": ["messages:a"],
+                "as_of": "2025-01-02",
+                "status": "current",
+            },
+            {
+                "text": "Maybe moving teams.",
+                "source_ids": ["messages:b"],
+                "as_of": None,
+                "status": "uncertain",
+            },
+        ]
+    }
+    facts = analysis.memory_facts([note, note], "zh-CN")
+    assert {fact["text"] for fact in facts} == {
+        "[2025-01-02] I prefer morning pickups.",
+        "[待确认信息] Maybe moving teams.",
+    }
+    assert {fact["supported"] for fact in facts} == {True, False}
+    relation = analysis.relation_fact(
+        "person:ou_peer",
+        {"name": "Colleague", "last_seen": "2025-03-05T08:00:00+00:00"},
+        {"role": "华东仓运营", "topics": "提货时间", "tone": "直接、简短"},
+        ["messages:a"],
+        "zh-CN",
+    )
+    assert (
+        relation["text"]
+        == "Colleague：华东仓运营。常和我聊：提货时间。我和对方沟通时：直接、简短。最近一次交流：2025-03-05。"
+    )
+    for text in [relation["text"], *[fact["text"] for fact in facts]]:
+        assert "{" not in text and "source" not in text
+
+
+def test_topic_markdown_repeats_category_and_title_on_the_first_line():
+    topic = {
+        "category": "客户与报价",
+        "title": "报价规则",
+        "scope": "华东客户",
+        "sections": [
+            {
+                "text": "按美元报价",
+                "source_ids": ["messages:a"],
+                "as_of": "2025-03-01",
+                "status": "current",
+            },
+            {
+                "text": "以前按人民币",
+                "source_ids": ["messages:b"],
+                "as_of": None,
+                "status": "historical",
+            },
+        ],
+    }
+    markdown = analysis.topic_markdown(topic, "zh-CN")
+    assert markdown.splitlines()[0] == "客户与报价｜报价规则"
+    assert "## 现行要点\n\n- [2025-03-01] 按美元报价" in markdown
+    assert "## 历史变化" in markdown and "## 未定与冲突" not in markdown
+    assert markdown.endswith("来源数：2") and "messages:a" not in markdown
+
+
+def test_draft_keeps_independent_resources_and_only_referenced_evidence():
+    materials = [source("messages:a", "Body A"), source("messages:unused", "Unused")]
+    draft = analysis.build_draft(
+        topics=[
+            {
+                "title": "Pricing",
+                "category": "Sales",
+                "scope": "",
+                "points": [
+                    {
+                        "text": "Rule",
+                        "source_ids": ["messages:a"],
+                        "as_of": None,
+                        "status": "current",
+                    }
+                ],
+            }
+        ],
+        facts=[],
+        persona={"prompt": "", "error": "NO_PERSONA_EVIDENCE"},
+        observations=[],
+        materials=materials,
+    )
+    assert draft["persona_error"] == "NO_PERSONA_EVIDENCE"
+    assert draft["categories"] == ["Sales"] and draft["work_topics"] == ["Pricing"]
+    assert draft["knowledge"][0]["sections"][0]["heading"] == "现行要点"
+    assert [entry["source_id"] for entry in draft["evidence"]] == ["messages:a"]
+    assert len(draft["revision"]) == 64
+
+
+def test_collection_stats_count_coverage_without_source_content():
+    materials = [
+        group_message("messages:1", "secret body one"),
+        source(
+            "messages:2",
+            "secret body two",
+            context="chat-p",
+            chat_type="p2p",
+            peer_id="ou_peer",
+        ),
+    ]
+    stats = analysis.collection_stats(materials)
+    assert stats["sources"]["messages"] == 2 and stats["chat"]["group_ratio"] == 0.5
+    assert stats["coverage"]["peer_id_in_p2p"] == 1.0
+    assert stats["extraction_windows"] == 1
+    serialized = json.dumps(stats)
+    for hidden in ("secret", "Fixture ops group", "ou_peer", "messages:1"):
+        assert hidden not in serialized
+    assert analysis.collection_stats([])["extraction_windows"] == 0

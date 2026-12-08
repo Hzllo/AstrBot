@@ -40,7 +40,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     data: null as VirtualPersonStatus | null,
     task: null as VirtualPersonTask | null,
     selectedProviderId: '',
-    collectOnly: false,
+    applyToEmployee: true,
     personaPrompt: '',
     memoryFactIds: [] as string[],
     draftRevision: '',
@@ -72,6 +72,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
       state.draftRevision = revision;
       state.personaPrompt = task.review.persona_prompt;
       state.memoryFactIds = [...task.review.memory_fact_ids];
+      state.applyToEmployee = task.review.apply_to_employee;
     } else if (task?.id !== state.task?.id || revision !== state.draftRevision) {
       state.draftRevision = revision;
       state.personaPrompt = task?.draft?.persona_prompt || '';
@@ -173,6 +174,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
       persona_prompt: state.personaPrompt,
       memory_fact_ids: [...state.memoryFactIds],
       expected_revision: state.draftRevision,
+      apply_to_employee: state.applyToEmployee,
     };
     await perform('apply', signal => api.apply(taskId, body, signal));
   }
@@ -181,7 +183,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     const providerId = state.selectedProviderId;
     const provider = state.data?.providers.find(item => item.id === providerId);
     if (!state.data?.account.authorized || !provider || virtualPersonRunning(state.task)) return;
-    await perform('start', signal => api.start(providerId, state.collectOnly, signal));
+    await perform('start', signal => api.start(providerId, signal));
   }
 
   async function cancel() {
@@ -194,7 +196,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     const providerId = state.selectedProviderId;
     if (!state.task?.can_use_collected || !state.data?.providers.some(provider => provider.id === providerId)) return;
     const taskId = state.task.id;
-    await perform('useCollected', signal => api.useCollected(taskId, providerId, signal));
+    await perform('useCollected', signal => api.useCollected(taskId, providerId, state.applyToEmployee, signal));
   }
 
   async function retry(confirmDiscard?: () => Promise<boolean>) {

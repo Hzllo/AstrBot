@@ -81,8 +81,8 @@ export const virtualPersonApi: VirtualPersonApi = {
   status(signal) {
     return typed<VirtualPersonStatus>(openApiV1.getVirtualPersonStatus({ signal }));
   },
-  start(providerId, collectOnly, signal) {
-    return typed<VirtualPersonTask>(openApiV1.startVirtualPersonTask({ body: { provider_id: providerId, collect_only: collectOnly }, signal }));
+  start(providerId, signal) {
+    return typed<VirtualPersonTask>(openApiV1.startVirtualPersonTask({ body: { provider_id: providerId }, signal }));
   },
   task(taskId, signal) {
     return typed<VirtualPersonTask>(openApiV1.getVirtualPersonTask({ path: { task_id: taskId }, signal }));
@@ -93,8 +93,8 @@ export const virtualPersonApi: VirtualPersonApi = {
   retry(taskId, signal) {
     return typed<VirtualPersonTask>(openApiV1.retryVirtualPersonTask({ path: { task_id: taskId }, signal }));
   },
-  useCollected(taskId, providerId, signal) {
-    return typed<VirtualPersonTask>(openApiV1.useCollectedVirtualPersonTask({ path: { task_id: taskId }, body: { provider_id: providerId }, signal }));
+  useCollected(taskId, providerId, applyToEmployee, signal) {
+    return typed<VirtualPersonTask>(openApiV1.useCollectedVirtualPersonTask({ path: { task_id: taskId }, body: { provider_id: providerId, apply_to_employee: applyToEmployee }, signal }));
   },
   apply(taskId, body, signal) {
     return typed<VirtualPersonTask>(openApiV1.applyVirtualPersonTask({ path: { task_id: taskId }, body, signal }));

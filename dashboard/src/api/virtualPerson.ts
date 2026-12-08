@@ -18,6 +18,7 @@ export interface VirtualPersonEvidenceClaim {
 export interface VirtualPersonKnowledge {
   id: string;
   title: string;
+  category: string;
   scope: string;
   sections: (VirtualPersonEvidenceClaim & { heading: string })[];
 }
@@ -40,14 +41,12 @@ export interface VirtualPersonOutput {
 export interface VirtualPersonDraft {
   revision: string;
   persona_prompt: string;
-  persona_error: 'PERSONA_TOO_LARGE' | 'CURATION_REQUIRED' | null;
+  persona_error: 'NO_PERSONA_EVIDENCE' | 'PERSONA_TOO_LONG' | 'PERSONA_GENERATION_FAILED' | 'CURATION_REQUIRED' | null;
   knowledge: VirtualPersonKnowledge[];
-  profile: (VirtualPersonEvidenceClaim & { kind: 'identity' | 'responsibility' | 'capability' | 'work_context' })[];
-  style: { trait: string; scope: string; examples: { source_id: string; quote: string }[] }[];
-  responsibilities: string[];
-  capabilities: string[];
+  categories: string[];
+  profile: VirtualPersonEvidenceClaim[];
   work_topics: string[];
-  facts: (VirtualPersonEvidenceClaim & { id: string; supported: boolean })[];
+  facts: (VirtualPersonEvidenceClaim & { id: string; supported: boolean; kind?: 'memory' | 'relation' })[];
   examples: { text: string; source_id: string }[];
   evidence: { source_id: string; title: string; url: string | null; created_at: string | null; excerpt: string }[];
 }
@@ -64,15 +63,15 @@ export interface VirtualPersonTask {
   progress: VirtualPersonProgress;
   issues: { source: string; code: string; count: number }[];
   draft: VirtualPersonDraft | null;
-  review: { persona_prompt: string; memory_fact_ids: string[] } | null;
+  review: { persona_prompt: string; memory_fact_ids: string[]; apply_to_employee: boolean } | null;
   outputs: Record<'persona' | 'knowledge_base' | 'memory', VirtualPersonOutput>;
   can_apply: boolean;
   can_retry: boolean;
   can_use_collected: boolean;
   use_collected: boolean;
-  collect_only?: boolean;
-  // Counts and ratios from a collect-only dry run; never source content.
-  collection_stats?: Record<string, unknown> | null;
+  // Frozen one-year collection window; null for tasks created before it existed.
+  window: { start: string; end: string; documents_outside_window: number; documents_undated: number } | null;
+  employee_profiles?: string[];
 }
 
 export interface VirtualPersonStatus {
@@ -86,16 +85,17 @@ export interface VirtualPersonApply {
   persona_prompt?: string;
   memory_fact_ids?: string[];
   expected_revision?: string;
+  apply_to_employee?: boolean;
 }
 
 type Response<T> = Promise<{ data: ApiEnvelope<T> }>;
 
 export interface VirtualPersonApi {
   status(signal?: AbortSignal): Response<VirtualPersonStatus>;
-  start(providerId: string, collectOnly: boolean, signal?: AbortSignal): Response<VirtualPersonTask>;
+  start(providerId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   task(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   cancel(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   retry(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
-  useCollected(taskId: string, providerId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
+  useCollected(taskId: string, providerId: string, applyToEmployee: boolean, signal?: AbortSignal): Response<VirtualPersonTask>;
   apply(taskId: string, body: VirtualPersonApply, signal?: AbortSignal): Response<VirtualPersonTask>;
 }

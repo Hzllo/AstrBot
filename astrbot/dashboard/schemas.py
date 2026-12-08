@@ -51,21 +51,22 @@ class MemorySettingsRequest(BaseModel):
 class VirtualPersonStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider_id: str = Field(min_length=1, max_length=128)
-    collect_only: bool = False
 
 
 class VirtualPersonUseCollectedRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider_id: str = Field(min_length=1, max_length=128)
+    apply_to_employee: bool = True
 
 
 class VirtualPersonApplyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    persona_prompt: str | None = Field(default=None, min_length=0, max_length=32000)
+    persona_prompt: str | None = Field(default=None, min_length=0, max_length=3000)
     memory_fact_ids: (
         list[Annotated[str, Field(min_length=1, max_length=128)]] | None
     ) = None
     expected_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    apply_to_employee: bool | None = None
 
 
 class MemoryFileWriteRequest(BaseModel):

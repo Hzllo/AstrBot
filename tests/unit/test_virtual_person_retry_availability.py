@@ -5,6 +5,7 @@ import json
 import pytest
 
 from astrbot.core.provider.entities import LLMResponse
+from astrbot.dashboard.services import virtual_person_analysis as analysis
 from tests.unit.test_virtual_person_service import host as host
 from tests.unit.test_virtual_person_service import settled
 
@@ -15,11 +16,14 @@ async def test_no_persona_evidence_is_a_terminal_result_not_unfinished_work(host
         return LLMResponse(
             role="assistant",
             completion_text=json.dumps(
-                {kind: [] for kind in ("knowledge", "profile", "style", "memories")}
+                {kind: [] for kind in analysis.KINDS}
             ),
         )
 
     host.model.text_chat = no_evidence
+    # Without owner-authored lines there is nothing to describe a persona from.
+    for page in host.employee.pages["messages"]:
+        page["items"] = [item for item in page["items"] if item["sender_id"] != "employee"]
     task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     assert isinstance(ready["can_retry"], bool)

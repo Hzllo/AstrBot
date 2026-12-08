@@ -228,9 +228,8 @@
       "memory": "長期記憶"
     },
     "summary": {
-      "responsibilities": "業務上の役割",
-      "capabilities": "根拠のある能力",
-      "work_topics": "業務の話題"
+      "categories": "知識の分類",
+      "work_topics": "知識トピック"
     },
     "states": {
       "collecting": "資料を収集中",
@@ -259,8 +258,8 @@
       "paused": "進捗を保存し、再開を待っています",
       "cancelled": "以降の処理を中止しました",
       "finishing_collection": "現在のページを保存してから取得済み資料を処理します",
-      "collected": "取得が完了しました。抽出は行っていません。詳細で統計を確認できます",
-      "consolidating": "テーマと長期的事実を統合中"
+      "consolidating": "テーマと長期的事実を統合中",
+      "TASK_SUPERSEDED": "この実行は停止済みです。「再初期化」で 1 年の期間を取得し直してください"
     },
     "outputStates": {
       "pending": "適用待ち",
@@ -321,7 +320,7 @@
       "DOCUMENT_BODY_UNAVAILABLE": "文書の本文が空、または読み取れません",
       "DOCUMENT_PARTIAL": "文書の一部のみ取得できました",
       "MEETING_ARTIFACTS_UNAVAILABLE": "読み取れる議事録が返りませんでした",
-      "TASK_SUPERSEDED": "この処理は新しい初期化結果に置き換えられました。過去の結果は表示できますが、上書きは再開できません。",
+      "TASK_SUPERSEDED": "この実行は停止済みで、続行や再試行はできません。旧バージョンの資料（1 年の期間で取得されていない）か、より新しい実行に引き継がれています。「再初期化」を使ってください。人格・ナレッジベース・記憶に保存済みの内容は影響を受けません。",
       "APPLICATION_PUBLISH_FAILED": "リソースの保存を開始できませんでした。後でもう一度お試しください。",
       "DOCUMENT_CONFLICT": "業務ナレッジベースの文書に手動の変更があります。内容は保持されています。先に競合を解消してください。",
       "OUTPUT_INTERRUPTED": "この保存処理は中断しました。進捗と受領記録は保持され、未完了分を再試行できます。",
@@ -330,25 +329,25 @@
       "NO_VALID_ANALYSIS": "利用できる抽出結果がありません。原資料は保持されています。モデルを確認して再試行してください。",
       "CONSOLIDATION_PARTIAL": "一部の統合が失敗しました。検証済み候補は保持され、未完了分を再試行できます。",
       "CONSOLIDATION_ROUTING_FAILED": "テーマの統合が完了しませんでした。検証済み候補と出典は保持されています。再試行してください。",
-      "PERSONA_TOO_LARGE": "本人像が大きすぎるためプロンプトを生成していません。短縮するか、空欄で他の資源を先に保存できます。",
       "NO_PERSONA_EVIDENCE": "本人像を生成する根拠が不足しています。他の資源は保存できます。",
-      "PERSONA_WRITE_FAILED": "人格を保存できませんでした。"
+      "PERSONA_WRITE_FAILED": "人格を保存できませんでした。",
+      "PERSONA_TOO_LONG": "生成した人格が 1 回の修正後も 3,000 文字を超えたため、人格は作成していません。再試行するか、空のまま他の資源を保存できます。",
+      "PERSONA_GENERATION_FAILED": "生成した人格が検証に通らなかったため、人格は作成していません。再試行するか、空のまま他の資源を保存できます。",
+      "EMPLOYEE_BINDING_FAILED": "人格とナレッジベースは保存しましたが、Feishu デジタル社員の設定に適用できませんでした。ボット設定で手動で選択してください。"
     },
     "taskAccount": "今回の社員アカウント：{name}",
     "retryDraftConfirm": "未完了の情報源を再取得すると下書きを作り直し、未適用の人格編集と事実の選択を置き換えます。続けますか？",
     "useCollected": "取得済み資料から生成して保存",
     "useCollectedHint": "追加取得を止め、取得済み資料を抽出・統合してから人格、テーマ別知識、選別した記憶を再確認なしで保存します。失敗バッチは別表示され、検証済み結果は利用できます。",
-    "collectOnly": "取得と集計のみ（ドライラン、抽出しない）",
-    "collectionStats": "ドライラン統計（数値のみ）",
     "retryHint": "今回のモデルを使い、未完了の収集を続けるか、失敗した分析・保存を再試行します。完了した結果は保持されます。",
     "retryCollectedHint": "今回のモデルを使い、追加収集を行わず、取得済み資料の分析・保存のみを再試行します。完了した結果は保持されます。",
     "manageModels": "モデルプロバイダーを管理",
     "taskModel": "今回のモデル：{model}",
-    "resourceHint": "ここでは今回の分析モデルのみを選択します。生成したペルソナと業務ナレッジベースは、各 Bot の既存設定で選択して利用します。長期記憶はこの端末で共有されます。",
+    "resourceHint": "ここでは今回の分析モデルだけを選びます。保存時に「Feishu デジタル社員に適用」を選ぶと、生成した人格と業務ナレッジベースをそのまま使います。長期記憶はこの端末で共有されます。",
     "draftModelHint": "この草稿は今回のモデルで生成されました。そのモデルを選び直して確認・保存するか、取得済み資料から新しく選んだモデルで生成して保存してください。",
     "progressStages": {
       "analysis": "分割分析",
-      "merge": "要約の統合",
+      "merge": "トピック・関係・人格",
       "knowledge_base": "テーマ別知識の登録",
       "memory": "記憶の抽出"
     },
@@ -362,25 +361,24 @@
     "phaseProgressHint": "段階ごとに失敗バッチを含む件数を表示します。知識テーマ数は原文メッセージ数とは異なり、記憶件数は処理済み要約数です。",
     "parallelSaveHint": "抽出した人格、テーマ別知識、記憶を個別に保存します。中断した処理は再試行でき、完了結果は保持されます。",
     "promptOptional": "利用できる人格プロンプトが生成されなかった場合は、空欄のままトピック知識と長期記憶を先に保存できます。",
-    "promptTooLong": "人格プロンプトは32,000文字以内に短縮してから保存してください。",
-    "knowledge": "整理した業務知識（{count}テーマ）",
+    "promptTooLong": "人格プロンプトは 3,000 文字以内にしてください。短くしてから保存してください。",
+    "knowledge": "整理した業務知識（{count} トピック、{categories} 分類）",
     "knowledgeHint": "原文をメッセージ単位で登録せず、根拠と日付を残して業務テーマごとに整理します。",
     "noKnowledge": "十分な根拠のある業務知識はありません。原資料は保持されます。",
-    "profileEvidence": "本人像の根拠（{count}件）",
-    "styleEvidence": "表現の根拠（{count}件）",
-    "sampleOnly": "本人の表現例",
+    "profileEvidence": "本人に関する観察（{count} 件）",
     "scopeLabel": "範囲：{scope}",
     "asOfLabel": "根拠の日付",
-    "profileKinds": {
-      "identity": "身元",
-      "responsibility": "職務",
-      "capability": "能力",
-      "work_context": "業務背景"
-    },
     "evidenceStates": {
       "current": "現行",
       "historical": "過去",
       "uncertain": "要確認"
-    }
+    },
+    "applyToEmployee": "Feishu デジタル社員に適用",
+    "applyToEmployeeHint": "生成した人格と業務ナレッジベースを、デジタル社員が使う設定プロファイルに設定します。既定の設定を使っている場合は専用のコピーを先に作るため、他のボットには影響しません。",
+    "employeeApplied": "デジタル社員の設定に適用しました：{names}",
+    "window": "取得期間：{start} ～ {end}",
+    "windowSkipped": "期間外でスキップした文書 {outside} 件 · 時刻なしでスキップ {undated} 件",
+    "personaLength": "人格の長さ：{count} / 3,000 文字",
+    "categoryLabel": "分類：{category}"
   }
 }

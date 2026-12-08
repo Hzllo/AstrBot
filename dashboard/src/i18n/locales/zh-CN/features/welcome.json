@@ -228,9 +228,8 @@
       "memory": "长期记忆"
     },
     "summary": {
-      "responsibilities": "工作职责",
-      "capabilities": "有依据的能力描述",
-      "work_topics": "工作主题"
+      "categories": "知识分类",
+      "work_topics": "知识专题"
     },
     "states": {
       "collecting": "正在收集资料",
@@ -259,8 +258,8 @@
       "paused": "已保存进度，等待继续",
       "cancelled": "已取消后续处理",
       "finishing_collection": "正在保存当前页，随后使用已获取资料",
-      "collected": "资料已收集完毕，未进入提炼；可查看详情里的统计",
-      "consolidating": "正在归并主题与长期事实"
+      "consolidating": "正在归并主题与长期事实",
+      "TASK_SUPERSEDED": "本轮已停用，请点“重新初始化”按一年窗口重新采集"
     },
     "outputStates": {
       "pending": "等待应用",
@@ -321,7 +320,7 @@
       "DOCUMENT_BODY_UNAVAILABLE": "文档正文为空或无法读取",
       "DOCUMENT_PARTIAL": "文档仅返回部分内容",
       "MEETING_ARTIFACTS_UNAVAILABLE": "会议没有返回可读取的纪要产物",
-      "TASK_SUPERSEDED": "本轮已被更新的初始化结果取代，可查看历史结果，不能继续覆盖。",
+      "TASK_SUPERSEDED": "本轮已停用，不能继续或重试：它的资料来自旧版本（没有按一年窗口采集），或已有更新的一轮初始化接替。请点“重新初始化”；已经保存到人格、知识库和记忆的内容不受影响。",
       "APPLICATION_PUBLISH_FAILED": "本次资源保存未能开始，请稍后重试。",
       "DOCUMENT_CONFLICT": "工作知识文档已被手工修改，原文已保留，请先处理冲突。",
       "OUTPUT_INTERRUPTED": "本项已中止，进度与回执已保留，可重试未完成部分。",
@@ -330,25 +329,25 @@
       "NO_VALID_ANALYSIS": "本轮尚无可用的提炼结果，原始资料已保留，请检查模型后重试。",
       "CONSOLIDATION_PARTIAL": "部分归并失败，已验证的候选内容已保留，可重试未完成部分。",
       "CONSOLIDATION_ROUTING_FAILED": "主题归并未完成，已验证的候选与来源已保留，请重试。",
-      "PERSONA_TOO_LARGE": "画像信息过多，暂未生成提示词；可精简提示词，或留空先保存其他资源。",
       "NO_PERSONA_EVIDENCE": "没有足够的本人画像依据，本轮不生成人格；其他资源可继续保存。",
-      "PERSONA_WRITE_FAILED": "人格设定未完成保存。"
+      "PERSONA_WRITE_FAILED": "人格设定未完成保存。",
+      "PERSONA_TOO_LONG": "生成的人格超过 3,000 字，纠正一次后仍超限，本轮未生成人格；可重试，或留空先保存其他资源。",
+      "PERSONA_GENERATION_FAILED": "人格生成未通过校验，本轮未生成人格；可重试，或留空先保存其他资源。",
+      "EMPLOYEE_BINDING_FAILED": "人格和知识库已保存，但未能应用到飞书数字员工的配置，请在机器人配置中手动选择。"
     },
     "taskAccount": "本轮员工：{name}",
     "retryDraftConfirm": "重新读取未完成来源会重新生成草稿，当前未应用的人格编辑和事实选择将被替换。是否继续？",
     "useCollected": "使用已获取资料生成并保存",
     "useCollectedHint": "停止后续采集，先提炼和归并现有资料，再自动保存人格、主题知识和筛选后的记忆，无需再次审阅。失败批次会单独列出，已验证部分仍可使用。",
-    "collectOnly": "只采集并统计（干跑，不进入提炼）",
-    "collectionStats": "干跑统计（只含数字）",
     "retryHint": "沿用本轮模型继续未完成的采集，或重试失败的分析和写入；已完成结果会保留。",
     "retryCollectedHint": "沿用本轮模型，仅重试已获取资料的分析和写入，不再采集；已完成结果会保留。",
     "manageModels": "管理模型提供商",
     "taskModel": "本轮模型：{model}",
-    "resourceHint": "此处只选择本轮分析模型。生成的人格和工作知识库由各 Bot 在原有配置中自行选择使用；长期记忆由本机共享。",
+    "resourceHint": "此处只选择本轮分析模型。保存时可勾选“应用到飞书数字员工”，让数字员工直接使用生成的人格和工作知识库；长期记忆由本机共享。",
     "draftModelHint": "当前草稿由本轮模型生成。请选回该模型后审阅保存；要改用当前所选模型，请使用已获取资料重新生成并保存。",
     "progressStages": {
       "analysis": "分批归纳",
-      "merge": "汇总合并",
+      "merge": "专题、关系与人格",
       "knowledge_base": "主题知识入库",
       "memory": "记忆提炼"
     },
@@ -362,25 +361,24 @@
     "phaseProgressHint": "各阶段独立计数，失败批次单独列出。主题知识数量不是原始消息数量；记忆计数是已处理的摘要数。",
     "parallelSaveHint": "提炼后的人格、主题知识与记忆分别保存。已中止项可重试，已完成结果保留。",
     "promptOptional": "未生成可用的人格提示词时，可留空并先保存主题知识与长期记忆。",
-    "promptTooLong": "人格提示词不能超过 32,000 个字符，请精简后保存。",
-    "knowledge": "整理后的工作知识（{count} 个主题）",
+    "promptTooLong": "人格提示词不能超过 3,000 字，请精简后保存。",
+    "knowledge": "整理后的工作知识（{count} 个专题，{categories} 个分类）",
     "knowledgeHint": "按业务主题归并资料，保留依据与时效，不把原始消息逐条入库。",
     "noKnowledge": "本轮没有足够依据形成工作知识；原始资料仍会保留。",
-    "profileEvidence": "画像依据（{count} 项）",
-    "styleEvidence": "表达依据（{count} 项）",
-    "sampleOnly": "本人表达样本",
+    "profileEvidence": "身份观察（{count} 项）",
     "scopeLabel": "范围：{scope}",
     "asOfLabel": "依据日期",
-    "profileKinds": {
-      "identity": "身份",
-      "responsibility": "职责",
-      "capability": "能力",
-      "work_context": "工作背景"
-    },
     "evidenceStates": {
       "current": "现行",
       "historical": "历史",
       "uncertain": "待确认"
-    }
+    },
+    "applyToEmployee": "应用到飞书数字员工",
+    "applyToEmployeeHint": "把生成的人格和工作知识库设到飞书数字员工所用的配置档案上；如果它在用默认配置，会先复制一份专用配置，不影响其他 Bot。",
+    "employeeApplied": "已应用到数字员工配置：{names}",
+    "window": "采集窗口：{start} 至 {end}",
+    "windowSkipped": "窗口外跳过文档 {outside} 份 · 没有时间跳过 {undated} 份",
+    "personaLength": "人格长度：{count} / 3,000 字",
+    "categoryLabel": "分类：{category}"
   }
 }

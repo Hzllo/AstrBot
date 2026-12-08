@@ -121,28 +121,36 @@ async def owned_document(host, key="messages:legacy", *, text="Old raw fixture")
 
 
 @pytest.mark.asyncio
-async def test_curated_topic_imports_business_markdown_and_source_metadata_only(
+async def test_curated_topic_imports_business_markdown_without_source_metadata(
     curated,
 ):
     host = curated
+    host.record["draft"]["knowledge"][0]["category"] = "Warehouse"
     output = await import_topics(host)
     documents = await host.kb.list_documents()
     assert len(documents) == 1
-    assert documents[0].doc_name == "Shipment pricing 0.md"
+    assert documents[0].doc_name == "Warehouse｜Shipment pricing 0.md"
     text = await document_text(host.kb, documents[0].doc_id)
-    assert "Validate the shipment cost before confirmation." in text
-    assert "RAW_NOISE_MUST_STAY_IN_ARCHIVE" not in text
+    assert text.startswith("Warehouse｜Shipment pricing 0")
     for value in (
-        "messages:source",
-        "2026-01-01T08:00:00+00:00",
-        "2026-01-02T08:00:00+00:00",
-        "https://example.com/source",
+        "Validate the shipment cost before confirmation.",
         "2026-01-02",
         "Warehouse operations",
+        "来源数：1",
     ):
         assert value in text
+    # Provenance stays in the draft and the owner ledger, not in retrieved chunks.
+    for value in (
+        "RAW_NOISE_MUST_STAY_IN_ARCHIVE",
+        "messages:source",
+        "https://example.com/source",
+        "2026-01-01T08:00:00+00:00",
+    ):
+        assert value not in text
     assert output["status"] == "completed" and output["completed"] == 1
-    assert host.sources[0]["text"].startswith("RAW_NOISE_MUST_STAY_IN_ARCHIVE")
+    assert host.owner["documents"]["knowledge:" + topic()["id"]]["source_ids"] == [
+        "messages:source"
+    ]
 
 
 @pytest.mark.asyncio

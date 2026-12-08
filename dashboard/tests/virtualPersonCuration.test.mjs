@@ -44,16 +44,22 @@ test('curated business content is escaped and provenance never makes executable 
   const claim = { source_ids: ['messages:1', 'messages:2'], as_of: '2026-12-03', status: 'historical' };
   const meta = component('VirtualPersonEvidenceMeta', { claim, evidence }, 'calendarDate, sourceTitle, sourceUrl, t', 'en-US');
   const draft = {
-    knowledge: [{ id: 'topic-1', title: 'Appointment policy', scope: 'Operations', sections: [{ ...claim, heading: 'Prior rule', text: '<img src=x onerror=alert(1)>\nBook before 16:00.' }] }],
+    knowledge: [{ id: 'topic-1', title: 'Appointment policy', category: '<script>example()</script>', scope: 'Operations', sections: [
+      { ...claim, heading: 'History of changes', text: '<img src=x onerror=alert(1)>\nBook before 16:00.' },
+      { ...claim, heading: 'History of changes', text: 'Second dated change.' },
+    ] }],
+    categories: ['<script>example()</script>'],
     profile: [],
-    style: [{ trait: '', scope: 'Operations', examples: [{ source_id: 'messages:1', quote: '<script>example()</script>' }] }],
     evidence,
   };
-  const review = component('VirtualPersonCuration', { draft }, 't, sourceTitle', 'en-US', { VirtualPersonEvidenceMeta: meta });
+  const review = component('VirtualPersonCuration', { draft }, 't', 'en-US', { VirtualPersonEvidenceMeta: meta });
   const html = await renderToString(createSSRApp(review));
   assert.match(html, /Appointment policy/);
+  assert.match(html, /1 topics, 1 categories/);
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
   assert.match(html, /&lt;script&gt;example\(\)&lt;\/script&gt;/);
+  // Points under the same heading show that heading once.
+  assert.equal(html.match(/History of changes/g).length, 1);
   assert.match(html, /href="https:\/\/example.com\/policy"[^>]*rel="noopener noreferrer"/);
   assert.match(html, /&lt;unsafe source&gt;/);
   assert.doesNotMatch(html, /<img|<script|href="javascript:/);

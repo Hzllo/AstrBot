@@ -9,6 +9,8 @@ import pytest
 from test_virtual_person_service import (
     bounded_analysis_response,
     enable_memory,
+    fresh_lines,
+    is_extraction,
     material,
     page,
     settled,
@@ -46,6 +48,8 @@ def configure_sources(host, monkeypatch):
                 material(f"messages:terminal-{index}", str(index) * 6000)
                 for index in range(6)
             ]
+            # A short owner reply gives the persona a speaking sample.
+            + [material("messages:terminal-short", "Short owner reply.")]
         )
     ]
     host.employee.pages["documents"] = [page()]
@@ -68,18 +72,20 @@ async def test_analysis_failures_finish_before_curated_outputs_and_retry_only_fa
     upload = kb_mgr.KBHelper.upload_documents
 
     async def summarize(**kwargs):
-        payload = json.loads(kwargs["prompt"])
         if not approved:
             entered.set()
             await release.wait()
-        if "materials" in payload:
-            calls[module._analysis_key(host.model, payload)] += 1
-            source_id = payload["materials"][0]["source_id"]
-            if fail and (all_failed or source_id == "messages:terminal-0"):
+        if is_extraction(kwargs):
+            key = module._analysis_key(
+                host.model, kwargs["prompt"], analysis_module.EXTRACTION_PROMPT
+            )
+            calls[key] += 1
+            first = fresh_lines(kwargs)[0]["text"]
+            if fail and (all_failed or first.startswith("0")):
                 if failure == "validation":
                     return LLMResponse(role="assistant", completion_text="invalid-json")
                 raise ConnectionError("Synthetic analysis transport failure")
-        return bounded_analysis_response(payload)
+        return bounded_analysis_response(kwargs)
 
     async def upload_documents(kb, documents, **kwargs):
         record = host.service._tasks[task["id"]]
@@ -154,11 +160,10 @@ async def test_curated_output_interruption_settles_active_outputs_and_reuses_rec
     upload = kb_mgr.KBHelper.upload_documents
 
     async def summarize(**kwargs):
-        payload = json.loads(kwargs["prompt"])
-        response = bounded_analysis_response(payload)
-        if "materials" in payload:
+        response = bounded_analysis_response(kwargs)
+        if is_extraction(kwargs):
             value = json.loads(response.completion_text)
-            value["knowledge"][0]["title"] = payload["materials"][0]["source_id"]
+            value["knowledge"][0]["topic"] = fresh_lines(kwargs)[0]["text"][:20]
             response.completion_text = json.dumps(value)
         return response
 

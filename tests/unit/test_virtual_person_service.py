@@ -2,7 +2,9 @@
 
 import asyncio
 import copy
+import hashlib
 import json
+import re
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -108,86 +110,119 @@ class EmployeeFixture:
         return copy.deepcopy(self.pages[source][(cursor or {}).get("page", 0)])
 
 
-def fixture_model_value(payload):
-    result = {kind: [] for kind in ("knowledge", "profile", "style", "memories")}
-    if "candidates" in payload:
-        for candidate in payload["candidates"]:
-            kind, value = candidate["kind"], copy.deepcopy(candidate["value"])
-            if kind == "knowledge":
-                for section in value["sections"]:
-                    section["input_ids"] = [candidate["id"]]
-            elif kind == "style":
-                value = {
-                    "trait": value["trait"],
-                    "scope": value["scope"],
-                    "input_ids": [candidate["id"]],
+def transcript_lines(prompt):
+    """Read a compact transcript's numbered lines the way the model sees them."""
+    result = []
+    for match in re.finditer(
+        r"^#(\d+)( \(上文\))?(?: \[[^\]]*\])? ?([^\n]*)", prompt, re.MULTILINE
+    ):
+        speaker, _, text = match[3].partition(": ")
+        result.append(
+            {
+                "ref": int(match[1]),
+                "context": bool(match[2]),
+                "owner": speaker == "我",
+                "automation": speaker.endswith("(自动)"),
+                "text": text if speaker else "",
+            }
+        )
+    return result
+
+
+def fixture_model_value(system_prompt, prompt):
+    if system_prompt.startswith(analysis_module.TOPIC_PROMPT):
+        points = json.loads(prompt)["points"]
+        return {
+            "title": points[0]["topic"],
+            "scope": "",
+            "points": [
+                {
+                    "text": point["text"],
+                    "input_ids": [point["id"]],
+                    "as_of": point["as_of"],
+                    "status": point["status"],
                 }
-            else:
-                value["input_ids"] = [candidate["id"]]
-            result[kind].append(value)
-        return result
-    materials = payload["materials"]
-    references = list(dict.fromkeys(item["source_id"] for item in materials))
-    if references:
+                for point in points
+            ],
+        }
+    if system_prompt.startswith(analysis_module.CATEGORY_PROMPT):
+        numbers = [int(line.partition(".")[0]) for line in prompt.splitlines()]
+        return {"categories": [{"name": "Fixture category", "topics": numbers}]}
+    if system_prompt.startswith(analysis_module.RELATION_PROMPT):
+        notes = json.loads(prompt)["notes"]
+        return {key: notes[0][key] for key in ("role", "topics", "tone")}
+    if system_prompt.startswith(analysis_module.PERSONA_PROMPT):
+        sample = json.loads(prompt)["samples"][0]
+        quote = sample["text"][:80]
+        if "." in quote:
+            quote = quote.partition(".")[0] + "."
+        return {
+            "who": "Fixture Employee, fixture work",
+            "personality": ["Direct", "Calm", "Careful"],
+            "reply": {
+                "length": "Short replies.",
+                "tone": "Plain wording.",
+                "address": "Uses names.",
+                "group_private": "Shorter in groups.",
+                "uncertain": "Confirms first.",
+            },
+            "examples": [
+                {
+                    "situation": "Reply",
+                    "sample": sample["id"],
+                    "quote": quote,
+                }
+            ],
+        }
+    assert system_prompt.startswith(analysis_module.EXTRACTION_PROMPT)
+    result = {kind: [] for kind in analysis_module.KINDS}
+    lines = transcript_lines(prompt)
+    if lines:
         result["knowledge"] = [
             {
-                "title": "Fixture work handbook",
-                "scope": "Fixture operations",
-                "sections": [
-                    {
-                        "heading": "Reply handling",
-                        "text": "Confirm fixture work using concise, clear replies.",
-                        "source_ids": references,
-                        "as_of": None,
-                        "status": "current",
-                    }
-                ],
-            }
-        ]
-    own = next(
-        (
-            item
-            for item in materials
-            if item["owner_authored"] and not item["automation"]
-        ),
-        None,
-    )
-    if own is not None:
-        reference = [own["source_id"]]
-        result["profile"] = [
-            {
-                "kind": "responsibility",
-                "text": "Fixture work",
-                "source_ids": reference,
+                "topic": "Fixture work handbook",
+                "text": "Confirm fixture work using concise, clear replies.",
+                "refs": [line["ref"] for line in lines],
                 "as_of": None,
                 "status": "current",
             }
         ]
-        quote = own["text"][:2000]
-        if "." in quote:
-            quote = quote.partition(".")[0] + "."
-        result["style"] = [
+    own = next(
+        (line for line in lines if line["owner"] and not line["automation"]), None
+    )
+    if own is not None:
+        reference = [own["ref"]]
+        result["profile"] = [
             {
-                "trait": "Use concise, direct replies.",
-                "scope": "Fixture work",
-                "examples": [{"source_id": own["source_id"], "quote": quote}],
+                "text": "Fixture work",
+                "refs": reference,
+                "as_of": None,
+                "status": "current",
             }
         ]
         result["memories"] = [
             {
                 "text": "Prefers concise replies",
-                "source_ids": reference,
+                "refs": reference,
                 "as_of": None,
                 "status": "current",
             },
             {
                 "text": "May prefer brief status reports",
-                "source_ids": reference,
+                "refs": reference,
                 "as_of": None,
                 "status": "uncertain",
             },
         ]
     return result
+
+
+def extraction_calls(calls):
+    return [
+        call
+        for call in calls
+        if call["system_prompt"].startswith(analysis_module.EXTRACTION_PROMPT)
+    ]
 
 
 class ModelFixture:
@@ -212,7 +247,7 @@ class ModelFixture:
         return LLMResponse(
             role="assistant",
             completion_text=json.dumps(
-                fixture_model_value(json.loads(kwargs["prompt"]))
+                fixture_model_value(kwargs["system_prompt"], kwargs["prompt"])
             ),
         )
 
@@ -341,7 +376,15 @@ async def host(tmp_path, monkeypatch, database):
     await persona.initialize()
 
     async def embed(texts, **kwargs):
-        return [[1.0] + [0.0] * 511 for _ in texts]
+        # Equal texts share a direction; different texts are nearly orthogonal.
+        return [
+            [
+                byte - 127.5
+                for part in range(8)
+                for byte in hashlib.sha512(f"{part}:{text}".encode()).digest()
+            ]
+            for text in texts
+        ]
 
     embedding = SimpleNamespace(get_dim=lambda: 512, get_embeddings_batch=embed)
 
@@ -441,6 +484,44 @@ async def test_generated_resources_keep_all_bot_and_session_configuration(host):
     assert dict(host.acm.default_conf) == baseline
     assert await host.db.get_preferences(scope="umo", key="config_binding") == bindings
     assert "binding" not in result["stage"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("apply_to_employee", [True, False])
+async def test_saving_can_apply_results_to_the_employee_bot_only(
+    host, apply_to_employee
+):
+    host.core.astrbot_config["platform"].append(
+        {"id": "other-bot", "name": "Other Bot", "type": "aiocqhttp"}
+    )
+    baseline = copy.deepcopy(dict(host.acm.default_conf))
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    await host.service.apply(
+        task["id"], memory_fact_ids=[], apply_to_employee=apply_to_employee
+    )
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert dict(host.acm.default_conf) == baseline
+    assert host.acm.ucr.get_conf_id_for_umop("other-bot:GroupMessage:x") is None
+    routed = host.acm.ucr.get_conf_id_for_umop("employee-bot:GroupMessage:x")
+    if not apply_to_employee:
+        assert routed is None and "employee_profiles" not in result
+        return
+    assert result["employee_profiles"] == ["飞书数字员工 · Fixture Bot"]
+    assert routed == host.acm.ucr.get_conf_id_for_umop("employee-bot:FriendMessage:x")
+    profile = host.acm.confs[routed]
+    persona_id = result["outputs"]["persona"]["id"]
+    kb = await host.knowledge.get_kb(result["outputs"]["knowledge_base"]["id"])
+    assert profile["agent"]["config"]["persona"]["persona_id"] == persona_id
+    assert profile["kb_names"] == ["handbook", kb.kb.kb_name]
+    assert profile["agent"]["config"]["model"] == baseline["agent"]["config"]["model"]
+    # A second save reuses the employee's own profile instead of copying again.
+    repeated = await host.service.start("fixture")
+    await settled(host.service, repeated["id"])
+    await host.service.apply(repeated["id"], memory_fact_ids=[])
+    await settled(host.service, repeated["id"], ("completed", "partial", "failed"))
+    assert host.acm.ucr.get_conf_id_for_umop("employee-bot:GroupMessage:x") == routed
+    assert host.acm.confs[routed]["kb_names"] == ["handbook", kb.kb.kb_name]
 
 
 @pytest.mark.asyncio
@@ -585,7 +666,8 @@ async def test_approved_curation_defers_outputs_and_retries_saved_materials(
         kb = await host.knowledge.get_kb(result["outputs"]["knowledge_base"]["id"])
         documents = await kb.list_documents()
         assert (
-            len(documents) == 1 and documents[0].doc_name == "Fixture work handbook.md"
+            len(documents) == 1
+            and documents[0].doc_name == "Fixture category｜Fixture work handbook.md"
         )
         text = "\n".join(
             chunk["content"]
@@ -602,12 +684,11 @@ async def test_curated_topics_use_bounded_batches_after_the_shared_analysis(
     host, monkeypatch
 ):
     monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 4000)
-    monkeypatch.setattr(module, "MERGE_CHARS", 5000)
     count = 65
     host.employee.pages["messages"] = [
         page(
             [
-                material(f"messages:bulk-{index}", "Raw context retained only.")
+                material(f"messages:bulk-{index}", f"Raw context {index} retained.")
                 for index in range(count)
             ]
         )
@@ -619,25 +700,17 @@ async def test_curated_topics_use_bounded_batches_after_the_shared_analysis(
     persist = host.db.insert_preference_or_update
 
     async def summarize(**kwargs):
-        payload = json.loads(kwargs["prompt"])
-        value = fixture_model_value(payload)
-        if "materials" in payload:
+        value = fixture_model_value(kwargs["system_prompt"], kwargs["prompt"])
+        if is_extraction(kwargs):
             value["knowledge"] = [
                 {
-                    "title": "Dispatch procedure "
-                    + item["source_id"].rsplit("-", 1)[1],
-                    "scope": "Dispatch",
-                    "sections": [
-                        {
-                            "heading": "Work procedure",
-                            "text": "Validate the shipment assignment before dispatch.",
-                            "source_ids": [item["source_id"]],
-                            "as_of": None,
-                            "status": "current",
-                        }
-                    ],
+                    "topic": "Dispatch procedure " + line["text"].split()[2],
+                    "text": f"Validate assignment {line['text'].split()[2]}.",
+                    "refs": [line["ref"]],
+                    "as_of": None,
+                    "status": "current",
                 }
-                for item in payload["materials"]
+                for line in fresh_lines(kwargs)
             ]
         return LLMResponse(role="assistant", completion_text=json.dumps(value))
 
@@ -673,7 +746,7 @@ async def test_curated_topics_use_bounded_batches_after_the_shared_analysis(
     assert len(ids) == count
     assert {document.doc_id for document in await kb.list_documents()} == ids
     assert all(
-        document.doc_name.startswith("Dispatch procedure ")
+        document.doc_name.startswith("Fixture category｜Dispatch procedure ")
         for document in await kb.list_documents()
     )
     assert result["progress"]["knowledge_base"] == {
@@ -803,7 +876,7 @@ async def test_concurrent_sources_checkpoint_all_inflight_pages_before_use_colle
             active.remove(source)
 
     async def summarize(**kwargs):
-        return bounded_analysis_response(json.loads(kwargs["prompt"]))
+        return bounded_analysis_response(kwargs)
 
     host.employee.collect_initialization_page = fetch
     host.model.text_chat = summarize
@@ -922,7 +995,7 @@ async def test_public_progress_exposes_unknown_totals_and_completed_work(host):
 
 
 @pytest.mark.asyncio
-async def test_collect_only_logs_numeric_statistics_then_reuses_the_archive(
+async def test_collection_logs_numeric_statistics_and_continues_to_analysis(
     host, monkeypatch
 ):
     lines = []
@@ -948,6 +1021,7 @@ async def test_collect_only_logs_numeric_statistics_then_reuses_the_archive(
             stats={
                 "documents_search_dated": 3,
                 "documents_search_outside_window": 1,
+                "documents_drive_shortcut_target_time": 2,
                 "documents_wiki_dated": 1,
                 "documents_wiki_outside_window": 1,
                 "documents_wiki_undated": 1,
@@ -959,68 +1033,47 @@ async def test_collect_only_logs_numeric_statistics_then_reuses_the_archive(
         page(stats={"meetings_vc_search_SOURCE_UNAVAILABLE": 2})
     ]
 
-    task = await host.service.start("fixture", collect_only=True)
-    stopped = await settled(host.service, task["id"])
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
 
-    assert (stopped["status"], stopped["stage"]) == ("cancelled", "collected")
-    assert host.model.calls == []
-    assert stopped["can_use_collected"] and not stopped["collect_only"]
-    stats = stopped["collection_stats"]
+    # Collection diagnostics never stop the task: analysis follows directly.
+    assert ready["status"] == "ready" and host.model.calls
+    assert "collect_only" not in ready and "collection_stats" not in ready
+    [line] = [line for line in lines if line.startswith("VP_COLLECTION_STATS ")]
+    stats = json.loads(line.split(" stats=", 1)[1])
     assert stats["sources"] == {"messages": 5, "documents": 0, "meetings": 0}
     assert stats["outside_window"] == {
         "archived_dropped": {"messages": 1, "documents": 0, "meetings": 0},
         "documents_skipped": 2,
         "documents_undated": 1,
-        "server_filtered": "unavailable",
     }
-    assert stats["document_times"] == {
-        "search": {
-            "dated": 3,
-            "undated": 0,
-            "outside_window": 1,
-            "time_coverage": 1.0,
-        },
-        "drive": {
-            "dated": 0,
-            "undated": 0,
-            "outside_window": 0,
-            "time_coverage": None,
-        },
-        "wiki": {
-            "dated": 1,
-            "undated": 1,
-            "outside_window": 1,
-            "time_coverage": 0.5,
-        },
+    assert stats["document_times"]["drive"]["shortcut_target_time"] == 2
+    assert stats["document_times"]["wiki"] == {
+        "dated": 1,
+        "undated": 1,
+        "outside_window": 1,
+        "shortcut_target_time": 0,
     }
     assert stats["chat"]["group"] == 1 and stats["chat"]["p2p"] == 1
-    assert stats["chat"]["unknown"] == 3
     assert stats["coverage"]["chat_name_in_group"] == 1.0
-    assert stats["coverage"]["sender_name"] == 0.2
     assert stats["coverage"]["peer_id_in_p2p"] == 1.0
-    record = host.service._tasks[task["id"]]
-    assert stats["window"] == {
-        "start": record["start_time"],
-        "end": record["created_at"],
-    }
     messages = stats["progress"]["messages"]
     # The out-of-window message the source still returned is the earliest seen.
-    assert messages["pages"] == 2 and messages["earliest"] == stale["created_at"]
-    assert messages["earliest_after_start_minutes"] < 0
+    assert messages["pages"] == 2 and messages["earliest_after_start_minutes"] < 0
     assert stats["progress"]["meetings"]["errors"] == {
         "meetings_vc_search_SOURCE_UNAVAILABLE": 2
     }
-    assert stats["progress"]["documents"]["errors"] == {}
-    assert stats["extraction_windows"] == stats["min_model_calls"] >= 1
+    assert stats["extraction_windows"] >= 1
     assert stats["counts"]["documents"]["skipped"] == 3
-    [line] = [line for line in lines if line.startswith("VP_DRY_RUN_STATS ")]
-    assert json.loads(line.split(" stats=", 1)[1]) == stats
-    for secret in ("Fixture", "fixture-secret", "concise", "messages:", "ou_"):
+    for secret in ("Fixture", "fixture-secret", "concise", "messages:", "ou_", "干跑"):
         assert secret not in line
-
-    await host.service.use_collected(task["id"], "fixture")
-    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
-    assert result["use_collected"] and host.model.calls
+    assert not any("DRY_RUN" in line for line in lines)
+    assert ready["window"] == {
+        "start": host.service._tasks[task["id"]]["start_time"],
+        "end": host.service._tasks[task["id"]]["created_at"],
+        "documents_outside_window": 2,
+        "documents_undated": 1,
+    }
 
 
 def test_documents_keep_only_the_lower_window_bound():
@@ -1216,7 +1269,7 @@ async def test_cancelled_direct_analysis_retries_without_fetching_saved_sources(
     task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     record = host.service._tasks[task["id"]]
-    record.update(draft=None, _analysis=[], _merges=[], status="failed")
+    record.update(draft=None, _analysis=[], _merges={}, status="failed")
     await host.service._save(record)
     host.model.block = asyncio.Event()
     host.model.started.clear()
@@ -1709,7 +1762,7 @@ async def test_stopping_output_work_drains_all_three_branches(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("facts_per_analysis, padding", [(50, 0), (2, 3800)])
+@pytest.mark.parametrize("facts_per_analysis, padding", [(50, 0), (5, 1900)])
 async def test_memory_batches_use_two_bounded_calls(
     host, monkeypatch, facts_per_analysis, padding
 ):
@@ -1730,16 +1783,15 @@ async def test_memory_batches_use_two_bounded_calls(
     active = maximum = submissions = 0
 
     async def summarize(**kwargs):
-        payload = json.loads(kwargs["prompt"])
-        response = bounded_analysis_response(payload)
-        if "materials" not in payload:
+        response = bounded_analysis_response(kwargs)
+        if not is_extraction(kwargs):
             return response
-        source_id = payload["materials"][0]["source_id"]
+        line = fresh_lines(kwargs)[0]
         value = json.loads(response.completion_text)
         value["memories"] = [
             {
-                "text": f"Synthetic fact {source_id}:{index}" + "x" * padding,
-                "source_ids": [source_id],
+                "text": f"Synthetic fact {line['text'][0]}:{index}" + "x" * padding,
+                "refs": [line["ref"]],
                 "as_of": None,
                 "status": "current",
             }
@@ -1868,10 +1920,14 @@ async def test_memory_waits_for_native_receipt_and_preserves_owner_reviewed_sele
     assert len(remote.sources) == 2
     assert {message["role"] for message in remote.sources.values()} == {"user"}
     assert {message["created_at"] for message in remote.sources.values()} == {None}
-    assert "generated initialization summary" in str(remote.sources).lower()
-    assert "owner-reviewed" not in str(remote.sources).lower()
-    assert RECENT in str(remote.sources)
-    assert "An automated sample" not in str(remote.sources)
+    # Memory bodies are clean fact sentences; provenance stays in the draft.
+    assert {
+        part["text"]
+        for message in remote.sources.values()
+        for part in message["parts"]
+    } == {"Prefers concise replies", "[待确认信息] May prefer brief status reports"}
+    for hidden in (RECENT, "messages:", "sha256", "initialization summary"):
+        assert hidden not in str(remote.sources)
     remote.finish.set()
     applied = await settled(
         host.service, task["id"], ("completed", "partial", "failed")
@@ -1885,7 +1941,7 @@ async def test_memory_waits_for_native_receipt_and_preserves_owner_reviewed_sele
 
 
 @pytest.mark.asyncio
-async def test_bounded_consolidation_keeps_late_responsibilities_and_memory(host):
+async def test_late_observations_reach_the_persona_input_and_memories(host):
     host.employee.pages["messages"] = [
         page(
             [
@@ -1897,22 +1953,18 @@ async def test_bounded_consolidation_keeps_late_responsibilities_and_memory(host
     calls = []
 
     async def summarize(**kwargs):
-        payload = json.loads(kwargs["prompt"])
-        calls.append(payload)
-        value = fixture_model_value(payload)
-        if "materials" in payload:
-            value = {kind: [] for kind in ("knowledge", "profile", "style", "memories")}
-            for item in {
-                item["source_id"]: item for item in payload["materials"]
-            }.values():
-                late = item["source_id"] == "messages:late"
+        calls.append(kwargs)
+        value = fixture_model_value(kwargs["system_prompt"], kwargs["prompt"])
+        if is_extraction(kwargs):
+            value = {kind: [] for kind in analysis_module.KINDS}
+            for line in fresh_lines(kwargs):
+                late = line["text"].startswith("I now handle")
                 value["profile"].append(
                     {
-                        "kind": "responsibility",
                         "text": "Late project responsibility"
                         if late
                         else "Earlier work responsibility",
-                        "source_ids": [item["source_id"]],
+                        "refs": [line["ref"]],
                         "as_of": None,
                         "status": "current",
                     }
@@ -1920,7 +1972,7 @@ async def test_bounded_consolidation_keeps_late_responsibilities_and_memory(host
                 value["memories"].append(
                     {
                         "text": "Late project" if late else "Earlier work",
-                        "source_ids": [item["source_id"]],
+                        "refs": [line["ref"]],
                         "as_of": None,
                         "status": "current",
                     }
@@ -1931,14 +1983,19 @@ async def test_bounded_consolidation_keeps_late_responsibilities_and_memory(host
     task = await host.service.start("fixture")
     result = await settled(host.service, task["id"])
     assert result["status"] == "ready", result
-    assert "Late project responsibility" in result["draft"]["persona_prompt"]
-    assert "Earlier work responsibility" in result["draft"]["persona_prompt"]
-    assert any("candidates" in call for call in calls)
-    assert any(fact["text"] == "Late project" for fact in result["draft"]["facts"])
-    assert all(
-        len(json.dumps(call, ensure_ascii=False, separators=(",", ":")))
-        <= (64000 if "materials" in call else 30000)
+    [persona] = [
+        call
         for call in calls
+        if call["system_prompt"].startswith(analysis_module.PERSONA_PROMPT)
+    ]
+    observations = json.loads(persona["prompt"])["identity_observations"]
+    assert observations[0] == "Earlier work responsibility"
+    assert "Late project responsibility" in observations
+    assert any(fact["text"] == "Late project" for fact in result["draft"]["facts"])
+    assert [entry["text"] for entry in result["draft"]["profile"]] == observations
+    assert all(
+        len(call["prompt"]) <= analysis_module.ANALYSIS_CHARS
+        for call in extraction_calls(calls)
     )
 
 
@@ -1974,7 +2031,7 @@ async def test_analysis_corrects_one_invalid_response_without_replaying_it(
                 if invalid == "blank_statement":
                     value["memories"][0]["text"] = " \n\t"
                 else:
-                    value["memories"][0]["source_ids"] = ["synthetic-invalid-response"]
+                    value["memories"][0]["refs"] = [999]
                 response.completion_text = json.dumps(value)
         return response
 
@@ -1982,9 +2039,7 @@ async def test_analysis_corrects_one_invalid_response_without_replaying_it(
     task = await host.service.start("fixture")
     result = await settled(host.service, task["id"])
     assert result["status"] == "ready", result
-    leaf_calls = [
-        call for call in host.model.calls if "materials" in json.loads(call["prompt"])
-    ]
+    leaf_calls = extraction_calls(host.model.calls)
     assert len(leaf_calls) == 2
     first, corrected = leaf_calls
     assert first["prompt"] == corrected["prompt"]
@@ -1993,7 +2048,8 @@ async def test_analysis_corrects_one_invalid_response_without_replaying_it(
         for call in (first, corrected)
     )
     assert "synthetic-invalid-response" not in str(corrected)
-    assert analysis_timeouts == [120, 120]
+    # Every model result has one bounded timeout; the correction shares its own.
+    assert analysis_timeouts == [120] * (len(host.model.calls) - 1)
     assert len(host.service._tasks[task["id"]]["_analysis"]) == 1
     warnings = [
         entry.getMessage()
@@ -2017,10 +2073,8 @@ async def test_analysis_corrects_one_invalid_response_without_replaying_it(
     repeated = await host.service.start("fixture")
     cached = await settled(host.service, repeated["id"])
     assert cached["status"] == "ready" and cached["draft"] == result["draft"]
-    assert len(host.model.calls) == completed_model_calls and analysis_timeouts == [
-        120,
-        120,
-    ]
+    assert len(host.model.calls) == completed_model_calls
+    assert analysis_timeouts == [120] * (completed_model_calls - 1)
     assert all(output["completed"] == 0 for output in cached["outputs"].values())
 
 
@@ -2060,9 +2114,7 @@ async def test_analysis_transport_failure_does_not_trigger_content_correction(
     task = await host.service.start("fixture")
     result = await settled(host.service, task["id"])
     assert result["status"] == "failed" and result["stage"] == "NO_VALID_ANALYSIS"
-    leaf_calls = [
-        call for call in host.model.calls if "materials" in json.loads(call["prompt"])
-    ]
+    leaf_calls = extraction_calls(host.model.calls)
     assert len(leaf_calls) == 3
     assert len({call["system_prompt"] for call in leaf_calls}) == 1
     assert all(call["request_max_retries"] == 1 for call in host.model.calls)
@@ -2115,38 +2167,42 @@ async def test_analysis_can_recover_inside_its_finite_transport_budget(
     task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     assert ready["status"] == "ready", ready
-    leaf_calls = [
-        call for call in host.model.calls if "materials" in json.loads(call["prompt"])
-    ]
+    leaf_calls = extraction_calls(host.model.calls)
     assert len(leaf_calls) == 3
     assert len({call["system_prompt"] for call in leaf_calls}) == 1
 
 
-def bounded_analysis_response(payload):
+def is_extraction(kwargs):
+    return kwargs["system_prompt"].startswith(analysis_module.EXTRACTION_PROMPT)
+
+
+def fresh_lines(kwargs):
+    return [line for line in transcript_lines(kwargs["prompt"]) if not line["context"]]
+
+
+def bounded_analysis_response(kwargs):
     return LLMResponse(
-        role="assistant", completion_text=json.dumps(fixture_model_value(payload))
+        role="assistant",
+        completion_text=json.dumps(
+            fixture_model_value(kwargs["system_prompt"], kwargs["prompt"])
+        ),
     )
 
 
-def synthetic_batch_response(payload):
-    if "materials" in payload:
-        item = payload["materials"][0]
-        value = {
-            "knowledge": [],
-            "profile": [],
-            "style": [],
-            "memories": [
-                {
-                    "text": "Synthetic fact " + item["text"][:6],
-                    "source_ids": [item["source_id"]],
-                    "as_of": None,
-                    "status": "current",
-                }
-            ],
-        }
-    else:
-        value = fixture_model_value(payload)
-    return LLMResponse(role="assistant", completion_text=json.dumps(value))
+def synthetic_batch_response(kwargs):
+    if is_extraction(kwargs):
+        line = next(line for line in fresh_lines(kwargs) if line["owner"])
+        value = {kind: [] for kind in analysis_module.KINDS}
+        value["memories"] = [
+            {
+                "text": "Synthetic fact " + line["text"][:6],
+                "refs": [line["ref"]],
+                "as_of": None,
+                "status": "current",
+            }
+        ]
+        return LLMResponse(role="assistant", completion_text=json.dumps(value))
+    return bounded_analysis_response(kwargs)
 
 
 @pytest.mark.asyncio
@@ -2161,36 +2217,32 @@ async def test_synthetic_initialization_performance_acceptance(host, monkeypatch
     host.employee.pages["documents"] = [page()]
     for label, concurrency, budget, expected_batches in (
         ("baseline", 1, 18000, 240),
-        # Conversation fields count toward the window budget until T3 trims them.
-        ("optimized", 6, 64000, 54),
+        # Conversation fields appear once per transcript header, not per line.
+        ("optimized", 6, 64000, 48),
     ):
         monkeypatch.setattr(module, "ANALYSIS_CONCURRENCY", concurrency)
         monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", budget)
         owner = f"benchmark-owner-{concurrency}"
         host.employee.identity["open_id"] = owner
         host.employee.pages["messages"] = [
-            page([material(f"messages:benchmark-{concurrency}", text, sender=owner)])
+            page(
+                [
+                    material(f"messages:benchmark-{concurrency}", text, sender=owner),
+                    material(f"messages:reply-{concurrency}", phrase, sender=owner),
+                ]
+            )
         ]
         active = maximum = 0
         calls = []
 
         async def summarize(**kwargs):
             nonlocal active, maximum
-            calls.append(kwargs["prompt"])
+            calls.append(kwargs)
             active += 1
             maximum = max(maximum, active)
             try:
                 await asyncio.sleep(delay)
-                payload = json.loads(kwargs["prompt"])
-                value = fixture_model_value(payload)
-                if "materials" in payload:
-                    value["style"][0]["examples"] = [
-                        {
-                            "source_id": payload["materials"][0]["source_id"],
-                            "quote": phrase,
-                        }
-                    ]
-                return LLMResponse(role="assistant", completion_text=json.dumps(value))
+                return bounded_analysis_response(kwargs)
             finally:
                 active -= 1
 
@@ -2228,14 +2280,14 @@ async def test_synthetic_initialization_performance_acceptance(host, monkeypatch
         kb = await host.knowledge.get_kb(applied["outputs"]["knowledge_base"]["id"])
         documents = await kb.list_documents()
         assert (
-            len(documents) == 1 and documents[0].doc_name == "Fixture work handbook.md"
+            len(documents) == 1
+            and documents[0].doc_name == "Fixture category｜Fixture work handbook.md"
         )
         assert applied["outputs"]["memory"]["completed"] == 1
         assert maximum == concurrency and active == 0
-        assert len(calls) == len(set(calls)), "An identical model request was repeated"
-        assert (
-            sum("materials" in json.loads(call) for call in calls) == expected_batches
-        )
+        requests = [(call["system_prompt"], call["prompt"]) for call in calls]
+        assert len(requests) == len(set(requests)), "A model request was repeated"
+        assert len(extraction_calls(calls)) == expected_batches
         runs.append(
             {
                 "mode": label,
@@ -2283,7 +2335,7 @@ async def test_thousand_analysis_batches_keep_scheduling_bounded(host, monkeypat
         maximum = max(maximum, active)
         try:
             await asyncio.sleep(0)
-            return synthetic_batch_response(json.loads(kwargs["prompt"]))
+            return synthetic_batch_response(kwargs)
         finally:
             active -= 1
 
@@ -2299,9 +2351,8 @@ async def test_thousand_analysis_batches_keep_scheduling_bounded(host, monkeypat
     }
     assert maximum == 6 and active == 0
     assert len(ready["draft"]["facts"]) == batch_count
-    assert sum("materials" in json.loads(call) for call in calls) == batch_count
-    assert batch_count < len(calls) < 2 * batch_count
-    assert len(calls) == len(set(calls))
+    # Distinct memories need no synthesis call: there is no general merge level.
+    assert len(calls) == batch_count == len(set(calls))
     print(
         json.dumps(
             {
@@ -2331,8 +2382,7 @@ async def test_analysis_batches_use_six_bounded_model_calls(host, monkeypatch):
 
     async def summarize(**kwargs):
         nonlocal active, maximum, batches
-        payload = json.loads(kwargs["prompt"])
-        if "materials" in payload:
+        if is_extraction(kwargs):
             batches += 1
             active += 1
             maximum = max(maximum, active)
@@ -2340,7 +2390,7 @@ async def test_analysis_batches_use_six_bounded_model_calls(host, monkeypatch):
                 await asyncio.sleep(0.01)
             finally:
                 active -= 1
-        return bounded_analysis_response(payload)
+        return bounded_analysis_response(kwargs)
 
     host.model.text_chat = summarize
     task = await host.service.start("fixture")
@@ -2372,9 +2422,9 @@ async def test_analysis_retry_keeps_completed_batches_without_collecting_again(
 
     async def summarize(**kwargs):
         nonlocal active
-        payload = json.loads(kwargs["prompt"])
-        if "materials" in payload:
-            source_id = payload["materials"][0]["source_id"]
+        if is_extraction(kwargs):
+            # Fixture texts repeat their index digit, identifying the batch.
+            source_id = "messages:batch-" + fresh_lines(kwargs)[0]["text"][0]
             calls.append(source_id)
             active += 1
             try:
@@ -2384,7 +2434,7 @@ async def test_analysis_retry_keeps_completed_batches_without_collecting_again(
                     return LLMResponse(role="assistant", completion_text="invalid-json")
             finally:
                 active -= 1
-        return bounded_analysis_response(payload)
+        return bounded_analysis_response(kwargs)
 
     host.model.text_chat = summarize
     task = await host.service.start("fixture")
@@ -2538,8 +2588,29 @@ async def test_trial_unfrozen_analysis_upgrade_preserves_archives_and_owned_impo
         await resumed.close()
 
 
+def topic_extraction(kwargs, topics):
+    """Extract one knowledge point per window under one of a few shared topics."""
+    line = fresh_lines(kwargs)[0]
+    number = int(line["text"][:6])
+    value = {kind: [] for kind in analysis_module.KINDS}
+    value["knowledge"] = [
+        {
+            "topic": f"Topic {number % topics}",
+            "text": f"Point {number}",
+            "refs": [line["ref"]],
+            "as_of": None,
+            "status": "current",
+        }
+    ]
+    return LLMResponse(role="assistant", completion_text=json.dumps(value))
+
+
 @pytest.mark.asyncio
-async def test_consolidation_groups_run_concurrently_after_all_leaf_checkpoints(host):
+async def test_topic_writing_runs_concurrently_after_all_leaf_checkpoints(
+    host, monkeypatch
+):
+    # Cluster by topic name so each shared topic forms one multi-point cluster.
+    monkeypatch.setattr(module, "atom_text", lambda atom: atom["topic"])
     text = "".join(f"{index:06d}" + "x" * 5994 for index in range(480))
     host.employee.pages["messages"] = [page([material("messages:ordered", text)])]
     host.employee.pages["documents"] = [page()]
@@ -2548,68 +2619,72 @@ async def test_consolidation_groups_run_concurrently_after_all_leaf_checkpoints(
 
     async def summarize(**kwargs):
         nonlocal active, maximum
-        payload = json.loads(kwargs["prompt"])
-        if "candidates" in payload:
+        if is_extraction(kwargs):
+            return topic_extraction(kwargs, 8)
+        if kwargs["system_prompt"].startswith(analysis_module.TOPIC_PROMPT):
             assert all(
                 note is not None
                 for note in host.service._tasks[task["id"]]["_analysis"]
             )
             index = len(arrivals)
-            arrivals.append(payload)
+            arrivals.append(kwargs)
             active += 1
             maximum = max(maximum, active)
             try:
-                await asyncio.sleep((7 - index) * 0.02)
+                await asyncio.sleep((9 - index) * 0.02)
                 finished.append(index)
             finally:
                 active -= 1
-        return synthetic_batch_response(payload)
+        return bounded_analysis_response(kwargs)
 
     host.model.text_chat = summarize
     task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     assert ready["status"] == "ready", ready
     assert maximum == 6 and active == 0
-    assert len(arrivals) == 6 and sorted(finished) == list(range(6))
-    assert finished != list(range(6))
-    assert {fact["text"] for fact in ready["draft"]["facts"]} == {
-        f"Synthetic fact {index:06d}" for index in range(0, 480, 10)
-    }
+    assert len(arrivals) == 8 and sorted(finished) == list(range(8))
+    assert finished != list(range(8))
+    knowledge = ready["draft"]["knowledge"]
+    assert sorted(topic["title"] for topic in knowledge) == [
+        f"Topic {index}" for index in range(8)
+    ]
+    assert all(len(topic["sections"]) == 20 for topic in knowledge)
+    assert ready["draft"]["categories"] == ["Fixture category"]
     record = host.service._tasks[task["id"]]
-    assert len(record["_analysis"]) == 48 and all(record["_analysis"])
-    assert len(record["_merges"][0]) == len(arrivals)
-    assert ready["progress"]["analysis"] == {"completed": 48, "total": 48, "failed": 0}
-    assert ready["progress"]["merge"] == {"completed": 6, "total": 6, "failed": 0}
+    assert len(record["_analysis"]) == 160 and all(record["_analysis"])
+    assert ready["progress"]["analysis"] == {
+        "completed": 160,
+        "total": 160,
+        "failed": 0,
+    }
+    # Eight topic documents and one classification call.
+    assert ready["progress"]["merge"] == {"completed": 9, "total": 9, "failed": 0}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("invalid", ["format", "unknown_input"])
-async def test_consolidation_corrects_invalid_response_with_the_same_candidates(
+async def test_topic_writing_corrects_invalid_response_with_the_same_points(
     host, monkeypatch, invalid
 ):
-    monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 18000)
-    host.employee.pages["messages"] = [
-        page(
-            [
-                material(f"messages:batch-{index}", str(index) * 6000)
-                for index in range(3)
-            ]
-        )
-    ]
+    monkeypatch.setattr(module, "atom_text", lambda atom: atom["topic"])
+    monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", 7000)
+    text = "".join(f"{index:06d}" + "x" * 5994 for index in range(2))
+    host.employee.pages["messages"] = [page([material("messages:pair", text)])]
     host.employee.pages["documents"] = [page()]
-    merges = []
+    writes = []
 
     async def summarize(**kwargs):
-        payload = json.loads(kwargs["prompt"])
-        response = synthetic_batch_response(payload)
-        if "candidates" in payload:
-            merges.append(copy.deepcopy(kwargs))
-            if len(merges) == 1:
+        if is_extraction(kwargs):
+            return topic_extraction(kwargs, 1)
+        response = bounded_analysis_response(kwargs)
+        if kwargs["system_prompt"].startswith(analysis_module.TOPIC_PROMPT):
+            writes.append(copy.deepcopy(kwargs))
+            if len(writes) == 1:
                 if invalid == "format":
                     response.completion_text = "invalid-json"
                 else:
                     value = json.loads(response.completion_text)
-                    value["memories"][0]["input_ids"] = ["unknown-candidate"]
+                    value["points"][0]["input_ids"] = ["p9"]
                     response.completion_text = json.dumps(value)
         return response
 
@@ -2617,10 +2692,77 @@ async def test_consolidation_corrects_invalid_response_with_the_same_candidates(
     task = await host.service.start("fixture")
     result = await settled(host.service, task["id"])
     assert result["status"] == "ready", result
-    assert len(merges) == 2 and merges[0]["prompt"] == merges[1]["prompt"]
+    assert len(writes) == 2 and writes[0]["prompt"] == writes[1]["prompt"]
+    assert writes[1]["system_prompt"] != writes[0]["system_prompt"]
     record = host.service._tasks[task["id"]]
-    assert len(record["_analysis"]) == 2 and len(record["_merges"][0]) == 1
-    assert not record["_merge_failures"] and len(result["draft"]["facts"]) == 2
+    assert len(record["_analysis"]) == 2 and not record["_merge_failures"]
+    [topic] = result["draft"]["knowledge"]
+    assert len(topic["sections"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_persona_over_the_limit_is_corrected_once_then_fails_without_truncating(
+    host,
+):
+    original = host.model.text_chat
+
+    async def summarize(**kwargs):
+        response = await original(**kwargs)
+        if kwargs["system_prompt"].startswith(analysis_module.PERSONA_PROMPT):
+            value = json.loads(response.completion_text)
+            value["personality"] = ["x" * 200] * 5
+            value["reply"] = dict.fromkeys(value["reply"], "y" * 400)
+            response.completion_text = json.dumps(value)
+        return response
+
+    host.model.text_chat = summarize
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    persona_calls = [
+        call
+        for call in host.model.calls
+        if call["system_prompt"].startswith(analysis_module.PERSONA_PROMPT)
+    ]
+    assert len(persona_calls) == 2
+    assert "under 3000 characters" in persona_calls[1]["system_prompt"]
+    assert ready["status"] == "ready" and ready["draft"]["persona_prompt"] == ""
+    assert ready["draft"]["persona_error"] == "PERSONA_TOO_LONG"
+    assert ready["draft"]["knowledge"] and ready["draft"]["facts"]
+    assert ready["can_retry"] and ready["progress"]["merge"]["failed"] == 1
+    await host.service.use_collected(task["id"], "fixture")
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["persona"] == {
+        **result["outputs"]["persona"],
+        "status": "unavailable",
+        "error": "PERSONA_TOO_LONG",
+    }
+    assert result["outputs"]["knowledge_base"]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_persona_has_five_fixed_sections_within_the_limit(host):
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    prompt = ready["draft"]["persona_prompt"]
+    assert 0 < len(prompt) <= analysis_module.PERSONA_CHARS
+    assert [line for line in prompt.splitlines() if line.startswith("## ")] == [
+        "## 我是谁",
+        "## 性格",
+        "## 回复方式",
+        "## 示范",
+        "## 固定规则",
+    ]
+    [persona] = [
+        call
+        for call in host.model.calls
+        if call["system_prompt"].startswith(analysis_module.PERSONA_PROMPT)
+    ]
+    payload = json.loads(persona["prompt"])
+    assert set(payload) == {"speech_statistics", "samples", "identity_observations"}
+    # Only the owner's own non-automated lines are sampled.
+    assert [sample["text"] for sample in payload["samples"]] == [
+        "I prefer concise replies. token=[redacted]"
+    ]
 
 
 @pytest.mark.asyncio
@@ -3072,6 +3214,7 @@ async def test_approval_publication_failure_is_recoverable_and_preserves_durable
         assert current["review"] == {
             "persona_prompt": "The frozen approved text.",
             "memory_fact_ids": [],
+            "apply_to_employee": True,
         }
         persisted = await host.db.get_preference("virtual_person", task["id"], "task")
         assert (
@@ -3146,7 +3289,7 @@ async def test_repeat_initialization_preserves_manual_persona_edits_and_source_v
     old_source = next(
         doc.doc_id
         for doc in await kb.list_documents()
-        if doc.doc_name == "Fixture work handbook.md"
+        if doc.doc_name == "Fixture category｜Fixture work handbook.md"
     )
     manual_document = await kb.upload_document(
         "manual.md", b"Manually maintained knowledge", "md"
@@ -3164,7 +3307,8 @@ async def test_repeat_initialization_preserves_manual_persona_edits_and_source_v
         host.service, repeated["id"], ("completed", "partial", "failed")
     )
     assert updated["outputs"]["knowledge_base"]["id"] == kb.kb.kb_id
-    assert await kb.get_document(old_source) is None
+    # Documents carry no source metadata: an unchanged topic keeps its document.
+    assert await kb.get_document(old_source) is not None
     assert await kb.get_document(manual_document.doc_id) is not None
     assert len(await kb.list_documents()) == 2
     persona_id = first["outputs"]["persona"]["id"]
@@ -3207,7 +3351,7 @@ async def test_changed_managed_document_is_preserved_and_reported_as_conflict(ho
     own = next(
         doc
         for doc in await kb.list_documents()
-        if doc.doc_name == "Fixture work handbook.md"
+        if doc.doc_name == "Fixture category｜Fixture work handbook.md"
     )
     for chunk in await kb.get_chunks_by_doc_id(own.doc_id):
         await kb.delete_chunk(chunk["chunk_id"], own.doc_id)
@@ -3320,14 +3464,9 @@ async def test_superseded_application_cannot_restore_older_persona_or_knowledge(
 
     async def summarize(**kwargs):
         response = await original_model(**kwargs)
-        payload = json.loads(kwargs["prompt"])
-        if "materials" in payload and any(
-            "Newer source version." in item["text"] for item in payload["materials"]
-        ):
+        if is_extraction(kwargs) and "Newer source version." in kwargs["prompt"]:
             value = json.loads(response.completion_text)
-            value["knowledge"][0]["sections"][0]["text"] = (
-                "Confirmed newer dispatch procedure."
-            )
+            value["knowledge"][0]["text"] = "Confirmed newer dispatch procedure."
             response.completion_text = json.dumps(value)
         return response
 
@@ -3635,6 +3774,7 @@ async def test_reviewed_prompt_and_fact_selection_survive_service_reconstruction
     assert restored["review"] == {
         "persona_prompt": "The owner's reviewed prompt.",
         "memory_fact_ids": selected,
+        "apply_to_employee": True,
     }
     assert restored["draft"] == ready["draft"]
     assert not any(key.startswith("_") for key in restored)
@@ -3699,21 +3839,22 @@ async def test_partial_analysis_retry_adds_only_new_memory_and_keeps_completed_r
     leaves = []
 
     async def summarize(**kwargs):
-        payload = json.loads(kwargs["prompt"])
-        if "candidates" in payload:
-            return bounded_analysis_response(payload)
-        ids = tuple(item["source_id"] for item in payload["materials"])
+        if not is_extraction(kwargs):
+            return bounded_analysis_response(kwargs)
+        lines = fresh_lines(kwargs)
+        # Fixture texts repeat their index digit, identifying each source.
+        ids = tuple(f"messages:increment-{line['text'][0]}" for line in lines)
         leaves.append(ids)
         second = "messages:increment-2" in ids
         if failing and second:
             return LLMResponse(role="assistant", completion_text="invalid-json")
-        value = {kind: [] for kind in ("knowledge", "profile", "style", "memories")}
+        value = {kind: [] for kind in analysis_module.KINDS}
         value["memories"] = [
             {
                 "text": "Second stable preference"
                 if second
                 else "First stable preference",
-                "source_ids": [ids[0]],
+                "refs": [lines[0]["ref"]],
                 "as_of": None,
                 "status": "current",
             }
@@ -3756,7 +3897,7 @@ async def test_all_noise_analysis_finishes_without_inventing_persona_or_memories
         return LLMResponse(
             role="assistant",
             completion_text=json.dumps(
-                {kind: [] for kind in ("knowledge", "profile", "style", "memories")}
+                {kind: [] for kind in analysis_module.KINDS}
             ),
         )
 

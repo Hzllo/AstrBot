@@ -76,7 +76,7 @@ def frozen_task(*, current, status="failed"):
         "_sources": {kind: {"done": True, "retry": False} for kind in module.SOURCES},
         "_analysis_contract": module.ANALYSIS_CONTRACT if current else "distributed-v1",
         "_analysis": [],
-        "_merges": [],
+        "_merges": {},
         "_analysis_total": 0,
         "_merge_total": 0,
         "_analysis_failures": {},
@@ -204,9 +204,9 @@ async def test_windowless_unapplied_load_is_superseded_without_resuming(
     await service.initialize()
     loaded = service._tasks[original["id"]]
     assert (loaded["status"], loaded["stage"]) == ("failed", "TASK_SUPERSEDED")
-    # The dry-run checklist reads the upgrade outcome as status codes only.
+    # Collection diagnostics read the upgrade outcome as status codes only.
     assert lines == [
-        f"VP_DRY_RUN_STATS task_id={original['id']} "
+        f"VP_TASK_UPGRADE task_id={original['id']} "
         'upgrade={"status":"failed","stage":"TASK_SUPERSEDED"}'
     ]
     public = await service.task(original["id"])

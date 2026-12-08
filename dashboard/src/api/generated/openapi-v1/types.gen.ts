@@ -887,6 +887,7 @@ export type VirtualPersonApplyRequest = {
     persona_prompt?: (string | null);
     memory_fact_ids?: (Array<(string)> | null);
     expected_revision?: (string | null);
+    apply_to_employee?: (boolean | null);
 };
 
 export type VirtualPersonProgress = {
@@ -907,7 +908,6 @@ export type VirtualPersonProgressCount = {
 
 export type VirtualPersonStartRequest = {
     provider_id: string;
-    collect_only?: boolean;
 };
 
 export type VirtualPersonStatusResponse = {
@@ -934,6 +934,7 @@ export type VirtualPersonTaskResult = {
 
 export type VirtualPersonUseCollectedRequest = {
     provider_id: string;
+    apply_to_employee?: boolean;
 };
 
 export type LoginData = {

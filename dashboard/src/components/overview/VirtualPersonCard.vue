@@ -43,7 +43,6 @@
           {{ t(state.task ? 'startAgain' : 'start') }}
         </v-btn>
       </form>
-      <v-checkbox v-if="!locked" v-model="state.collectOnly" :label="t('collectOnly')" :disabled="Boolean(state.busy)" density="compact" hide-details class="mt-2" />
       <p v-if="!selectedProvider" class="text-warning mt-2">{{ t('modelHint') }} <router-link to="/providers">{{ t('manageModels') }}</router-link></p>
       <p v-if="state.task?.can_apply && state.selectedProviderId !== state.task.provider_id" class="text-body-2 text-warning mt-2">{{ t('draftModelHint') }}</p>
       <p class="text-body-2 text-medium-emphasis mt-2">{{ t('resourceHint') }}</p>
@@ -74,6 +73,7 @@
           </v-btn>
         </div>
         <p v-if="state.task.can_use_collected || state.task.use_collected" id="virtual-person-use-collected-hint" class="text-body-2 text-medium-emphasis mt-2">{{ t('useCollectedHint') }}</p>
+        <v-checkbox v-if="state.task.can_use_collected" v-model="state.applyToEmployee" :label="t('applyToEmployee')" :hint="t('applyToEmployeeHint')" persistent-hint :disabled="Boolean(state.busy)" density="compact" class="mt-2" />
         <p v-if="state.task.can_retry" id="virtual-person-retry-hint" class="text-caption text-medium-emphasis mt-2">{{ t(state.task.use_collected ? 'retryCollectedHint' : 'retryHint') }}</p>
         <div class="virtual-person-analysis-progress mt-4">
           <VirtualPersonProgress v-for="kind in analysisKinds" :key="kind" :label="t(`progressStages.${kind}`)"
@@ -88,6 +88,10 @@
           </table>
         </div>
         <p class="text-caption text-medium-emphasis mt-2">{{ t('coverageHint') }}</p>
+        <p v-if="state.task.window" class="text-caption text-medium-emphasis mt-1">
+          {{ t('window', { start: formatDay(state.task.window.start), end: formatDay(state.task.window.end) }) }} ·
+          {{ t('windowSkipped', { outside: formatCount(state.task.window.documents_outside_window), undated: formatCount(state.task.window.documents_undated) }) }}
+        </p>
         <details class="virtual-person-details mt-4">
           <summary>{{ t('details') }}</summary>
           <p class="text-body-2 text-medium-emphasis mt-3">{{ t('cancelHint') }} {{ t('exitHint') }}</p>
@@ -97,10 +101,6 @@
             </li>
           </ul>
           <p v-else class="text-body-2 mt-3">{{ t('noIssues') }}</p>
-          <template v-if="state.task.collection_stats">
-            <p class="text-body-2 font-weight-medium mt-3">{{ t('collectionStats') }}</p>
-            <pre class="virtual-person-stats text-caption">{{ JSON.stringify(state.task.collection_stats, null, 2) }}</pre>
-          </template>
           <p class="text-caption text-medium-emphasis mt-3">{{ t('updatedAt', { time: formatDate(state.task.updated_at) }) }}</p>
         </details>
 
@@ -115,6 +115,7 @@
           </div>
         </div>
         <p v-if="hasOutputs" class="text-caption text-medium-emphasis mt-2">{{ t('parallelSaveHint') }}</p>
+        <p v-if="state.task.employee_profiles?.length" class="text-body-2 mt-2">{{ t('employeeApplied', { names: state.task.employee_profiles.join('、') }) }}</p>
         <div v-if="hasOutputs" class="d-flex flex-wrap ga-2 mt-3">
           <v-btn v-if="state.task.outputs.persona.id" type="button" variant="text" to="/persona">{{ t('openPersona') }}</v-btn>
           <v-btn v-if="state.task.outputs.knowledge_base.id" type="button" variant="text" :to="`/knowledge-base/${encodeURIComponent(state.task.outputs.knowledge_base.id)}`">{{ t('openKnowledge') }}</v-btn>
@@ -140,6 +141,9 @@
         <v-form id="virtual-person-review-form" ref="reviewForm" validate-on="blur" @submit.prevent="applyReviewed">
           <v-textarea ref="personaInput" v-model="state.personaPrompt" :label="t('personaPrompt')" name="persona_prompt" variant="outlined" :rows="canSkipPersona && !state.personaPrompt ? 4 : 9" auto-grow
             :readonly="!canApply || Boolean(state.busy)" :rules="promptRules" :required="!canSkipPersona" :aria-describedby="canSkipPersona ? 'virtual-person-optional-prompt' : undefined" />
+          <p class="text-caption text-medium-emphasis mb-2">{{ t('personaLength', { count: formatCount(state.personaPrompt.length) }) }}</p>
+          <v-checkbox v-model="state.applyToEmployee" :label="t('applyToEmployee')" :hint="t('applyToEmployeeHint')" persistent-hint name="apply_to_employee"
+            :disabled="!canApply || Boolean(state.busy)" density="compact" class="mb-2" />
           <VirtualPersonCuration :draft="state.task.draft" />
           <div class="virtual-person-summary">
             <section v-for="kind in summaryKinds" :key="kind">
@@ -159,7 +163,7 @@
             </div>
             <p v-if="!state.task.draft.facts.length" class="text-body-2">{{ t('noFacts') }}</p>
           </fieldset>
-          <section v-if="!state.task.draft.style.length && state.task.draft.examples.length" class="mt-5">
+          <section v-if="state.task.draft.examples.length" class="mt-5">
             <h3 class="text-subtitle-1 font-weight-medium">{{ t('examples') }}</h3>
             <blockquote v-for="(example, index) in state.task.draft.examples" :key="index" class="virtual-person-example mt-2">
               <p>{{ example.text }}</p><footer class="text-caption text-medium-emphasis mt-1">{{ sourceTitle(example.source_id) }}</footer>
@@ -208,13 +212,13 @@ const sources = ['messages', 'documents', 'meetings'] as const;
 const countKinds = ['discovered', 'fetched', 'skipped', 'failed'] as const;
 const outputKinds = ['persona', 'knowledge_base', 'memory'] as const;
 const analysisKinds = ['analysis', 'merge'] as const;
-const summaryKinds = ['responsibilities', 'capabilities', 'work_topics'] as const;
+const summaryKinds = ['categories', 'work_topics'] as const;
 const running = computed(() => virtualPersonRunning(state.task));
 const canApply = computed(() => virtualPersonCanApply(state.task, state.selectedProviderId));
 const canSkipPersona = computed(() => virtualPersonCanSkipPersona(state.task));
 const promptRules = computed(() => [
   (value: string) => canSkipPersona.value || Boolean(value?.trim()) || t('promptRequired'),
-  (value: string) => (value?.length || 0) <= 32000 || t('promptTooLong'),
+  (value: string) => (value?.length || 0) <= 3000 || t('promptTooLong'),
 ]);
 const locked = computed(() => running.value || Boolean(state.task?.can_apply));
 const selectedProvider = computed(() => state.data?.providers.find(provider => provider.id === state.selectedProviderId));
@@ -241,6 +245,9 @@ function sourceTitle(sourceId: string) {
 }
 function formatCount(count: number) {
   return count.toLocaleString(locale.value);
+}
+function formatDay(value: string) {
+  return new Date(value).toLocaleDateString(locale.value);
 }
 function formatDate(value: string | null) {
   const timestamp = value ? Date.parse(value) : NaN;
@@ -277,13 +284,13 @@ onUnmounted(model.dispose);
 .virtual-person-table thead th { font-weight: 500; color: rgb(var(--v-theme-secondaryText)); }
 .virtual-person-details summary { cursor: pointer; font-size: 14px; font-weight: 500; width: fit-content; }
 .virtual-person-issues, .virtual-person-summary ul { padding-inline-start: 20px; font-size: 14px; line-height: 1.8; }
-.virtual-person-outputs, .virtual-person-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.virtual-person-outputs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.virtual-person-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 .virtual-person-analysis-progress { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
 .virtual-person-output { display: flex; flex-direction: column; gap: 5px; font-size: 14px; }
 .virtual-person-facts { border: 0; padding: 0; min-inline-size: 0; }
 .virtual-person-fact-source { margin-inline-start: 40px; }
 .virtual-person-example { border-inline-start: 2px solid rgb(var(--v-theme-primary)); padding-inline-start: 14px; white-space: pre-wrap; }
-.virtual-person-stats { white-space: pre-wrap; overflow-wrap: anywhere; margin-block-start: 8px; }
 .virtual-person-evidence { border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); padding-block-start: 14px; overflow-wrap: anywhere; }
 .virtual-person-evidence p { white-space: pre-wrap; }
 @media (max-width: 960px) { .virtual-person-setup { grid-template-columns: 1fr; gap: 12px; } .virtual-person-start { justify-self: start; } }

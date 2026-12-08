@@ -6787,10 +6787,6 @@ components:
           maxLength: 128
           minLength: 1
           title: Provider Id
-        collect_only:
-          type: boolean
-          title: Collect Only
-          default: false
       additionalProperties: false
       type: object
       required:
@@ -6803,6 +6799,10 @@ components:
           maxLength: 128
           minLength: 1
           title: Provider Id
+        apply_to_employee:
+          type: boolean
+          title: Apply To Employee
+          default: true
       additionalProperties: false
       type: object
       required:
@@ -6813,7 +6813,7 @@ components:
         persona_prompt:
           anyOf:
           - type: string
-            maxLength: 32000
+            maxLength: 3000
             minLength: 0
           - type: 'null'
           title: Persona Prompt
@@ -6832,6 +6832,11 @@ components:
             pattern: ^[a-f0-9]{64}$
           - type: 'null'
           title: Expected Revision
+        apply_to_employee:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Apply To Employee
       additionalProperties: false
       type: object
       title: VirtualPersonApplyRequest
