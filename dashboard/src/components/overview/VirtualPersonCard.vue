@@ -60,7 +60,7 @@
           <span class="text-caption text-medium-emphasis">{{ t('taskAccount', { name: state.task.account_name }) }}</span>
           <v-spacer />
           <v-btn v-if="state.task.can_use_collected" type="button" variant="tonal" color="primary" :loading="state.busy === 'useCollected'" :disabled="Boolean(state.busy) || !selectedProvider" aria-describedby="virtual-person-use-collected-hint" @click="model.useCollected">
-            {{ t('useCollected') }}
+            {{ t(finishing ? 'finishAnalysis' : 'useCollected') }}
           </v-btn>
           <v-btn v-if="state.task.draft" type="button" variant="tonal" color="primary" @click="state.reviewOpen = true">
             {{ t(canApply ? 'reviewApply' : 'viewResult') }}
@@ -72,7 +72,7 @@
             {{ t('cancel') }}
           </v-btn>
         </div>
-        <p v-if="state.task.can_use_collected || state.task.use_collected" id="virtual-person-use-collected-hint" class="text-body-2 text-medium-emphasis mt-2">{{ t('useCollectedHint') }}</p>
+        <p v-if="state.task.can_use_collected || state.task.use_collected" id="virtual-person-use-collected-hint" class="text-body-2 text-medium-emphasis mt-2">{{ t(finishing ? 'finishAnalysisHint' : 'useCollectedHint') }}</p>
         <v-checkbox v-if="state.task.can_use_collected" v-model="state.applyToEmployee" :label="t('applyToEmployee')" :hint="t('applyToEmployeeHint')" persistent-hint :disabled="Boolean(state.busy)" density="compact" class="mt-2" />
         <p v-if="state.task.can_retry" id="virtual-person-retry-hint" class="text-caption text-medium-emphasis mt-2">{{ t(state.task.use_collected ? 'retryCollectedHint' : 'retryHint') }}</p>
         <div class="virtual-person-analysis-progress mt-4">
@@ -195,7 +195,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { virtualPersonApi } from '@/api/v1';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { askForConfirmation as askForConfirmationDialog, useConfirmDialog } from '@/utils/confirmDialog';
-import { createVirtualPersonState, virtualPersonCanApply, virtualPersonCharacters, virtualPersonCanSkipPersona, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonRunning } from './virtualPersonState';
+import { createVirtualPersonState, virtualPersonCanApply, virtualPersonCharacters, virtualPersonCanSkipPersona, virtualPersonEvidenceUrl, virtualPersonExtracting, virtualPersonHasOutputs, virtualPersonRunning } from './virtualPersonState';
 import VirtualPersonCuration from './VirtualPersonCuration.vue';
 import VirtualPersonEvidenceMeta from './VirtualPersonEvidenceMeta.vue';
 import VirtualPersonProgress from './VirtualPersonProgress.vue';
@@ -227,6 +227,7 @@ const providerOptions = computed(() => state.data?.providers.map(provider => ({ 
 const canStart = computed(() => state.data?.account.authorized && selectedProvider.value && !locked.value && !state.busy && !state.loading);
 const canCancel = computed(() => state.task && ['collecting', 'analyzing', 'applying', 'ready', 'paused'].includes(state.task.status));
 const hasOutputs = computed(() => virtualPersonHasOutputs(state.task));
+const finishing = computed(() => Boolean(state.task?.can_use_collected && virtualPersonExtracting(state.task)));
 const stageLabel = computed(() => {
   if (!state.task) return '';
   const stages = getRaw('virtualPerson.stages') as Record<string, unknown> | null;

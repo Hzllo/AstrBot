@@ -1547,6 +1547,7 @@ class ProviderOpenAIOfficial(Provider):
         **kwargs,
     ) -> LLMResponse:
         conversation_id = kwargs.pop("conversation_id", None)
+        timeout = kwargs.pop("timeout", None)
         payloads, context_query = await self._prepare_chat_payload(
             prompt,
             image_urls,
@@ -1560,6 +1561,9 @@ class ProviderOpenAIOfficial(Provider):
         )
         if func_tool and not func_tool.empty():
             payloads["tool_choice"] = tool_choice
+        if timeout is not None:
+            # A per-request SDK timeout for long batch work; chat keeps the client default.
+            payloads["timeout"] = timeout
 
         llm_response = None
         max_retries = 10

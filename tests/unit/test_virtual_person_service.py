@@ -1934,9 +1934,7 @@ async def test_memory_waits_for_native_receipt_and_preserves_owner_reviewed_sele
     assert {message["created_at"] for message in remote.sources.values()} == {None}
     # Memory bodies are clean fact sentences; provenance stays in the draft.
     assert {
-        part["text"]
-        for message in remote.sources.values()
-        for part in message["parts"]
+        part["text"] for message in remote.sources.values() for part in message["parts"]
     } == {"Prefers concise replies", "[待确认信息] May prefer brief status reports"}
     for hidden in (RECENT, "messages:", "sha256", "initialization summary"):
         assert hidden not in str(remote.sources)
@@ -2013,7 +2011,7 @@ async def test_late_observations_reach_the_persona_input_and_memories(host):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "invalid", ["format", "empty", "wrong_type", "blank_statement", "unknown_evidence"]
+    "invalid", ["format", "empty", "wrong_type", "blank_statement"]
 )
 async def test_analysis_corrects_one_invalid_response_without_replaying_it(
     host, monkeypatch, caplog, invalid
@@ -2023,7 +2021,7 @@ async def test_analysis_corrects_one_invalid_response_without_replaying_it(
     analysis_timeouts = []
 
     def bounded(delay):
-        if delay == 120:
+        if delay == module.MODEL_REQUEST_TIMEOUT:
             analysis_timeouts.append(delay)
         return timeout(delay)
 
@@ -2040,10 +2038,7 @@ async def test_analysis_corrects_one_invalid_response_without_replaying_it(
                 response.completion_text = 123
             else:
                 value = json.loads(response.completion_text)
-                if invalid == "blank_statement":
-                    value["memories"][0]["text"] = " \n\t"
-                else:
-                    value["memories"][0]["refs"] = [999]
+                value["memories"][0]["text"] = " \n\t"
                 response.completion_text = json.dumps(value)
         return response
 
@@ -2060,8 +2055,11 @@ async def test_analysis_corrects_one_invalid_response_without_replaying_it(
         for call in (first, corrected)
     )
     assert "synthetic-invalid-response" not in str(corrected)
-    # Every model result has one bounded timeout; the correction shares its own.
-    assert analysis_timeouts == [120] * (len(host.model.calls) - 1)
+    # Every model request, including the correction, has its own bounded timeout.
+    assert analysis_timeouts == [module.MODEL_REQUEST_TIMEOUT] * len(host.model.calls)
+    assert {call["timeout"] for call in host.model.calls} == {
+        module.MODEL_REQUEST_TIMEOUT
+    }
     assert len(host.service._tasks[task["id"]]["_analysis"]) == 1
     warnings = [
         entry.getMessage()
@@ -2073,7 +2071,6 @@ async def test_analysis_corrects_one_invalid_response_without_replaying_it(
         "empty": "empty_output",
         "wrong_type": "empty_output",
         "blank_statement": "invalid_structure",
-        "unknown_evidence": "invalid_evidence",
     }[invalid]
     assert len(warnings) == 1 and f"reason={reason}" in warnings[0]
     assert "output_chars=" in warnings[0]
@@ -2086,7 +2083,7 @@ async def test_analysis_corrects_one_invalid_response_without_replaying_it(
     cached = await settled(host.service, repeated["id"])
     assert cached["status"] == "ready" and cached["draft"] == result["draft"]
     assert len(host.model.calls) == completed_model_calls
-    assert analysis_timeouts == [120] * (completed_model_calls - 1)
+    assert analysis_timeouts == [module.MODEL_REQUEST_TIMEOUT] * completed_model_calls
     assert all(output["completed"] == 0 for output in cached["outputs"].values())
 
 
@@ -3908,9 +3905,7 @@ async def test_all_noise_analysis_finishes_without_inventing_persona_or_memories
     async def noise(**kwargs):
         return LLMResponse(
             role="assistant",
-            completion_text=json.dumps(
-                {kind: [] for kind in analysis_module.KINDS}
-            ),
+            completion_text=json.dumps({kind: [] for kind in analysis_module.KINDS}),
         )
 
     host.model.text_chat = noise
@@ -3956,12 +3951,19 @@ async def test_new_employee_profile_gets_a_pipeline_before_its_route(host):
 async def test_copied_profile_leaves_out_global_sections(host):
     default = host.acm.confs["default"]
     default["provider"] = [{"id": "fixture-model", "key": ["fixture-api-key"]}]
-    default["provider_sources"] = [{"id": "fixture-source", "key": "fixture-source-key"}]
+    default["provider_sources"] = [
+        {"id": "fixture-source", "key": "fixture-source-key"}
+    ]
     default["dashboard"]["jwt_secret"] = "fixture-jwt-secret"
     await applied(host)
     routed = employee_route(host)
     text = open(host.acm.confs[routed].config_path, encoding="utf-8-sig").read()
-    for secret in ("fixture-api-key", "fixture-source-key", "fixture-jwt-secret", "Fixture Bot"):
+    for secret in (
+        "fixture-api-key",
+        "fixture-source-key",
+        "fixture-jwt-secret",
+        "Fixture Bot",
+    ):
         assert secret not in text
     copied = json.loads(text)
     assert copied["platform"] == [] and copied["provider"] == []
@@ -3984,7 +3986,10 @@ async def test_employee_sharing_a_custom_profile_gets_its_own_copy(host):
     assert routed not in {shared, "default"}
     assert employee_route(host, "FriendMessage") == routed
     assert dict(host.acm.confs[shared]) == before
-    assert host.acm.get_conf_info("other-bot:GroupMessage:x", follow_route=True)["id"] == shared
+    assert (
+        host.acm.get_conf_info("other-bot:GroupMessage:x", follow_route=True)["id"]
+        == shared
+    )
     assert result["employee_profiles"] == ["飞书数字员工 · Fixture Bot"]
     count = len(host.acm.get_conf_list())
     await applied(host)
@@ -3999,7 +4004,9 @@ async def test_unreachable_employee_route_rolls_back_and_retries_only_binding(ho
     profiles = len(host.acm.get_conf_list())
     baseline = copy.deepcopy(dict(host.acm.confs["default"]))
     result = await applied(host)
-    assert {"source": "task", "code": "EMPLOYEE_BINDING_FAILED", "count": 1} in result["issues"]
+    assert {"source": "task", "code": "EMPLOYEE_BINDING_FAILED", "count": 1} in result[
+        "issues"
+    ]
     assert not result.get("employee_profiles") and result["can_retry"]
     assert dict(host.acm.ucr.umop_to_conf_id) == routes
     assert len(host.acm.get_conf_list()) == profiles
@@ -4010,7 +4017,9 @@ async def test_unreachable_employee_route_rolls_back_and_retries_only_binding(ho
     await host.service.retry(task_id)
     retried = await settled(host.service, task_id, ("completed", "partial", "failed"))
     assert retried["employee_profiles"] and len(host.model.calls) == calls
-    assert not any(issue["code"] == "EMPLOYEE_BINDING_FAILED" for issue in retried["issues"])
+    assert not any(
+        issue["code"] == "EMPLOYEE_BINDING_FAILED" for issue in retried["issues"]
+    )
 
 
 @pytest.mark.asyncio
@@ -4137,7 +4146,9 @@ async def test_persona_crash_is_a_retryable_persona_failure(host, monkeypatch):
     task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     assert ready["draft"]["persona_error"] == "PERSONA_GENERATION_FAILED"
-    assert not any(issue["code"] == "CONSOLIDATION_PARTIAL" for issue in ready["issues"])
+    assert not any(
+        issue["code"] == "CONSOLIDATION_PARTIAL" for issue in ready["issues"]
+    )
     assert ready["can_retry"]
     crash["on"] = False
     await host.service.retry(task["id"])
@@ -4167,7 +4178,9 @@ async def test_failed_classification_is_reported_and_retried(host):
     await host.service.retry(task["id"])
     retried = await settled(host.service, task["id"])
     assert retried["draft"]["categories"] == ["Fixture category"]
-    assert not any(issue["code"] == "CATEGORIZATION_FAILED" for issue in retried["issues"])
+    assert not any(
+        issue["code"] == "CATEGORIZATION_FAILED" for issue in retried["issues"]
+    )
 
 
 @pytest.mark.asyncio

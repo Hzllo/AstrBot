@@ -26,7 +26,7 @@ vm.runInNewContext(
   }).outputText,
   scope,
 );
-const { createVirtualPersonState, virtualPersonCharacters, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonRunning } = scope.exports;
+const { createVirtualPersonState, virtualPersonCharacters, virtualPersonEvidenceUrl, virtualPersonExtracting, virtualPersonHasOutputs, virtualPersonRunning } = scope.exports;
 
 function task(overrides = {}) {
   return {
@@ -483,6 +483,28 @@ test("using collected data follows server eligibility and sends one request with
   assert.equal(model.state.busy, "");
   await model.useCollected();
   assert.equal(calls.length, 1);
+});
+
+test("an approved extraction offers to stop with the task's saved employee choice", async (t) => {
+  const calls = [];
+  const current = task({ status: "analyzing", stage: "analyzing", draft: null, can_apply: false, can_use_collected: true, use_collected: true, apply_to_employee: false });
+  assert.equal(virtualPersonExtracting(current), true);
+  assert.equal(virtualPersonExtracting({ ...current, use_collected: false }), false);
+  assert.equal(virtualPersonExtracting({ ...current, stage: "consolidating" }), false);
+  const model = createVirtualPersonState({
+    status: async () => ok(status(current)),
+    async useCollected(...args) {
+      calls.push(args);
+      return ok({ ...current, can_use_collected: false });
+    },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  assert.equal(model.state.applyToEmployee, false, "The approved choice is shown, not the default");
+  await model.useCollected();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][1], "model-1");
+  assert.equal(calls[0][2], false);
 });
 
 test("saved materials without a selected model require an explicit configured model before continuing", async (t) => {

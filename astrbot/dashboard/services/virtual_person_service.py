@@ -83,6 +83,9 @@ if TYPE_CHECKING:
 SOURCES = ("messages", "documents", "meetings")
 ACTIVE = {"collecting", "analyzing", "applying"}
 ANALYSIS_CONCURRENCY = 6
+# Each model request gets its own bound: slow free-tier models need about 100s per
+# full extraction window under the analysis concurrency, with a long tail beyond that.
+MODEL_REQUEST_TIMEOUT = 300
 MEMORY_CONCURRENCY = 2
 MEMORY_BATCH_MESSAGES = 50
 MEMORY_BATCH_CHARS = 24000
@@ -240,6 +243,15 @@ async def _parallel[T](
         await finish_owned(asyncio.gather(*workers, return_exceptions=True))
     if errors:
         raise errors[0]
+
+
+def _extracting(record: dict) -> bool:
+    return (
+        record["status"] == "analyzing"
+        and record["stage"] == "analyzing"
+        and record.get("draft") is None
+        and not record.get("_analysis_stop")
+    )
 
 
 def _now() -> str:
@@ -544,10 +556,14 @@ class VirtualPersonService:
         result["can_use_collected"] = (
             bool(record["_materials"])
             and application is None
-            and not result["use_collected"]
             and record["stage"] != "TASK_SUPERSEDED"
-            and record["status"]
-            in {"collecting", "analyzing", "cancelled", "paused", "failed", "ready"}
+            and (
+                not result["use_collected"]
+                and record["status"]
+                in {"collecting", "analyzing", "cancelled", "paused", "failed", "ready"}
+                # An approved extraction can still stop its remaining batches.
+                or _extracting(record)
+            )
         )
         result["can_apply"] = (
             bool(record.get("draft"))
@@ -665,10 +681,19 @@ class VirtualPersonService:
             record = self._get(task_id)
             self._exclusive(task_id)
             await self._identity(record)
-            if record.get("use_collected") or record.get("_application"):
+            approved = bool(record.get("use_collected"))
+            # Repeated during an approved extraction, this request stops the
+            # remaining batches and generates from the completed ones.
+            stopping = (
+                approved
+                and _extracting(record)
+                and provider_id == record["provider_id"]
+            )
+            if approved or record.get("_application"):
                 if record["provider_id"] != provider_id:
                     raise _error("APPLICATION_FROZEN")
-                return self._public(record)
+                if not stopping or record.get("_application"):
+                    return self._public(record)
             if not record["_materials"]:
                 raise _error("NO_MATERIALS")
             if not self._public(record)["can_use_collected"]:
@@ -694,14 +719,18 @@ class VirtualPersonService:
             ):
                 await asyncio.shield(asyncio.gather(worker, return_exceptions=True))
             record = self._get(task_id)
-            if record.get("use_collected"):
+            if record.get("use_collected") and not stopping:
                 return self._public(record)
-            if not self._public(record)["can_use_collected"]:
+            # The cancelled extraction worker has just paused the task it stops.
+            if not stopping and not self._public(record)["can_use_collected"]:
                 raise _error("TASK_NOT_READY")
 
             async def publish():
                 record["provider_id"] = provider_id
                 record["apply_to_employee"] = apply_to_employee
+                if stopping:
+                    # Unfinished batches become retryable failures; see _analyze.
+                    record["_analysis_stop"] = True
                 if changed_model:
                     record.update(
                         _analysis=[],
@@ -723,7 +752,8 @@ class VirtualPersonService:
                 try:
                     await self._save(record)
                 except Exception as exc:
-                    record["use_collected"] = False
+                    record["use_collected"] = approved
+                    record.pop("_analysis_stop", None)
                     worker = self._workers.get(task_id)
                     if worker is not None and not worker.done():
                         worker.cancel()
@@ -782,6 +812,8 @@ class VirtualPersonService:
                 and not record.get("_merge_failures")
             ):
                 return self._public(record)
+            # A retry runs every unfinished batch, including those an owner stopped.
+            record.pop("_analysis_stop", None)
             if record.get("_application"):
                 if record.get("use_collected") and (
                     record.get("_analysis_failures") or record.get("_merge_failures")
@@ -2297,6 +2329,7 @@ class VirtualPersonService:
         record["_analysis_failures"] = failures
         record["_merge_failures"] = {}
         for code in (
+            "ANALYSIS_STOPPED",
             "NO_VALID_ANALYSIS",
             "INVALID_ANALYSIS",
             "ANALYSIS_LIMIT",
@@ -2335,12 +2368,20 @@ class VirtualPersonService:
                 failures[str(index)] = "ANALYSIS_BATCH_FAILED"
             await self._save(record)
 
-        await _parallel(
-            (index for index, note in enumerate(record["_analysis"]) if note is None),
-            analyze,
-            ANALYSIS_CONCURRENCY,
-        )
-        self._set_stage_issue(record, "ANALYSIS_BATCH_FAILED", len(failures))
+        pending = [
+            index for index, note in enumerate(record["_analysis"]) if note is None
+        ]
+        if record.get("_analysis_stop"):
+            # The owner stopped extraction: synthesize from completed batches and
+            # leave the rest unfinished for a later retry.
+            for index in pending:
+                failures.setdefault(str(index), "ANALYSIS_STOPPED")
+            pending = []
+            await self._save(record)
+        await _parallel(pending, analyze, ANALYSIS_CONCURRENCY)
+        stopped = sum(code == "ANALYSIS_STOPPED" for code in failures.values())
+        self._set_stage_issue(record, "ANALYSIS_BATCH_FAILED", len(failures) - stopped)
+        self._set_stage_issue(record, "ANALYSIS_STOPPED", stopped)
         uncovered = {
             fragment["source_id"]
             for key in failures
@@ -2353,6 +2394,7 @@ class VirtualPersonService:
             raise _error("NO_VALID_ANALYSIS")
         record["draft"] = await self._synthesize(record, model, notes, materials, cache)
         record["_knowledge_total"] = len(record["draft"]["knowledge"])
+        record.pop("_analysis_stop", None)
         record.update(status="ready", stage="ready")
         await self._save(record)
         logger.info(
@@ -2587,58 +2629,76 @@ class VirtualPersonService:
     ) -> T:
         self._check_work(record)
         system_prompt = base_prompt
-        async with asyncio.timeout(120):
-            for attempt in range(2):
+        # A configured provider timeout above the default is the owner's choice.
+        configured = getattr(model, "timeout", None)
+        limit = (
+            max(MODEL_REQUEST_TIMEOUT, configured)
+            if isinstance(configured, int | float)
+            else MODEL_REQUEST_TIMEOUT
+        )
+        for attempt in range(2):
 
-                async def request():
-                    await self._identity(record)
-                    self._check_work(record)
+            async def request():
+                await self._identity(record)
+                self._check_work(record)
+                async with asyncio.timeout(limit):
                     return await model.text_chat(
                         prompt=prompt,
                         system_prompt=system_prompt,
                         func_tool=None,
                         contexts=[],
                         request_max_retries=1,
+                        timeout=limit,
                     )
 
-                response = await retry_provider_request(
-                    "Virtual-person extraction",
-                    request,
-                    max_attempts=3,
-                    log_error_details=False,
+            response = await retry_provider_request(
+                "Virtual-person extraction",
+                request,
+                max_attempts=3,
+                log_error_details=False,
+            )
+            self._check_work(record)
+            text = response.completion_text
+            try:
+                result = parse(text)
+            except AnalysisValidationError as exc:
+                logger.warning(
+                    "Virtual-person extraction rejected task_id=%s phase=%s attempt=%s reason=%s output_chars=%s",
+                    record["id"],
+                    phase,
+                    attempt + 1,
+                    str(exc),
+                    len(text) if isinstance(text, str) else 0,
                 )
-                self._check_work(record)
-                text = response.completion_text
-                try:
-                    result = parse(text)
-                except AnalysisValidationError as exc:
-                    logger.warning(
-                        "Virtual-person extraction rejected task_id=%s phase=%s attempt=%s reason=%s output_chars=%s",
+                if attempt:
+                    raise _error("INVALID_ANALYSIS") from exc
+                system_prompt = base_prompt + (
+                    f"\nThe previous output failed validation ({exc}). "
+                    "Regenerate the complete JSON. "
+                )
+                system_prompt += (
+                    f"Keep the rendered persona under {PERSONA_CHARS} characters "
+                    "by writing fewer, shorter sentences. Example quotes must be "
+                    "copied character for character from their sample."
+                    if str(exc) == "persona_too_long"
+                    else "Use only exact supplied reference numbers or ids; never "
+                    "invent or guess them, and cover every supplied id when asked. "
+                    "Use empty arrays when there is no usable evidence."
+                )
+            else:
+                dropped = result.pop("_dropped", 0) if isinstance(result, dict) else 0
+                if dropped:
+                    logger.info(
+                        "Virtual-person extraction dropped invalid references "
+                        "task_id=%s phase=%s attempt=%s dropped=%s",
                         record["id"],
                         phase,
                         attempt + 1,
-                        str(exc),
-                        len(text) if isinstance(text, str) else 0,
+                        dropped,
                     )
-                    if attempt:
-                        raise _error("INVALID_ANALYSIS") from exc
-                    system_prompt = base_prompt + (
-                        f"\nThe previous output failed validation ({exc}). "
-                        "Regenerate the complete JSON. "
-                    )
-                    system_prompt += (
-                        f"Keep the rendered persona under {PERSONA_CHARS} characters "
-                        "by writing fewer, shorter sentences. Example quotes must be "
-                        "copied character for character from their sample."
-                        if str(exc) == "persona_too_long"
-                        else "Use only exact supplied reference numbers or ids; never "
-                        "invent or guess them, and cover every supplied id when asked. "
-                        "Use empty arrays when there is no usable evidence."
-                    )
-                else:
-                    await self._identity(record)
-                    self._check_work(record)
-                    return result
+                await self._identity(record)
+                self._check_work(record)
+                return result
         raise _error("INVALID_ANALYSIS")
 
     async def _run(self, record: dict, *, recovering: bool = False) -> None:

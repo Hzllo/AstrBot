@@ -220,60 +220,47 @@ def test_extraction_maps_reference_numbers_to_source_ids(window, fence):
     assert note["memories"][0]["source_ids"] == ["messages:m2"]
 
 
+VALID_KNOWLEDGE = {
+    "topic": "Fleet",
+    "text": "Confirm early delivery with the fleet.",
+    "refs": [2],
+    "as_of": None,
+    "status": "current",
+}
+
+
 @pytest.mark.parametrize(
     "arrays",
     [
         {"memories": [{"text": "x", "refs": [1], "as_of": None, "status": "current"}]},
         {"profile": [{"text": "x", "refs": [3], "as_of": None, "status": "current"}]},
-        {
-            "knowledge": [
-                {
-                    "topic": "t",
-                    "text": "x",
-                    "refs": [9],
-                    "as_of": None,
-                    "status": "current",
-                }
-            ]
-        },
-        {
-            "knowledge": [
-                {
-                    "topic": "t",
-                    "text": "x",
-                    "refs": ["1"],
-                    "as_of": None,
-                    "status": "current",
-                }
-            ]
-        },
-        {
-            "knowledge": [
-                {
-                    "topic": "t",
-                    "text": "x",
-                    "refs": [1],
-                    "as_of": "2025-02-30",
-                    "status": "current",
-                }
-            ]
-        },
-        {
-            "knowledge": [
-                {
-                    "topic": "t",
-                    "text": "x",
-                    "refs": [1],
-                    "as_of": None,
-                    "status": "final",
-                }
-            ]
-        },
+        {"knowledge": [{**VALID_KNOWLEDGE, "refs": [9]}]},
+        {"knowledge": [{**VALID_KNOWLEDGE, "refs": ["1"]}]},
+        {"knowledge": [{**VALID_KNOWLEDGE, "refs": []}]},
     ],
 )
-def test_foreign_automated_unknown_or_invalid_evidence_is_rejected(window, arrays):
-    with pytest.raises(analysis.AnalysisValidationError):
-        analysis.parse_analysis(output(**arrays), analysis.analysis_parts(window))
+def test_foreign_automated_or_unknown_evidence_drops_only_that_item(window, arrays):
+    arrays = {**arrays, "knowledge": [*arrays.get("knowledge", []), VALID_KNOWLEDGE]}
+    note = analysis.parse_analysis(output(**arrays), analysis.analysis_parts(window))
+    assert note["_dropped"] == 1
+    assert [item["source_ids"] for item in note["knowledge"]] == [["messages:m2"]]
+    assert note["profile"] == note["memories"] == []
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {**VALID_KNOWLEDGE, "as_of": "2025-02-30"},
+        {**VALID_KNOWLEDGE, "status": "final"},
+        {key: value for key, value in VALID_KNOWLEDGE.items() if key != "refs"},
+    ],
+)
+def test_structurally_invalid_items_still_reject_the_output(window, item):
+    with pytest.raises(analysis.AnalysisValidationError) as error:
+        analysis.parse_analysis(
+            output(knowledge=[item, VALID_KNOWLEDGE]), analysis.analysis_parts(window)
+        )
+    assert str(error.value) == "invalid_structure"
 
 
 @pytest.mark.parametrize(
@@ -356,15 +343,19 @@ def test_relation_notes_are_kept_only_for_marked_conversations():
         batch,
     )
     assert [item["subject"] for item in note["relations"]] == ["group:chat-a"]
-    with pytest.raises(analysis.AnalysisValidationError):
-        analysis.parse_analysis(
-            output(
-                relations=[
-                    {"conversation": marked[0], **relation, "refs": refs(unmarked)}
-                ]
-            ),
-            batch,
-        )
+    assert "_dropped" not in note
+    mismatched = analysis.parse_analysis(
+        output(
+            relations=[
+                {"conversation": marked[0], **relation, "refs": refs(unmarked)},
+                {"conversation": "c99", **relation, "refs": refs(marked[0])},
+                {"conversation": marked[0], **relation, "refs": refs(marked[0])},
+            ]
+        ),
+        batch,
+    )
+    assert mismatched["_dropped"] == 2
+    assert [item["subject"] for item in mismatched["relations"]] == ["group:chat-a"]
 
 
 def atom(identifier, topic, text, *, as_of=None, status="current"):
@@ -491,6 +482,43 @@ def test_topic_document_covers_inputs_and_keeps_history_and_conflicts():
     for points in invalid:
         with pytest.raises(analysis.AnalysisValidationError):
             analysis.parse_topic(topic_output(points), cluster)
+
+
+def test_topic_drops_only_points_with_invalid_evidence():
+    cluster = [
+        atom("a", "Pricing", "Quote in USD", as_of="2025-03-01"),
+        atom("b", "Pricing", "Maybe quote in EUR", status="uncertain"),
+    ]
+    good = {
+        "text": "Quote in USD",
+        "input_ids": ["p1"],
+        "as_of": "2025-03-01",
+        "status": "current",
+    }
+    # Promotes an uncertain input; its input keeps the validated wording instead.
+    promoted = {"text": "EUR", "input_ids": ["p2"], "as_of": None, "status": "current"}
+    unknown = {**good, "input_ids": ["p1", "p9"]}
+    topic = analysis.parse_topic(topic_output([good, promoted, unknown]), cluster)
+    assert topic["_dropped"] == 2
+    assert [(point["text"], point["status"]) for point in topic["points"]] == [
+        ("Quote in USD", "current"),
+        ("Maybe quote in EUR", "uncertain"),
+    ]
+    assert topic["points"][1]["source_ids"] == ["messages:b"]
+    with pytest.raises(analysis.AnalysisValidationError) as error:
+        analysis.parse_topic(topic_output([promoted, {**good, "status": "x"}]), cluster)
+    assert str(error.value) == "invalid_structure"
+    with pytest.raises(analysis.AnalysisValidationError) as error:
+        analysis.parse_topic(
+            topic_output([promoted, {**good, "input_ids": ["p9"]}]), cluster
+        )
+    assert str(error.value) == "incomplete_coverage"
+    with pytest.raises(analysis.AnalysisValidationError) as error:
+        analysis.parse_topic(
+            topic_output([promoted, {**good, "text": "USD until 2026-01-01"}, unknown]),
+            cluster,
+        )
+    assert str(error.value) == "invalid_evidence"
 
 
 def test_categories_cover_every_topic_in_at_most_twelve():
@@ -812,9 +840,24 @@ def test_collection_stats_count_coverage_without_source_content():
 def test_topics_with_the_same_category_and_title_become_one_document():
     point = {"source_ids": ["messages:a"], "as_of": None, "status": "current"}
     topics = [
-        {"title": "Pricing", "category": "Sales", "scope": "", "points": [{**point, "text": "One"}]},
-        {"title": "Pricing", "category": "Sales", "scope": "East", "points": [{**point, "text": "Two"}]},
-        {"title": "Pricing", "category": "Ops", "scope": "", "points": [{**point, "text": "Three"}]},
+        {
+            "title": "Pricing",
+            "category": "Sales",
+            "scope": "",
+            "points": [{**point, "text": "One"}],
+        },
+        {
+            "title": "Pricing",
+            "category": "Sales",
+            "scope": "East",
+            "points": [{**point, "text": "Two"}],
+        },
+        {
+            "title": "Pricing",
+            "category": "Ops",
+            "scope": "",
+            "points": [{**point, "text": "Three"}],
+        },
     ]
     draft = analysis.build_draft(
         topics=topics,
@@ -842,15 +885,28 @@ def test_relation_memory_identity_follows_its_content():
 
 
 def test_persona_drops_an_unmatched_example_and_keeps_a_verbatim_one():
-    samples = [{"id": "s1", "source_id": "messages:o2", "chat": "私聊", "text": "我确认下再回你"}]
+    samples = [
+        {
+            "id": "s1",
+            "source_id": "messages:o2",
+            "chat": "私聊",
+            "text": "我确认下再回你",
+        }
+    ]
     invented = [{"situation": "s", "sample": "s1", "quote": "invented"}]
-    persona = analysis.parse_persona(persona_output(examples=invented), samples, "zh-CN")
-    headings = [line for line in persona["prompt"].splitlines() if line.startswith("## ")]
+    persona = analysis.parse_persona(
+        persona_output(examples=invented), samples, "zh-CN"
+    )
+    headings = [
+        line for line in persona["prompt"].splitlines() if line.startswith("## ")
+    ]
     assert headings == ["## 我是谁", "## 性格", "## 回复方式", "## 示范", "## 固定规则"]
     assert persona["examples"] == [
         {"situation": "示例", "source_id": "messages:o2", "text": "我确认下再回你"}
     ]
-    english = analysis.parse_persona(persona_output(examples=invented), samples, "en-US")
+    english = analysis.parse_persona(
+        persona_output(examples=invented), samples, "en-US"
+    )
     assert english["examples"][0]["situation"] == "Example"
     mixed = [*invented, {"situation": "Unsure", "sample": "s1", "quote": "我确认下"}]
     kept = analysis.parse_persona(persona_output(examples=mixed), samples, "zh-CN")
@@ -875,8 +931,10 @@ def test_context_lines_alone_are_not_evidence():
     context = next(n for n, part in enumerate(batch, 1) if part.get("context_only"))
     fresh = next(n for n, part in enumerate(batch, 1) if not part.get("context_only"))
     item = {"topic": "t", "text": "x", "as_of": None, "status": "current"}
-    with pytest.raises(analysis.AnalysisValidationError):
-        analysis.parse_analysis(output(knowledge=[{**item, "refs": [context]}]), batch)
+    alone = analysis.parse_analysis(
+        output(knowledge=[{**item, "refs": [context]}]), batch
+    )
+    assert alone["knowledge"] == [] and alone["_dropped"] == 1
     note = analysis.parse_analysis(
         output(knowledge=[{**item, "refs": [context, fresh]}]), batch
     )

@@ -538,7 +538,8 @@ def _temporal(value: dict) -> dict:
     return {"as_of": stamp, "status": status}
 
 
-def _numbers(value: object, allowed: dict) -> list:
+def _numbers(value: object, allowed: dict) -> list | None:
+    """Return cited reference numbers, or None when they are not valid evidence."""
     if (
         not isinstance(value, list)
         or not value
@@ -546,60 +547,78 @@ def _numbers(value: object, allowed: dict) -> list:
         # Context lines were extracted in the previous window; alone they are not evidence.
         or all(allowed[item].get("context_only") for item in value)
     ):
-        raise AnalysisValidationError("invalid_evidence")
+        return None
     return list(dict.fromkeys(value))
 
 
 def parse_analysis(text: str | None, batch: list[dict]) -> dict:
-    """Validate a window's output, mapping its reference numbers to source IDs."""
+    """Validate a window's output, mapping its reference numbers to source IDs.
+
+    A structurally invalid output is rejected whole. An item whose references are
+    not valid evidence is dropped alone; ``_dropped`` counts those items.
+    """
     numbered = dict(enumerate(batch, 1))
     _, labels = render_window(batch)
     value = _object(text)
     _keys(value, set(KINDS))
-    result: dict[str, list] = {kind: [] for kind in KINDS}
+    result: dict = {kind: [] for kind in KINDS}
+    dropped = 0
 
-    def sources(refs: object, owner: bool = False) -> list[str]:
+    def sources(refs: object, owner: bool = False) -> list[str] | None:
         numbers = _numbers(refs, numbered)
-        if owner and not all(_owner(numbered[number]) for number in numbers):
-            raise AnalysisValidationError("invalid_evidence")
+        if (
+            numbers is None
+            or owner
+            and not all(_owner(numbered[number]) for number in numbers)
+        ):
+            return None
         return sorted({numbered[number]["source_id"] for number in numbers})
 
     for item in _list(value["knowledge"]):
         _keys(item, {"topic", "text", "refs", "as_of", "status"})
+        topic, statement, temporal = (
+            _text(item["topic"], 160),
+            _text(item["text"], 2000),
+            _temporal(item),
+        )
+        source_ids = sources(item["refs"])
+        if source_ids is None:
+            dropped += 1
+            continue
         result["knowledge"].append(
-            {
-                "topic": _text(item["topic"], 160),
-                "text": _text(item["text"], 2000),
-                "source_ids": sources(item["refs"]),
-                **_temporal(item),
-            }
+            {"topic": topic, "text": statement, "source_ids": source_ids, **temporal}
         )
     for kind in ("profile", "memories"):
         for item in _list(value[kind]):
             _keys(item, {"text", "refs", "as_of", "status"})
+            statement, temporal = _text(item["text"], 2000), _temporal(item)
+            source_ids = sources(item["refs"], owner=True)
+            if source_ids is None:
+                dropped += 1
+                continue
             result[kind].append(
-                {
-                    "text": _text(item["text"], 2000),
-                    "source_ids": sources(item["refs"], owner=True),
-                    **_temporal(item),
-                }
+                {"text": statement, "source_ids": source_ids, **temporal}
             )
     for item in _list(value["relations"]):
         _keys(item, {"conversation", "role", "topics", "tone", "refs"})
-        label = item["conversation"]
-        if not isinstance(label, str) or label not in labels:
-            raise AnalysisValidationError("invalid_evidence")
-        numbers = _numbers(item["refs"], numbered)
-        if any(
-            _conversation(numbered[number]) != _conversation(labels[label])
-            for number in numbers
-        ):
-            raise AnalysisValidationError("invalid_evidence")
         relation = {
             "role": _text(item["role"], 300),
             "topics": _text(item["topics"], 500, empty=True),
             "tone": _text(item["tone"], 300, empty=True),
         }
+        label = item["conversation"]
+        numbers = _numbers(item["refs"], numbered)
+        if (
+            not isinstance(label, str)
+            or label not in labels
+            or numbers is None
+            or any(
+                _conversation(numbered[number]) != _conversation(labels[label])
+                for number in numbers
+            )
+        ):
+            dropped += 1
+            continue
         # Code owns the threshold: notes for unmarked conversations are not kept.
         if labels[label].get("_relation"):
             result["relations"].append(
@@ -611,6 +630,8 @@ def parse_analysis(text: str | None, batch: list[dict]) -> dict:
                     ),
                 }
             )
+    if dropped:
+        result["_dropped"] = dropped
     return result
 
 
@@ -739,54 +760,79 @@ def single_topic(atom: dict) -> dict:
 
 
 def parse_topic(text: str | None, cluster: list[dict]) -> dict:
-    """Validate a topic document: full coverage, kept dates, no status promotion."""
+    """Validate a topic document: full coverage, kept dates, no status promotion.
+
+    Coverage is judged on every point the model wrote. A point citing unknown ids,
+    an unsupported date or a promoted status is dropped alone (counted in
+    ``_dropped``); inputs it alone carried keep their validated wording.
+    """
     index = {f"p{number}": atom for number, atom in enumerate(cluster, 1)}
     value = _object(text)
     _keys(value, {"title", "scope", "points"})
-    topic = {
+    topic: dict = {
         "title": _text(value["title"], 160),
         "scope": _text(value["scope"], 512, empty=True),
         "points": [],
     }
-    cited: set[str] = set()
-    kept: dict[str, set[str]] = {identifier: set() for identifier in index}
+    # Dates each input keeps in all written points, and in the accepted ones.
+    written: dict[str, set[str]] = {}
+    accepted: dict[str, set[str]] = {}
+    dropped = 0
     points = _list(value["points"])
     if not points:
         raise AnalysisValidationError("incomplete_coverage")
     for item in points:
         _keys(item, {"text", "input_ids", "as_of", "status"})
-        ids = item["input_ids"]
-        if (
-            not isinstance(ids, list)
-            or not ids
-            or any(not isinstance(key, str) or key not in index for key in ids)
-        ):
-            raise AnalysisValidationError("invalid_evidence")
         point = {"text": _text(item["text"], 2000), **_temporal(item)}
-        inputs = [index[key] for key in dict.fromkeys(ids)]
-        allowed = {stamp for atom in inputs for stamp in _statement_dates(atom)}
         dates = _statement_dates(point)
+        ids = item["input_ids"]
+        known = (
+            [key for key in dict.fromkeys(ids) if isinstance(key, str) and key in index]
+            if isinstance(ids, list)
+            else []
+        )
+        for key in known:
+            written.setdefault(key, set()).update(dates)
+        inputs = [index[key] for key in known]
+        allowed = {stamp for atom in inputs for stamp in _statement_dates(atom)}
         statuses = {atom["status"] for atom in inputs}
         if (
-            not dates <= allowed
+            not known
+            or any(not isinstance(key, str) or key not in index for key in ids)
+            or not dates <= allowed
             or "uncertain" in statuses
             and point["status"] != "uncertain"
             or "historical" in statuses
             and point["status"] == "current"
         ):
-            raise AnalysisValidationError("invalid_evidence")
-        for key in ids:
-            cited.add(key)
-            kept[key] |= dates
+            dropped += 1
+            continue
+        for key in known:
+            accepted.setdefault(key, set()).update(dates)
         point["source_ids"] = sorted(
             {source for atom in inputs for source in atom["source_ids"]}
         )
         topic["points"].append(point)
     # Every input is cited and each of its dates survives in a point citing it.
-    if cited != set(index) or any(
-        not _statement_dates(atom) <= kept[key] for key, atom in index.items()
+    if any(
+        key not in written or not _statement_dates(atom) <= written[key]
+        for key, atom in index.items()
     ):
         raise AnalysisValidationError("incomplete_coverage")
+    if not topic["points"]:
+        raise AnalysisValidationError("invalid_evidence")
+    for key, atom in index.items():
+        if key not in accepted or not _statement_dates(atom) <= accepted[key]:
+            topic["points"].append(
+                {
+                    "text": atom["text"],
+                    "as_of": atom["as_of"],
+                    "status": atom["status"],
+                    "source_ids": list(atom["source_ids"]),
+                }
+            )
+    if dropped:
+        topic["_dropped"] = dropped
     return topic
 
 

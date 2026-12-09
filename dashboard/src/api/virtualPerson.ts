@@ -69,6 +69,7 @@ export interface VirtualPersonTask {
   can_retry: boolean;
   can_use_collected: boolean;
   use_collected: boolean;
+  apply_to_employee?: boolean;
   // Frozen one-year collection window; null for tasks created before it existed.
   window: { start: string; end: string; documents_outside_window: number; documents_undated: number } | null;
   employee_profiles?: string[];

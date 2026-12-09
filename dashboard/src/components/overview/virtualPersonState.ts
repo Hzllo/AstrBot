@@ -13,6 +13,11 @@ export function virtualPersonRunning(task: VirtualPersonTask | null) {
   return Boolean(task && (['collecting', 'analyzing', 'applying'].includes(task.status) || task.stage === 'waiting_employee' || task.use_collected && task.status === 'ready'));
 }
 
+// Using collected data again during an approved extraction stops its remaining batches.
+export function virtualPersonExtracting(task: VirtualPersonTask | null) {
+  return Boolean(task?.use_collected && task.status === 'analyzing' && task.stage === 'analyzing');
+}
+
 // Count characters by code point, as the server limits the persona.
 export function virtualPersonCharacters(text: string | null | undefined) {
   return [...(text || '')].length;
@@ -83,6 +88,8 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
       state.personaPrompt = task?.draft?.persona_prompt || '';
       state.memoryFactIds = task?.draft?.facts.filter(fact => fact.supported).map(fact => fact.id) || [];
     }
+    // Show a task's saved employee choice once; later polls keep the owner's edits.
+    if (task && !task.review && task.id !== state.task?.id && typeof task.apply_to_employee === 'boolean') state.applyToEmployee = task.apply_to_employee;
     state.task = task;
     if (state.data) state.data.task = task;
   }

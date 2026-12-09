@@ -243,6 +243,30 @@ async def test_text_chat_passes_request_max_retries_to_query():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [None, 300])
+async def test_text_chat_sends_a_requested_timeout_only_for_that_request(
+    monkeypatch, timeout
+):
+    provider = _make_provider()
+    sent = {}
+
+    async def create(**kwargs):
+        sent.update(kwargs)
+        raise RuntimeError("stop after capturing the request")
+
+    monkeypatch.setattr(provider.client.chat.completions, "create", create)
+    try:
+        extra = {} if timeout is None else {"timeout": timeout}
+        with pytest.raises(RuntimeError):
+            await provider.text_chat(prompt="hello", request_max_retries=1, **extra)
+        assert sent.get("timeout") == timeout
+        assert "timeout" not in sent["extra_body"]
+        assert provider.client.timeout == 120
+    finally:
+        await provider.terminate()
+
+
+@pytest.mark.asyncio
 async def test_handle_api_error_content_moderated_removes_images():
     provider = _make_provider(
         {"image_moderation_error_patterns": ["file:content-moderated"]}
