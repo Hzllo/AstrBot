@@ -384,5 +384,23 @@
     "windowSkipped": "期間外でスキップした文書 {outside} 件 · 時刻なしでスキップ {undated} 件",
     "personaLength": "人格の長さ：{count} / 3,000 文字",
     "categoryLabel": "分類：{category}"
+  },
+  "account": {
+    "title": "現在のアカウント",
+    "name": "氏名",
+    "account": "ログインアカウント",
+    "userId": "TMS ユーザー ID",
+    "showUserId": "表示",
+    "copy": "コピー",
+    "copied": "コピーしました",
+    "userType": "アカウント種別",
+    "tmsAdmin": "TMS 管理アカウント",
+    "permissions": "権限",
+    "permissionCount": "{count} 件",
+    "showPermissions": "展開",
+    "hidePermissions": "折りたたむ",
+    "loginAt": "ログイン日時",
+    "expiresAt": "有効期限",
+    "local": "ローカル緊急アカウント"
   }
 }

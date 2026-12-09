@@ -384,5 +384,23 @@
     "windowSkipped": "Documents skipped outside the window: {outside} · without a time: {undated}",
     "personaLength": "Persona length: {count} / 3,000 characters",
     "categoryLabel": "Category: {category}"
+  },
+  "account": {
+    "title": "Current account",
+    "name": "Name",
+    "account": "Login account",
+    "userId": "TMS user ID",
+    "showUserId": "Show",
+    "copy": "Copy",
+    "copied": "Copied",
+    "userType": "Account type",
+    "tmsAdmin": "TMS console account",
+    "permissions": "Permissions",
+    "permissionCount": "{count} items",
+    "showPermissions": "Show",
+    "hidePermissions": "Hide",
+    "loginAt": "Signed in",
+    "expiresAt": "Expires",
+    "local": "Local emergency account"
   }
 }

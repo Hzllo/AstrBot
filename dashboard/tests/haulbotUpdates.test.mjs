@@ -43,7 +43,7 @@ for (const desktop of [false, true]) {
       onMounted: (callback) => mounted.push(callback),
       useCustomizerStore: () => ({ uiTheme: 'Light' }),
       useCommonStore: () => store,
-      useAuthStore: () => ({}),
+      useAuthStore: () => ({ loadAccount: async () => null }),
       useChatHeaderStore: () => ({}),
       useHeaderContextStore: () => ({}),
       useMobileDrawerStore: () => ({}),

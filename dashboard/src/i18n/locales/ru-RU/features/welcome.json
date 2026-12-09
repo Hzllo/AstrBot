@@ -384,5 +384,23 @@
     "windowSkipped": "Документов вне периода пропущено: {outside} · без даты: {undated}",
     "personaLength": "Длина персоны: {count} / 3 000 символов",
     "categoryLabel": "Категория: {category}"
+  },
+  "account": {
+    "title": "Текущая учётная запись",
+    "name": "Имя",
+    "account": "Логин",
+    "userId": "ID пользователя TMS",
+    "showUserId": "Показать",
+    "copy": "Копировать",
+    "copied": "Скопировано",
+    "userType": "Тип учётной записи",
+    "tmsAdmin": "Учётная запись консоли TMS",
+    "permissions": "Права",
+    "permissionCount": "{count} шт.",
+    "showPermissions": "Показать",
+    "hidePermissions": "Скрыть",
+    "loginAt": "Вход выполнен",
+    "expiresAt": "Истекает",
+    "local": "Локальная аварийная учётная запись"
   }
 }

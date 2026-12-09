@@ -133,7 +133,8 @@ class StatService:
         ) and not DEMO_MODE
 
     async def get_version(self) -> dict:
-        if is_desktop_managed_backend():
+        # Local password hints only matter while the local emergency login is open.
+        if is_desktop_managed_backend() or not is_local_login_enabled(self.config):
             return {
                 "version": VERSION,
                 "dashboard_version": await get_dashboard_version(
