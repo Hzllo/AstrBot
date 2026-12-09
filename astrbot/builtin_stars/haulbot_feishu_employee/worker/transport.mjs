@@ -57,6 +57,41 @@ export const REQUIRED_SCOPES = [
 function fail(code, message) {
   return Object.assign(new Error(message), { code, safe: true });
 }
+// Diagnostic summary of a CLI error envelope: structured enums, the Feishu
+// numeric code and log ID, plus a truncated server message with IDs, contacts
+// and token-like strings removed. CLI-local messages may echo arguments such as
+// message text, so only API (server) messages are kept.
+export function cliFailureSummary(output) {
+  let error;
+  try {
+    error = JSON.parse(/\{[\s\S]*\}/.exec(String(output))?.[0] ?? "").error;
+  } catch {
+    return "";
+  }
+  if (!error || typeof error !== "object") return "";
+  const parts = [];
+  const kind = [error.type, error.subtype]
+    .filter((v) => /^[\w.-]{1,40}$/.test(v ?? ""))
+    .join("/");
+  if (kind) parts.push(kind);
+  if (Number.isInteger(error.code)) parts.push(`code ${error.code}`);
+  if (/^--[\w-]{1,40}$/.test(error.param ?? "")) parts.push(error.param);
+  if (/^\w{1,64}$/.test(error.log_id ?? "")) parts.push(`log_id ${error.log_id}`);
+  if (error.type === "api" && typeof error.message === "string") {
+    const message = error.message
+      .replace(/\S+@\S+/g, "<redacted>")
+      .replace(/\b(?:o[a-z]|cli)_[\w*-]{4,}/gi, "<id>")
+      .replace(/[\w.+/=-]{24,}/g, "<redacted>")
+      .replace(/\+?\d[\d -]{6,}\d/g, "<redacted>")
+      .slice(0, 120);
+    if (message) parts.push(message);
+  }
+  return parts.join(", ");
+}
+function withSummary(message, output) {
+  const summary = cliFailureSummary(output);
+  return summary ? `${message} (${summary})` : message;
+}
 function errorMessage(error) {
   return error.safe === true ? error.message : "Feishu worker operation failed";
 }
@@ -208,7 +243,10 @@ export class FeishuWorker {
           "Employee authorization or permissions are unavailable",
         );
       }
-      throw fail(error.code || "CLI_FAILED", "Feishu CLI command failed");
+      throw fail(
+        error.code || "CLI_FAILED",
+        withSummary("Feishu CLI command failed", error.stderr || error.stdout),
+      );
     }
     let result;
     try {
@@ -224,7 +262,10 @@ export class FeishuWorker {
         this.currentStatus = "unauthorized";
         this.running = false;
       }
-      throw fail(code, "Feishu CLI rejected the request");
+      throw fail(
+        code,
+        withSummary("Feishu CLI rejected the request", stdout),
+      );
     }
     if (user && (result.ok !== true || result.identity !== "user")) {
       throw fail(
@@ -1292,7 +1333,8 @@ export class FeishuWorker {
           if (payload.reply_to) args.push("--message-id", payload.reply_to);
           else args.push("--chat-id", payload.chat_id);
           if (payload.thread_id) args.push("--reply-in-thread");
-          if (payload.kind === "text") args.push("--text", payload.text);
+          // stdin: the CLI treats a --text value starting with "@" as a file path.
+          if (payload.kind === "text") args.push("--text", "-");
           else
             args.push(
               payload.kind === "image" ? "--image" : "--file",
@@ -1300,7 +1342,10 @@ export class FeishuWorker {
             );
           args.push("--idempotency-key", key, "--format", "json");
           this.assertDeliveryActive(key, payload);
-          const result = await this.cli(args, { user: true });
+          const result = await this.cli(args, {
+            user: true,
+            input: payload.kind === "text" ? payload.text : undefined,
+          });
           const id = result.data?.message_id;
           if (!id)
             throw fail(

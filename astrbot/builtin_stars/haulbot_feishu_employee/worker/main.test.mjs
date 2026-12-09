@@ -400,6 +400,8 @@ else if (args.some(v=>v.startsWith('/open-apis/im/v1/messages/'))) {
  ok({items:[{...row,body:{content:row.body?.content||JSON.stringify({text:row.content})}}]});
 } else if (args.includes('+messages-send')||args.includes('+messages-reply')) {
  if (state.fail_send || (state.fail_keys||[]).includes(value('--idempotency-key'))) {console.error(state.error_text||'temporary network error');process.exit(1);}
+ // Like the real CLI, an inline --text starting with "@" is read as a file path.
+ if (args.includes('--text')) {const inline=value('--text');if(inline.startsWith('@')){console.error(JSON.stringify({ok:false,error:{type:'validation',subtype:'invalid_argument',message:'--text: cannot read file '+inline,param:'--text'}}));process.exit(2);}fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(['stdin',inline==='-'?fs.readFileSync(0,'utf8'):inline])+'\\n');}
  if(state.delay_send_ms) setTimeout(()=>ok({message_id:'om_sent'}),state.delay_send_ms); else ok({message_id:'om_sent'});
 } else { console.error('Unexpected fake CLI command');process.exit(2); }
 `,
@@ -1552,6 +1554,79 @@ test("CLI errors never expose raw credentials through responses or status notifi
     JSON.stringify([result, ...s.events]).includes("NEVER_DISPLAY_TOKEN"),
     false,
   );
+});
+
+test("text replies starting with a mention are sent through stdin", async (t) => {
+  const s = await session(t);
+  await s.ready();
+  await s.request("start");
+  const result = await s.request("send", {
+    bot_id: "bot_test",
+    kind: "text",
+    chat_id: "oc_allowed",
+    text: "@Someone hello",
+    idempotency_key: "mention-text",
+  });
+  assert.equal(result.ok, true);
+  const calls = (await readFile(s.log, "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  const send = calls.find((args) => args.includes("+messages-send"));
+  assert.equal(send[send.indexOf("--text") + 1], "-");
+  assert.deepEqual(calls.at(-1), ["stdin", "@Someone hello"]);
+});
+
+test("CLI failures report the Feishu code without IDs, contacts or message text", async (t) => {
+  const s = await session(t);
+  await s.ready();
+  await s.request("start");
+  await s.update({
+    fail_send: true,
+    error_text: JSON.stringify({
+      ok: false,
+      error: {
+        type: "api",
+        subtype: "unknown",
+        code: 230002,
+        message: "Bot/User can NOT be out of the chat. chat ou_hiddenperson1 user@example.com 13800000000",
+        log_id: "20261209142306C1017C9FDA",
+      },
+    }),
+  });
+  const result = await s.request("send", {
+    bot_id: "bot_test",
+    kind: "text",
+    chat_id: "oc_allowed",
+    text: "private body",
+    idempotency_key: "api-error",
+  });
+  assert.match(result.error.message, /code 230002/);
+  assert.match(result.error.message, /log_id 20261209142306C1017C9FDA/);
+  assert.match(result.error.message, /can NOT be out of the chat/);
+  for (const hidden of ["ou_hiddenperson1", "user@example.com", "13800000000", "private body"])
+    assert.equal(result.error.message.includes(hidden), false, hidden);
+
+  await s.update({
+    error_text: JSON.stringify({
+      ok: false,
+      error: {
+        type: "validation",
+        subtype: "invalid_argument",
+        message: "--chat-id: echoed private body",
+        param: "--chat-id",
+      },
+    }),
+  });
+  const local = await s.request("send", {
+    bot_id: "bot_test",
+    kind: "text",
+    chat_id: "oc_allowed",
+    text: "private body",
+    idempotency_key: "local-error",
+  });
+  assert.match(local.error.message, /validation\/invalid_argument, --chat-id/);
+  assert.equal(local.error.message.includes("private body"), false);
 });
 
 test("cancelling an inbound prevents queued and new output from sending after the current CLI call", async (t) => {
