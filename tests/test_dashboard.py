@@ -3990,6 +3990,46 @@ async def test_dashboard_session_admission_rejects_desktop_and_disabled_local(
 
 
 @pytest.mark.asyncio
+async def test_backup_download_requires_tms_session(
+    app: FastAPIAppAdapter,
+    core_lifecycle_td: AstrBotCoreLifecycle,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    backups = app._dashboard_server.asgi_app.state.services.backups
+    filename = "session-check.zip"
+    os.makedirs(backups.backup_dir, exist_ok=True)
+    backup_path = os.path.join(backups.backup_dir, filename)
+    with open(backup_path, "wb") as f:
+        f.write(b"PK\x03\x04session-check")
+    _set_local_login(monkeypatch, core_lifecycle_td, False)
+
+    async def download(token: str):
+        client = app.test_client()
+        legacy = await client.get(
+            f"/api/backup/download?filename={filename}&token={token}"
+        )
+        v1 = await client.get(f"/api/v1/backups/{filename}?token={token}")
+        return legacy, v1
+
+    try:
+        for token in (
+            _dashboard_jwt(core_lifecycle_td, auth_source="desktop"),
+            _dashboard_jwt(core_lifecycle_td),
+        ):
+            for response in await download(token):
+                assert (await response.get_json())["message"] == "Token 无效"
+
+        tms_token = _dashboard_jwt(
+            core_lifecycle_td, auth_source="tms", tms_user_id="1"
+        )
+        for response in await download(tms_token):
+            assert response.status_code == 200
+            assert await response.get_data() == b"PK\x03\x04session-check"
+    finally:
+        os.remove(backup_path)
+
+
+@pytest.mark.asyncio
 async def test_auth_me_rejects_snapshot_of_another_tms_user(
     app: FastAPIAppAdapter,
     core_lifecycle_td: AstrBotCoreLifecycle,
