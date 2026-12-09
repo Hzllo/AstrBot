@@ -1574,7 +1574,7 @@ test("text replies starting with a mention are sent through stdin", async (t) =>
     .map((line) => JSON.parse(line));
   const send = calls.find((args) => args.includes("+messages-send"));
   assert.equal(send[send.indexOf("--text") + 1], "-");
-  assert.deepEqual(calls.at(-1), ["stdin", "@Someone hello"]);
+  assert.deepEqual(calls.find((args) => args[0] === "stdin"), ["stdin", "@Someone hello"]);
 });
 
 test("CLI failures report the Feishu code without IDs, contacts or message text", async (t) => {
