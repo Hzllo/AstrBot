@@ -33,7 +33,10 @@ from astrbot.dashboard.services.config_service import MAX_FILE_BYTES
 
 from .api.app import create_dashboard_asgi_app
 from .plugin_page_auth import PluginPageAuth
-from .services.auth_service import DASHBOARD_JWT_COOKIE_NAME
+from .services.auth_service import (
+    DASHBOARD_JWT_COOKIE_NAME,
+    is_dashboard_session_allowed,
+)
 
 try:  # Mirror starlette.requests so media type detection matches the parser.
     from python_multipart.multipart import parse_options_header
@@ -133,7 +136,6 @@ _RATE_LIMITED_ENDPOINTS: frozenset = frozenset(
         "/api/v1/auth/totp/setup",
         "/api/auth/login",
         "/api/v1/auth/login",
-        "/api/v1/auth/desktop-session",
     }
 )
 
@@ -412,6 +414,10 @@ class AstrBotDashboard:
         if PluginPageAuth.is_asset_token(payload) and not PluginPageAuth.is_scope_valid(
             payload,
             path,
+        ):
+            return None, "Token 无效"
+        if not PluginPageAuth.is_asset_token(payload) and not (
+            is_dashboard_session_allowed(payload, self.config)
         ):
             return None, "Token 无效"
 

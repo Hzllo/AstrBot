@@ -3,20 +3,17 @@ from __future__ import annotations
 import asyncio
 import datetime
 import os
+import time
 from dataclasses import dataclass
 
+import httpx
 import jwt
 import pyotp
 
 from astrbot import logger
-from astrbot.core import DEMO_MODE
+from astrbot.core import DEMO_MODE, sp
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.db import BaseDatabase
-from astrbot.core.desktop_runtime import (
-    is_desktop_session_auth_enabled,
-    is_loopback_client_host,
-    verify_desktop_session_secret,
-)
 from astrbot.core.utils.auth_password import (
     is_default_dashboard_password,
     is_md5_dashboard_password,
@@ -80,7 +77,22 @@ OPEN_API_SCOPE_INCLUDES = {
 }
 
 DASHBOARD_JWT_COOKIE_NAME = "astrbot_dashboard_jwt"
-DASHBOARD_JWT_COOKIE_MAX_AGE = 7 * 24 * 60 * 60
+DASHBOARD_SESSION_DAYS = 3
+DASHBOARD_JWT_COOKIE_MAX_AGE = DASHBOARD_SESSION_DAYS * 24 * 60 * 60
+TMS_API_BASE_URL = "https://tms.haulgonb.com/api"
+TMS_REQUEST_TIMEOUT_SECONDS = 15.0
+TMS_ACCOUNT_SNAPSHOT_KEY = "dashboard_tms_account"
+TMS_ACCOUNT_MAX_LENGTH = 256
+TMS_PASSWORD_MAX_LENGTH = 1024
+TMS_INVALID_INPUT_MESSAGE = "请输入正确的 TMS 账号和密码"
+TMS_UNREACHABLE_MESSAGE = "暂时无法连接 TMS，请检查网络后重试"
+# password-token business code -> (HaulBot HTTP status, user message)
+TMS_PASSWORD_TOKEN_ERRORS = {
+    401: (401, "TMS 账号或密码错误"),
+    422: (400, TMS_INVALID_INPUT_MESSAGE),
+    503: (503, "TMS 暂未开放账号密码登录，请联系管理员"),
+    502: (502, "TMS 登录服务暂时不可用，请稍后重试"),
+}
 SKIP_DEFAULT_PASSWORD_AUTH_ENV = "ASTRBOT_DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH"
 SKIP_DEFAULT_PASSWORD_AUTH_ENV_OLD = "DASHBOARD_SKIP_DEFAULT_PASSWORD_AUTH"
 LOCAL_DASHBOARD_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -102,6 +114,30 @@ MD5_PASSWORD_LOGIN_FAILURE_MESSAGE = (
 )
 TOTP_TRUSTED_DEVICE_COOKIE_NAME = _TOTP_TRUSTED_DEVICE_COOKIE_NAME
 TOTP_TRUSTED_DEVICE_MAX_AGE = _TOTP_TRUSTED_DEVICE_MAX_AGE
+
+
+def is_local_login_enabled(config) -> bool:
+    return config.get("dashboard", {}).get("local_login_enable") is True
+
+
+def is_dashboard_session_allowed(payload: dict, config) -> bool:
+    """Admit TMS sessions, and local sessions only while the emergency switch is on."""
+    auth_source = payload.get("auth_source", "password")
+    if auth_source == "tms":
+        return True
+    return auth_source == "password" and is_local_login_enabled(config)
+
+
+def _mask_account(account: str) -> str:
+    return f"{account[:2]}***"
+
+
+def _json_dict(response: httpx.Response) -> dict | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
 
 
 @dataclass
@@ -127,14 +163,6 @@ class AuthService:
         self.demo_mode = demo_mode
 
     async def setup_status(self) -> AuthServiceResult:
-        if is_desktop_session_auth_enabled():
-            return AuthServiceResult(
-                data={
-                    "setup_required": False,
-                    "skip_default_password_auth": False,
-                    "password_upgrade_required": False,
-                }
-            )
         return AuthServiceResult(
             data={
                 "setup_required": await self.is_setup_required(),
@@ -143,32 +171,8 @@ class AuthService:
                     self.db,
                     self.config,
                 ),
+                "local_login_enabled": is_local_login_enabled(self.config),
             }
-        )
-
-    async def desktop_session(
-        self,
-        provided_secret: str | None,
-        client_host: str | None,
-    ) -> AuthServiceResult:
-        if not is_desktop_session_auth_enabled() or not is_loopback_client_host(
-            client_host
-        ):
-            return self.error("Not found", status_code=404)
-        if not verify_desktop_session_secret(provided_secret, client_host):
-            return self.error("Invalid desktop session", status_code=401)
-
-        username = self.config["dashboard"]["username"]
-        token = self.generate_jwt(username, auth_source="desktop")
-        return AuthServiceResult(
-            data={
-                "token": token,
-                "username": username,
-                "change_pwd_hint": False,
-                "md5_pwd_hint": False,
-                "password_upgrade_required": False,
-            },
-            jwt_token=token,
         )
 
     async def totp_setup(self, post_data: object) -> AuthServiceResult:
@@ -294,6 +298,16 @@ class AuthService:
         *,
         trusted_device_cookie_token: str,
     ) -> AuthServiceResult:
+        source = (
+            (post_data.get("source") or "tms") if isinstance(post_data, dict) else "tms"
+        )
+        if source == "tms":
+            return await self._login_tms(post_data)
+        if source != "local":
+            return self.error("Invalid request payload")
+        if not is_local_login_enabled(self.config):
+            return self.error("本地账号登录未开启", status_code=403)
+
         username = self.config["dashboard"]["username"]
         storage_upgraded = await is_password_storage_upgraded(self.db, self.config)
         password = get_dashboard_password_hash(self.config, upgraded=storage_upgraded)
@@ -396,9 +410,150 @@ class AuthService:
             )
         return result
 
+    async def _login_tms(self, post_data: object) -> AuthServiceResult:
+        account = post_data.get("username") if isinstance(post_data, dict) else None
+        password = post_data.get("password") if isinstance(post_data, dict) else None
+        if (
+            not isinstance(account, str)
+            or not isinstance(password, str)
+            or not account.strip()
+            or not password
+            or len(account.strip()) > TMS_ACCOUNT_MAX_LENGTH
+            or len(password) > TMS_PASSWORD_MAX_LENGTH
+        ):
+            return self.error(TMS_INVALID_INPUT_MESSAGE, status_code=400)
+        account = account.strip()
+        started_at = time.monotonic()
+
+        def fail(
+            message: str,
+            status_code: int,
+            *,
+            http_status: int | None = None,
+            body: dict | None = None,
+            error_type: str | None = None,
+        ) -> AuthServiceResult:
+            body = body or {}
+            # Never log the password, TMS token or the full permission list.
+            logger.warning(
+                "TMS login failed: account=%s http_status=%s code=%s data=%s "
+                "traceId=%s error=%s elapsed_ms=%d",
+                _mask_account(account),
+                http_status,
+                body.get("code"),
+                body.get("data"),
+                body.get("traceId"),
+                error_type,
+                int((time.monotonic() - started_at) * 1000),
+            )
+            return self.error(message, status_code=status_code)
+
+        try:
+            async with httpx.AsyncClient(timeout=TMS_REQUEST_TIMEOUT_SECONDS) as client:
+                token_response = await client.post(
+                    f"{TMS_API_BASE_URL}/admin/auth/password-token",
+                    json={"account": account, "password": password},
+                )
+                token_body = _json_dict(token_response)
+                if token_response.status_code != 200 or token_body is None:
+                    return fail(
+                        TMS_UNREACHABLE_MESSAGE,
+                        502,
+                        http_status=token_response.status_code,
+                    )
+                access_token = token_body.get("accessToken")
+                if not isinstance(access_token, str) or not access_token:
+                    status_code, message = TMS_PASSWORD_TOKEN_ERRORS.get(
+                        token_body.get("code"),
+                        (502, TMS_UNREACHABLE_MESSAGE),
+                    )
+                    if status_code == 401:
+                        await asyncio.sleep(3)
+                    return fail(message, status_code, http_status=200, body=token_body)
+
+                user_response = await client.get(
+                    f"{TMS_API_BASE_URL}/internal/auth/current-user",
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+        except httpx.HTTPError as exc:
+            return fail(TMS_UNREACHABLE_MESSAGE, 502, error_type=type(exc).__name__)
+
+        if user_response.status_code == 401:
+            return fail("该账号已在 TMS 停用，请联系管理员", 403, http_status=401)
+        user_body = _json_dict(user_response)
+        user = user_body.get("data") if user_body else None
+        if (
+            user_response.status_code != 200
+            or user_body is None
+            or user_body.get("code") != 0
+            or not isinstance(user, dict)
+            or not isinstance(user.get("userId"), str)
+            or not user["userId"]
+            or not isinstance(user.get("permissions"), list)
+        ):
+            return fail(
+                TMS_UNREACHABLE_MESSAGE,
+                502,
+                http_status=user_response.status_code,
+                body=user_body,
+            )
+        if not user["permissions"]:
+            return fail(
+                "该 TMS 账号未开通 HaulBot 使用权限",
+                403,
+                http_status=200,
+                body=user_body,
+            )
+
+        login_at = datetime.datetime.now(datetime.UTC)
+        expires_at = login_at + datetime.timedelta(days=DASHBOARD_SESSION_DAYS)
+        tms_user = {
+            "account": account,
+            "userId": user["userId"],
+            "userType": user.get("userType"),
+            "username": user.get("username"),
+            "permissions": user["permissions"],
+            "login_at": login_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "expires_at": expires_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        await sp.global_put(TMS_ACCOUNT_SNAPSHOT_KEY, tms_user)
+        username = self.config["dashboard"]["username"]
+        token = self.generate_jwt(
+            username,
+            extra_claims={"auth_source": "tms", "tms_user_id": user["userId"]},
+        )
+        return AuthServiceResult(
+            data={
+                "token": token,
+                "username": username,
+                "tms_user": tms_user,
+                "change_pwd_hint": False,
+                "md5_pwd_hint": False,
+                "password_upgrade_required": False,
+            },
+            jwt_token=token,
+        )
+
+    async def account_info(self, payload: dict) -> AuthServiceResult:
+        if payload.get("auth_source") != "tms":
+            return AuthServiceResult(
+                data={"source": "local", "username": payload.get("username")}
+            )
+        snapshot = await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None)
+        if not isinstance(snapshot, dict) or snapshot.get("userId") != payload.get(
+            "tms_user_id"
+        ):
+            return self.error("登录已失效，请重新登录", status_code=401)
+        return AuthServiceResult(data={"source": "tms", "tms_user": snapshot})
+
+    async def logout(self) -> None:
+        await sp.global_remove(TMS_ACCOUNT_SNAPSHOT_KEY)
+
     async def edit_account(self, post_data: object) -> AuthServiceResult:
         if self.demo_mode:
             return self.error("You are not permitted to do this operation in demo mode")
+        if not is_local_login_enabled(self.config):
+            return self.error("本地账号登录未开启", status_code=403)
 
         storage_upgraded = await is_password_storage_upgraded(self.db, self.config)
         password = get_dashboard_password_hash(self.config, upgraded=storage_upgraded)
@@ -451,20 +606,20 @@ class AuthService:
 
         return AuthServiceResult(message="Updated account successfully")
 
-    def generate_jwt(self, username: str, *, auth_source: str = "password"):
+    def generate_jwt(self, username: str, *, extra_claims: dict | None = None):
         payload = {
+            **(extra_claims or {}),
             "username": username,
-            "exp": datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=7),
+            "exp": datetime.datetime.now(datetime.UTC)
+            + datetime.timedelta(days=DASHBOARD_SESSION_DAYS),
         }
-        if auth_source != "password":
-            payload["auth_source"] = auth_source
         jwt_token = self.config["dashboard"].get("jwt_secret", None)
         if not jwt_token:
             raise ValueError("JWT secret is not set in the cmd_config.")
         return jwt.encode(payload, jwt_token, algorithm="HS256")
 
     async def is_setup_required(self) -> bool:
-        if self.demo_mode:
+        if self.demo_mode or not is_local_login_enabled(self.config):
             return False
 
         dashboard_config = self.config["dashboard"]

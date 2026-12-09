@@ -27,6 +27,7 @@ from astrbot.core.platform.sources.webchat.request_flags import (
 from astrbot.core.platform.sources.webchat.webchat_queue_mgr import webchat_queue_mgr
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path, get_astrbot_temp_path
 from astrbot.core.utils.datetime_utils import generate_timestamp_id
+from astrbot.dashboard.services.auth_service import is_dashboard_session_allowed
 from astrbot.dashboard.services.chat_service import (
     ChatService,
     build_bot_history_content,
@@ -146,11 +147,13 @@ class LiveChatService:
         jwt_secret = jwt_secret or self.config["dashboard"].get("jwt_secret")
         try:
             payload = jwt.decode(token, jwt_secret, algorithms=["HS256"])
-            return payload["username"]
         except jwt.ExpiredSignatureError as exc:
             raise LiveChatAuthError("Token expired") from exc
         except jwt.InvalidTokenError as exc:
             raise LiveChatAuthError("Invalid token") from exc
+        if not is_dashboard_session_allowed(payload, self.config):
+            raise LiveChatAuthError("Invalid token")
+        return payload["username"]
 
     def create_session(self, username: str) -> LiveChatSession:
         session_id = f"webchat_live!{username}!{uuid.uuid4()}"

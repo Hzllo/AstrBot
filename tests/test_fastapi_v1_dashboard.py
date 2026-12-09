@@ -807,7 +807,7 @@ async def asgi_client(asgi_app):
 
 def _jwt_headers() -> dict[str, str]:
     token = jwt.encode(
-        {"username": "fastapi-v1-test"},
+        {"username": "fastapi-v1-test", "auth_source": "tms"},
         JWT_SECRET,
         algorithm="HS256",
     )
@@ -885,10 +885,10 @@ async def test_stats_routes_select_sections(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("desktop_auth", [False, True])
+@pytest.mark.parametrize("desktop_managed", [False, True])
 @pytest.mark.parametrize("status", ["missing", "unavailable", "detected"])
 async def test_version_routes_return_startup_runtime_snapshot(
-    monkeypatch, tmp_path, fake_core_lifecycle, fake_db: FakeDb, desktop_auth, status
+    monkeypatch, tmp_path, fake_core_lifecycle, fake_db: FakeDb, desktop_managed, status
 ):
     """Both version routes and auth modes expose the same startup snapshot."""
     platform = SimpleNamespace(
@@ -910,7 +910,7 @@ async def test_version_routes_return_startup_runtime_snapshot(
     monkeypatch.setattr(process_sandbox, "create_process_sandbox", factory)
     monkeypatch.setattr(process_sandbox, "get_astrbot_temp_path", lambda: str(tmp_path))
     monkeypatch.setattr(
-        stat_service, "is_desktop_session_auth_enabled", lambda: desktop_auth
+        stat_service, "is_desktop_managed_backend", lambda: desktop_managed
     )
     monkeypatch.setattr(
         stat_service, "get_dashboard_version", AsyncMock(return_value="v1.2.3")
@@ -1013,7 +1013,7 @@ async def test_v1_scope_dependencies_accept_dashboard_cookie(
     asgi_client: httpx.AsyncClient,
 ):
     token = jwt.encode(
-        {"username": "fastapi-v1-cookie-test"},
+        {"username": "fastapi-v1-cookie-test", "auth_source": "tms"},
         JWT_SECRET,
         algorithm="HS256",
     )
@@ -5408,7 +5408,11 @@ async def test_v1_persistent_trace_routes(asgi_client, asgi_app, monkeypatch, tm
         response = await asgi_client.get("/api/v1/trace/history")
         assert response.status_code == 401
         token = jwt.encode(
-            {"username": "astrbot", "exp": int(time.time()) + 600},
+            {
+                "username": "astrbot",
+                "exp": int(time.time()) + 600,
+                "auth_source": "tms",
+            },
             JWT_SECRET,
             algorithm="HS256",
         )
@@ -5475,7 +5479,7 @@ async def test_v1_trace_storage_cleanup_target(asgi_client, monkeypatch):
         stat_service.StatService, "get_storage_status", AsyncMock(return_value=usage)
     )
     token = jwt.encode(
-        {"username": "astrbot", "exp": int(time.time()) + 600},
+        {"username": "astrbot", "exp": int(time.time()) + 600, "auth_source": "tms"},
         JWT_SECRET,
         algorithm="HS256",
     )

@@ -262,6 +262,7 @@ DEFAULT_CONFIG = {
         "password_storage_upgraded": False,
         "password_change_required": False,
         "onboarding_pending": False,
+        "local_login_enable": False,
         "jwt_secret": "",
         "host": "0.0.0.0",
         "port": 6185,
