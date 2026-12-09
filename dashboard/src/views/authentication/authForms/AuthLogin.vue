@@ -130,21 +130,22 @@ async function submitRecoveryStage() {
 
 <template>
   <div class="mt-4 login-form">
-    <AuthStageAccount
-      v-if="stage === 'account'"
-      :username="username"
-      :password="password"
-      :loading="loading"
-      :tms="source === 'tms'"
-      @update:username="(value) => (username = value)"
-      @update:password="(value) => (password = value)"
-      @submit="submitAccountStage"
-    />
-    <div v-if="localLoginEnabled && stage === 'account'" class="mt-4 text-center">
-      <a href="#" class="text-body-2" @click.prevent="toggleSource">
-        {{ t(source === 'tms' ? 'tms.useLocal' : 'tms.useTms') }}
-      </a>
-    </div>
+    <template v-if="stage === 'account'">
+      <AuthStageAccount
+        :username="username"
+        :password="password"
+        :loading="loading"
+        :tms="source === 'tms'"
+        @update:username="(value) => (username = value)"
+        @update:password="(value) => (password = value)"
+        @submit="submitAccountStage"
+      />
+      <div v-if="localLoginEnabled" class="mt-4 text-center">
+        <a href="#" class="text-body-2" @click.prevent="toggleSource">
+          {{ t(source === 'tms' ? 'tms.useLocal' : 'tms.useTms') }}
+        </a>
+      </div>
+    </template>
 
     <AuthStageTotp
       v-else-if="stage === 'totp'"

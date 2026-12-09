@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { ref } from 'vue';
+import { createSSRApp, h, ref } from 'vue';
 import { parse } from 'vue/compiler-sfc';
+import { renderToString } from 'vue/server-renderer';
 
 function runModule(source, modules, exposed = '') {
   const { outputText } = ts.transpileModule(`${source}\n${exposed}`, {
@@ -107,16 +108,37 @@ async function mountLoginForm(localLoginEnabled) {
       './stages/AuthStageTotp.vue': {},
       './stages/AuthStageRecovery.vue': {},
     },
-    'function defineExpose() {}\nmodule.exports.form = { localLoginEnabled, source, toggleSource };',
+    'function defineExpose() {}\nmodule.exports.form = { t, username, password, totpCode, trustTotpDevice, recoveryCode, loading, apiError, stage, source, localLoginEnabled, toggleSource, goToAccountStage, goToTotpStage, goToRecoveryStage, submitAccountStage, submitTotpStage, submitRecoveryStage };',
   );
   for (const callback of mounted) await callback();
   return { form: exports.form, template: descriptor.template.content };
 }
 
+async function renderLoginForm(localLoginEnabled) {
+  const { form, template } = await mountLoginForm(localLoginEnabled);
+  const app = createSSRApp({ template, setup: () => form });
+  for (const name of ['AuthStageAccount', 'AuthStageTotp', 'AuthStageRecovery']) {
+    app.component(name, { render: () => h('section', name) });
+  }
+  app.config.compilerOptions.isCustomElement = (tag) => tag.startsWith('v-');
+  return renderToString(app);
+}
+
+test('the account stage renders only the account form', async () => {
+  const closed = await renderLoginForm(false);
+  assert.match(closed, /AuthStageAccount/);
+  assert.doesNotMatch(closed, /AuthStageTotp|AuthStageRecovery/);
+  assert.doesNotMatch(closed, /tms\.useLocal/);
+
+  const open = await renderLoginForm(true);
+  assert.match(open, /AuthStageAccount/);
+  assert.match(open, /tms\.useLocal/);
+  assert.doesNotMatch(open, /AuthStageTotp|AuthStageRecovery/);
+});
+
 test('the local emergency entry is hidden unless the core enables it', async () => {
   const closed = await mountLoginForm(false);
   assert.equal(closed.form.localLoginEnabled.value, false);
-  assert.match(closed.template, /v-if="localLoginEnabled && stage === 'account'"/);
 
   const open = await mountLoginForm(true);
   assert.equal(open.form.localLoginEnabled.value, true);
