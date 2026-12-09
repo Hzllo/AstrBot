@@ -117,10 +117,49 @@ async def test_invalid_references_drop_items_without_a_correction(host, caplog):
     calls = [call for call in host.model.calls if is_extraction(call)]
     assert len(calls) == 1
     [note] = host.service._tasks[task["id"]]["_analysis"]
-    assert "_dropped" not in note
+    assert note["_dropped"] == 1
     assert len(note["memories"]) == 1 and note["knowledge"]
     assert "Virtual-person extraction rejected" not in caplog.text
     assert "phase=extraction attempt=1 dropped=1" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_every_item_is_dropped_fails_after_one_correction(
+    host, monkeypatch
+):
+    three_batches(host, monkeypatch)
+    original = host.model.text_chat
+    broken = "messages:batch-0"
+
+    async def string_refs(**kwargs):
+        response = await original(**kwargs)
+        if is_extraction(kwargs) and batch_of(kwargs) == broken:
+            value = json.loads(response.completion_text)
+            for kind in ("knowledge", "profile", "memories", "relations"):
+                for item in value[kind]:
+                    item["refs"] = [f"#{number}" for number in item["refs"]]
+            response.completion_text = json.dumps(value)
+        return response
+
+    host.model.text_chat = string_refs
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    record = host.service._tasks[task["id"]]
+    calls = [
+        call
+        for call in host.model.calls
+        if is_extraction(call) and batch_of(call) == broken
+    ]
+    assert len(calls) == 2
+    assert "invalid_evidence" in calls[1]["system_prompt"]
+    [failed] = record["_analysis_failures"]
+    assert record["_analysis_failures"][failed] == "INVALID_ANALYSIS"
+    assert record["_analysis"][int(failed)] is None
+    assert broken in record["_analysis_uncovered_sources"]
+    assert ready["status"] == "ready", ready
+    # Only the two valid batches are reusable by a later task.
+    cached = [n for n in host.service._cache(record).values() if "knowledge" in n]
+    assert len(cached) == 2
 
 
 @pytest.mark.asyncio

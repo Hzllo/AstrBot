@@ -229,6 +229,15 @@ VALID_KNOWLEDGE = {
 }
 
 
+def test_an_output_whose_every_item_is_dropped_is_rejected_whole(window):
+    parts = analysis.analysis_parts(window)
+    with pytest.raises(analysis.AnalysisValidationError, match="invalid_evidence"):
+        analysis.parse_analysis(
+            output(knowledge=[{**VALID_KNOWLEDGE, "refs": ["#2"]}]), parts
+        )
+    assert analysis.parse_analysis(output(), parts)["knowledge"] == []
+
+
 @pytest.mark.parametrize(
     "arrays",
     [
@@ -931,10 +940,8 @@ def test_context_lines_alone_are_not_evidence():
     context = next(n for n, part in enumerate(batch, 1) if part.get("context_only"))
     fresh = next(n for n, part in enumerate(batch, 1) if not part.get("context_only"))
     item = {"topic": "t", "text": "x", "as_of": None, "status": "current"}
-    alone = analysis.parse_analysis(
-        output(knowledge=[{**item, "refs": [context]}]), batch
-    )
-    assert alone["knowledge"] == [] and alone["_dropped"] == 1
+    with pytest.raises(analysis.AnalysisValidationError, match="invalid_evidence"):
+        analysis.parse_analysis(output(knowledge=[{**item, "refs": [context]}]), batch)
     note = analysis.parse_analysis(
         output(knowledge=[{**item, "refs": [context, fresh]}]), batch
     )

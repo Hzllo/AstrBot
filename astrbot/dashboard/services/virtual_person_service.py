@@ -2686,7 +2686,10 @@ class VirtualPersonService:
                     "Use empty arrays when there is no usable evidence."
                 )
             else:
-                dropped = result.pop("_dropped", 0) if isinstance(result, dict) else 0
+                dropped = result.get("_dropped", 0) if isinstance(result, dict) else 0
+                if dropped and phase != "extraction":
+                    # Only extraction notes keep the count in their checkpoint.
+                    del result["_dropped"]
                 if dropped:
                     logger.info(
                         "Virtual-person extraction dropped invalid references "

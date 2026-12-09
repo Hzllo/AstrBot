@@ -555,7 +555,8 @@ def parse_analysis(text: str | None, batch: list[dict]) -> dict:
     """Validate a window's output, mapping its reference numbers to source IDs.
 
     A structurally invalid output is rejected whole. An item whose references are
-    not valid evidence is dropped alone; ``_dropped`` counts those items.
+    not valid evidence is dropped alone; ``_dropped`` counts those items. When
+    items were written but none is valid evidence, the output is rejected whole.
     """
     numbered = dict(enumerate(batch, 1))
     _, labels = render_window(batch)
@@ -563,6 +564,8 @@ def parse_analysis(text: str | None, batch: list[dict]) -> dict:
     _keys(value, set(KINDS))
     result: dict = {kind: [] for kind in KINDS}
     dropped = 0
+    # Relations of unmarked conversations pass validation but are not kept in result.
+    kept = 0
 
     def sources(refs: object, owner: bool = False) -> list[str] | None:
         numbers = _numbers(refs, numbered)
@@ -585,6 +588,7 @@ def parse_analysis(text: str | None, batch: list[dict]) -> dict:
         if source_ids is None:
             dropped += 1
             continue
+        kept += 1
         result["knowledge"].append(
             {"topic": topic, "text": statement, "source_ids": source_ids, **temporal}
         )
@@ -596,6 +600,7 @@ def parse_analysis(text: str | None, batch: list[dict]) -> dict:
             if source_ids is None:
                 dropped += 1
                 continue
+            kept += 1
             result[kind].append(
                 {"text": statement, "source_ids": source_ids, **temporal}
             )
@@ -619,6 +624,7 @@ def parse_analysis(text: str | None, batch: list[dict]) -> dict:
         ):
             dropped += 1
             continue
+        kept += 1
         # Code owns the threshold: notes for unmarked conversations are not kept.
         if labels[label].get("_relation"):
             result["relations"].append(
@@ -631,6 +637,8 @@ def parse_analysis(text: str | None, batch: list[dict]) -> dict:
                 }
             )
     if dropped:
+        if not kept:
+            raise AnalysisValidationError("invalid_evidence")
         result["_dropped"] = dropped
     return result
 
