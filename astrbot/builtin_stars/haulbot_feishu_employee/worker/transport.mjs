@@ -34,6 +34,7 @@ import {
   activateHumanTakeover,
   humanTakeoverStatus,
   evaluateHumanTakeover,
+  takeoverReplaysHeldMessages,
 } from "./human-takeover.mjs";
 import { SerialKeyQueue } from "./serial-key-queue.mjs";
 import {
@@ -952,9 +953,10 @@ export class FeishuWorker {
         this.state.add(message, "completed");
         continue;
       }
+      const takeover = this.state.get(`takeover:${message.chat_id}`);
       if (
-        humanTakeoverStatus(this.state.get(`takeover:${message.chat_id}`))
-          .active ||
+        (humanTakeoverStatus(takeover).active &&
+          !takeoverReplaysHeldMessages(takeover)) ||
         (message.chat_type === "group" &&
           !message.mentions.some(
             (mention) => mention.id === this.account.open_id,
@@ -1027,11 +1029,12 @@ export class FeishuWorker {
   drain() {
     if (!this.running) return;
     for (const message of this.state.pending()) {
-      if (
-        !this.owns(message) ||
-        humanTakeoverStatus(this.state.get(`takeover:${message.chat_id}`))
-          .active
-      ) {
+      const takeover = this.state.get(`takeover:${message.chat_id}`);
+      const paused = humanTakeoverStatus(takeover).active;
+      // Held in the durable inbox until the owner's automatic pause ends.
+      if (paused && takeoverReplaysHeldMessages(takeover) && this.owns(message))
+        continue;
+      if (!this.owns(message) || paused) {
         this.state.mark(message.message_id, "cancelled");
         continue;
       }

@@ -19,7 +19,13 @@ import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { DatabaseSync } from "node:sqlite";
 import { FeishuWorker, REQUIRED_SCOPES } from "./transport.mjs";
+import {
+  activateHumanTakeover,
+  evaluateHumanTakeover,
+  takeoverReplaysHeldMessages,
+} from "./human-takeover.mjs";
 
 const main = fileURLToPath(new URL("./main.mjs", import.meta.url));
 const scopes =
@@ -1157,6 +1163,115 @@ test("worker seeds history, emits a real group mention with reply metadata once,
     false,
   );
 });
+
+test("an owner message during a command pause keeps held mentions skipped", () => {
+  const command = evaluateHumanTakeover({
+    text: "我来回复",
+    authenticatedOwner: true,
+    nowMs: 1000,
+  }).state;
+  assert.equal(takeoverReplaysHeldMessages(command), false);
+  assert.equal(
+    takeoverReplaysHeldMessages(activateHumanTakeover(command, { nowMs: 2000 })),
+    false,
+  );
+  assert.equal(
+    takeoverReplaysHeldMessages(
+      activateHumanTakeover(command, { nowMs: command.pausedUntilMs }),
+    ),
+    true,
+  );
+  assert.equal(takeoverReplaysHeldMessages(true), false);
+});
+
+for (const [ownerText, replays] of [
+  ["file sent by the owner", true],
+  ["暂停回复", false],
+]) {
+  test(`mentions held during an owner ${
+    replays ? "message" : "pause command"
+  } ${replays ? "replay in order" : "stay skipped"} after a restart once the pause ends`, async (t) => {
+    const s = await session(t);
+    await s.ready();
+    await s.request("start");
+    const dbPath = join(s.dir, "private data", "transport.sqlite");
+    const inbox = () => {
+      const db = new DatabaseSync(dbPath);
+      try {
+        return Object.fromEntries(
+          db
+            .prepare("SELECT id,status FROM inbox")
+            .all()
+            .map((row) => [row.id, row.status]),
+        );
+      } finally {
+        db.close();
+      }
+    };
+    const group = (id, extra) => ({
+      message_id: id,
+      chat_id: "oc_allowed",
+      chat_type: "group",
+      msg_type: "text",
+      content: id,
+      create_time: new Date().toISOString(),
+      sender: { id: "ou_friend", sender_type: "user" },
+      ...extra,
+    });
+    const mention = { mentions: [{ id: "ou_owner", name: "Employee" }] };
+    const owner = group("om_owner", {
+      content: ownerText,
+      sender: { id: "ou_owner", sender_type: "user" },
+    });
+    await s.update({ messages: [owner] });
+    await s.until(() => inbox().om_owner);
+    const messages = [
+      owner,
+      group("om_held_1", mention),
+      group("om_unmentioned"),
+      group("om_held_2", mention),
+    ];
+    await s.update({ messages });
+    await s.until(() => Object.keys(inbox()).length === 4);
+    assert.deepEqual(inbox(), {
+      om_owner: "completed",
+      om_held_1: replays ? "pending" : "completed",
+      om_unmentioned: "completed",
+      om_held_2: replays ? "pending" : "completed",
+    });
+    assert.equal(s.events.filter((e) => e.event === "inbound").length, 0);
+    await s.restart();
+    const db = new DatabaseSync(dbPath);
+    const key = "takeover:oc_allowed";
+    const takeover = JSON.parse(
+      db.prepare("SELECT value FROM settings WHERE key=?").get(key).value,
+    );
+    db.prepare("UPDATE settings SET value=? WHERE key=?").run(
+      JSON.stringify({ ...takeover, pausedUntilMs: Date.now() - 1 }),
+      key,
+    );
+    db.close();
+    await s.ready();
+    await s.request("start");
+    const inbound = () =>
+      s.events.filter((e) => e.event === "inbound").map((e) => e.data.message_id);
+    if (!replays) {
+      await new Promise((r) => setTimeout(r, 250));
+      assert.deepEqual(inbound(), []);
+      return;
+    }
+    await s.until(() => inbound().length === 1);
+    assert.deepEqual(inbound(), ["om_held_1"]);
+    await s.request("complete", {
+      bot_id: "bot_test",
+      message_id: "om_held_1",
+      outcome: "completed",
+    });
+    await s.until(() => inbound().length === 2);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(inbound(), ["om_held_1", "om_held_2"]);
+  });
+}
 
 test("a generated reply is retried as delivery only and is confirmed without another inbound event", async (t) => {
   const s = await session(t);

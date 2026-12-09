@@ -1,5 +1,6 @@
 // Transplanted from James/AIPRO; see source.json.
 export const MINIMUM_TAKEOVER_MS = 5 * 60_000;
+const OWNER_COMMAND_REASON = "owner_command";
 
 function normalizeControlText(text) {
   return String(text || "")
@@ -54,12 +55,23 @@ export function activateHumanTakeover(
     Number(minimumMs) || MINIMUM_TAKEOVER_MS,
   );
   const previousUntilMs = Number(previous?.pausedUntilMs || 0);
+  // An owner's spoken message never downgrades an active command pause into a replaying one.
+  const keepCommand =
+    previous?.reason === OWNER_COMMAND_REASON &&
+    humanTakeoverStatus(previous, startedAtMs).active;
   return {
     pausedAtMs: startedAtMs,
     pausedUntilMs: Math.max(previousUntilMs, startedAtMs + durationMs),
     sourceMessageId: String(sourceMessageId || ""),
-    reason: String(reason || "owner_human_takeover"),
+    reason: keepCommand
+      ? OWNER_COMMAND_REASON
+      : String(reason || "owner_human_takeover"),
   };
+}
+
+// Only the automatic pause from the owner's own message answers its held mentions afterwards.
+export function takeoverReplaysHeldMessages(value) {
+  return value?.reason === "owner_human_takeover";
 }
 
 export function requestHumanTakeoverResume(value, nowMs = Date.now()) {
@@ -78,7 +90,11 @@ export function evaluateHumanTakeover({
 } = {}) {
   const command = authenticatedOwner ? matchHumanTakeoverCommand(text) : null;
   if (command === "pause") {
-    const state = activateHumanTakeover(current, { nowMs, sourceMessageId });
+    const state = activateHumanTakeover(current, {
+      nowMs,
+      sourceMessageId,
+      reason: OWNER_COMMAND_REASON,
+    });
     return { command, handled: true, suppressed: true, state, resumed: false };
   }
   if (command === "resume") {
