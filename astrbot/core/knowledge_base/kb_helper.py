@@ -210,13 +210,11 @@ class KBHelper:
                     f"知识库 {self.kb.kb_name}({self.kb.kb_id}) 初始化重排序能力失败，将跳过重排序: {e}",
                 )
 
-            # Reloading a provider can replace its instance without changing its ID.
+            # Swap reloaded providers in place so callers holding this index keep a live one.
             current = getattr(self, "vec_db", None)
-            if (
-                current is not None
-                and current.embedding_provider is ep
-                and current.rerank_provider is rp
-            ):
+            if current is not None:
+                current.embedding_provider = ep
+                current.rerank_provider = rp
                 self.init_error = None
                 return current
 
@@ -236,8 +234,6 @@ class KBHelper:
 
             self.vec_db = vec_db
             self.init_error = None
-            if current is not None:
-                await asyncio.shield(current.close())
             return vec_db
 
     @_serialized_write

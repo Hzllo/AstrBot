@@ -326,55 +326,6 @@ async def test_lifecycle_waits_for_in_progress_initialization(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("provider", ["embedding", "rerank"])
-async def test_replacement_is_installed_before_old_database_closes(
-    helper, vec_db_factory, mock_embedding_provider, provider
-):
-    await helper.initialize()
-    old = helper.vec_db
-    replacement_provider = MagicMock()
-    if provider == "embedding":
-        helper.prov_mgr.get_provider_by_id.return_value = replacement_provider
-    else:
-        helper.kb.rerank_provider_id = "rerank"
-        helper.prov_mgr.get_provider_by_id.side_effect = {
-            helper.kb.embedding_provider_id: mock_embedding_provider,
-            "rerank": replacement_provider,
-        }.get
-
-    async def close_old():
-        assert helper.vec_db is not old
-        helper.vec_db.initialize.assert_awaited_once()
-
-    old.close.side_effect = close_old
-    await helper.initialize()
-    new = helper.vec_db
-    assert getattr(new, f"{provider}_provider") is replacement_provider
-    assert await helper._ensure_vec_db() is new
-    old.close.assert_awaited_once()
-    new.close.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
-async def test_failed_replacement_closes_candidate_and_preserves_old_database(
-    helper, vec_db_factory, mock_embedding_provider, error
-):
-    await helper.initialize()
-    old = helper.vec_db
-    helper.prov_mgr.get_provider_by_id.return_value = MagicMock()
-    candidate = MagicMock(initialize=AsyncMock(side_effect=error), close=AsyncMock())
-    vec_db_factory.side_effect = [candidate]
-    with pytest.raises(error):
-        await helper.initialize()
-    candidate.close.assert_awaited_once()
-    assert helper.vec_db is old
-    helper.prov_mgr.get_provider_by_id.return_value = mock_embedding_provider
-    assert await helper._ensure_vec_db() is old
-    old.close.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_terminate_is_safe_before_and_after_initialization(
     helper, vec_db_factory
 ):

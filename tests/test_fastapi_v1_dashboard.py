@@ -6016,6 +6016,9 @@ def test_virtual_person_runtime_matches_committed_api_contract(asgi_app):
         "integer",
         "null",
     }
+
+
+@pytest.mark.asyncio
 async def test_session_auth_rejects_scoped_asset_token(asgi_client, asgi_app):
     from astrbot.dashboard.services.backup_service import BackupServiceError
     from astrbot.dashboard.services.live_chat_service import LiveChatAuthError

@@ -595,6 +595,7 @@ class TestEventSubscription:
 
         # Second event verifies dispatch keeps serving subsequent events
         mock_event2 = MagicMock()
+        mock_event2._processing_receipt = None
         mock_event2.unified_msg_origin = "platform:group:2"
         mock_event2.get_platform_id.return_value = "platform"
         mock_event2.get_platform_name.return_value = "Platform"

@@ -361,7 +361,7 @@ class PluginManager:
         modules: list[dict],
         module_path: str | None,
         dir_name: str | None,
-        is_disabled: Callable[[str, str], bool],
+        is_disabled: Callable[..., bool],
     ) -> list[_PluginLoadCandidate]:
         """Read manifests before importing plugins and order their initialization.
 
@@ -399,7 +399,7 @@ class PluginManager:
             except Exception as exc:
                 candidate.error = exc
             if candidate.manifest and not is_disabled(
-                path, candidate.manifest.plugin_id
+                path, candidate.manifest.plugin_id, reserved=reserved
             ):
                 by_id.setdefault(candidate.manifest.plugin_id, []).append(path)
 
@@ -1555,7 +1555,7 @@ class PluginManager:
                 if isinstance(candidate.error, PluginDependencyError):
                     raise candidate.error
                 if metadata_yaml and not is_plugin_disabled(
-                    path, metadata_yaml.plugin_id
+                    path, metadata_yaml.plugin_id, reserved=candidate.reserved
                 ):
                     self._check_plugin_dependencies(metadata_yaml)
                 plugin_logger.info("Loading plugin %s ...", root_dir_name)
