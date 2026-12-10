@@ -30,6 +30,8 @@ async def core_lifecycle_td(tmp_path_factory, dashboard_test_config):
     core_lifecycle = AstrBotCoreLifecycle(log_broker, db)
     core_lifecycle.astrbot_config = dashboard_test_config
     await core_lifecycle.initialize()
+    # Existing suites authenticate through the local emergency account.
+    core_lifecycle.astrbot_config["dashboard"]["local_login_enable"] = True
 
     kb_helper = AsyncMock(spec=KBHelper)
 
@@ -99,6 +101,7 @@ async def authenticated_header(
     response = await test_client.post(
         "/api/auth/login",
         json={
+            "source": "local",
             "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
             "password": _resolve_dashboard_password(core_lifecycle_td),
         },
@@ -330,7 +333,9 @@ async def test_list_documents_trims_search_and_turns_empty_to_none():
     await service.list_documents(kb_id="kb1", page=1, page_size=10, search="   ")
 
     kb_helper.list_documents.assert_awaited_once_with(
-        offset=0, limit=10, search=None,
+        offset=0,
+        limit=10,
+        search=None,
     )
 
 
@@ -342,7 +347,10 @@ async def test_list_documents_total_comes_from_count_documents():
     kb_helper.count_documents.return_value = 42
 
     result = await service.list_documents(
-        kb_id="kb1", page=1, page_size=10, search="  foo  ",
+        kb_id="kb1",
+        page=1,
+        page_size=10,
+        search="  foo  ",
     )
 
     assert result["total"] == 42

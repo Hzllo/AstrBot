@@ -413,7 +413,16 @@ export type LoginRequest = {
      */
     code?: string;
     trust_device_flag?: boolean;
+    /**
+     * TMS account login by default; local requires dashboard.local_login_enable.
+     */
+    source?: 'tms' | 'local';
 };
+
+/**
+ * TMS account login by default; local requires dashboard.local_login_enable.
+ */
+export type source = 'tms' | 'local';
 
 export type McpServerConfig = {
     name: string;
@@ -801,7 +810,7 @@ export type SourceSelectionGroup = {
 
 export type kind = 'tool' | 'skill';
 
-export type source = 'plugin' | 'mcp' | 'local' | 'astrbot';
+export type source2 = 'plugin' | 'mcp' | 'local' | 'astrbot';
 
 export type StatsDailyUsage = {
     tokens: number;
@@ -980,6 +989,10 @@ export type LoginData = {
 export type LoginResponse = (SuccessEnvelope);
 
 export type LoginError = (ErrorEnvelope);
+
+export type GetAuthMeResponse = (SuccessEnvelope);
+
+export type GetAuthMeError = (ErrorEnvelope);
 
 export type LogoutResponse = (SuccessEnvelope);
 

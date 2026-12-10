@@ -7,6 +7,8 @@
       <OverviewStatus />
     </header>
 
+    <TmsAccountCard />
+
     <v-alert v-if="statsFailed" type="warning" variant="tonal" class="mb-4">
       {{ tm('metrics.loadFailed') }}
       <template #append><v-btn variant="text" :loading="statsLoading" @click="loadOverview">{{ tm('health.refresh') }}</v-btn></template>
@@ -109,6 +111,7 @@ import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import OverviewStatus from '@/components/overview/OverviewStatus.vue';
 import OverviewSystemStats from '@/components/overview/OverviewSystemStats.vue';
 import VirtualPersonCard from '@/components/overview/VirtualPersonCard.vue';
+import TmsAccountCard from '@/components/overview/TmsAccountCard.vue';
 import type { StatsDailyUsage, StatsSystemResources as SystemStats } from '@/api/generated/openapi-v1';
 import AddNewPlatform from '@/components/platform/AddNewPlatform.vue';
 import ProviderConfigDialog from '@/components/chat/ProviderConfigDialog.vue';

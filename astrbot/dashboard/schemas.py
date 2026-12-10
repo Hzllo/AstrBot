@@ -156,6 +156,7 @@ class ApiKeyIdRequest(BaseModel):
 class LoginRequest(OpenModel):
     username: str | None = None
     password: str | None = None
+    source: str | None = None
     code: str | None = None
     trust_device_flag: bool | None = None
 

@@ -24,6 +24,7 @@ from astrbot.core.utils.astrbot_path import (
     get_astrbot_data_path,
 )
 from astrbot.core.utils.upload import UploadTooLargeError
+from astrbot.dashboard.services.auth_service import is_dashboard_session_allowed
 from astrbot.dashboard.services.chunked_upload_service import (
     ChunkedUploadError,
     ChunkedUploadService,
@@ -553,6 +554,8 @@ class BackupService:
             raise BackupServiceError("Token 已过期，请刷新页面后重试") from exc
         except jwt.InvalidTokenError as exc:
             raise BackupServiceError("Token 无效") from exc
+        if not is_dashboard_session_allowed(payload, self.config):
+            raise BackupServiceError("Token 无效")
 
         if "token_type" in payload:
             raise BackupServiceError("Token 无效")

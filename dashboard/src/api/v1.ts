@@ -654,11 +654,28 @@ export const providerApi = {
   },
 };
 
+export type TmsUser = {
+  account: string;
+  userId: string;
+  userType: number;
+  username: string;
+  permissions: string[];
+  login_at: string;
+  expires_at: string;
+};
+
+export type AuthAccount =
+  | { source: 'tms'; tms_user: TmsUser }
+  | { source: 'local'; username: string };
+
 export const authApi = {
   login(payload: LoginRequest) {
     return withLegacyFallback<any>(openApiV1.login({ body: payload }), () =>
       httpClient.post<ApiEnvelope<any>>('/api/auth/login', payload),
     );
+  },
+  me() {
+    return typed<AuthAccount>(openApiV1.getAuthMe());
   },
   logout() {
     return withLegacyFallback<OpenConfig>(openApiV1.logout(), () =>

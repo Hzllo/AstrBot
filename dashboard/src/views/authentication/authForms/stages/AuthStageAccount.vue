@@ -8,6 +8,7 @@ const props = defineProps<{
   username: string;
   password: string;
   loading: boolean;
+  tms: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -27,7 +28,7 @@ function onSubmit() {
   <form autocomplete="on" @submit.prevent="onSubmit">
     <v-text-field
       :model-value="props.username"
-      :label="t('username')"
+      :label="props.tms ? t('tms.account') : t('username')"
       name="username"
       autocomplete="username"
       class="mb-6 input-field"
@@ -57,7 +58,7 @@ function onSubmit() {
     ></v-text-field>
 
     <div class="mt-2">
-      <small style="color: grey">{{ t("defaultHint") }}</small>
+      <small style="color: grey">{{ props.tms ? t("tms.hint") : t("defaultHint") }}</small>
     </div>
 
     <v-btn

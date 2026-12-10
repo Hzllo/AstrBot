@@ -113,6 +113,25 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Ok"
+        "400":
+          $ref: "#/components/responses/Error"
+        "401":
+          $ref: "#/components/responses/Error"
+        "403":
+          $ref: "#/components/responses/Error"
+        "502":
+          $ref: "#/components/responses/Error"
+        "503":
+          $ref: "#/components/responses/Error"
+
+  /api/v1/auth/me:
+    get:
+      tags: [Auth]
+      summary: Get the signed-in TMS account snapshot
+      operationId: getAuthMe
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
         "401":
           $ref: "#/components/responses/Error"
 
@@ -7225,6 +7244,11 @@ components:
           description: TOTP code or recovery code when two-factor authentication is required.
         trust_device_flag:
           type: boolean
+        source:
+          type: string
+          enum: [tms, local]
+          default: tms
+          description: TMS account login by default; local requires dashboard.local_login_enable.
       additionalProperties: false
 
     SetupAuthRequest:

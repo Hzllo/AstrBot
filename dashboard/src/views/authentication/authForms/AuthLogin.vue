@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { onMounted, ref } from 'vue';
+import { authApi } from '@/api/v1';
 import { useAuthStore } from '@/stores/auth';
 import { useModuleI18n } from '@/i18n/composables';
 import AuthStageAccount from './stages/AuthStageAccount.vue';
@@ -17,6 +18,22 @@ const recoveryCode = ref('');
 const loading = ref(false);
 const apiError = ref('');
 const stage = ref<'account' | 'totp' | 'recovery'>('account');
+const source = ref<'tms' | 'local'>('tms');
+const localLoginEnabled = ref(false);
+
+onMounted(async () => {
+  try {
+    const res = await authApi.setupStatus();
+    localLoginEnabled.value = res.data?.data?.local_login_enabled === true;
+  } catch {
+    localLoginEnabled.value = false;
+  }
+});
+
+function toggleSource() {
+  source.value = source.value === 'tms' ? 'local' : 'tms';
+  apiError.value = '';
+}
 
 function resetTotpStage() {
   totpCode.value = '';
@@ -47,7 +64,13 @@ async function submitAccountStage() {
   loading.value = true;
   apiError.value = '';
   try {
-    const res = await authStore.login(username.value, password.value);
+    const res = await authStore.login(
+      username.value,
+      password.value,
+      undefined,
+      false,
+      source.value,
+    );
     if (res === 'totp_required') {
       goToTotpStage();
     } else if (res === 'upgrade_recovery_required') {
@@ -72,6 +95,7 @@ async function submitTotpStage() {
       password.value,
       totpCode.value,
       trustTotpDevice.value,
+      source.value,
     );
   } catch (err) {
     apiError.value = String(err || '') || 'Verification failed';
@@ -89,7 +113,13 @@ async function submitRecoveryStage() {
   loading.value = true;
   apiError.value = '';
   try {
-    await authStore.login(username.value, password.value, recoveryCode.value);
+    await authStore.login(
+      username.value,
+      password.value,
+      recoveryCode.value,
+      false,
+      source.value,
+    );
   } catch (err) {
     apiError.value = String(err || '') || 'Recovery login failed';
   } finally {
@@ -100,15 +130,22 @@ async function submitRecoveryStage() {
 
 <template>
   <div class="mt-4 login-form">
-    <AuthStageAccount
-      v-if="stage === 'account'"
-      :username="username"
-      :password="password"
-      :loading="loading"
-      @update:username="(value) => (username = value)"
-      @update:password="(value) => (password = value)"
-      @submit="submitAccountStage"
-    />
+    <template v-if="stage === 'account'">
+      <AuthStageAccount
+        :username="username"
+        :password="password"
+        :loading="loading"
+        :tms="source === 'tms'"
+        @update:username="(value) => (username = value)"
+        @update:password="(value) => (password = value)"
+        @submit="submitAccountStage"
+      />
+      <div v-if="localLoginEnabled" class="mt-4 text-center">
+        <a href="#" class="text-body-2" @click.prevent="toggleSource">
+          {{ t(source === 'tms' ? 'tms.useLocal' : 'tms.useTms') }}
+        </a>
+      </div>
+    </template>
 
     <AuthStageTotp
       v-else-if="stage === 'totp'"

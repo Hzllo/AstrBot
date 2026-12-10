@@ -10,6 +10,7 @@ import {
   UPGRADE_RECOVERY_EVENT,
   UPGRADE_RECOVERY_TOKEN_KEY,
   type ApiEnvelope,
+  type AuthAccount,
   type VersionData,
 } from '@/api/v1';
 import { httpClient } from '@/api/http';
@@ -20,10 +21,13 @@ export const useAuthStore = defineStore("auth", {
     // @ts-ignore
     username: '',
     returnUrl: null,
+    account: null as AuthAccount | null,
   }),
   actions: {
     async finishAuthenticatedSession(data: any, continueSetup = false): Promise<void> {
+      // `username` is the local data owner; the TMS identity lives in `account`.
       this.username = data.username;
+      this.account = data.tms_user ? { source: 'tms', tms_user: data.tms_user } : null;
       localStorage.setItem('user', this.username);
       localStorage.setItem('token', data.token);
       useProviderModelSelection();
@@ -81,6 +85,7 @@ export const useAuthStore = defineStore("auth", {
       password: string,
       code?: string,
       trustDeviceToken = false,
+      source: 'tms' | 'local' = 'tms',
     ): Promise<'totp_required' | 'upgrade_recovery_required' | void> {
       try {
         const res = await authApi.login({
@@ -88,6 +93,7 @@ export const useAuthStore = defineStore("auth", {
           password,
           code,
           trust_device_flag: trustDeviceToken,
+          source,
         });
 
         if (res.data.status === 'error') {
@@ -191,8 +197,19 @@ export const useAuthStore = defineStore("auth", {
         return false;
       }
     },
+    async loadAccount(): Promise<AuthAccount | null> {
+      try {
+        const res = await authApi.me();
+        this.account = res.data.status === 'ok' ? res.data.data : null;
+      } catch {
+        // A 401 is handled globally by redirecting to the login page.
+        this.account = null;
+      }
+      return this.account;
+    },
     logout() {
       this.username = '';
+      this.account = null;
       useProviderModelSelection().resetSelection();
       useCustomizerStore().chatNavigationInSidebar = false;
       try {

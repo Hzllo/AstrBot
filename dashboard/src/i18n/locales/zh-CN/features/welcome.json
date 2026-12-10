@@ -384,5 +384,23 @@
     "windowSkipped": "窗口外跳过文档 {outside} 份 · 没有时间跳过 {undated} 份",
     "personaLength": "人格长度：{count} / 3,000 字",
     "categoryLabel": "分类：{category}"
+  },
+  "account": {
+    "title": "当前账号",
+    "name": "姓名",
+    "account": "登录账号",
+    "userId": "TMS 用户 ID",
+    "showUserId": "显示",
+    "copy": "复制",
+    "copied": "已复制",
+    "userType": "账号类型",
+    "tmsAdmin": "TMS 后台账号",
+    "permissions": "权限",
+    "permissionCount": "{count} 项",
+    "showPermissions": "展开",
+    "hidePermissions": "收起",
+    "loginAt": "登录时间",
+    "expiresAt": "到期时间",
+    "local": "本地应急账号"
   }
 }

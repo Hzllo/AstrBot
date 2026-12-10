@@ -35,7 +35,6 @@ from astrbot.core.db.po import PlatformStat
 from astrbot.core.desktop_runtime import (
     DESKTOP_MANAGED_RESTART_MESSAGE,
     is_desktop_managed_backend,
-    is_desktop_session_auth_enabled,
 )
 from astrbot.core.umo_alias import build_umo_alias_map, serialize_umo_alias
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path, get_astrbot_path
@@ -50,6 +49,7 @@ from astrbot.dashboard.password_state import (
     is_password_change_required,
     is_password_storage_upgraded,
 )
+from astrbot.dashboard.services.auth_service import is_local_login_enabled
 
 
 class StatServiceError(Exception):
@@ -110,7 +110,7 @@ class StatService:
         return {"hours": hours, "minutes": minutes, "seconds": seconds}
 
     async def is_default_cred(self):
-        if is_desktop_session_auth_enabled():
+        if not is_local_login_enabled(self.config):
             return False
         password_change_required = await is_password_change_required(
             self.db_helper,
@@ -133,7 +133,8 @@ class StatService:
         ) and not DEMO_MODE
 
     async def get_version(self) -> dict:
-        if is_desktop_session_auth_enabled():
+        # Local password hints only matter while the local emergency login is open.
+        if is_desktop_managed_backend() or not is_local_login_enabled(self.config):
             return {
                 "version": VERSION,
                 "dashboard_version": await get_dashboard_version(

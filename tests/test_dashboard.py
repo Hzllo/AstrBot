@@ -13,13 +13,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import jwt
 import pyotp
 import pytest
 import pytest_asyncio
 from werkzeug.datastructures import FileStorage
 
-from astrbot.core import LogBroker
+from astrbot.core import LogBroker, sp
 from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
 from astrbot.core.db.sqlite import SQLiteDatabase
 from astrbot.core.desktop_runtime import DESKTOP_MANAGED_RESTART_MESSAGE
@@ -48,7 +49,10 @@ from astrbot.dashboard.password_state import (
 )
 from astrbot.dashboard.server import AstrBotDashboard
 from astrbot.dashboard.services import auth_service
-from astrbot.dashboard.services.auth_service import DASHBOARD_JWT_COOKIE_NAME
+from astrbot.dashboard.services.auth_service import (
+    DASHBOARD_JWT_COOKIE_NAME,
+    TMS_ACCOUNT_SNAPSHOT_KEY,
+)
 from astrbot.dashboard.services.plugin_page_service import PluginPageService
 from astrbot.dashboard.services.plugin_service import PluginService
 from astrbot.dashboard.services.skills_service import SkillsService
@@ -255,6 +259,8 @@ async def core_lifecycle_td(tmp_path_factory, dashboard_test_config):
     core_lifecycle = AstrBotCoreLifecycle(log_broker, db)
     core_lifecycle.astrbot_config = dashboard_test_config
     await core_lifecycle.initialize()
+    # Existing suites authenticate through the local emergency account.
+    core_lifecycle.astrbot_config["dashboard"]["local_login_enable"] = True
     generated_password = getattr(
         core_lifecycle.astrbot_config,
         "_generated_dashboard_password",
@@ -458,6 +464,7 @@ async def authenticated_header(
     response = await test_client.post(
         "/api/auth/login",
         json={
+            "source": "local",
             "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
             "password": _resolve_dashboard_password(core_lifecycle_td),
         },
@@ -496,7 +503,7 @@ async def test_auth_login(
     test_client = app.test_client()
     response = await test_client.post(
         "/api/auth/login",
-        json={"username": "wrong", "password": "password"},
+        json={"source": "local", "username": "wrong", "password": "password"},
     )
     data = await response.get_json()
     assert data["status"] == "error"
@@ -506,6 +513,7 @@ async def test_auth_login(
     response = await test_client.post(
         "/api/auth/login",
         json={
+            "source": "local",
             "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
             "password": _resolve_dashboard_password(core_lifecycle_td),
         },
@@ -525,121 +533,6 @@ async def test_auth_login(
 
 
 @pytest.mark.asyncio
-async def test_desktop_session_issues_jwt_without_password(
-    app: FastAPIAppAdapter,
-    core_lifecycle_td: AstrBotCoreLifecycle,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    secret = "desktop-session-secret-" * 2
-    monkeypatch.setenv("ASTRBOT_DESKTOP_MANAGED", "1")
-    monkeypatch.setenv("ASTRBOT_DESKTOP_SESSION_SECRET", secret)
-    app._dashboard_server._rate_limiter_registry.clear()
-
-    response = await app.test_client().post(
-        "/api/v1/auth/desktop-session",
-        headers={"X-AstrBot-Desktop-Session": secret},
-        json={},
-    )
-    data = await response.get_json()
-
-    assert response.status_code == 200
-    assert data["status"] == "ok"
-    assert (
-        data["data"]["username"]
-        == core_lifecycle_td.astrbot_config["dashboard"]["username"]
-    )
-    token = data["data"]["token"]
-    payload = jwt.decode(
-        token,
-        core_lifecycle_td.astrbot_config["dashboard"]["jwt_secret"],
-        algorithms=["HS256"],
-    )
-    assert payload["auth_source"] == "desktop"
-
-
-@pytest.mark.asyncio
-async def test_desktop_session_rejects_wrong_secret(
-    app: FastAPIAppAdapter,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.setenv("ASTRBOT_DESKTOP_MANAGED", "1")
-    monkeypatch.setenv("ASTRBOT_DESKTOP_SESSION_SECRET", "a" * 64)
-    app._dashboard_server._rate_limiter_registry.clear()
-
-    response = await app.test_client().post(
-        "/api/v1/auth/desktop-session",
-        headers={"X-AstrBot-Desktop-Session": "b" * 64},
-        json={},
-    )
-    data = await response.get_json()
-
-    assert response.status_code == 401
-    assert data["status"] == "error"
-    assert "token" not in (data.get("data") or {})
-
-
-@pytest.mark.asyncio
-async def test_desktop_session_endpoint_is_hidden_when_not_managed(
-    app: FastAPIAppAdapter,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    monkeypatch.delenv("ASTRBOT_DESKTOP_MANAGED", raising=False)
-    monkeypatch.delenv("ASTRBOT_DESKTOP_SESSION_SECRET", raising=False)
-    app._dashboard_server._rate_limiter_registry.clear()
-
-    response = await app.test_client().post(
-        "/api/v1/auth/desktop-session",
-        headers={"X-AstrBot-Desktop-Session": "a" * 64},
-        json={},
-    )
-    data = await response.get_json()
-
-    assert response.status_code == 404
-    assert data["status"] == "error"
-
-
-@pytest.mark.asyncio
-async def test_desktop_session_suppresses_password_setup_and_warnings(
-    app: FastAPIAppAdapter,
-    core_lifecycle_td: AstrBotCoreLifecycle,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    secret = "desktop-session-secret-" * 2
-    monkeypatch.setenv("ASTRBOT_DESKTOP_MANAGED", "1")
-    monkeypatch.setenv("ASTRBOT_DESKTOP_SESSION_SECRET", secret)
-    app._dashboard_server._rate_limiter_registry.clear()
-    await _set_dashboard_password_change_required(core_lifecycle_td, True)
-
-    try:
-        client = app.test_client()
-        setup_response = await client.get("/api/v1/auth/setup-status")
-        setup_data = await setup_response.get_json()
-        assert setup_data["data"] == {
-            "setup_required": False,
-            "skip_default_password_auth": False,
-            "password_upgrade_required": False,
-        }
-
-        session_response = await client.post(
-            "/api/v1/auth/desktop-session",
-            headers={"X-AstrBot-Desktop-Session": secret},
-            json={},
-        )
-        session_data = await session_response.get_json()
-        token = session_data["data"]["token"]
-        version_response = await client.get(
-            "/api/v1/stats/version",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-        version_data = await version_response.get_json()
-        assert version_data["data"]["change_pwd_hint"] is False
-        assert version_data["data"]["md5_pwd_hint"] is False
-        assert version_data["data"]["password_upgrade_required"] is False
-    finally:
-        await _set_dashboard_password_change_required(core_lifecycle_td, False)
-
-
-@pytest.mark.asyncio
 async def test_auth_login_secure_cookie_override(
     app: FastAPIAppAdapter,
     core_lifecycle_td: AstrBotCoreLifecycle,
@@ -651,6 +544,7 @@ async def test_auth_login_secure_cookie_override(
     response = await test_client.post(
         "/api/auth/login",
         json={
+            "source": "local",
             "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
             "password": _resolve_dashboard_password(core_lifecycle_td),
         },
@@ -691,7 +585,9 @@ async def test_auth_rate_limit_uses_same_bucket_across_paths(
         client = app.test_client()
         h = {"X-Forwarded-For": "198.51.100.10"}
         r1 = await client.post(
-            "/api/auth/login", json={"username": "u", "password": "p"}, headers=h
+            "/api/auth/login",
+            json={"source": "local", "username": "u", "password": "p"},
+            headers=h,
         )
         assert r1.status_code != 429, "first request from IP should not be rate limited"
 
@@ -729,14 +625,14 @@ async def test_auth_rate_limit_separates_different_client_ips(
         client = app.test_client()
         r_a = await client.post(
             "/api/auth/login",
-            json={"username": "u", "password": "p"},
+            json={"source": "local", "username": "u", "password": "p"},
             headers={"X-Forwarded-For": "198.51.100.10"},
         )
         assert r_a.status_code != 429
 
         r_b = await client.post(
             "/api/auth/login",
-            json={"username": "u", "password": "p"},
+            json={"source": "local", "username": "u", "password": "p"},
             headers={"X-Forwarded-For": "198.51.100.10"},
         )
         assert r_b.status_code == 429, (
@@ -745,7 +641,7 @@ async def test_auth_rate_limit_separates_different_client_ips(
 
         r_c = await client.post(
             "/api/auth/login",
-            json={"username": "u", "password": "p"},
+            json={"source": "local", "username": "u", "password": "p"},
             headers={"X-Forwarded-For": "198.51.100.11"},
         )
         assert r_c.status_code != 429, "different IP has its own bucket"
@@ -780,14 +676,14 @@ async def test_auth_rate_limit_applies_to_v1_login(
         headers = {"X-Forwarded-For": "198.51.100.12"}
         first = await client.post(
             "/api/v1/auth/login",
-            json={"username": "u", "password": "p"},
+            json={"source": "local", "username": "u", "password": "p"},
             headers=headers,
         )
         assert first.status_code != 429
 
         second = await client.post(
             "/api/v1/auth/login",
-            json={"username": "u", "password": "p"},
+            json={"source": "local", "username": "u", "password": "p"},
             headers=headers,
         )
         assert second.status_code == 429, "v1 login should be rate limited"
@@ -821,14 +717,14 @@ async def test_auth_rate_limit_ignores_proxy_headers_by_default(
         client = app.test_client()
         r1 = await client.post(
             "/api/auth/login",
-            json={"username": "u", "password": "p"},
+            json={"source": "local", "username": "u", "password": "p"},
             headers={"X-Forwarded-For": "198.51.100.20"},
         )
         assert r1.status_code != 429
 
         r2 = await client.post(
             "/api/auth/login",
-            json={"username": "u", "password": "p"},
+            json={"source": "local", "username": "u", "password": "p"},
             headers={"X-Forwarded-For": "198.51.100.21"},
         )
         assert r2.status_code == 429, (
@@ -861,6 +757,7 @@ async def test_auth_login_requires_totp_when_enabled_and_not_trusted(
         response = await test_client.post(
             "/api/auth/login",
             json={
+                "source": "local",
                 "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
                 "password": _resolve_dashboard_password(core_lifecycle_td),
             },
@@ -897,6 +794,7 @@ async def test_auth_login_accepts_valid_totp_code(
         response = await test_client.post(
             "/api/auth/login",
             json={
+                "source": "local",
                 "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
                 "password": _resolve_dashboard_password(core_lifecycle_td),
                 "code": pyotp.TOTP(secret).now(),
@@ -935,6 +833,7 @@ async def test_auth_login_rejects_invalid_totp_code(
         response = await test_client.post(
             "/api/auth/login",
             json={
+                "source": "local",
                 "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
                 "password": _resolve_dashboard_password(core_lifecycle_td),
                 "code": invalid_code,
@@ -971,6 +870,7 @@ async def test_auth_login_with_recovery_code_disables_totp(
         response = await test_client.post(
             "/api/auth/login",
             json={
+                "source": "local",
                 "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
                 "password": _resolve_dashboard_password(core_lifecycle_td),
                 "code": recovery_code,
@@ -1013,6 +913,7 @@ async def test_auth_login_sets_trusted_device_cookie_when_flag_true(
         response = await test_client.post(
             login_path,
             json={
+                "source": "local",
                 "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
                 "password": _resolve_dashboard_password(core_lifecycle_td),
                 "code": pyotp.TOTP(secret).now(),
@@ -1066,6 +967,7 @@ async def test_auth_login_skips_totp_when_trusted_cookie_valid(
         first_login = await test_client.post(
             login_path,
             json={
+                "source": "local",
                 "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
                 "password": _resolve_dashboard_password(core_lifecycle_td),
                 "code": pyotp.TOTP(secret).now(),
@@ -1078,6 +980,7 @@ async def test_auth_login_skips_totp_when_trusted_cookie_valid(
         second_login = await test_client.post(
             login_path,
             json={
+                "source": "local",
                 "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
                 "password": _resolve_dashboard_password(core_lifecycle_td),
             },
@@ -1281,7 +1184,7 @@ async def test_md5_dashboard_password_keeps_md5_auth_until_edit(
 
         response = await test_client.post(
             "/api/auth/login",
-            json={"username": "astrbot", "password": md5_password},
+            json={"source": "local", "username": "astrbot", "password": md5_password},
         )
         data = await response.get_json()
         assert data["status"] == "ok"
@@ -1292,7 +1195,7 @@ async def test_md5_dashboard_password_keeps_md5_auth_until_edit(
 
         response = await test_client.post(
             "/api/v1/auth/login",
-            json={"username": "astrbot", "password": md5_password},
+            json={"source": "local", "username": "astrbot", "password": md5_password},
         )
         data = await response.get_json()
         assert data["status"] == "ok"
@@ -1379,7 +1282,11 @@ async def test_md5_login_failure_includes_upgrade_faq_hint(
 
         response = await test_client.post(
             "/api/auth/login",
-            json={"username": "astrbot", "password": "WrongPassword123"},
+            json={
+                "source": "local",
+                "username": "astrbot",
+                "password": "WrongPassword123",
+            },
         )
         data = await response.get_json()
 
@@ -1422,7 +1329,7 @@ async def test_password_storage_flag_repairs_after_rollback_clears_pbkdf2(
 
         response = await test_client.post(
             "/api/auth/login",
-            json={"username": "astrbot", "password": md5_password},
+            json={"source": "local", "username": "astrbot", "password": md5_password},
         )
         data = await response.get_json()
 
@@ -1527,6 +1434,7 @@ async def test_generated_password_requires_password_change_until_changed(
         response = await test_client.post(
             "/api/auth/login",
             json={
+                "source": "local",
                 "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
                 "password": _resolve_dashboard_password(core_lifecycle_td),
             },
@@ -1609,7 +1517,11 @@ async def test_account_edit_rejects_invalid_username(
     try:
         login_response = await test_client.post(
             "/api/auth/login",
-            json={"username": current_username, "password": current_password},
+            json={
+                "source": "local",
+                "username": current_username,
+                "password": current_password,
+            },
         )
         login_data = await login_response.get_json()
         assert login_data["status"] == "ok"
@@ -1653,7 +1565,11 @@ async def test_account_edit_trims_valid_username(
     try:
         login_response = await test_client.post(
             "/api/auth/login",
-            json={"username": current_username, "password": current_password},
+            json={
+                "source": "local",
+                "username": current_username,
+                "password": current_password,
+            },
         )
         login_data = await login_response.get_json()
         assert login_data["status"] == "ok"
@@ -1761,6 +1677,7 @@ async def test_authenticated_default_password_login_can_complete_setup(
         login_response = await test_client.post(
             "/api/auth/login",
             json={
+                "source": "local",
                 "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
                 "password": _resolve_dashboard_password(core_lifecycle_td),
             },
@@ -2139,6 +2056,7 @@ async def test_plugin_page_view_supports_cookie_auth(
     login_response = await test_client.post(
         "/api/auth/login",
         json={
+            "source": "local",
             "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
             "password": _resolve_dashboard_password(core_lifecycle_td),
         },
@@ -2373,6 +2291,7 @@ async def test_logout_clears_cookie_for_plugin_page(
     response = await test_client.post(
         "/api/auth/login",
         json={
+            "source": "local",
             "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
             "password": _resolve_dashboard_password(core_lifecycle_td),
         },
@@ -2386,8 +2305,10 @@ async def test_logout_clears_cookie_for_plugin_page(
     response = await test_client.get(entry_url)
     assert response.status_code == 200
 
+    await sp.global_put(TMS_ACCOUNT_SNAPSHOT_KEY, {"userId": "tms-1"})
     logout_response = await test_client.post("/api/auth/logout")
     assert logout_response.status_code == 200
+    assert await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None) is None
     clear_cookie_header = next(
         (
             value
@@ -3864,3 +3785,412 @@ async def test_skill_editor_resolves_same_named_skills_by_source(
         assert (directory / "SKILL.md").read_text(encoding="utf-8") == (
             "Updated" if editable else ref.key
         )
+
+
+_FAKE_TMS_PASSWORD = "fake-tms-password-123"
+_FAKE_TMS_TOKEN = "fake-tms-access-token"
+_FAKE_TMS_USER = {
+    "userId": "100000000000000001",
+    "userType": 1,
+    "username": "测试用户",
+    "permissions": ["admin-profile:read", "carrier-rate:disable"],
+}
+
+
+def _tms_ok_token() -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={"accessToken": _FAKE_TMS_TOKEN, "tokenType": "Bearer", "expiresIn": 3600},
+    )
+
+
+def _tms_ok_user(user: dict | None = None) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={"code": 0, "message": "ok", "data": user or _FAKE_TMS_USER},
+    )
+
+
+@pytest.fixture
+def fake_tms(monkeypatch: pytest.MonkeyPatch):
+    """Route the auth service's TMS calls to an in-memory fake TMS."""
+    state = SimpleNamespace(
+        token_response=_tms_ok_token,
+        user_response=_tms_ok_user,
+        requests=[],
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        state.requests.append(request)
+        if request.url.path == "/api/admin/auth/password-token":
+            return state.token_response()
+        if request.url.path == "/api/internal/auth/current-user":
+            return state.user_response()
+        return httpx.Response(404)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        auth_service,
+        "httpx",
+        SimpleNamespace(
+            AsyncClient=lambda **kwargs: real_client(
+                transport=httpx.MockTransport(handler), **kwargs
+            ),
+            HTTPError=httpx.HTTPError,
+            Response=httpx.Response,
+        ),
+    )
+    return state
+
+
+def _set_local_login(monkeypatch, core_lifecycle_td, enabled: bool) -> None:
+    monkeypatch.setitem(
+        core_lifecycle_td.astrbot_config["dashboard"], "local_login_enable", enabled
+    )
+
+
+def _dashboard_jwt(core_lifecycle_td, **claims) -> str:
+    return jwt.encode(
+        {
+            "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
+            "exp": datetime.now().timestamp() + 600,
+            **claims,
+        },
+        core_lifecycle_td.astrbot_config["dashboard"]["jwt_secret"],
+        algorithm="HS256",
+    )
+
+
+async def _tms_login(app: FastAPIAppAdapter, **body):
+    response = await app.test_client().post(
+        "/api/v1/auth/login",
+        json={"username": "tms-user", "password": _FAKE_TMS_PASSWORD, **body},
+    )
+    return response, await response.get_json()
+
+
+@pytest.mark.asyncio
+async def test_tms_login_issues_local_owner_session_and_snapshot(
+    app: FastAPIAppAdapter,
+    core_lifecycle_td: AstrBotCoreLifecycle,
+    fake_tms,
+):
+    response, data = await _tms_login(app)
+
+    assert response.status_code == 200, data
+    owner = core_lifecycle_td.astrbot_config["dashboard"]["username"]
+    assert data["data"]["username"] == owner
+    tms_user = data["data"]["tms_user"]
+    assert tms_user["account"] == "tms-user"
+    assert tms_user["userId"] == _FAKE_TMS_USER["userId"]
+    assert tms_user["permissions"] == _FAKE_TMS_USER["permissions"]
+    assert _FAKE_TMS_TOKEN not in str(data)
+    payload = jwt.decode(
+        data["data"]["token"],
+        core_lifecycle_td.astrbot_config["dashboard"]["jwt_secret"],
+        algorithms=["HS256"],
+    )
+    assert payload["username"] == owner
+    assert payload["auth_source"] == "tms"
+    assert payload["tms_user_id"] == _FAKE_TMS_USER["userId"]
+    lifetime = payload["exp"] - datetime.now().timestamp()
+    assert 3 * 86400 - 60 < lifetime <= 3 * 86400
+
+    token_request, user_request = fake_tms.requests
+    assert str(token_request.url) == (
+        "https://tms.haulgonb.com/api/admin/auth/password-token"
+    )
+    assert user_request.headers["Authorization"] == f"Bearer {_FAKE_TMS_TOKEN}"
+    snapshot = await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None)
+    assert snapshot == tms_user
+
+    headers = {"Authorization": f"Bearer {data['data']['token']}"}
+    client = app.test_client()
+    me_response = await client.get("/api/v1/auth/me", headers=headers)
+    me_data = await me_response.get_json()
+    assert me_response.status_code == 200
+    assert me_data["data"] == {"source": "tms", "tms_user": tms_user}
+
+    await client.post("/api/v1/auth/logout", headers=headers)
+    assert await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None) is None
+    me_response = await client.get("/api/v1/auth/me", headers=headers)
+    assert me_response.status_code == 401
+
+
+def _raise_connect_timeout() -> httpx.Response:
+    raise httpx.ConnectTimeout("timed out")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("token_response", "user_response", "status_code", "message"),
+    [
+        (
+            lambda: httpx.Response(
+                200,
+                json={"code": 401, "data": "AUTH_CREDENTIALS_INVALID", "traceId": "t"},
+            ),
+            None,
+            401,
+            "TMS 账号或密码错误",
+        ),
+        (
+            lambda: httpx.Response(200, json={"code": 422, "data": None}),
+            None,
+            400,
+            "请输入正确的 TMS 账号和密码",
+        ),
+        (
+            lambda: httpx.Response(
+                200, json={"code": 503, "data": "AUTH_PASSWORD_TOKEN_UNAVAILABLE"}
+            ),
+            None,
+            503,
+            "TMS 暂未开放账号密码登录，请联系管理员",
+        ),
+        (
+            lambda: httpx.Response(
+                200, json={"code": 502, "data": "AUTH_LOGTO_UPSTREAM_FAILED"}
+            ),
+            None,
+            502,
+            "TMS 登录服务暂时不可用，请稍后重试",
+        ),
+        (
+            None,
+            lambda: httpx.Response(401),
+            403,
+            "该账号已在 TMS 停用，请联系管理员",
+        ),
+        (
+            None,
+            lambda: _tms_ok_user({**_FAKE_TMS_USER, "permissions": []}),
+            403,
+            "该 TMS 账号未开通 HaulBot 使用权限",
+        ),
+        (_raise_connect_timeout, None, 502, "暂时无法连接 TMS，请检查网络后重试"),
+        (
+            lambda: httpx.Response(200, text="<html>gateway</html>"),
+            None,
+            502,
+            "暂时无法连接 TMS，请检查网络后重试",
+        ),
+        (
+            lambda: httpx.Response(500, json={"code": 500}),
+            None,
+            502,
+            "暂时无法连接 TMS，请检查网络后重试",
+        ),
+    ],
+)
+async def test_tms_login_maps_tms_failures(
+    app: FastAPIAppAdapter,
+    fake_tms,
+    failed_login_sleep: AsyncMock,
+    token_response,
+    user_response,
+    status_code,
+    message,
+):
+    await sp.global_remove(TMS_ACCOUNT_SNAPSHOT_KEY)
+    if token_response:
+        fake_tms.token_response = token_response
+    if user_response:
+        fake_tms.user_response = user_response
+
+    response, data = await _tms_login(app)
+
+    assert response.status_code == status_code
+    assert data["status"] == "error"
+    assert data["message"] == message
+    assert await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None) is None
+    if status_code == 401:
+        failed_login_sleep.assert_awaited_once_with(3)
+    else:
+        failed_login_sleep.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"username": "", "password": "x"},
+        {"username": "a" * 257, "password": "x"},
+        {"username": "tms-user", "password": "x" * 1025},
+        {"username": "tms-user", "password": ""},
+    ],
+)
+async def test_tms_login_validates_input_before_calling_tms(
+    app: FastAPIAppAdapter, fake_tms, body
+):
+    response = await app.test_client().post("/api/v1/auth/login", json=body)
+
+    assert response.status_code == 400
+    assert fake_tms.requests == []
+
+
+@pytest.mark.asyncio
+async def test_tms_login_failure_log_masks_account_and_hides_secrets(
+    app: FastAPIAppAdapter,
+    fake_tms,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    logger = MagicMock()
+    monkeypatch.setattr(auth_service, "logger", logger)
+    fake_tms.user_response = lambda: httpx.Response(401)
+
+    await _tms_login(app, username="secret-account")
+
+    logger.warning.assert_called_once()
+    logged = logger.warning.call_args.args[0] % logger.warning.call_args.args[1:]
+    assert "se***" in logged
+    assert "secret-account" not in logged
+    assert _FAKE_TMS_PASSWORD not in logged
+    assert _FAKE_TMS_TOKEN not in logged
+
+
+@pytest.mark.asyncio
+async def test_dashboard_session_admission_rejects_desktop_and_disabled_local(
+    app: FastAPIAppAdapter,
+    core_lifecycle_td: AstrBotCoreLifecycle,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    live_chat = app._dashboard_server.asgi_app.state.services.live_chat
+    desktop_token = _dashboard_jwt(core_lifecycle_td, auth_source="desktop")
+    local_token = _dashboard_jwt(core_lifecycle_td)
+    tms_token = _dashboard_jwt(core_lifecycle_td, auth_source="tms", tms_user_id="1")
+
+    async def status_codes(token: str) -> list[int]:
+        client = app.test_client()
+        headers = {"Authorization": f"Bearer {token}"}
+        codes = [
+            # require_dashboard_user, require_scope and the legacy /api middleware.
+            (await client.get("/api/v1/auth/me", headers=headers)).status_code,
+            (await client.get("/api/v1/stats/version", headers=headers)).status_code,
+            (await client.get("/api/stat/version", headers=headers)).status_code,
+        ]
+        try:
+            live_chat.authenticate_token(token)
+            codes.append(200)
+        except Exception:
+            codes.append(401)
+        return codes
+
+    _set_local_login(monkeypatch, core_lifecycle_td, False)
+    assert await status_codes(desktop_token) == [401, 401, 401, 401]
+    assert await status_codes(local_token) == [401, 401, 401, 401]
+    assert (await status_codes(tms_token))[1:] == [200, 200, 200]
+
+    _set_local_login(monkeypatch, core_lifecycle_td, True)
+    assert await status_codes(desktop_token) == [401, 401, 401, 401]
+    assert await status_codes(local_token) == [200, 200, 200, 200]
+
+
+@pytest.mark.asyncio
+async def test_backup_download_requires_tms_session(
+    app: FastAPIAppAdapter,
+    core_lifecycle_td: AstrBotCoreLifecycle,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    backups = app._dashboard_server.asgi_app.state.services.backups
+    filename = "session-check.zip"
+    os.makedirs(backups.backup_dir, exist_ok=True)
+    backup_path = os.path.join(backups.backup_dir, filename)
+    with open(backup_path, "wb") as f:
+        f.write(b"PK\x03\x04session-check")
+    _set_local_login(monkeypatch, core_lifecycle_td, False)
+
+    async def download(token: str):
+        client = app.test_client()
+        legacy = await client.get(
+            f"/api/backup/download?filename={filename}&token={token}"
+        )
+        v1 = await client.get(f"/api/v1/backups/{filename}?token={token}")
+        return legacy, v1
+
+    try:
+        for token in (
+            _dashboard_jwt(core_lifecycle_td, auth_source="desktop"),
+            _dashboard_jwt(core_lifecycle_td),
+        ):
+            for response in await download(token):
+                assert (await response.get_json())["message"] == "Token 无效"
+
+        tms_token = _dashboard_jwt(
+            core_lifecycle_td, auth_source="tms", tms_user_id="1"
+        )
+        for response in await download(tms_token):
+            assert response.status_code == 200
+            assert await response.get_data() == b"PK\x03\x04session-check"
+    finally:
+        os.remove(backup_path)
+
+
+@pytest.mark.asyncio
+async def test_auth_me_rejects_snapshot_of_another_tms_user(
+    app: FastAPIAppAdapter,
+    core_lifecycle_td: AstrBotCoreLifecycle,
+):
+    await sp.global_put(TMS_ACCOUNT_SNAPSHOT_KEY, {"userId": "someone-else"})
+    token = _dashboard_jwt(core_lifecycle_td, auth_source="tms", tms_user_id="me")
+
+    response = await app.test_client().get(
+        "/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}
+    )
+
+    assert response.status_code == 401
+    await sp.global_remove(TMS_ACCOUNT_SNAPSHOT_KEY)
+
+
+@pytest.mark.asyncio
+async def test_auth_me_reports_local_emergency_session(
+    app: FastAPIAppAdapter,
+    core_lifecycle_td: AstrBotCoreLifecycle,
+):
+    response = await app.test_client().get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {_dashboard_jwt(core_lifecycle_td)}"},
+    )
+    data = await response.get_json()
+
+    assert data["data"] == {
+        "source": "local",
+        "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_local_account_endpoints_are_closed_when_switch_is_off(
+    app: FastAPIAppAdapter,
+    core_lifecycle_td: AstrBotCoreLifecycle,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _set_local_login(monkeypatch, core_lifecycle_td, False)
+    client = app.test_client()
+
+    login = await client.post(
+        "/api/v1/auth/login",
+        json={
+            "source": "local",
+            "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
+            "password": _resolve_dashboard_password(core_lifecycle_td),
+        },
+    )
+    assert login.status_code == 403
+    assert (await login.get_json())["message"] == "本地账号登录未开启"
+
+    tms_token = _dashboard_jwt(core_lifecycle_td, auth_source="tms", tms_user_id="1")
+    account = await client.patch(
+        "/api/v1/auth/account",
+        json={"password": "x", "new_password": "y"},
+        headers={"Authorization": f"Bearer {tms_token}"},
+    )
+    assert account.status_code == 403
+
+    status = await (await client.get("/api/v1/auth/setup-status")).get_json()
+    assert status["data"]["local_login_enabled"] is False
+    assert status["data"]["setup_required"] is False
+
+    _set_local_login(monkeypatch, core_lifecycle_td, True)
+    status = await (await client.get("/api/v1/auth/setup-status")).get_json()
+    assert status["data"]["local_login_enabled"] is True

@@ -50,6 +50,8 @@ async def core_lifecycle_td(tmp_path_factory, dashboard_test_config):
     core_lifecycle = AstrBotCoreLifecycle(log_broker, db)
     core_lifecycle.astrbot_config = dashboard_test_config
     await core_lifecycle.initialize()
+    # Existing suites authenticate through the local emergency account.
+    core_lifecycle.astrbot_config["dashboard"]["local_login_enable"] = True
     core_lifecycle.astrbot_config["admins_id"] = ["api-key-test-admin"]
     generated_password = getattr(
         core_lifecycle.astrbot_config,
@@ -105,6 +107,7 @@ async def authenticated_header(
     response = await test_client.post(
         "/api/auth/login",
         json={
+            "source": "local",
             "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
             "password": _resolve_dashboard_password(core_lifecycle_td),
         },
@@ -909,9 +912,7 @@ async def test_open_api_key_scope_normalization(
     )
     orphan_chat_admin_data = await orphan_chat_admin_res.get_json()
     assert orphan_chat_admin_data["status"] == "error"
-    assert orphan_chat_admin_data["message"] == (
-        "chat:admin requires the chat scope"
-    )
+    assert orphan_chat_admin_data["message"] == ("chat:admin requires the chat scope")
 
 
 @pytest.mark.asyncio

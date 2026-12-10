@@ -173,4 +173,21 @@ test('logged-in dashboard requests keep credentials on their own origin', async 
       )
     }
   )
+  await t.test(
+    'a 401 from /api/v1/auth/me clears the session and opens the login page',
+    async () => {
+      storage.set('user', 'astrbot')
+      const adapter = async (config) => {
+        const error = new Error('Unauthorized')
+        error.isAxiosError = true
+        error.config = config
+        error.response = { status: 401, data: { status: 'error' }, config }
+        throw error
+      }
+      await assert.rejects(apiV1Client.get('/auth/me', { adapter }))
+      assert.equal(storage.has('token'), false)
+      assert.equal(storage.has('user'), false)
+      assert.equal(window.location.hash, '#/auth/login')
+    }
+  )
 })

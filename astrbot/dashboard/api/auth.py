@@ -25,9 +25,8 @@ from astrbot.dashboard.services.auth_service import (
     TOTP_TRUSTED_DEVICE_MAX_AGE,
     AuthService,
     AuthServiceResult,
+    is_dashboard_session_allowed,
 )
-
-DESKTOP_SESSION_HEADER = "X-AstrBot-Desktop-Session"
 
 router = APIRouter(tags=["Auth"])
 legacy_router = APIRouter(
@@ -107,10 +106,7 @@ def _extract_dashboard_jwt(request: Request) -> str | None:
     return None
 
 
-async def require_dashboard_user(request: Request) -> str:
-    if username := _get_dashboard_state_username(request):
-        return username
-
+def _decode_dashboard_session(request: Request) -> dict:
     token = _extract_dashboard_jwt(request)
     if not token:
         raise ApiError("未授权", status_code=401)
@@ -130,9 +126,21 @@ async def require_dashboard_user(request: Request) -> str:
         raise ApiError("Token 无效", status_code=401)
 
     username = payload.get("username")
-    if not isinstance(username, str) or not username.strip():
+    if (
+        not isinstance(username, str)
+        or not username.strip()
+        or not is_dashboard_session_allowed(
+            payload, request.app.state.services.auth.config
+        )
+    ):
         raise ApiError("Token 无效", status_code=401)
-    return username
+    return payload
+
+
+async def require_dashboard_user(request: Request) -> str:
+    if username := _get_dashboard_state_username(request):
+        return username
+    return _decode_dashboard_session(request)["username"]
 
 
 async def _require_api_key_scope(
@@ -200,7 +208,13 @@ async def require_scope(request: Request, scope: str) -> AuthContext:
         raise ApiError("Invalid token", status_code=401)
 
     username = payload.get("username")
-    if not isinstance(username, str) or not username.strip():
+    if (
+        not isinstance(username, str)
+        or not username.strip()
+        or not is_dashboard_session_allowed(
+            payload, request.app.state.services.auth.config
+        )
+    ):
         raise ApiError("Invalid token", status_code=401)
     return AuthContext(username=username, scopes=["*"], via="jwt")
 
@@ -413,18 +427,6 @@ async def login(
     return await _login(request, payload, service)
 
 
-@router.post("/auth/desktop-session", include_in_schema=False)
-async def desktop_session(
-    request: Request,
-    service: AuthService = Depends(get_auth_service),
-):
-    result = await service.desktop_session(
-        request.headers.get(DESKTOP_SESSION_HEADER),
-        request.client.host if request.client else None,
-    )
-    return _auth_service_response(request, result)
-
-
 @legacy_router.post("/login")
 async def dashboard_login(
     request: Request,
@@ -434,8 +436,19 @@ async def dashboard_login(
     return await _login(request, payload, service)
 
 
+@router.get("/auth/me")
+async def me(
+    request: Request,
+    service: AuthService = Depends(get_auth_service),
+):
+    return _auth_service_response_from_result(
+        await service.account_info(_decode_dashboard_session(request))
+    )
+
+
 @router.post("/auth/logout")
 async def logout(request: Request):
+    await request.app.state.services.auth.logout()
     response = JSONResponse(
         {"status": "ok", "message": "已退出登录", "data": {}},
         status_code=200,

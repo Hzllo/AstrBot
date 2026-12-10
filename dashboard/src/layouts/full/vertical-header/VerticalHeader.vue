@@ -44,6 +44,12 @@ let accountWarning = ref(false);
 let accountWarningMd5 = ref(false);
 let accountWarningUpgrade = ref(false);
 const username = localStorage.getItem("user");
+const isTmsSession = computed(() => authStore.account?.source === "tms");
+const accountDisplayName = computed(() =>
+  authStore.account?.source === "tms"
+    ? authStore.account.tms_user.username
+    : "",
+);
 let password = ref("");
 let newPassword = ref("");
 let confirmPassword = ref("");
@@ -277,6 +283,7 @@ function setThemeMode(mode: 'light' | 'dark' | 'system') {
 
 getVersion();
 initPasswordWarningFromStorage();
+if (!authStore.account) void authStore.loadAccount();
 
 commonStore.getStartTime();
 
@@ -612,8 +619,21 @@ onMounted(async () => {
         }}</v-list-item-title>
       </v-list-item>
 
-      <!-- 账户按钮 -->
-      <v-list-item @click="dialog = true" class="styled-menu-item" rounded="md">
+      <v-list-item
+        v-if="accountDisplayName"
+        class="styled-menu-item"
+        rounded="md"
+        prepend-icon="mdi-account-circle-outline"
+        :title="accountDisplayName"
+      />
+
+      <!-- 账户按钮：TMS 会话的账号密码在 TMS 后台维护 -->
+      <v-list-item
+        v-if="!isTmsSession"
+        @click="dialog = true"
+        class="styled-menu-item"
+        rounded="md"
+      >
         <template v-slot:prepend>
           <v-icon>mdi-account</v-icon>
         </template>
