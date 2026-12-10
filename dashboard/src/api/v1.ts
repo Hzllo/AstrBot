@@ -1303,9 +1303,6 @@ export const pluginApi = {
       openApiV1.getPluginById({ query: { plugin_id: pluginId } }),
     );
   },
-  failed() {
-    return typed<Record<string, OpenConfig>>(openApiV1.listFailedPlugins());
-  },
   reloadFailed(pluginId: string) {
     return typed<OpenConfig>(
       openApiV1.reloadFailedPlugin({ path: { plugin_id: pluginId } }),

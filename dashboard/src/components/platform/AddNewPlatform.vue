@@ -21,6 +21,7 @@
         :class="embedded ? 'pa-0' : 'pa-4 ml-2'"
         :style="{ overflowY: embedded ? 'visible' : 'auto' }"
       >
+        <v-form ref="platformConfigForm" @submit.prevent>
         <div class="d-flex align-start" style="width: 100%">
           <div v-if="!embedded">
             <v-icon icon="mdi-numeric-1-circle" class="mr-3"></v-icon>
@@ -728,6 +729,7 @@
             </div>
           </div>
         </div>
+        </v-form>
       </v-card-text>
 
       <v-card-actions v-if="!embedded">
@@ -989,6 +991,11 @@ export default {
         {}
       );
     },
+    platformLogoTokens() {
+      return (
+        this.metadata["platform_group"]?.metadata?.platform?.logo_tokens || {}
+      );
+    },
     canSave() {
       // 基本条件：必须选择平台类型
       if (!this.selectedPlatformType) {
@@ -1245,10 +1252,9 @@ export default {
   methods: {
     platformLabel,
     getPlatformIcon(platformType) {
-      // Check for plugin-provided logo_token first
-      const template = this.platformTemplates?.[platformType];
-      if (template && template.logo_token) {
-        return fileApi.tokenUrl(template.logo_token);
+      const logoToken = this.platformLogoTokens?.[platformType];
+      if (logoToken) {
+        return fileApi.tokenUrl(logoToken);
       }
       return getPlatformIcon(platformType);
     },
@@ -1349,7 +1355,8 @@ export default {
       this.configDrawerTargetId = targetId;
       this.showConfigDrawer = true;
     },
-    newPlatform() {
+    async newPlatform() {
+      if (this.$refs.platformConfigForm && !(await this.$refs.platformConfigForm.validate()).valid) return;
       this.loading = true;
       if (this.updatingMode) {
         if (this.updatingPlatformConfig.type === "aiocqhttp") {
