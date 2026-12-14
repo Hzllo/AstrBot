@@ -17,6 +17,7 @@ from astrbot.core.memory.capture import source_session_id
 from astrbot.core.memory.identity import (
     MEMORY_IDENTITY_PREF_KEY,
     MemoryIdentityStore,
+    delivery_owner,
     parse_memory_identity,
 )
 from astrbot.core.memory.manager import MemoryManager, MemoryOperationError
@@ -115,6 +116,10 @@ class Remote:
                 "error": {"code": "CONFLICT", "message": "secret"},
             },
         )
+
+
+def owner(user_id="7", **changes):
+    return delivery_owner(parse_memory_identity(user_id, {**SECTION, **changes}))
 
 
 def ok(result):
@@ -227,6 +232,13 @@ async def test_same_version_refreshes_display_flags_without_new_connection(prefs
 
     await store.apply(parse_memory_identity("7", {**rotated, "version": 2}))
     assert (await store.saved())["apiKey"] == "key-other"
+    # Same version on a new endpoint or account replaces the whole connection.
+    for change in ({"endpoint": "https://memory-2.test"}, {"account": "haulgo-2"}):
+        moved = {**rotated, "version": 2, "apiKey": "key-moved", **change}
+        await store.apply(parse_memory_identity("7", moved))
+        saved = await store.saved()
+        assert saved["apiKey"] == "key-moved"
+        assert {name: saved[name] for name in change} == change
     await store.apply(parse_memory_identity("8", {**SECTION, "userId": "tms-8"}))
     assert (await store.saved())["ovUserId"] == "tms-8"
     await store.clear()
@@ -234,7 +246,9 @@ async def test_same_version_refreshes_display_flags_without_new_connection(prefs
 
 
 @pytest.mark.asyncio
-async def test_cycle_states_and_reconnect_only_on_version_change(prefs, remote):
+async def test_cycle_states_and_reconnect_on_version_endpoint_or_account_change(
+    prefs, remote
+):
     memory = make_manager()
     memory._deliver = AsyncMock()
     await memory._cycle()
@@ -266,6 +280,24 @@ async def test_cycle_states_and_reconnect_only_on_version_change(prefs, remote):
     await memory._cycle()
     assert len(FakeMCP.connections) == 2
     assert FakeMCP.connections[1]["headers"] == {"X-API-Key": "key-v2"}
+
+    # Same version, new endpoint or account: reconnect and recheck the key's user.
+    base = {**SECTION, "version": 2, "apiKey": "key-v2"}
+    for change in (
+        {"endpoint": "https://memory-2.test"},
+        {"endpoint": "https://memory-2.test", "account": "haulgo-other"},
+    ):
+        remote.requests.clear()
+        await memory.identity.apply(parse_memory_identity("7", {**base, **change}))
+        await memory._cycle()
+        assert FakeMCP.connections[-1]["url"] == change["endpoint"] + "/mcp"
+        assert [path for _, path, *_ in remote.requests] == [
+            "/health",
+            "/api/v1/system/status",
+        ]
+        assert str(remote.requests[0][3].url).startswith(change["endpoint"])
+        assert memory.status()["account"] == change.get("account", "haulgo-test")
+    assert len(FakeMCP.connections) == 4
 
     memory.config_manager.default_conf["long_term_memory"]["enabled"] = False
     await memory._cycle()
@@ -353,9 +385,9 @@ async def test_slow_recall_is_released_and_repeated_failures_open_the_breaker(
 @pytest.mark.asyncio
 async def test_delivery_uses_official_session_api_for_the_owning_account(prefs, remote):
     events = (
-        turn("mine", 1, "7", "remember this")
-        + turn("off", 4, "7", "never export", allowed=False)
-        + turn("theirs", 7, "8", "other account")
+        turn("mine", 1, owner(), "remember this")
+        + turn("off", 4, owner(), "never export", allowed=False)
+        + turn("theirs", 7, owner("8"), "other account")
     )
     db, record = delivery_db({"cursor": 0, "archives": []}, events)
     memory = make_manager(db)
@@ -376,7 +408,7 @@ async def test_delivery_uses_official_session_api_for_the_owning_account(prefs, 
     assert record.value == {
         "cursor": 9,
         "archives": [{"session_id": sid, "archive_id": "archive_001", "retries": 0}],
-        "owner": "7",
+        "owner": owner(),
         "uncommitted": False,
     }
     assert memory.status()["pending"] == 1
@@ -392,7 +424,7 @@ async def test_delivery_uses_official_session_api_for_the_owning_account(prefs, 
 
 @pytest.mark.asyncio
 async def test_lost_commit_is_retried_without_resending_messages(prefs, remote):
-    db, record = delivery_db({"cursor": 0, "archives": []}, turn("t", 1, "7", "x"))
+    db, record = delivery_db({"cursor": 0, "archives": []}, turn("t", 1, owner(), "x"))
     memory = make_manager(db)
     await memory.identity.apply(parse_memory_identity("7", SECTION))
     remote.fail_commit = True
@@ -415,8 +447,8 @@ async def test_switching_accounts_discards_the_previous_accounts_pending_work(
 ):
     stale = {"session_id": "old", "archive_id": "archive_009", "retries": 0}
     db, record = delivery_db(
-        {"cursor": 0, "archives": [stale], "owner": "7"},
-        turn("old", 1, "7", "previous account"),
+        {"cursor": 0, "archives": [stale], "owner": owner()},
+        turn("old", 1, owner(), "previous account"),
     )
     memory = make_manager(db)
     await memory.identity.apply(
@@ -425,7 +457,35 @@ async def test_switching_accounts_discards_the_previous_accounts_pending_work(
     remote.user = "tms-8"
     await memory._cycle()
     assert [path for _, path, *_ in remote.requests[2:]] == []
-    assert record.value == {"cursor": 3, "archives": [], "owner": "8"}
+    assert record.value == {
+        "cursor": 3,
+        "archives": [],
+        "owner": owner("8", userId="tms-8"),
+    }
+    await memory.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change", [{"endpoint": "https://memory-2.test"}, {"account": "haulgo-other"}]
+)
+async def test_switching_endpoint_or_account_drops_pending_work_of_the_old_one(
+    prefs, remote, change
+):
+    stale = {"session_id": "old", "archive_id": "archive_009", "retries": 0}
+    db, record = delivery_db(
+        {"cursor": 0, "archives": [stale], "owner": owner(), "uncommitted": True},
+        turn("old", 1, owner(), "previous connection"),
+    )
+    memory = make_manager(db)
+    await memory.identity.apply(parse_memory_identity("7", {**SECTION, **change}))
+    await memory._cycle()
+    # Health and the key's status check only: no batch, commit or archive call.
+    assert [path for _, path, *_ in remote.requests] == [
+        "/health",
+        "/api/v1/system/status",
+    ]
+    assert record.value == {"cursor": 3, "archives": [], "owner": owner(**change)}
     await memory.close()
 
 

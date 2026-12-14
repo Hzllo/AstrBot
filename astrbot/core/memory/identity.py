@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import re
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
@@ -15,6 +16,8 @@ if TYPE_CHECKING:
 MEMORY_IDENTITY_PREF_KEY = "haulbot_memory_identity"
 # Display-only flags: refreshed on every login, even when the key version is unchanged.
 DISPLAY_FIELDS = ("contributeToTeam", "canWithdrawTeam")
+# Changing any of these targets a different remote user, so pending work never follows.
+CONNECTION_FIELDS = ("userId", "endpoint", "account", "ovUserId")
 _OV_USER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}")
 
 
@@ -63,6 +66,12 @@ def parse_memory_identity(user_id: str, payload: object) -> dict | None:
     return record
 
 
+def delivery_owner(identity: dict) -> str:
+    """Opaque owner of captured turns, so persisted events never hold the endpoint."""
+    joined = "\n".join(identity[name] for name in CONNECTION_FIELDS)
+    return hashlib.sha256(joined.encode()).hexdigest()
+
+
 def _now() -> str:
     return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -70,8 +79,8 @@ def _now() -> str:
 class MemoryIdentityStore:
     """Persist the identity in shared preferences and wake the memory client.
 
-    Captures recorded for another TMS account are discarded by the delivery
-    loop, which only submits turns whose recorded owner is the current account.
+    Captures recorded for another account or endpoint are discarded by the
+    delivery loop, which only submits turns whose owner is the current connection.
     """
 
     def __init__(self, manager: MemoryManager | None = None) -> None:
@@ -85,16 +94,14 @@ class MemoryIdentityStore:
         """Store a freshly fetched identity.
 
         The connection (endpoint, account, user and key) is only replaced when
-        the account or ``version`` changes; display flags always refresh.
+        a connection field or ``version`` changes; display flags always refresh.
 
         Args:
             record: Output of :func:`parse_memory_identity`.
         """
         saved = await self.saved()
-        if (
-            saved is not None
-            and saved.get("userId") == record["userId"]
-            and saved.get("version") == record["version"]
+        if saved is not None and all(
+            saved.get(name) == record[name] for name in (*CONNECTION_FIELDS, "version")
         ):
             record = {**saved, **{name: record[name] for name in DISPLAY_FIELDS}}
         await sp.global_put(MEMORY_IDENTITY_PREF_KEY, {**record, "fetched_at": _now()})

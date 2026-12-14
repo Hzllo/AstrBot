@@ -73,7 +73,13 @@ async def admission_host(tmp_path, monkeypatch, database, request):
     )
     memory._state = "ready"
     memory._http = MagicMock()
-    memory._identity = {"userId": "1", "ovUserId": "tms-1", "apiKey": "k"}
+    memory._identity = {
+        "userId": "1",
+        "endpoint": "https://memory.test",
+        "account": "a",
+        "ovUserId": "tms-1",
+        "apiKey": "k",
+    }
     memory.identity.saved = AsyncMock(return_value=memory._identity)
     memory.add_messages = AsyncMock()
     memory.commit = AsyncMock(

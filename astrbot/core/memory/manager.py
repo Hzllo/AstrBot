@@ -16,7 +16,7 @@ from astrbot.core import logger
 from astrbot.core.agent.mcp_client import MCPClient
 
 from .capture import event_messages, source_session_id
-from .identity import MemoryIdentityStore
+from .identity import CONNECTION_FIELDS, MemoryIdentityStore, delivery_owner
 
 _RPC_CAPACITY = 4
 _CYCLE_SECONDS = 5
@@ -156,8 +156,8 @@ class MemoryManager:
         identity = await self.identity.saved()
         permission = {
             "allowed": self._config["enabled"] and identity is not None,
-            # Only the account that owned the turn may ever receive it.
-            "owner": identity["userId"] if identity else None,
+            # Only the connection that owned the turn may ever receive it.
+            "owner": delivery_owner(identity) if identity else None,
             "version": 2,
             "run_id": self._run_id,
         }
@@ -392,9 +392,10 @@ class MemoryManager:
             return
         current = self._identity
         if current is None or any(
-            current.get(name) != identity.get(name) for name in ("userId", "version")
+            current.get(name) != identity.get(name)
+            for name in (*CONNECTION_FIELDS, "version")
         ):
-            # Version or account changed: never reuse a connection with the old key.
+            # Never reuse a connection with an old key, endpoint or account.
             await self._stop()
         self._identity = identity
         if self._http is None or time.monotonic() >= self._next_health:
@@ -462,7 +463,7 @@ class MemoryManager:
         await self._save_delivery(cid, state)
 
     async def _deliver(self, identity: dict) -> None:
-        owner = identity["userId"]
+        owner = delivery_owner(identity)
         records = await self.db.get_preferences(scope="haulbot_memory", key="delivery")
         pending = failed = 0
         for record in records:
@@ -470,7 +471,7 @@ class MemoryManager:
             sid = source_session_id(cid)
             state = dict(record.value)
             if state.get("owner") != owner:
-                # Archives and commits of another account are never polled or retried.
+                # Archives and commits of another connection are never polled or retried.
                 state = {
                     "cursor": state.get("cursor", 0),
                     "archives": [],

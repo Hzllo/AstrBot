@@ -11,11 +11,19 @@ import pytest
 from mcp.types import CallToolResult, TextContent
 
 from astrbot.core.agent.tool import ToolSet
-from astrbot.core.memory.agent import MemoryTool, apply_memory
+from astrbot.core.memory.agent import RECALL_TIMEOUT_SECONDS, MemoryTool, apply_memory
 from astrbot.core.memory.capture import event_messages, redact, source_session_id
-from astrbot.core.memory.agent import RECALL_TIMEOUT_SECONDS
+from astrbot.core.memory.identity import delivery_owner
 from astrbot.core.memory.manager import MemoryManager
 from astrbot.core.platform.astr_message_event import RETRIEVAL_QUERY_EXTRA
+
+IDENTITY = {
+    "userId": "1",
+    "endpoint": "https://memory.test",
+    "account": "a",
+    "ovUserId": "tms-1",
+    "apiKey": "k",
+}
 
 
 def manager(tmp_path, database=None):
@@ -24,7 +32,7 @@ def manager(tmp_path, database=None):
     result = MemoryManager(MagicMock(), config_manager, None, database or MagicMock())
     result._state = "ready"
     result._http = MagicMock()
-    result._identity = {"userId": "1", "ovUserId": "tms-1", "apiKey": "k"}
+    result._identity = dict(IDENTITY)
     return result
 
 
@@ -106,8 +114,8 @@ def test_secret_redaction_and_stable_source_session():
 @pytest.mark.parametrize(
     "enabled,identity,allowed",
     [
-        (True, {"userId": "1", "apiKey": "k"}, True),
-        (False, {"userId": "1", "apiKey": "k"}, False),
+        (True, IDENTITY, True),
+        (False, IDENTITY, False),
         (True, None, False),
     ],
 )
@@ -121,7 +129,7 @@ async def test_admitted_turn_records_consent_and_owning_account_before_start(
     permission = await memory.capture_permission(writer)
     assert permission == {
         "allowed": allowed,
-        "owner": identity and identity["userId"],
+        "owner": identity and delivery_owner(identity),
         "version": 2,
         "run_id": memory._run_id,
     }
