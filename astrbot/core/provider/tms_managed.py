@@ -210,17 +210,23 @@ class TmsProviderStore:
         """Re-point profiles at the saved TMS default once all providers are loaded.
 
         Runs at startup, so profiles keep no offline model even when the TMS
-        configuration version is unchanged.
+        configuration version is unchanged. Only empty or unloaded models are
+        replaced; a loaded TMS model the user picked stays.
         """
         record = await self.saved()
         if record and record.get("defaultModel"):
-            self._apply_default_model(f"{TMS_PROVIDER_PREFIX}{record['defaultModel']}")
+            self._apply_default_model(
+                f"{TMS_PROVIDER_PREFIX}{record['defaultModel']}", repair_only=True
+            )
 
-    def _apply_default_model(self, target_id: str) -> None:
+    def _apply_default_model(
+        self, target_id: str, *, repair_only: bool = False
+    ) -> None:
         """Point every profile's chat model at ``target_id`` unless the user chose one.
 
-        A profile is changed when its model is empty, no longer loaded or another
-        TMS model; a loaded model the user configured is kept. An empty
+        A profile is changed when its model is empty, no longer loaded or, for a
+        newly issued default, another TMS model; a loaded model the user
+        configured is kept. ``repair_only`` keeps loaded TMS models too. An empty
         ``target_id`` only clears models that point at TMS.
         """
         current = None
@@ -234,7 +240,8 @@ class TmsProviderStore:
                 replace = (
                     not selected
                     or selected not in self.pm.inst_map
-                    or selected.startswith(TMS_PROVIDER_PREFIX)
+                    or not repair_only
+                    and selected.startswith(TMS_PROVIDER_PREFIX)
                 ) and target_id in self.pm.inst_map
             else:
                 replace = selected.startswith(TMS_PROVIDER_PREFIX)

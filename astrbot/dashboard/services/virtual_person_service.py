@@ -35,6 +35,7 @@ from astrbot.dashboard.responses import ApiError
 from .virtual_person_analysis import (
     CATEGORY_PROMPT,
     EXTRACTION_PROMPT,
+    KINDS,
     PERSONA_CHARS,
     PERSONA_PROMPT,
     RELATION_PROMPT,
@@ -2410,7 +2411,10 @@ class VirtualPersonService:
                             await extract(half, render_window(half)[0])
                             for half in halves
                         ]
-                        note = {key: notes[0][key] + notes[1][key] for key in notes[0]}
+                        note = {kind: notes[0][kind] + notes[1][kind] for kind in KINDS}
+                        dropped = sum(half.get("_dropped", 0) for half in notes)
+                        if dropped:
+                            note["_dropped"] = dropped
                     note.update(_input_hash=keys[index])
                     cache[keys[index]] = copy.deepcopy(note)
                 record["_analysis"][index] = copy.deepcopy(note)

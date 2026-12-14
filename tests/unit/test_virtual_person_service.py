@@ -4336,3 +4336,30 @@ async def test_start_never_replaces_running_or_another_employees_work(host):
         await host.service.start("replacement")
     assert caught.value.data == {"code": "TASK_BUSY"}
     assert running["id"] in host.service._tasks
+
+
+@pytest.mark.asyncio
+async def test_split_halves_merge_when_only_one_dropped_a_reference(host, monkeypatch):
+    monkeypatch.setattr(module, "MODEL_REQUEST_TIMEOUT", 0.2)
+    original = host.model.text_chat
+
+    async def slow_full_window_and_one_invalid_half(**kwargs):
+        if not is_extraction(kwargs):
+            return await original(**kwargs)
+        size = len(fresh_lines(kwargs))
+        if size == 3:
+            await asyncio.sleep(1)
+        response = await original(**kwargs)
+        if size == 1:
+            value = json.loads(response.completion_text)
+            value["knowledge"].append({**value["knowledge"][0], "refs": [999]})
+            response.completion_text = json.dumps(value)
+        return response
+
+    host.model.text_chat = slow_full_window_and_one_invalid_half
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    assert ready["status"] == "ready", ready
+    note = host.service._tasks[task["id"]]["_analysis"][0]
+    assert note["_dropped"] == 1
+    assert set(note) == {*analysis_module.KINDS, "_dropped", "_input_hash"}

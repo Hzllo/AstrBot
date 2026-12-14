@@ -272,6 +272,19 @@ async def test_startup_reconcile_repairs_profiles_without_a_version_change(fake_
 
 
 @pytest.mark.asyncio
+async def test_startup_reconcile_keeps_a_loaded_tms_model_the_user_picked(fake_sp):
+    pm = _fake_pm("tms_managed/resp", employee="tms_managed/resp")
+    store = TmsProviderStore(pm)
+    fake_sp[tms_managed.TMS_PROVIDER_PREF_KEY] = _record(default="chat")
+    await store.load()
+
+    await store.reconcile()
+
+    assert _default(pm) == _default(pm, "employee") == "tms_managed/resp"
+    assert pm.acm.default_conf.saves == pm.acm.confs["employee"].saves == 0
+
+
+@pytest.mark.asyncio
 async def test_reconcile_without_tms_configuration_changes_nothing(fake_sp):
     pm = _fake_pm("openai/retired-free-model")
     await TmsProviderStore(pm).reconcile()
