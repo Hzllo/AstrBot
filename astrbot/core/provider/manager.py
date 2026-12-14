@@ -380,6 +380,8 @@ class ProviderManager:
             except Exception as e:
                 logger.error(traceback.format_exc())
                 logger.error(e)
+        # Only now can a profile's own model be told apart from an offline one.
+        await self.tms_store.reconcile()
 
         selected_provider_id = await sp.get_async(
             key="curr_provider",

@@ -206,31 +206,47 @@ class TmsProviderStore:
         self.pm.tms_sources = []
         self.pm.tms_providers = []
 
-    def _apply_default_model(self, target_id: str) -> None:
-        """Point the default chat model at ``target_id`` unless the user chose one.
+    async def reconcile(self) -> None:
+        """Re-point profiles at the saved TMS default once all providers are loaded.
 
-        An empty ``target_id`` only clears a default that points at TMS models.
+        Runs at startup, so profiles keep no offline model even when the TMS
+        configuration version is unchanged.
         """
-        config = self.pm.acm.default_conf
-        agent = config.get("agent", {})
-        if agent.get("runtime") != "astrbot":
-            return
-        model = agent.setdefault("config", {}).setdefault("model", {})
-        current = model.get("provider_id") or ""
-        if target_id:
-            replace = (
-                not current
-                or current not in self.pm.inst_map
-                or current.startswith(TMS_PROVIDER_PREFIX)
-            ) and target_id in self.pm.inst_map
-        else:
-            replace = current.startswith(TMS_PROVIDER_PREFIX)
-        if replace and current != target_id:
-            model["provider_id"] = target_id
-            config.save_config()
-            self.pm.default_chat_provider_id = target_id
-            current = target_id
-        if self.pm.curr_provider_inst is None:
+        record = await self.saved()
+        if record and record.get("defaultModel"):
+            self._apply_default_model(f"{TMS_PROVIDER_PREFIX}{record['defaultModel']}")
+
+    def _apply_default_model(self, target_id: str) -> None:
+        """Point every profile's chat model at ``target_id`` unless the user chose one.
+
+        A profile is changed when its model is empty, no longer loaded or another
+        TMS model; a loaded model the user configured is kept. An empty
+        ``target_id`` only clears models that point at TMS.
+        """
+        current = None
+        for conf_id, config in self.pm.acm.confs.items():
+            agent = config.get("agent", {})
+            if agent.get("runtime") != "astrbot":
+                continue
+            model = agent.setdefault("config", {}).setdefault("model", {})
+            selected = model.get("provider_id") or ""
+            if target_id:
+                replace = (
+                    not selected
+                    or selected not in self.pm.inst_map
+                    or selected.startswith(TMS_PROVIDER_PREFIX)
+                ) and target_id in self.pm.inst_map
+            else:
+                replace = selected.startswith(TMS_PROVIDER_PREFIX)
+            if replace and selected != target_id:
+                model["provider_id"] = target_id
+                config.save_config()
+                selected = target_id
+                if conf_id == "default":
+                    self.pm.default_chat_provider_id = target_id
+            if conf_id == "default":
+                current = selected
+        if current is not None and self.pm.curr_provider_inst is None:
             inst = self.pm.inst_map.get(current)
             self.pm.curr_provider_inst = (
                 inst

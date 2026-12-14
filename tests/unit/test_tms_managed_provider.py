@@ -97,7 +97,14 @@ def _FakeProvider():
     return MagicMock(spec=Provider)
 
 
-def _fake_pm(provider_id: str = ""):
+def _profile(provider_id: str) -> _FakeConfig:
+    return _FakeConfig(
+        agent={"runtime": "astrbot", "config": {"model": {"provider_id": provider_id}}}
+    )
+
+
+def _fake_pm(provider_id: str = "", **profiles: str):
+    default = _profile(provider_id)
     pm = SimpleNamespace(
         resource_lock=asyncio.Lock(),
         inst_map={},
@@ -107,12 +114,11 @@ def _fake_pm(provider_id: str = ""):
         curr_provider_inst=None,
         default_chat_provider_id=provider_id,
         acm=SimpleNamespace(
-            default_conf=_FakeConfig(
-                agent={
-                    "runtime": "astrbot",
-                    "config": {"model": {"provider_id": provider_id}},
-                }
-            )
+            default_conf=default,
+            confs={
+                "default": default,
+                **{name: _profile(value) for name, value in profiles.items()},
+            },
         ),
     )
 
@@ -170,8 +176,8 @@ def _record(user_id="u1", version="v1", default="chat"):
     )
 
 
-def _default(pm) -> str:
-    return pm.acm.default_conf["agent"]["config"]["model"]["provider_id"]
+def _default(pm, conf_id: str = "default") -> str:
+    return pm.acm.confs[conf_id]["agent"]["config"]["model"]["provider_id"]
 
 
 @pytest.mark.asyncio
@@ -220,6 +226,57 @@ async def test_apply_moves_tms_default_and_replaces_other_account(fake_sp):
 
     assert fake_sp[tms_managed.TMS_PROVIDER_PREF_KEY]["userId"] == "u2"
     assert _default(pm) == "tms_managed/chat"
+
+
+@pytest.mark.asyncio
+async def test_employee_profiles_follow_the_tms_default_unless_user_chosen(fake_sp):
+    pm = _fake_pm(
+        "",
+        offline="openai/retired-free-model",
+        other_tms="tms_managed/resp",
+        empty="",
+        user="user-provider",
+    )
+    pm.inst_map["user-provider"] = _FakeProvider()
+    store = TmsProviderStore(pm)
+
+    await store.apply(_record())
+
+    for conf_id in ("default", "offline", "other_tms", "empty"):
+        assert _default(pm, conf_id) == "tms_managed/chat", conf_id
+    assert _default(pm, "user") == "user-provider"
+    assert pm.acm.confs["user"].saves == 0
+
+    await store.unload()
+    for conf_id in ("default", "offline", "other_tms", "empty"):
+        assert _default(pm, conf_id) == ""
+    assert _default(pm, "user") == "user-provider"
+
+
+@pytest.mark.asyncio
+async def test_startup_reconcile_repairs_profiles_without_a_version_change(fake_sp):
+    pm = _fake_pm("openai/retired-free-model", employee="openai/retired-free-model")
+    store = TmsProviderStore(pm)
+    fake_sp[tms_managed.TMS_PROVIDER_PREF_KEY] = _record()
+    await store.load()
+    # Loading only installs instances; profiles change once all providers loaded.
+    assert _default(pm) == "openai/retired-free-model"
+
+    await store.reconcile()
+
+    assert _default(pm) == _default(pm, "employee") == "tms_managed/chat"
+    assert pm.default_chat_provider_id == "tms_managed/chat"
+    saves = pm.acm.confs["employee"].saves
+    await store.reconcile()
+    assert pm.acm.confs["employee"].saves == saves
+
+
+@pytest.mark.asyncio
+async def test_reconcile_without_tms_configuration_changes_nothing(fake_sp):
+    pm = _fake_pm("openai/retired-free-model")
+    await TmsProviderStore(pm).reconcile()
+    assert _default(pm) == "openai/retired-free-model"
+    assert pm.acm.default_conf.saves == 0
 
 
 def test_mask_and_restore_provider_secrets():
