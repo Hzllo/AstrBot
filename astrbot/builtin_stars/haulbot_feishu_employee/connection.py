@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from astrbot.api import logger
 from astrbot.core.platform.sources.lark.app_registration import (
     DEFAULT_FEISHU_OPEN_DOMAIN,
     LarkAppRegistration,
@@ -382,6 +383,8 @@ class EmployeeConnection:
             return
         if event == "status":
             self.employee_status = safe_status(data)
+        elif event == "warning":
+            logger.warning(str(data.get("message", "")))
         elif event == "inbound":
             adapter = self.adapters.get(data.get("bot_id"))
             if adapter is not None:
