@@ -64,13 +64,49 @@ test('the persisted task name and offline flag override a stale provider cache f
 });
 
 test('running actions contain only stop, using the existing collected-data operation', async t => {
-  const current = task({ status: 'analyzing', stage: 'analyzing', draft: null, can_apply: false, can_use_collected: true });
-  const component = await card(t, status(current));
-  const html = await renderUi(component);
-  assert.match(html, />停止<\/button>/);
-  const buttons = Array.from(html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g), match => match[1]);
-  assert.deepEqual(buttons, ['刷新', '停止']);
-  assert.equal(component.binding.cardStatus.value, 'running');
+  for (const current of [
+    task({ status: 'collecting', stage: 'messages', draft: null, can_apply: false }),
+    task({ status: 'analyzing', stage: 'analyzing', draft: null, can_apply: false, can_use_collected: true }),
+    task({ status: 'applying', stage: 'memory', draft: null, can_apply: false }),
+    task({ status: 'paused', stage: 'waiting_employee', draft: null, can_apply: false }),
+    task({ use_collected: true, draft: null, can_apply: false }),
+  ]) {
+    const component = await card(t, status(current));
+    const html = await renderUi(component);
+    assert.match(html, />停止<\/button>/);
+    const buttons = Array.from(html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g), match => match[1]);
+    assert.deepEqual(buttons, ['刷新', '停止']);
+    assert.equal(component.binding.cardStatus.value, 'running');
+    assert.match(html, /aria-describedby="virtual-person-stop-hint"/);
+    assert.match(html, /id="virtual-person-stop-hint"/);
+    assert.ok(html.includes(component.messages.virtualPerson[current.can_use_collected ? 'stopGenerateHint' : 'cancelHint']));
+    assert.doesNotMatch(html, /virtual-person-retry-hint/);
+  }
+});
+
+test('nonrunning tasks never expose stop or a dangling action hint, even with collected materials', async t => {
+  const offline = status(task({ provider_available: false, can_use_collected: true }));
+  offline.providers = [offline.providers[1], { id: 'model-3', name: 'Third provider', model: 'Third model' }];
+  const single = { ...offline, providers: [offline.providers[0]] };
+  const cases = [
+    [single, 'model-2'], [offline, 'model-3'],
+    [status(task({ can_use_collected: true })), 'model-1'],
+    [status(task({ can_use_collected: true })), 'model-2'],
+    ...['cancelled', 'failed', 'paused', 'partial', 'completed'].map(taskStatus => [
+      status(task({ status: taskStatus, stage: taskStatus, can_apply: false, can_retry: true, can_use_collected: true })), 'model-1',
+    ]),
+  ];
+  for (const [data, providerId] of cases) {
+    const component = await card(t, data);
+    if (data.providers.length === 1) assert.equal(component.binding.state.selectedProviderId, providerId);
+    else component.binding.state.selectedProviderId = providerId;
+    const html = await renderUi(component);
+    assert.equal(component.binding.running.value, false);
+    assert.doesNotMatch(html, />停止<\/button>|virtual-person-stop-hint/);
+    assert.ok(!html.includes(component.messages.virtualPerson.stopGenerateHint));
+    assert.equal(html.includes('aria-describedby="virtual-person-retry-hint"'), component.binding.canRetry.value);
+    assert.equal(html.includes('id="virtual-person-retry-hint"'), component.binding.canRetry.value);
+  }
 });
 
 test('empty memory counts only uncertain facts, preserves three result cards, and keeps coverage folded', async t => {
@@ -116,7 +152,7 @@ test('all empty reasons are displayed and completion uses written memory receipt
 
 test('offline ready drafts expose restart and use the existing localized confirmation before discarding', async t => {
   for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ru-RU']) {
-    const data = status(task({ provider_available: false }));
+    const data = status(task({ provider_available: false, can_use_collected: true }));
     data.providers = [data.providers[1]];
     const messages = [];
     const component = await card(t, data, locale, {
@@ -188,7 +224,7 @@ test('review guidance is absent with no uncertain memories or when the selected 
 
 test('offline ready drafts expose both review-save and restart without asking for the removed model', async t => {
   for (const hasReplacement of [false, true]) {
-    const data = status(task({ provider_available: false }));
+    const data = status(task({ provider_available: false, can_use_collected: true }));
     data.providers = hasReplacement ? [data.providers[1]] : [];
     const component = await card(t, data);
     const { binding, messages } = component;
@@ -210,14 +246,18 @@ test('offline ready drafts expose both review-save and restart without asking fo
 });
 
 test('an online draft with a different selected model still requires its original model', async t => {
-  const component = await card(t, status(task()));
-  const { binding, messages } = component;
-  binding.state.selectedProviderId = 'model-2';
-  binding.state.reviewOpen = true;
-  const html = await renderUi(component);
-  assert.equal(binding.canApply.value, false);
-  assert.ok(html.includes(messages.virtualPerson.draftModelHint));
-  assert.doesNotMatch(html, /<button\b[^>]*form="virtual-person-review-form"/);
+  for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ru-RU']) {
+    const component = await card(t, status(task({ can_use_collected: true })), locale);
+    const { binding, messages } = component;
+    binding.state.selectedProviderId = 'model-2';
+    binding.state.reviewOpen = true;
+    const html = await renderUi(component);
+    assert.equal(binding.canApply.value, false);
+    assert.ok(html.includes(messages.virtualPerson.draftModelHint));
+    assert.ok(messages.virtualPerson.draftModelHint.includes(messages.virtualPerson.startAgain));
+    assert.ok(!messages.virtualPerson.draftModelHint.includes(messages.virtualPerson.stop));
+    assert.doesNotMatch(html, /<button\b[^>]*form="virtual-person-review-form"/);
+  }
 });
 
 test('empty-memory reasons omit repeated status prefixes and punctuation, and action references match the current labels', async t => {

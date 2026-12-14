@@ -83,7 +83,7 @@
       </section>
       <p v-if="state.task" class="text-body-2 text-medium-emphasis mt-3">{{ stageLabel }}</p>
       <div class="d-flex align-center flex-wrap ga-3 mt-4">
-        <v-btn v-if="canStop" type="button" variant="tonal" :loading="state.busy === 'cancel' || state.busy === 'useCollected'"
+        <v-btn v-if="running" type="button" variant="tonal" :loading="state.busy === 'cancel' || state.busy === 'useCollected'"
           :disabled="Boolean(state.busy) || state.task?.can_use_collected && !selectedProvider" aria-describedby="virtual-person-stop-hint" @click="model.stop">{{ t('stop') }}</v-btn>
         <template v-if="!running">
           <v-btn v-if="canRetry" type="button" variant="tonal" color="primary" prepend-icon="mdi-refresh" :loading="state.busy === 'retry'"
@@ -93,7 +93,7 @@
           <v-btn v-if="state.task?.can_apply" type="button" variant="tonal" color="primary" :disabled="Boolean(state.busy)" @click="state.reviewOpen = true">{{ t(canApply ? 'reviewApply' : 'viewResult') }}</v-btn>
         </template>
       </div>
-      <p v-if="canStop" id="virtual-person-stop-hint" class="text-body-2 text-medium-emphasis mt-2">{{ t(state.task?.can_use_collected ? 'stopGenerateHint' : 'cancelHint') }}</p>
+      <p v-if="running" id="virtual-person-stop-hint" class="text-body-2 text-medium-emphasis mt-2">{{ t(state.task?.can_use_collected ? 'stopGenerateHint' : 'cancelHint') }}</p>
       <p v-else-if="canRetry" id="virtual-person-retry-hint" class="text-body-2 text-medium-emphasis mt-2">{{ t(state.task?.use_collected ? 'retryCollectedHint' : 'retryHint') }}</p>
       <p v-else-if="!state.task" class="text-body-2 text-medium-emphasis mt-2">{{ t('exitHint') }}</p>
       <p v-if="state.task && !state.task.provider_available" class="text-body-2 virtual-person-warning-text mt-2">
@@ -255,7 +255,6 @@ const locked = computed(() => running.value || Boolean(state.task?.can_apply && 
 const selectedProvider = computed(() => state.data?.providers.find(provider => provider.id === state.selectedProviderId));
 const providerOptions = computed(() => state.data?.providers.map(provider => ({ title: virtualPersonProviderLabel(provider), value: provider.id })) || []);
 const canStart = computed(() => state.data?.account.authorized && selectedProvider.value && !locked.value && !state.busy && !state.loading);
-const canStop = computed(() => state.task && (state.task.can_use_collected || ['collecting', 'analyzing', 'applying', 'ready', 'paused'].includes(state.task.status)));
 const canRetry = computed(() => virtualPersonCanRetry(state.task));
 const hasOutputs = computed(() => virtualPersonHasOutputs(state.task));
 const cardStatus = computed(() => !state.task ? 'idle' : running.value ? 'running' : state.task.status === 'completed' ? 'completed' : 'partial');

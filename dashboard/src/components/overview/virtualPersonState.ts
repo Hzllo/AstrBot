@@ -228,7 +228,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
   }
 
   async function stop() {
-    if (!state.task || !state.task.can_use_collected && !['collecting', 'analyzing', 'applying', 'ready', 'paused'].includes(state.task.status)) return;
+    if (!state.task || !virtualPersonRunning(state.task)) return;
     if (state.task.can_use_collected) await useCollected();
     else await cancel();
   }

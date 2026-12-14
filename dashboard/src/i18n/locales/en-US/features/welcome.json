@@ -340,7 +340,7 @@
     "manageModels": "Manage model providers",
     "taskModel": "Model for this run: {model}",
     "resourceHint": "Select the analysis model for this run. When saving, choose Apply to the Feishu employee to let it use the generated persona and work knowledge base.",
-    "draftModelHint": "This draft belongs to the model for this run. Select that model to review and save it. Stop regenerates and saves using the currently selected model.",
+    "draftModelHint": "This draft belongs to the model for this run. Select that model to review and save it. To switch models, save it first, then select Initialize again.",
     "parallelSaveHint": "The distilled persona, topic knowledge and memories save independently. Interrupted work can be retried; completed results are kept.",
     "promptOptional": "If no usable persona prompt was generated, leave it empty to save work knowledge and write memories to Memory Brain first.",
     "promptTooLong": "Keep the persona prompt within 3,000 characters. Shorten it before saving.",

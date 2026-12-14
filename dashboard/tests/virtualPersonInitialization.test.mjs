@@ -828,10 +828,16 @@ test("a task poll can take a model offline without refreshing the provider list"
 });
 
 test("the single stop action preserves collected-data eligibility and prevents duplicate requests", async (t) => {
-  for (const canUseCollected of [false, true]) {
+  for (const phase of [
+    { status: 'collecting', stage: 'messages' },
+    { status: 'analyzing', stage: 'analyzing' },
+    { status: 'applying', stage: 'memory' },
+    { status: 'paused', stage: 'waiting_employee' },
+    { status: 'ready', stage: 'ready', use_collected: true },
+  ]) for (const canUseCollected of [false, true]) {
     const response = deferred();
     const calls = [];
-    const current = task({ status: 'analyzing', stage: 'analyzing', can_apply: false, can_use_collected: canUseCollected });
+    const current = task({ ...phase, can_apply: false, can_use_collected: canUseCollected });
     const model = createVirtualPersonState({
       status: async () => ok(status(current)),
       cancel: async id => { calls.push(['cancel', id]); return response.promise; },
@@ -846,6 +852,65 @@ test("the single stop action preserves collected-data eligibility and prevents d
     response.resolve(ok({ ...current, status: 'partial', stage: 'finished', can_use_collected: false }));
     await Promise.all([first, second]);
     assert.equal(model.state.busy, '');
+  }
+});
+
+test("stop cannot regenerate an offline ready draft after automatically or manually selecting a replacement model", async t => {
+  for (const singleReplacement of [false, true]) {
+    const current = task({ provider_available: false, can_use_collected: true });
+    const data = status(current);
+    data.providers = [data.providers[1], { id: 'model-3', name: 'Third provider', model: 'Third model' }];
+    if (singleReplacement) data.providers = [data.providers[0]];
+    const calls = [];
+    const model = createVirtualPersonState({
+      status: async () => ok(data),
+      useCollected: async () => { calls.push('useCollected'); return ok(current); },
+      cancel: async () => { calls.push('cancel'); return ok(current); },
+    });
+    t.after(() => model.dispose());
+    await model.load();
+    if (singleReplacement) assert.equal(model.state.selectedProviderId, 'model-2');
+    else {
+      assert.equal(model.state.selectedProviderId, '');
+      model.state.selectedProviderId = 'model-3';
+    }
+    model.state.personaPrompt = 'Keep my reviewed draft';
+    model.state.memoryFactIds = ['fact-2'];
+    model.state.reviewOpen = true;
+    const draft = JSON.stringify(model.state.task.draft);
+    await Promise.all([model.stop(), model.stop()]);
+    assert.deepEqual(calls, []);
+    assert.equal(model.state.task.id, current.id);
+    assert.equal(JSON.stringify(model.state.task.draft), draft);
+    assert.equal(model.state.personaPrompt, 'Keep my reviewed draft');
+    assert.deepEqual(Array.from(model.state.memoryFactIds), ['fact-2']);
+    assert.equal(model.state.reviewOpen, true);
+    assert.equal(model.state.busy, '');
+    assert.equal(model.state.error, '');
+  }
+});
+
+test("online ready drafts and other nonrunning tasks cannot be stopped regardless of collected-material eligibility", async t => {
+  for (const current of [null, task({ can_use_collected: true }),
+    ...['cancelled', 'failed', 'paused', 'partial', 'completed'].map(taskStatus => task({
+      status: taskStatus, stage: taskStatus, can_apply: false, can_use_collected: true,
+    }))]) {
+    const calls = [];
+    const model = createVirtualPersonState({
+      status: async () => ok(status(current)),
+      useCollected: async () => { calls.push('useCollected'); return ok(current); },
+      cancel: async () => { calls.push('cancel'); return ok(current); },
+    });
+    t.after(() => model.dispose());
+    await model.load();
+    for (const providerId of ['model-1', 'model-2']) {
+      model.state.selectedProviderId = providerId;
+      await model.stop();
+    }
+    assert.deepEqual(calls, []);
+    assert.equal(model.state.task?.status, current?.status);
+    assert.equal(model.state.busy, '');
+    assert.equal(model.state.error, '');
   }
 });
 
@@ -873,7 +938,7 @@ test("only an unsaved ready draft with an offline task model bypasses the review
 test("declining an offline draft restart leaves edits intact and sends no mutation", async (t) => {
   let writes = 0;
   let confirmations = 0;
-  const current = task({ provider_available: false });
+  const current = task({ provider_available: false, can_use_collected: true });
   const data = status(current);
   data.providers = [data.providers[1]];
   const model = createVirtualPersonState({
@@ -904,7 +969,7 @@ test("confirming an offline ready restart sends only one start request, with one
   const response = deferred();
   const requests = [];
   let confirmations = 0;
-  const data = status(task({ provider_available: false }));
+  const data = status(task({ provider_available: false, can_use_collected: true }));
   data.providers = [data.providers[1]];
   const model = createVirtualPersonState({
     status: async () => ok(data),
@@ -968,7 +1033,7 @@ test("disposing while restart confirmation is open prevents a late approval from
 
 test("an offline ready draft saves the same reviewed content once without selecting its model or starting model work", async t => {
   for (const hasReplacement of [false, true]) {
-    const current = task({ provider_available: false });
+    const current = task({ provider_available: false, can_use_collected: true });
     const data = status(current);
     data.providers = hasReplacement ? [data.providers[1]] : [];
     const response = deferred();
