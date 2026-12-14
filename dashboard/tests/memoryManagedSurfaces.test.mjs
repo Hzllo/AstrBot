@@ -156,3 +156,42 @@ test("both retrieval modes send the requested scope and limit and open results w
   assert.equal(calls.length, 3);
   assert.equal(scope.error.value, "retrieval.invalid");
 });
+
+test("home memory notice shows only when unreachable and refreshes until unmounted", async () => {
+  const file = new URL("../src/components/overview/MemoryNotice.vue", import.meta.url);
+  const { descriptor } = parse(fs.readFileSync(file, "utf8"));
+  assert.match(descriptor.template.content, /status\.state === 'unreachable'/);
+  const ast = source("../src/components/overview/MemoryNotice.vue");
+  const code = ast.statements
+    .filter((statement) => !ts.isImportDeclaration(statement))
+    .map((statement) => statement.getText(ast))
+    .join("\n");
+  const hooks = {};
+  const timers = [];
+  const states = ["no_identity", "ready"];
+  const context = {
+    ref,
+    onMounted: (fn) => (hooks.mounted = fn),
+    onUnmounted: (fn) => (hooks.unmounted = fn),
+    useModuleI18n: () => ({ tm: (key) => key }),
+    memoryData: (data) => data,
+    memoryApi: { status: async () => ({ enabled: true, state: states.shift() }) },
+    document: { hidden: false },
+    setInterval: (fn, ms) => timers.push({ fn, ms }) - 1,
+    clearInterval: (id) => (timers[id].cleared = true),
+  };
+  vm.runInNewContext(
+    ts.transpileModule(code, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022 },
+    }).outputText + "\nthis.status = status;",
+    context,
+  );
+  hooks.mounted();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.status.value.state, "no_identity");
+  timers[0].fn();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(context.status.value.state, "ready");
+  hooks.unmounted();
+  assert.equal(timers[0].cleared, true);
+});
