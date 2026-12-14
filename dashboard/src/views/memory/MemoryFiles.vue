@@ -217,7 +217,7 @@ onBeforeUnmount(() => {
     </div>
     <form
       class="d-flex ga-2 mb-3"
-      @submit.prevent="load(memoryPathUri(path.trim(), roots))"
+      @submit.prevent="load(memoryPathUri(path.trim(), roots) || 'viking://')"
     >
       <v-text-field
         v-model="path"
@@ -226,12 +226,9 @@ onBeforeUnmount(() => {
         density="compact"
         hide-details
       />
-      <v-btn
-        type="submit"
-        variant="tonal"
-        :disabled="!path.trim() || loading"
-        >{{ t("files.go") }}</v-btn
-      >
+      <v-btn type="submit" variant="tonal" :disabled="loading">{{
+        t("files.go")
+      }}</v-btn>
     </form>
     <form class="d-flex ga-2 mb-4" @submit.prevent="search">
       <v-text-field

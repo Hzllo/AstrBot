@@ -96,6 +96,8 @@
   "roots": {
     "memories": "マイメモリ",
     "resources": "マイ資料",
-    "shared": "チーム資料"
+    "shared": "チーム資料",
+    "sessions": "マイセッション",
+    "all": "すべて"
   }
 }

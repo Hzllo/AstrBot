@@ -38,23 +38,31 @@ export function appendMemoryPage<T extends { uri: string }>(
   );
 }
 
-/** Display prefixes for the three visible roots, as [original URI, label]. */
+/** Display prefixes for the visible roots and the top level, as [original URI, label]. */
 export function memoryRoots(
   userRoot: string | null | undefined,
   t: (key: string) => string,
 ): [string, string][] {
-  const roots: [string, string][] = [["viking://resources", t("roots.shared")]];
+  const roots: [string, string][] = [
+    ["viking://resources", t("roots.shared")],
+    ["viking://", t("roots.all")],
+  ];
   if (userRoot)
     roots.unshift(
       [`${userRoot}/memories`, t("roots.memories")],
       [`${userRoot}/resources`, t("roots.resources")],
+      [`${userRoot}/sessions`, t("roots.sessions")],
     );
   return roots;
 }
 
 function swapPrefix(value: string, pairs: [string, string][]) {
+  // The top level "viking://" maps only as a whole, never as a prefix.
   for (const [from, to] of pairs)
-    if (value === from || value.startsWith(`${from}/`))
+    if (
+      value === from ||
+      (!from.endsWith("/") && !to.endsWith("/") && value.startsWith(`${from}/`))
+    )
       return to + value.slice(from.length);
   return value;
 }

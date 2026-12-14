@@ -211,6 +211,11 @@ test("memory paths show root labels and convert back to the original URI", () =>
     ["viking://user/tms-7/resources/doc.md", "roots.resources/doc.md"],
     ["viking://resources", "roots.shared"],
     ["viking://resources/team/x.md", "roots.shared/team/x.md"],
+    [
+      "viking://user/tms-7/sessions/s1/messages.jsonl",
+      "roots.sessions/s1/messages.jsonl",
+    ],
+    ["viking://", "roots.all"],
   ];
   for (const [uri, label] of cases) {
     assert.equal(displayMemoryPath(uri, roots), label);
@@ -218,11 +223,15 @@ test("memory paths show root labels and convert back to the original URI", () =>
     assert.equal(memoryPathUri(uri, roots), uri);
   }
   for (const uri of [
-    "viking://",
-    "viking://user/tms-7/sessions/s1/messages.jsonl",
+    "viking:///x",
+    "viking://user/tms-7/privacy/key",
+    "viking://user/tms-8/memories/a.md",
     "viking://resourcesX/a",
   ])
     assert.equal(displayMemoryPath(uri, roots), uri);
+  // The top-level label converts only as a whole.
+  assert.equal(memoryPathUri("roots.all/x", roots), "roots.all/x");
+  assert.equal(memoryPathUri("", roots), "");
   assert.equal(
     memoryPathUri("roots.memories/../privacy", roots),
     "viking://user/tms-7/memories/../privacy",
@@ -231,6 +240,6 @@ test("memory paths show root labels and convert back to the original URI", () =>
     memoryRoots(undefined, (key) => key)
       .map(([uri]) => uri)
       .join(),
-    "viking://resources",
+    "viking://resources,viking://",
   );
 });

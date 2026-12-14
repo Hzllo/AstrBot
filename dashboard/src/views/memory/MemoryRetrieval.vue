@@ -63,11 +63,16 @@ async function retrieve() {
   searched.value = false;
   try {
     const data = memoryData(
+      // The top level means every scope, which the backend expects as no URI.
       await memoryApi.retrieve(
         {
           mode: mode.value,
           query: query.value.trim(),
-          uri: memoryPathUri(uri.value.trim(), roots.value) || undefined,
+          uri:
+            memoryPathUri(uri.value.trim(), roots.value).replace(
+              /^viking:\/\/$/,
+              "",
+            ) || undefined,
           context_type: contextType.value,
           limit: count,
         },
