@@ -386,7 +386,13 @@ def enable_memory(host):
         )
 
     manager._state = "ready"
-    manager._identity = {"userId": "tms-user", "ovUserId": "owner", "apiKey": "k"}
+    manager._identity = {
+        "userId": "tms-user",
+        "endpoint": "http://memory.test",
+        "account": "fixture-account",
+        "ovUserId": "owner",
+        "apiKey": "k",
+    }
     manager._http = httpx.AsyncClient(
         transport=httpx.MockTransport(handle), base_url="http://memory.test"
     )
@@ -575,51 +581,6 @@ async def test_saving_can_apply_results_to_the_employee_bot_only(
     await settled(host.service, repeated["id"], ("completed", "partial", "failed"))
     assert host.acm.ucr.get_conf_id_for_umop("employee-bot:GroupMessage:x") == routed
     assert host.acm.confs[routed]["kb_names"] == ["handbook", kb.kb.kb_name]
-
-
-@pytest.mark.asyncio
-async def test_installed_unapplied_task_keeps_materials_until_a_model_is_selected(host):
-    task = await host.service.start("fixture")
-    await settled(host.service, task["id"])
-    await host.service.cancel(task["id"])
-    record = copy.deepcopy(host.service._tasks[task["id"]])
-    del record["provider_id"]
-    record.update(profile_id="removed-profile", _base_persona="removed-persona")
-    preserved = {
-        key: copy.deepcopy(record[key])
-        for key in ("id", "created_at", "_materials", "_sources", "counts")
-    }
-    snapshots = {
-        name: (host.service.root / task["id"] / name).read_bytes()
-        for name in record["_materials"].values()
-    }
-    collection_calls = copy.deepcopy(host.employee.calls)
-    await host.service.close()
-    await host.db.insert_preference_or_update(
-        "virtual_person", task["id"], "task", record
-    )
-    rebuilt = VirtualPersonService(host.core, host.db)
-    try:
-        await rebuilt.initialize()
-        restored = await rebuilt.task(task["id"])
-        assert restored["provider_id"] is None and restored["status"] == "cancelled"
-        assert restored["can_use_collected"] and not restored["can_retry"]
-        assert not restored["can_apply"] and not rebuilt._workers
-        stored = (
-            await host.db.get_preference("virtual_person", task["id"], "task")
-        ).value
-        assert "profile_id" not in stored and "_base_persona" not in stored
-        assert {key: stored[key] for key in preserved} == preserved
-        await rebuilt.use_collected(task["id"], "fixture")
-        result = await settled(rebuilt, task["id"], ("completed", "partial", "failed"))
-        assert result["outputs"]["persona"]["status"] == "completed", result
-        assert host.employee.calls == collection_calls
-        assert {key: rebuilt._tasks[task["id"]][key] for key in preserved} == preserved
-        assert snapshots == {
-            name: (rebuilt.root / task["id"] / name).read_bytes() for name in snapshots
-        }
-    finally:
-        await rebuilt.close()
 
 
 @pytest.mark.asyncio
@@ -840,7 +801,7 @@ async def test_status_is_available_before_employee_plugin_or_models_load(databas
     assert status == {
         "account": {"authorized": False, "name": None},
         "providers": [],
-        "memory": {"state": "unavailable", "shared": True},
+        "memory": {"state": "no_identity"},
         "task": None,
     }
     await service.close()
@@ -1598,7 +1559,7 @@ async def test_apply_uses_real_persona_kb_without_changing_bot_settings(
         host.acm.get_conf(umo)["agent"]["config"]["persona"]["persona_id"] == "default"
     )
     assert result["outputs"]["memory"]["status"] == "unavailable"
-    assert result["outputs"]["memory"]["error"] == "MEMORY_UNAVAILABLE"
+    assert result["outputs"]["memory"]["error"] == "MEMORY_NOT_ENABLED"
     assert host.core.memory_manager.status()["state"] == "no_identity"
     await host.service.apply(task["id"])
     repeated = await settled(
@@ -2554,94 +2515,6 @@ async def test_analysis_retry_keeps_completed_batches_without_collecting_again(
             await resumed.close()
 
 
-@pytest.mark.asyncio
-async def test_trial_unfrozen_analysis_upgrade_preserves_archives_and_owned_imports(
-    host,
-):
-    remote = enable_memory(host)
-    remote.finish.set()
-    task = await host.service.start("fixture")
-    await settled(host.service, task["id"])
-    record = copy.deepcopy(host.service._tasks[task["id"]])
-    identity, owner = await host.service._owner(record)
-    kb = await host.knowledge.create_kb(
-        owner["kb_name"], embedding_provider_id="haulbot_local_embedding"
-    )
-    old = await kb.upload_document(
-        "Trial raw import.md",
-        None,
-        "md",
-        pre_chunked_text=["Installed trial raw fixture"],
-    )
-    owner["kb_id"] = kb.kb.kb_id
-    owner["documents"]["messages:own"] = {
-        "doc_id": old.doc_id,
-        "document_hash": await kb.document_fingerprint(old.doc_id),
-        "completed": True,
-        "cleanup": [],
-    }
-    await host.service._save_owner(identity, owner)
-    preserved = {
-        key: copy.deepcopy(record[key])
-        for key in ("_materials", "_sources", "counts", "created_at")
-    }
-    snapshots = {
-        name: (host.service.root / task["id"] / name).read_bytes()
-        for name in record["_materials"].values()
-    }
-    collection_calls = copy.deepcopy(host.employee.calls)
-    record.update(
-        status="failed",
-        stage="INVALID_ANALYSIS",
-        draft={"persona_prompt": "Old trial prompt"},
-        _analysis=[
-            {
-                "persona_prompt": "Old trial summary",
-                "facts": [],
-                "examples": [],
-                "_input_hash": str(index),
-            }
-            for index in range(45)
-        ],
-        _analysis_plan=[2] * 331,
-        _analysis_total=331,
-        _merges=[],
-    )
-    record.pop("_analysis_contract", None)
-    record.pop("_analysis_uncovered_sources", None)
-    await host.service.close()
-    await host.db.insert_preference_or_update(
-        "virtual_person", task["id"], "task", record
-    )
-    host.model.calls.clear()
-    resumed = VirtualPersonService(host.core, host.db)
-    try:
-        await resumed.initialize()
-        restored = resumed._tasks[task["id"]]
-        assert restored["_analysis"] == [] and restored["_analysis_plan"] is None
-        assert restored["draft"] is None and restored["stage"] == "CURATION_REQUIRED"
-        assert {key: restored[key] for key in preserved} == preserved
-        saved_owner = await host.db.get_preference("virtual_person", identity, "owner")
-        assert saved_owner.value == owner
-        assert await kb.get_document(old.doc_id) is not None
-        await resumed.use_collected(task["id"], "fixture")
-        result = await settled(resumed, task["id"], ("completed", "partial", "failed"))
-        assert result["outputs"]["knowledge_base"]["status"] == "completed", result
-        assert restored["_analysis_contract"] == module.ANALYSIS_CONTRACT
-        assert (
-            len(restored["_analysis"]) == 1 and "knowledge" in restored["_analysis"][0]
-        )
-        assert host.model.calls and host.employee.calls == collection_calls
-        assert {key: restored[key] for key in preserved} == preserved
-        assert snapshots == {
-            name: (resumed.root / task["id"] / name).read_bytes() for name in snapshots
-        }
-        assert await kb.get_document(old.doc_id) is None
-        assert len(await kb.list_documents()) == 1
-    finally:
-        await resumed.close()
-
-
 def topic_extraction(kwargs, topics):
     """Extract one knowledge point per window under one of a few shared topics."""
     line = fresh_lines(kwargs)[0]
@@ -3182,9 +3055,9 @@ async def test_applied_coverage_issues_do_not_offer_a_noop_retry(host):
         host.service, task["id"], ("completed", "partial", "failed")
     )
     assert applied["status"] == "partial", applied
-    assert all(
-        output["status"] == "completed" for output in applied["outputs"].values()
-    )
+    assert applied["outputs"]["persona"]["status"] == "completed"
+    assert applied["outputs"]["knowledge_base"]["status"] == "completed"
+    assert applied["outputs"]["memory"]["status"] == "empty"
     assert applied["issues"] == [
         {"source": "documents", "code": "MISSING_SCOPE", "count": 1}
     ]
@@ -3317,7 +3190,7 @@ async def test_persona_write_acknowledgment_loss_reuses_the_actual_default_value
     failed = await settled(host.service, task["id"], ("partial", "failed"))
     assert failed["outputs"]["persona"]["status"] == "failed", failed
     assert failed["outputs"]["knowledge_base"]["status"] == "completed"
-    assert failed["outputs"]["memory"]["status"] == "completed"
+    assert failed["outputs"]["memory"]["status"] == "empty"
     persona_id = failed["outputs"]["persona"]["id"]
     actual = await host.persona.get_persona(persona_id)
     assert actual.system_prompt == "The confirmed employee prompt."
@@ -3375,7 +3248,7 @@ async def test_repeat_initialization_preserves_manual_persona_edits_and_source_v
     conflict = await settled(host.service, manual["id"], ("partial", "failed"))
     assert conflict["outputs"]["persona"]["status"] == "conflict"
     assert conflict["outputs"]["knowledge_base"]["status"] == "completed"
-    assert conflict["outputs"]["memory"]["status"] == "completed"
+    assert conflict["outputs"]["memory"]["status"] == "empty"
     current = await host.persona.get_persona(persona_id)
     assert current.system_prompt == "A manual revision" and current.tools == []
     assert len(await kb.list_documents()) == 2
@@ -3688,8 +3561,16 @@ async def test_apply_rejects_stale_or_forged_draft_selection_before_writes(host)
     applied = await settled(
         host.service, task["id"], ("completed", "partial", "failed")
     )
-    assert applied["outputs"]["memory"]["status"] == "completed"
-    assert applied["outputs"]["memory"]["completed"] == 0 and remote.calls == []
+    # Supported facts existed; the owner selected none of them.
+    assert applied["outputs"]["memory"] == {
+        "status": "empty",
+        "id": None,
+        "completed": 0,
+        "failed": 0,
+        "error": "MEMORY_NONE_SELECTED",
+    }
+    assert applied["status"] == "partial" and remote.calls == []
+    assert applied["progress"]["memory"] == {"completed": 0, "total": 0, "failed": 0}
 
 
 @pytest.mark.asyncio
@@ -3963,7 +3844,8 @@ async def test_all_noise_analysis_finishes_without_inventing_persona_or_memories
     result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
     assert result["status"] != "failed", result
     assert result["outputs"]["knowledge_base"]["completed"] == 0
-    assert result["outputs"]["memory"]["status"] == "completed"
+    assert result["outputs"]["memory"]["status"] == "empty"
+    assert result["outputs"]["memory"]["error"] == "MEMORY_NO_FACTS"
     assert result["outputs"]["memory"]["completed"] == 0 and not remote.calls
     assert len(await host.persona.get_all_personas()) == 1
 
@@ -4244,3 +4126,147 @@ async def test_specific_route_of_another_bot_marks_the_employee_profile_shared(h
     assert result["employee_profiles"]
     assert employee_route(host) not in {own, "default"}
     assert dict(host.acm.confs[own]) == before
+
+
+@pytest.mark.asyncio
+async def test_unselected_memory_reports_an_empty_reason_not_completion(host):
+    enable_memory(host)
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    record = host.service._tasks[task["id"]]
+    record["draft"]["facts"] = [
+        fact for fact in record["draft"]["facts"] if not fact["supported"]
+    ]
+    assert record["draft"]["facts"]
+    await host.service.apply(task["id"])
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["memory"]["status"] == "empty"
+    assert result["outputs"]["memory"]["error"] == "MEMORY_ONLY_UNCERTAIN"
+    # Only the documents coverage issue is unfinished; empty memory is not.
+    assert result["issues"] == [
+        {"source": "documents", "code": "MISSING_SCOPE", "count": 1}
+    ]
+    assert not result["can_retry"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state, code",
+    [
+        ("no_identity", "MEMORY_NOT_ENABLED"),
+        ("unreachable", "MEMORY_UNREACHABLE"),
+    ],
+)
+async def test_unready_memory_names_why_and_stays_retryable(host, state, code):
+    host.core.memory_manager = SimpleNamespace(status=lambda: {"state": state})
+    assert (await host.service.status())["memory"] == {"state": state}
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    await host.service.apply(task["id"])
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["outputs"]["memory"]["status"] == "unavailable"
+    assert result["outputs"]["memory"]["error"] == code
+    assert result["can_retry"]
+
+
+@pytest.mark.asyncio
+async def test_memory_delivered_to_another_user_is_written_again(host):
+    remote = enable_memory(host)
+    remote.finish.set()
+    manager = host.core.memory_manager
+    first = await host.service.start("fixture")
+    await settled(host.service, first["id"])
+    await host.service.apply(first["id"])
+    await settled(host.service, first["id"], ("completed", "partial", "failed"))
+    identity = module.digest(host.service._tasks[first["id"]]["_identity"])
+    owner = (await host.db.get_preference("virtual_person", identity, "owner")).value
+    assert owner["memory_user"] == manager.owner and owner["memory_facts"]
+    ingested = [call["operation"] for call in remote.calls].count("ingest_turn")
+    assert ingested == 1
+
+    async def rerun():
+        task = await host.service.start("fixture")
+        await settled(host.service, task["id"])
+        await host.service.apply(task["id"])
+        return await settled(
+            host.service, task["id"], ("completed", "partial", "failed")
+        )
+
+    same = await rerun()
+    assert same["outputs"]["memory"]["status"] == "completed"
+    assert [call["operation"] for call in remote.calls].count("ingest_turn") == 1
+
+    # Another account on the same memory service is a different memory user.
+    manager._identity = {**manager._identity, "account": "another-account"}
+    moved = await rerun()
+    assert moved["outputs"]["memory"]["status"] == "completed", moved
+    assert [call["operation"] for call in remote.calls].count("ingest_turn") == 2
+    owner = (await host.db.get_preference("virtual_person", identity, "owner")).value
+    assert owner["memory_user"] == manager.owner
+
+
+@pytest.mark.asyncio
+async def test_round_model_name_survives_and_offline_model_blocks_retry(host):
+    host.model.provider_config.pop("name")
+    status = await host.service.status()
+    assert status["providers"] == [
+        {"id": "fixture", "name": "fixture-model", "model": "fixture-model"}
+    ]
+    task = await host.service.start("fixture")
+    await settled(host.service, task["id"])
+    await host.service.cancel(task["id"])
+    cancelled = await host.service.task(task["id"])
+    assert cancelled["provider_name"] == "fixture-model"
+    assert cancelled["provider_available"] and cancelled["can_retry"]
+
+    host.core.provider_manager.provider_insts = []
+    offline = await host.service.task(task["id"])
+    assert offline["provider_name"] == "fixture-model"
+    assert not offline["provider_available"] and not offline["can_retry"]
+    before = copy.deepcopy(host.service._tasks[task["id"]])
+    with pytest.raises(ApiError) as caught:
+        await host.service.retry(task["id"])
+    assert caught.value.data == {"code": "MODEL_UNAVAILABLE"}
+    assert host.service._tasks[task["id"]] == before
+
+
+@pytest.mark.asyncio
+async def test_timed_out_window_is_split_once_instead_of_repeated(host, monkeypatch):
+    monkeypatch.setattr(module, "MODEL_REQUEST_TIMEOUT", 0.2)
+    original = host.model.text_chat
+    sizes = []
+
+    async def slow_for_full_windows(**kwargs):
+        if is_extraction(kwargs):
+            sizes.append(len(fresh_lines(kwargs)))
+            if sizes[-1] == 3:
+                await asyncio.sleep(1)
+        return await original(**kwargs)
+
+    host.model.text_chat = slow_for_full_windows
+    task = await host.service.start("fixture")
+    ready = await settled(host.service, task["id"])
+    assert ready["status"] == "ready", ready
+    assert ready["progress"]["analysis"] == {"completed": 1, "total": 1, "failed": 0}
+    # The full window timed out once and was not repeated; its halves ran once each.
+    assert sizes == [3, 1, 2]
+    assert ready["draft"]["facts"] and ready["draft"]["knowledge"]
+
+
+@pytest.mark.asyncio
+async def test_a_half_that_still_times_out_fails_its_window(host, monkeypatch):
+    monkeypatch.setattr(module, "MODEL_REQUEST_TIMEOUT", 0.2)
+    calls = []
+
+    async def always_slow(**kwargs):
+        calls.append(len(fresh_lines(kwargs)))
+        await asyncio.sleep(1)
+
+    host.model.text_chat = always_slow
+    task = await host.service.start("fixture")
+    result = await settled(host.service, task["id"])
+    assert result["status"] == "failed" and result["stage"] == "NO_VALID_ANALYSIS"
+    assert len(calls) == 2 and calls[1] < calls[0]
+    assert host.service._tasks[task["id"]]["_analysis_failures"] == {
+        "0": "ANALYSIS_BATCH_FAILED"
+    }

@@ -440,6 +440,21 @@ def analysis_batches(
     return batches
 
 
+def split_window(batch: list[dict]) -> list[list[dict]] | None:
+    """Halve a window's fresh parts; both halves keep its leading chat context.
+
+    Returns None when fewer than two fresh parts remain to split.
+    """
+    prefix = 0
+    while prefix < len(batch) and batch[prefix].get("context_only"):
+        prefix += 1
+    fresh = batch[prefix:]
+    if len(fresh) < 2:
+        return None
+    middle = len(fresh) // 2
+    return [batch[:prefix] + fresh[:middle], batch[:prefix] + fresh[middle:]]
+
+
 def collection_stats(materials: list[dict], budget: int = ANALYSIS_CHARS) -> dict:
     """Summarize collected sources as counts and ratios only, never their content."""
     messages = [item for item in materials if item["kind"] == "messages"]

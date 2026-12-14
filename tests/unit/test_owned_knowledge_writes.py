@@ -235,6 +235,7 @@ async def test_source_cleanup_uses_conditional_delete_when_manual_edit_races(
             ]
         },
         "_analysis_failures": {},
+        "_analysis_uncovered_sources": [],
     }
     owner = {"kb_id": kb.kb.kb_id, "kb_name": kb.kb.kb_name, "documents": {}}
     await service._write_knowledge(record, "fixture-identity", owner)

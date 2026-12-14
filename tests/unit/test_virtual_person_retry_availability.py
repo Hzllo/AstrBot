@@ -15,15 +15,15 @@ async def test_no_persona_evidence_is_a_terminal_result_not_unfinished_work(host
     async def no_evidence(**kwargs):
         return LLMResponse(
             role="assistant",
-            completion_text=json.dumps(
-                {kind: [] for kind in analysis.KINDS}
-            ),
+            completion_text=json.dumps({kind: [] for kind in analysis.KINDS}),
         )
 
     host.model.text_chat = no_evidence
     # Without owner-authored lines there is nothing to describe a persona from.
     for page in host.employee.pages["messages"]:
-        page["items"] = [item for item in page["items"] if item["sender_id"] != "employee"]
+        page["items"] = [
+            item for item in page["items"] if item["sender_id"] != "employee"
+        ]
     task = await host.service.start("fixture")
     ready = await settled(host.service, task["id"])
     assert isinstance(ready["can_retry"], bool)
@@ -32,7 +32,7 @@ async def test_no_persona_evidence_is_a_terminal_result_not_unfinished_work(host
     assert result["status"] == "partial"
     assert result["outputs"]["persona"]["error"] == "NO_PERSONA_EVIDENCE"
     assert result["outputs"]["knowledge_base"]["status"] == "completed"
-    assert result["outputs"]["memory"]["status"] == "completed"
+    assert result["outputs"]["memory"]["status"] == "empty"
     assert not result["can_retry"]
     knowledge_bases = await host.knowledge.list_kbs()
     assert len(knowledge_bases) == 1

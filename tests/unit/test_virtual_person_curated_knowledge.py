@@ -82,6 +82,7 @@ async def curated(tmp_path, monkeypatch):
         "outputs": {"knowledge_base": module._output()},
         "draft": {"knowledge": [topic()]},
         "_analysis_failures": {},
+        "_analysis_uncovered_sources": [],
         "_knowledge_total": 1,
     }
     yield SimpleNamespace(
@@ -392,6 +393,10 @@ async def test_empty_knowledge_only_cleans_old_imports_after_successful_noise_an
     host.record["_knowledge_total"] = 0
     host.record["_analysis_failures"] = (
         {"0": "INVALID_ANALYSIS"} if analysis_failed else {}
+    )
+    # The failed window held every source, so none of them was covered.
+    host.record["_analysis_uncovered_sources"] = (
+        [item["source_id"] for item in host.sources] if analysis_failed else []
     )
     output = await import_topics(host)
     assert output["status"] == "completed" and output["completed"] == 0

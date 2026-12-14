@@ -7,6 +7,7 @@ import copy
 import json
 import os
 import re
+import shutil
 import tempfile
 import traceback
 from collections.abc import Awaitable, Callable, Iterable
@@ -67,6 +68,7 @@ from .virtual_person_analysis import (
     render_window,
     single_topic,
     speech_stats,
+    split_window,
     topic_markdown,
     topic_payload,
 )
@@ -82,6 +84,8 @@ if TYPE_CHECKING:
 
 SOURCES = ("messages", "documents", "meetings")
 ACTIVE = {"collecting", "analyzing", "applying"}
+# Output states needing no further work; "empty" means nothing was selected to write.
+DONE_OUTPUTS = frozenset({"completed", "empty"})
 ANALYSIS_CONCURRENCY = 6
 # Each model request gets its own bound: slow free-tier models need about 100s per
 # full extraction window under the analysis concurrency, with a long tail beyond that.
@@ -107,6 +111,10 @@ ANALYSIS_CONTRACT = digest(
         f"window-{COLLECTION_WINDOW.days}d-documents-by-modified-lower-bound",
     ]
 )
+# Bump to discard every stored task and archive once, see _discard_legacy_data.
+# 1: local OpenViking memory era; 2: remote memory brain.
+DATA_VERSION = 2
+DATA_VERSION_SCOPE = "global"
 EMPLOYEE_PLATFORM = "feishu_employee"
 # Profile sections owned by the default profile: Bots, model credentials and system
 # settings. A copied employee profile takes stock defaults for them.
@@ -187,11 +195,9 @@ def _in_window(material: dict, record: dict) -> bool:
     Documents use their last edit time and only the lower bound: a document
     edited after task creation is still fetched, at its current version.
     Meetings may lack a time because their discovery search is already windowed
-    by the source; records created before the window existed keep nothing.
+    by the source.
     """
-    start = record.get("start_time")
-    if start is None:
-        return False
+    start = record["start_time"]
     if material["kind"] == "documents":
         when = material.get("modified_at") or material.get("created_at")
         return when is not None and datetime.fromisoformat(
@@ -274,6 +280,10 @@ def _pause_outputs(record: dict) -> bool:
     return changed
 
 
+class ExtractionTimeout(Exception):
+    """An extraction request outlived its deadline; never retried at the same size."""
+
+
 def _error(code: str, status: int = 409) -> ApiError:
     return ApiError(
         "Virtual-person operation is unavailable.",
@@ -294,6 +304,12 @@ def _report(record: dict, operation: str, exc: Exception) -> None:
         type(exc).__name__,
         frames,
     )
+
+
+def _provider_name(provider: Provider) -> str:
+    """Display name; TMS-issued models have no configured name, only a model."""
+    config = provider.provider_config
+    return config.get("name") or provider.get_model() or config["id"]
 
 
 def _analysis_key(model: Provider, payload: str, prompt: str) -> str:
@@ -324,39 +340,79 @@ class VirtualPersonService:
     def _connection() -> EmployeeConnection | None:
         return getattr(platform_cls_map.get("feishu_employee"), "shared_account", None)
 
-    @staticmethod
-    def _adopt_analysis_contract(record: dict) -> bool:
-        if (
-            record.get("_application")
-            or record.get("_analysis_contract") == ANALYSIS_CONTRACT
-        ):
-            return False
-        # Distributed trial checkpoints lack curated knowledge and evidenced profiles.
-        # Their source archive and managed resource ledger remain authoritative.
-        record.update(
-            _analysis_contract=ANALYSIS_CONTRACT,
-            _analysis=[],
-            _analysis_plan=None,
-            _analysis_total=None,
-            _analysis_failures={},
-            _merges={},
-            _merge_total=None,
-            _merge_failures={},
-            _knowledge_total=None,
-            draft=None,
+    async def _discard_legacy_data(self) -> None:
+        """Drop pre-remote-memory initialization data once per installation.
+
+        Tasks, source archives, worker transcripts and the removed local memory
+        runtime are deleted. Owner ledgers stay so a new round replaces the same
+        persona and knowledge base in place; their local-memory delivery records
+        and application claim are cleared.
+        """
+        stored = await self.db.get_preference(
+            "virtual_person", DATA_VERSION_SCOPE, "data_version"
         )
-        record["issues"] = [
-            issue for issue in record["issues"] if issue["source"] != "task"
-        ]
-        for output in record["outputs"].values():
-            output.update(status="pending", completed=0, failed=0, error=None)
-        if "start_time" not in record:
-            # Archives collected before the one-year window lack conversation fields;
-            # the owner starts a new collection instead of resuming or reusing them.
-            record.update(status="failed", stage="TASK_SUPERSEDED")
-        elif record["status"] not in ACTIVE | {"paused", "cancelled"}:
-            record.update(status="failed", stage="CURATION_REQUIRED")
-        return True
+        if stored and stored.value.get("version", 0) >= DATA_VERSION:
+            return
+        for row in await self.db.get_preferences(scope="virtual_person", key="task"):
+            await self.db.remove_preference("virtual_person", row.scope_id, "task")
+        for row in await self.db.get_preferences(scope="virtual_person", key="owner"):
+            owner = copy.deepcopy(row.value)
+            owner.update(memory_facts=[], application_task_id=None)
+            owner.pop("memory_user", None)
+            await self.db.insert_preference_or_update(
+                "virtual_person", row.scope_id, "owner", owner
+            )
+        data = Path(get_astrbot_data_path())
+        employee = data / "plugin_data" / "haulbot_feishu_employee"
+        directories = [self.root, data / "memory"]
+        if employee.is_dir():
+            directories += [
+                child / "initialization"
+                for child in employee.iterdir()
+                if child.is_dir() and not child.is_symlink()
+            ]
+        removed = []
+        for directory in directories:
+            if directory.is_symlink() or not directory.is_dir():
+                continue
+            try:
+                await asyncio.to_thread(shutil.rmtree, directory)
+            except OSError as exc:
+                logger.warning(
+                    "Virtual-person legacy data was not removed path=%s error_type=%s",
+                    directory,
+                    type(exc).__name__,
+                )
+            else:
+                removed.append(str(directory))
+        await self.db.insert_preference_or_update(
+            "virtual_person",
+            DATA_VERSION_SCOPE,
+            "data_version",
+            {"version": DATA_VERSION},
+        )
+        logger.info(
+            "Virtual-person legacy data discarded version=%s removed=%s",
+            DATA_VERSION,
+            json.dumps(removed, ensure_ascii=False),
+        )
+
+    async def _discard_task(self, record: dict) -> None:
+        """Delete a task whose analysis recipe changed, with its source archive."""
+        await self.db.remove_preference("virtual_person", record["id"], "task")
+        identity = digest(record["_identity"])
+        stored = await self.db.get_preference("virtual_person", identity, "owner")
+        if stored and stored.value.get("application_task_id") == record["id"]:
+            await self.db.insert_preference_or_update(
+                "virtual_person",
+                identity,
+                "owner",
+                {**copy.deepcopy(stored.value), "application_task_id": None},
+            )
+        directory = self.root / record["id"]
+        if directory.is_dir() and not directory.is_symlink():
+            await asyncio.to_thread(shutil.rmtree, directory)
+        logger.info("Virtual-person task discarded task_id=%s", record["id"])
 
     async def initialize(self) -> None:
         """Load resumable work without waiting for the employee connection."""
@@ -365,38 +421,17 @@ class VirtualPersonService:
         async with self._lock:
             if self._initialized or self._closed:
                 return
+            await self._discard_legacy_data()
             records = await self.db.get_preferences(scope="virtual_person", key="task")
-            self._tasks = {row.scope_id: copy.deepcopy(row.value) for row in records}
-            for record in self._tasks.values():
-                if "profile_id" in record:
-                    # Installed desktop tasks contain collected sources, without outputs.
-                    del record["profile_id"]
-                    record.pop("_base_persona", None)
-                    record.update(provider_id=None, use_collected=False)
-                    await self._persist(record["id"], "task", record)
+            self._tasks = {}
+            for row in records:
+                record = copy.deepcopy(row.value)
+                if record.get("_analysis_contract") != ANALYSIS_CONTRACT:
+                    # A changed recipe invalidates the task; the owner starts again.
+                    await self._discard_task(record)
+                    continue
+                self._tasks[row.scope_id] = record
                 if record["status"] not in ACTIVE and _pause_outputs(record):
-                    await self._persist(record["id"], "task", record)
-                if isinstance(record.get("_merges"), list):
-                    # Frozen historical results kept level lists; progress reads a mapping.
-                    record["_merges"] = {}
-                if self._adopt_analysis_contract(record):
-                    await self._persist(record["id"], "task", record)
-                    # Upgrade outcome for collection diagnostics: status codes only.
-                    logger.info(
-                        "VP_TASK_UPGRADE task_id=%s upgrade=%s",
-                        record["id"],
-                        json.dumps(
-                            {"status": record["status"], "stage": record["stage"]},
-                            separators=(",", ":"),
-                        ),
-                    )
-                if (
-                    record.get("_application")
-                    and record.get("_analysis_contract") != ANALYSIS_CONTRACT
-                    and record["status"] != "completed"
-                ):
-                    record.update(status="failed", stage="CURATION_REQUIRED")
-                    _pause_outputs(record)
                     await self._persist(record["id"], "task", record)
             self._initialized = True
             for record in self._tasks.values():
@@ -447,16 +482,12 @@ class VirtualPersonService:
             "providers": [
                 {
                     "id": provider.provider_config["id"],
-                    "name": provider.provider_config.get("name")
-                    or provider.provider_config["id"],
+                    "name": _provider_name(provider),
                     "model": provider.get_model(),
                 }
                 for provider in self._providers()
             ],
-            "memory": {
-                "state": state.get("state", "unavailable"),
-                "shared": True,
-            },
+            "memory": {"state": state.get("state", "no_identity")},
             "task": self._public(
                 max(self._tasks.values(), key=lambda x: x["created_at"])
             )
@@ -482,22 +513,12 @@ class VirtualPersonService:
             None,
         )
 
-    @staticmethod
-    def _public(record: dict) -> dict:
+    def _public(self, record: dict) -> dict:
         result = copy.deepcopy(
             {key: value for key, value in record.items() if not key.startswith("_")}
         )
-        if result.get("draft"):
-            view = result["draft"]
-            requires_curation = "knowledge" not in view
-            for field in ("knowledge", "profile", "categories", "examples"):
-                view.setdefault(field, [])
-            view.setdefault(
-                "persona_error", "CURATION_REQUIRED" if requires_curation else None
-            )
-            for fact in view["facts"]:
-                fact.setdefault("as_of", None)
-                fact.setdefault("status", "uncertain")
+        result["provider_name"] = record.get("provider_name")
+        result["provider_available"] = self._provider(record["provider_id"]) is not None
         application = record.get("_application")
         result["review"] = (
             {
@@ -571,11 +592,9 @@ class VirtualPersonService:
             and record["provider_id"] is not None
         )
         result["can_retry"] = (
-            record["provider_id"] is not None
+            # A task whose model went offline cannot be completed; start again.
+            result["provider_available"]
             and record["stage"] != "TASK_SUPERSEDED"
-            and not (
-                application and record.get("_analysis_contract") != ANALYSIS_CONTRACT
-            )
             and (
                 record["status"] in {"partial", "failed", "paused", "cancelled"}
                 or record["status"] == "ready"
@@ -597,7 +616,7 @@ class VirtualPersonService:
                     for issue in record["issues"]
                 )
                 or any(
-                    output["status"] != "completed"
+                    output["status"] not in DONE_OUTPUTS
                     and not (
                         output["status"] == "unavailable"
                         and output["error"]
@@ -697,7 +716,8 @@ class VirtualPersonService:
                 raise _error("NO_MATERIALS")
             if not self._public(record)["can_use_collected"]:
                 raise _error("TASK_NOT_READY")
-            if self._provider(provider_id) is None:
+            model = self._provider(provider_id)
+            if model is None:
                 raise _error("MODEL_UNAVAILABLE")
             worker = self._workers.get(task_id)
             changed_model = provider_id != record["provider_id"]
@@ -726,6 +746,7 @@ class VirtualPersonService:
 
             async def publish():
                 record["provider_id"] = provider_id
+                record["provider_name"] = _provider_name(model)
                 record["apply_to_employee"] = apply_to_employee
                 if stopping:
                     # Unfinished batches become retryable failures; see _analyze.
@@ -792,13 +813,11 @@ class VirtualPersonService:
                 ):
                     return self._public(record)
                 await asyncio.shield(worker)
+            # Checked before any state changes: an offline model can only fail later.
+            if self._provider(record["provider_id"]) is None:
+                raise _error("MODEL_UNAVAILABLE")
             if not self._public(record)["can_retry"]:
                 return self._public(record)
-            if (
-                not record.get("_application")
-                and self._provider(record["provider_id"]) is None
-            ):
-                raise _error("MODEL_UNAVAILABLE")
             retry_sources = [
                 source
                 for source, progress in record["_sources"].items()
@@ -1166,13 +1185,7 @@ class VirtualPersonService:
         merge_failed = any(
             str(key).startswith("topic:") for key in record.get("_merge_failures", {})
         )
-        covered = (
-            set(materials) - set(record["_analysis_uncovered_sources"])
-            if "_analysis_uncovered_sources" in record
-            else set()
-            if analysis_failed
-            else set(materials)
-        )
+        covered = set(materials) - set(record["_analysis_uncovered_sources"])
         # After a complete collection, a source absent from this round (outside the
         # window or deleted) no longer needs a replacement before retirement.
         complete = not analysis_failed and _collection_complete(record)
@@ -1420,7 +1433,41 @@ class VirtualPersonService:
         output = record["outputs"]["memory"]
         application = record["_application"]
         selected = set(application["fact_ids"])
-        delivered = set(owner.get("memory_facts", []))
+        if not selected and not application["memory"]:
+            facts = record["draft"]["facts"]
+            output.update(
+                status="empty",
+                completed=0,
+                failed=0,
+                error="MEMORY_NONE_SELECTED"
+                if any(fact["supported"] for fact in facts)
+                else "MEMORY_ONLY_UNCERTAIN"
+                if facts
+                else "MEMORY_NO_FACTS",
+            )
+            await self._save(record)
+            return
+        manager = getattr(self.core, "memory_manager", None)
+        state = manager.status() if manager is not None else {}
+        if state.get("state") != "ready":
+            output.update(
+                status="unavailable",
+                error="MEMORY_UNREACHABLE"
+                if state.get("state") == "unreachable"
+                else "MEMORY_NOT_ENABLED",
+            )
+            await self._save(record)
+            return
+        memory_user = manager.owner
+        if owner.get("memory_user") != memory_user:
+            # Deliveries recorded for another memory user never reached this one.
+            owner.update(memory_user=memory_user, memory_facts=[])
+            application["memory"] = [
+                receipt
+                for receipt in application["memory"]
+                if receipt.get("memory_user") == memory_user
+            ]
+        delivered = set(owner["memory_facts"])
         covered = set()
         for receipt in application["memory"]:
             if not isinstance(receipt.get("fact_ids"), list):
@@ -1428,16 +1475,6 @@ class VirtualPersonService:
             covered.update(receipt["fact_ids"])
             if receipt["completed"]:
                 delivered.update(receipt["fact_ids"])
-        if not selected and not application["memory"]:
-            output.update(status="completed", completed=0, failed=0, error=None)
-            await self._save(record)
-            return
-        manager = getattr(self.core, "memory_manager", None)
-        state = manager.status() if manager is not None else {}
-        if state.get("state") != "ready":
-            output.update(status="unavailable", error="MEMORY_UNAVAILABLE")
-            await self._save(record)
-            return
         pending_ids = [
             identifier
             for identifier in application["fact_ids"]
@@ -1482,6 +1519,7 @@ class VirtualPersonService:
                         "task_id": None,
                         "completed": False,
                         "failed": False,
+                        "memory_user": memory_user,
                     }
                 )
         owner["memory_facts"] = sorted(delivered)
@@ -1635,7 +1673,7 @@ class VirtualPersonService:
     async def _write_output(
         self, record: dict, name: str, operation: Callable[[], Awaitable[None]]
     ) -> None:
-        if record["outputs"][name]["status"] == "completed":
+        if record["outputs"][name]["status"] in DONE_OUTPUTS:
             return
         started = monotonic()
         self._check_work(record)
@@ -1730,7 +1768,8 @@ class VirtualPersonService:
         record["status"] = (
             "completed"
             if all(
-                output["status"] == "completed" for output in record["outputs"].values()
+                output["status"] in DONE_OUTPUTS
+                for output in record["outputs"].values()
             )
             and not record["issues"]
             and all(progress["done"] for progress in record["_sources"].values())
@@ -1890,7 +1929,8 @@ class VirtualPersonService:
         async with self._lock:
             if self._closed:
                 raise _error("SERVICE_CLOSED", 503)
-            if self._provider(provider_id) is None:
+            model = self._provider(provider_id)
+            if model is None:
                 raise _error("MODEL_UNAVAILABLE", 409)
             connection = self._connection()
             if connection is None:
@@ -1930,6 +1970,7 @@ class VirtualPersonService:
                 "status": "collecting",
                 "stage": "messages",
                 "provider_id": provider_id,
+                "provider_name": _provider_name(model),
                 "account_name": str(identity.get("name") or ""),
                 "start_time": (created - COLLECTION_WINDOW).isoformat(),
                 "created_at": created.isoformat(),
@@ -2323,19 +2364,39 @@ class VirtualPersonService:
             self._set_stage_issue(record, code, 0)
         await self._save(record)
 
+        async def extract(batch: list[dict], transcript: str) -> dict:
+            return await self._model_result(
+                record,
+                model,
+                transcript,
+                EXTRACTION_PROMPT,
+                lambda text: parse_analysis(text, batch),
+                "extraction",
+            )
+
         async def analyze(index: int) -> None:
             batch = batches[index]
             try:
                 note = cache.get(keys[index])
                 if note is None:
-                    note = await self._model_result(
-                        record,
-                        model,
-                        transcripts[index],
-                        EXTRACTION_PROMPT,
-                        lambda text: parse_analysis(text, batch),
-                        "extraction",
-                    )
+                    try:
+                        note = await extract(batch, transcripts[index])
+                    except ExtractionTimeout:
+                        # Windows rich in owner speech produce the longest outputs;
+                        # halves run once each, in turn, within this worker's slot.
+                        halves = split_window(batch)
+                        if halves is None:
+                            raise
+                        logger.info(
+                            "Virtual-person extraction split after timeout task_id=%s batch=%s",
+                            record["id"],
+                            index,
+                        )
+                        notes = [
+                            await extract(half, render_window(half)[0])
+                            for half in halves
+                        ]
+                        note = {key: notes[0][key] + notes[1][key] for key in notes[0]}
                     note.update(_input_hash=keys[index])
                     cache[keys[index]] = copy.deepcopy(note)
                 record["_analysis"][index] = copy.deepcopy(note)
@@ -2622,15 +2683,24 @@ class VirtualPersonService:
             async def request():
                 await self._identity(record)
                 self._check_work(record)
-                async with asyncio.timeout(limit):
-                    return await model.text_chat(
-                        prompt=prompt,
-                        system_prompt=system_prompt,
-                        func_tool=None,
-                        contexts=[],
-                        request_max_retries=1,
-                        timeout=limit,
-                    )
+                begun = monotonic()
+                try:
+                    async with asyncio.timeout(limit):
+                        return await model.text_chat(
+                            prompt=prompt,
+                            system_prompt=system_prompt,
+                            func_tool=None,
+                            contexts=[],
+                            request_max_retries=1,
+                            timeout=limit,
+                        )
+                except Exception as exc:
+                    # Whichever timeout fired, a window that outlived the whole
+                    # deadline is too large for this model: split it, not repeat it.
+                    if phase == "extraction" and monotonic() - begun >= limit:
+                        # No cause: a chained timeout would make it retryable.
+                        raise ExtractionTimeout(type(exc).__name__) from None
+                    raise
 
             response = await retry_provider_request(
                 "Virtual-person extraction",
@@ -2687,8 +2757,6 @@ class VirtualPersonService:
 
     async def _run(self, record: dict, *, recovering: bool = False) -> None:
         try:
-            if self._adopt_analysis_contract(record):
-                await self._save(record)
             while recovering:
                 try:
                     await self._identity(record)

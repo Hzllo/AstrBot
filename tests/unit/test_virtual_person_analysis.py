@@ -946,3 +946,11 @@ def test_context_lines_alone_are_not_evidence():
         output(knowledge=[{**item, "refs": [context, fresh]}]), batch
     )
     assert len(note["knowledge"]) == 1
+
+
+def test_split_window_keeps_leading_context_in_both_halves():
+    context = [{"source_id": "c", "context_only": True}]
+    fresh = [{"source_id": str(number)} for number in range(5)]
+    first, second = analysis.split_window(context + fresh)
+    assert first == context + fresh[:2] and second == context + fresh[2:]
+    assert analysis.split_window(context + fresh[:1]) is None

@@ -245,10 +245,7 @@ async def test_curated_output_interruption_settles_active_outputs_and_reuses_rec
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("old_contract", [False, True])
-async def test_restoring_failed_processing_task_settles_or_requires_curation_without_losing_sources(
-    host, old_contract
-):
+async def test_restoring_failed_processing_task_settles_without_losing_sources(host):
     task = await host.service.start("fixture")
     await settled(host.service, task["id"], ("ready", "failed"))
     await host.service.close()
@@ -259,8 +256,6 @@ async def test_restoring_failed_processing_task_settles_or_requires_curation_wit
     record["outputs"]["knowledge_base"].update(
         status="processing", id="retained-kb", completed=1088
     )
-    if old_contract:
-        record["_analysis_contract"] = "obsolete-contract"
     identity = module.digest(record["_identity"])
     owner = {
         "kb_id": "retained-kb",
@@ -286,27 +281,13 @@ async def test_restoring_failed_processing_task_settles_or_requires_curation_wit
         assert (
             await host.db.get_preference("virtual_person", identity, "owner")
         ).value == owner
-        if old_contract:
-            assert result["stage"] == "CURATION_REQUIRED"
-            assert result["draft"] is None
-            assert result["progress"]["analysis"] == {
-                "completed": 0,
-                "failed": 0,
-                "total": None,
-            }
-            assert result["progress"]["knowledge_base"] == {
-                "completed": 0,
-                "failed": 0,
-                "total": None,
-            }
-        else:
-            assert result["outputs"]["knowledge_base"]["status"] == "paused"
-            assert result["outputs"]["knowledge_base"]["error"] == "OUTPUT_INTERRUPTED"
-            assert result["progress"]["knowledge_base"] == {
-                "completed": 1088,
-                "failed": 0,
-                "total": 2000,
-            }
-            assert result["progress"]["analysis"]["failed"] == 1
+        assert result["outputs"]["knowledge_base"]["status"] == "paused"
+        assert result["outputs"]["knowledge_base"]["error"] == "OUTPUT_INTERRUPTED"
+        assert result["progress"]["knowledge_base"] == {
+            "completed": 1088,
+            "failed": 0,
+            "total": 2000,
+        }
+        assert result["progress"]["analysis"]["failed"] == 1
     finally:
         await restored.close()

@@ -105,6 +105,14 @@ class MemoryManager:
             raise ValueError("Long-term memory is disabled or unavailable")
         return f"viking://user/{identity['ovUserId']}"
 
+    @property
+    def owner(self) -> str:
+        """Opaque owner of the current connection, as recorded by :func:`delivery_owner`."""
+        identity = self._identity
+        if not identity:
+            raise ValueError("Long-term memory is disabled or unavailable")
+        return delivery_owner(identity)
+
     async def initialize(self) -> None:
         from .agent import MemoryTool
 
