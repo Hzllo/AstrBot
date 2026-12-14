@@ -111,7 +111,7 @@ Metadata deletion followed by a vector-store failure is not completion. Conditio
 
 ## Earlier data
 
-Earlier data is not carried forward. A stored data version runs one cleanup per installation: it deletes every stored task, the source archives, the employee worker's initialization transcripts and the removed local memory runtime directory, and logs only the removed directories. Owner ledgers stay so the next round replaces the same persona and knowledge base in place; their delivered-fact list and application claim are cleared. A later task whose recipe fingerprint differs from the current one is deleted with its archive at startup instead of being adapted. A round whose model is no longer available cannot be retried; the owner starts a new initialization.
+Earlier data is not carried forward. A stored data version runs one cleanup per installation: it deletes every stored task, the source archives, the employee worker's initialization transcripts and the removed local memory runtime directory, and logs only the removed directories. Owner ledgers stay so the next round replaces the same persona and knowledge base in place; their delivered-fact list and application claim are cleared. A later task whose recipe fingerprint differs from the current one is deleted with its archive at startup instead of being adapted. A round whose model is no longer available cannot be retried; the owner starts a new initialization. Starting one discards the same employee's idle ready draft whose model is offline, with its archive; running work, another employee's task and a draft whose model is still enabled keep blocking a new round as before.
 
 ## Verification
 

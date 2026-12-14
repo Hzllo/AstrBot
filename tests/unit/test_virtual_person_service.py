@@ -4270,3 +4270,69 @@ async def test_a_half_that_still_times_out_fails_its_window(host, monkeypatch):
     assert host.service._tasks[task["id"]]["_analysis_failures"] == {
         "0": "ANALYSIS_BATCH_FAILED"
     }
+
+
+def replacement_model(host):
+    model = ModelFixture()
+    model.provider_config = {"id": "replacement", "name": "Replacement", "enable": True}
+    host.core.provider_manager.provider_insts.append(model)
+    return model
+
+
+@pytest.mark.asyncio
+async def test_start_replaces_a_ready_draft_whose_model_went_offline(host):
+    identity = module.digest(["fixture-tenant", "employee"])
+    claim = {"application_task_id": None, "memory_facts": ["kept"]}
+    await host.db.insert_preference_or_update(
+        "virtual_person", identity, "owner", claim
+    )
+    old = await host.service.start("fixture")
+    assert (await settled(host.service, old["id"]))["status"] == "ready"
+    archive = host.service.root / old["id"]
+    assert archive.is_dir()
+    replacement = replacement_model(host)
+    host.core.provider_manager.provider_insts.remove(host.model)
+
+    new = await host.service.start("replacement")
+
+    assert new["id"] != old["id"] and new["provider_name"] == "Replacement"
+    assert old["id"] not in host.service._tasks and not archive.exists()
+    assert await host.db.get_preference("virtual_person", old["id"], "task") is None
+    owner = await host.db.get_preference("virtual_person", identity, "owner")
+    assert owner.value == claim
+    ready = await settled(host.service, new["id"])
+    assert ready["status"] == "ready" and extraction_calls(replacement.calls)
+
+
+@pytest.mark.asyncio
+async def test_start_keeps_a_ready_draft_whose_model_is_still_enabled(host):
+    old = await host.service.start("fixture")
+    await settled(host.service, old["id"])
+    replacement_model(host)
+    with pytest.raises(ApiError) as caught:
+        await host.service.start("replacement")
+    assert caught.value.data == {"code": "TASK_BUSY"}
+    assert (await host.service.start("fixture"))["id"] == old["id"]
+
+
+@pytest.mark.asyncio
+async def test_start_never_replaces_running_or_another_employees_work(host):
+    host.model.block = asyncio.Event()
+    running = await host.service.start("fixture")
+    await asyncio.wait_for(host.model.started.wait(), 5)
+    replacement_model(host)
+    host.core.provider_manager.provider_insts.remove(host.model)
+    with pytest.raises(ApiError) as caught:
+        await host.service.start("replacement")
+    assert caught.value.data == {"code": "TASK_BUSY"}
+    assert running["id"] in host.service._tasks
+    host.core.provider_manager.provider_insts.append(host.model)
+    host.model.block.set()
+    await settled(host.service, running["id"])
+
+    host.core.provider_manager.provider_insts.remove(host.model)
+    host.employee.identity["open_id"] = "another-employee"
+    with pytest.raises(ApiError) as caught:
+        await host.service.start("replacement")
+    assert caught.value.data == {"code": "TASK_BUSY"}
+    assert running["id"] in host.service._tasks

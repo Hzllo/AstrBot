@@ -398,7 +398,10 @@ class VirtualPersonService:
         )
 
     async def _discard_task(self, record: dict) -> None:
-        """Delete a task whose analysis recipe changed, with its source archive."""
+        """Delete a task that can never finish, with its source archive.
+
+        Owned resources stay; only an application claim on this task is released.
+        """
         await self.db.remove_preference("virtual_person", record["id"], "task")
         identity = digest(record["_identity"])
         stored = await self.db.get_preference("virtual_person", identity, "owner")
@@ -1945,6 +1948,8 @@ class VirtualPersonService:
                 or not identity.get("open_id")
             ):
                 raise _error("EMPLOYEE_UNAVAILABLE", 409)
+            current = [identity["tenant_key"], identity["open_id"]]
+            stale = []
             for record in self._tasks.values():
                 worker = self._workers.get(record["id"])
                 if (
@@ -1953,17 +1958,26 @@ class VirtualPersonService:
                     and not worker.done()
                 ):
                     await asyncio.shield(asyncio.gather(worker, return_exceptions=True))
+                idle = worker is None or worker.done()
                 if (
-                    record["status"] in ACTIVE | {"ready"}
-                    or worker is not None
-                    and not worker.done()
+                    record["status"] == "ready"
+                    and idle
+                    and record["_identity"] == current
+                    and self._provider(record["provider_id"]) is None
                 ):
-                    if record["provider_id"] == provider_id and record["_identity"] == [
-                        identity["tenant_key"],
-                        identity["open_id"],
-                    ]:
+                    # Its model is offline, so the draft can never be saved.
+                    stale.append(record)
+                elif record["status"] in ACTIVE | {"ready"} or not idle:
+                    if (
+                        record["provider_id"] == provider_id
+                        and record["_identity"] == current
+                    ):
                         return self._public(record)
                     raise _error("TASK_BUSY")
+            for record in stale:
+                await self._discard_task(record)
+                del self._tasks[record["id"]]
+                self._workers.pop(record["id"], None)
             created = datetime.now(UTC)
             record = {
                 "id": uuid4().hex,
@@ -1987,7 +2001,7 @@ class VirtualPersonService:
                 "outputs": {
                     key: _output() for key in ("persona", "knowledge_base", "memory")
                 },
-                "_identity": [identity["tenant_key"], identity["open_id"]],
+                "_identity": current,
                 "_sources": {
                     source: {
                         "cursor": None,
