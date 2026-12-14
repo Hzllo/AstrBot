@@ -1,11 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
-import { configProfileApi, memoryApi, type MemoryStatus } from "@/api/v1";
+import { memoryApi, type MemoryStatus } from "@/api/v1";
 import { useModuleI18n } from "@/i18n/composables";
 import MemoryFiles from "./MemoryFiles.vue";
-import MemoryArranger from "./MemoryArranger.vue";
 import MemoryExperiences from "./MemoryExperiences.vue";
-import MemoryStats from "./MemoryStats.vue";
 import MemoryRetrieval from "./MemoryRetrieval.vue";
 import { createMemoryRequest, memoryData, memoryError } from "./memoryState";
 
@@ -14,22 +12,13 @@ const status = ref<MemoryStatus>();
 const loading = ref(true);
 const saving = ref(false);
 const error = ref("");
-const tab = ref("stats");
-const profiles = ref<{ id: string; name: string }[]>([]);
+const tab = ref("files");
 const requests = createMemoryRequest();
 let active = true;
 let timer: ReturnType<typeof setInterval> | undefined;
-const profileOptions = computed(() =>
-  profiles.value.map((profile) => ({
-    id: profile.id,
-    title: profile.id === "default" ? t("defaultProfile") : profile.name,
-  })),
-);
 const opened = ref(false);
 const panels = {
-  stats: MemoryStats,
   files: MemoryFiles,
-  arranger: MemoryArranger,
   retrieval: MemoryRetrieval,
   experiences: MemoryExperiences,
 };
@@ -38,8 +27,8 @@ const ready = computed(() => status.value?.state === "ready");
 const stateColor = computed(() =>
   ready.value
     ? "success"
-    : status.value?.state === "error"
-    ? "error"
+    : status.value?.state === "unreachable"
+    ? "warning"
     : "secondary",
 );
 
@@ -60,14 +49,12 @@ async function refresh() {
   }
 }
 
-async function saveSettings(enabled: boolean, profileId: string) {
+async function saveSettings(enabled: boolean) {
   if (saving.value) return;
   saving.value = true;
   requests.cancel();
   try {
-    const next = memoryData(
-      await memoryApi.settings({ enabled, profile_id: profileId }),
-    );
+    const next = memoryData(await memoryApi.settings({ enabled }));
     if (active) {
       status.value = next;
       if (next.state === "ready") opened.value = true;
@@ -83,19 +70,9 @@ async function saveSettings(enabled: boolean, profileId: string) {
   }
 }
 
-onMounted(async () => {
+onMounted(() => {
   void refresh();
-  try {
-    const data = memoryData(await configProfileApi.list());
-    if (active)
-      profiles.value = data.info_list.map((profile) => ({
-        id: String(profile.id),
-        name: String(profile.name || profile.id),
-      }));
-  } catch (err) {
-    if (active) error.value = memoryError(err, t("requestFailed"));
-  }
-  if (active) timer = setInterval(() => void refresh(), 5000);
+  timer = setInterval(() => void refresh(), 5000);
 });
 onBeforeUnmount(() => {
   active = false;
@@ -162,60 +139,32 @@ onBeforeUnmount(() => {
           inset
           :disabled="saving"
           :loading="saving"
-          @update:model-value="saveSettings(Boolean($event), status.profile_id)"
-        />
-        <v-select
-          :model-value="status.profile_id"
-          :items="profileOptions"
-          item-title="title"
-          item-value="id"
-          :label="t('profile')"
-          variant="outlined"
-          density="compact"
-          hide-details
-          :disabled="saving || !profiles.length"
-          @update:model-value="saveSettings(status.enabled, $event)"
+          @update:model-value="saveSettings(Boolean($event))"
         />
         <div class="memory-model">
-          <div class="text-caption text-medium-emphasis">{{ t("model") }}</div>
-          <div>{{ status.model.model || t("notConfigured") }}</div>
+          <div class="text-caption text-medium-emphasis">{{ t("service") }}</div>
+          <div>{{ status.endpoint || "—" }}</div>
           <div class="text-caption text-medium-emphasis">
-            {{ t("followsProfile") }}
-          </div>
-        </div>
-        <div class="memory-model">
-          <div class="text-caption text-medium-emphasis">
-            {{ t("embedding") }}
-          </div>
-          <div>
-            {{ status.embedding.model }} ·
-            {{ t("dimensions", { count: status.embedding.dimension }) }}
-          </div>
-          <div class="text-caption text-medium-emphasis">
-            {{ t("sharedEmbedding") }}
+            {{
+              status.version
+                ? t("remoteVersion", { version: status.version })
+                : t("unknownVersion")
+            }}
           </div>
         </div>
       </v-card-text>
     </v-card>
     <v-alert
       v-if="status && !ready"
-      :type="status.state === 'error' ? 'error' : 'info'"
+      :type="status.state === 'unreachable' ? 'warning' : 'info'"
       variant="tonal"
       class="mb-4"
     >
-      {{ status.error || t(`stateHints.${status.state}`) }}
+      {{ t(`stateHints.${status.state}`) }}
+      <span v-if="status.error"> · {{ status.error }}</span>
     </v-alert>
-    <v-alert
-      v-if="status?.embedding.error"
-      type="warning"
-      variant="tonal"
-      class="mb-4"
-      >{{ status.embedding.error }}</v-alert
-    >
     <v-tabs v-model="tab" color="primary" class="mb-4" :aria-label="t('title')">
-      <v-tab value="stats">{{ t("tabs.stats") }}</v-tab>
       <v-tab value="files">{{ t("tabs.files") }}</v-tab>
-      <v-tab value="arranger">{{ t("tabs.arranger") }}</v-tab>
       <v-tab value="retrieval">{{ t("tabs.retrieval") }}</v-tab>
       <v-tab value="experiences">{{ t("tabs.experiences") }}</v-tab>
     </v-tabs>

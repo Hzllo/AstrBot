@@ -72,6 +72,9 @@ class ToolsService:
                         "name": MANAGED_MEMORY_MCP_NAME,
                         "display_name": "OpenViking",
                         "builtin": True,
+                        "url": f"{state['endpoint']}/mcp"
+                        if state.get("endpoint")
+                        else "",
                         "active": state["enabled"],
                         "connected": state["state"] == "ready",
                         "state": state["state"],

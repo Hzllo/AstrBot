@@ -14,6 +14,7 @@ from astrbot import logger
 from astrbot.core import DEMO_MODE, sp
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.db import BaseDatabase
+from astrbot.core.memory.identity import MemoryIdentityStore, parse_memory_identity
 from astrbot.core.provider.tms_managed import TmsProviderStore, parse_model_provider
 from astrbot.core.utils.auth_password import (
     is_default_dashboard_password,
@@ -185,11 +186,13 @@ class AuthService:
         *,
         demo_mode: bool = DEMO_MODE,
         tms_provider_store: TmsProviderStore | None = None,
+        memory_identity: MemoryIdentityStore | None = None,
     ) -> None:
         self.db = db
         self.config = config
         self.demo_mode = demo_mode
         self.tms_provider_store = tms_provider_store
+        self.memory_identity = memory_identity
 
     async def setup_status(self) -> AuthServiceResult:
         return AuthServiceResult(
@@ -510,7 +513,10 @@ class AuthService:
                 if (
                     isinstance(user, dict)
                     and HAULBOT_USE_PERMISSION in user["permissions"]
-                    and self.tms_provider_store is not None
+                    and (
+                        self.tms_provider_store is not None
+                        or self.memory_identity is not None
+                    )
                 ):
                     bootstrap = await self._fetch_bootstrap(
                         client, access_token, user["userId"]
@@ -548,6 +554,7 @@ class AuthService:
             "expires_at": expires_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
         provider_notice = await self._apply_bootstrap(user["userId"], bootstrap)
+        await self._apply_memory(user["userId"], bootstrap)
         await sp.global_put(TMS_ACCOUNT_SNAPSHOT_KEY, tms_user)
         username = self.config["dashboard"]["username"]
         token = self.generate_jwt(
@@ -642,6 +649,24 @@ class AuthService:
         await store.unload()
         return {"provider_notice": "fetch_failed"}
 
+    async def _apply_memory(self, user_id: str, bootstrap: dict | None) -> None:
+        """Store the account's memory identity; its failure never blocks login."""
+        store = self.memory_identity
+        if store is None:
+            return
+        section = bootstrap.get("memory") if bootstrap else None
+        if isinstance(section, dict) and section.get("available") is False:
+            logger.info("HaulBot memory unavailable: reason=%s", section.get("reason"))
+            await store.clear()
+            return
+        record = parse_memory_identity(user_id, section)
+        if record is not None:
+            await store.apply(record)
+            return
+        saved = await store.saved()
+        if saved is None or saved.get("userId") != user_id:
+            await store.clear()
+
     def _provider_status(self) -> dict:
         store = self.tms_provider_store
         return {"tms_provider": store.status()} if store is not None else {}
@@ -668,6 +693,8 @@ class AuthService:
         await sp.global_remove(TMS_ACCOUNT_SNAPSHOT_KEY)
         if self.tms_provider_store is not None:
             await self.tms_provider_store.unload()
+        if self.memory_identity is not None:
+            await self.memory_identity.clear()
 
     async def edit_account(self, post_data: object) -> AuthServiceResult:
         if self.demo_mode:

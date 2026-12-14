@@ -405,5 +405,8 @@
   },
   "providerNotice": {
     "noChatProvider": "当前没有可用的对话模型。请让 TMS 管理员为你配置模型后重新登录，或自行添加模型供应商。"
+  },
+  "memoryNotice": {
+    "unavailable": "记忆服务暂不可用，对话照常进行。"
   }
 }

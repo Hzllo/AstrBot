@@ -9,13 +9,12 @@ import { useModuleI18n } from "@/i18n/composables";
 import { createMemoryRequest, memoryData, memoryError } from "./memoryState";
 
 const { tm: t } = useModuleI18n("features/memory");
-const modes = ["find", "search", "grep", "glob"] as const;
+const modes = ["find", "search"] as const;
 const mode = ref<MemoryRetrievalInput["mode"]>("find");
 const query = ref("");
 const uri = ref("");
 const contextType = ref<MemoryRetrievalInput["context_type"]>("all");
 const limit = ref(20);
-const caseInsensitive = ref(false);
 const items = ref<MemoryRetrievalItem[]>([]);
 const total = ref(0);
 const searched = ref(false);
@@ -61,7 +60,6 @@ async function retrieve() {
           uri: uri.value.trim() || undefined,
           context_type: contextType.value,
           limit: count,
-          case_insensitive: mode.value === "grep" && caseInsensitive.value,
         },
         signal,
       ),
@@ -161,14 +159,6 @@ onBeforeUnmount(() => {
             />
           </div>
           <div class="d-flex align-center flex-wrap ga-3">
-            <v-checkbox
-              v-if="mode === 'grep'"
-              v-model="caseInsensitive"
-              :label="t('retrieval.caseInsensitive')"
-              hide-details
-              density="compact"
-              :disabled="loading"
-            />
             <v-spacer />
             <v-btn
               type="submit"
@@ -210,7 +200,7 @@ onBeforeUnmount(() => {
       <v-list v-else bg-color="transparent" class="retrieval-results">
         <v-list-item
           v-for="(item, index) in items"
-          :key="`${item.uri}:${item.line ?? index}`"
+          :key="`${item.uri}:${index}`"
           :title="item.name"
           :subtitle="item.uri"
           class="mb-3 rounded-lg"
@@ -228,18 +218,10 @@ onBeforeUnmount(() => {
                 t("retrieval.score", { score: Number(item.score).toFixed(3) })
               }}</v-chip
             >
-            <span
-              v-if="item.line != null"
-              class="text-caption text-medium-emphasis"
-              >{{ t("retrieval.line", { line: item.line }) }}</span
-            >
           </div>
           <p v-if="item.abstract" class="text-body-2 retrieval-abstract">
             {{ item.abstract }}
           </p>
-          <pre v-if="item.match" class="retrieval-match mt-2">{{
-            item.match
-          }}</pre>
           <template #append
             ><v-icon icon="mdi-chevron-right" aria-hidden="true"
           /></template>
@@ -315,14 +297,9 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 .retrieval-abstract,
-.retrieval-match,
 .retrieval-content {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-}
-.retrieval-match {
-  color: rgb(var(--v-theme-primary));
-  font-size: 0.8rem;
 }
 .retrieval-content {
   max-height: 65vh;

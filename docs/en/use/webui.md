@@ -49,25 +49,20 @@ The processing area shows completed, failed and total batches separately for **B
 
 ## Long-term Memory
 
-The local capability uses the OpenViking core source copied into `third_party/openviking`, together with HaulBot integration changes. HaulBot manages the runtime; a separate Studio installation is not required.
+Memories are stored on a remote OpenViking service. Its address and your personal memory key are issued by the data service when you sign in with TMS; they cannot be entered locally. Signing out removes the key, and after switching accounts you only see the new account's memories.
 
-Select **Long-term Memory** below **Future Tasks** in the sidebar. It uses your existing HaulBot login; no separate OpenViking account is needed. The header shows status, the enable switch, model profile, extraction model and the embedding model shared with knowledge bases.
+Select **Long-term Memory** below **Future Tasks** in the sidebar. The header shows status, the enable switch, the memory service address and its version.
 
-![Long-term Memory status, model settings and statistics](images/long-term-memory.jpg)
+1. Turn on **Enable long-term memory** and wait for **Ready**. **Not signed in** means the current account has no memory identity; **Unavailable** means the remote service cannot be reached. Replies continue meanwhile, and those conversations are submitted after it recovers.
+2. In **Filesystem**, browse directories by path or search memories and resources. Open a file to view, edit and save it; read-only content can only be viewed. If another operation has changed the file, saving preserves your draft and reports a conflict. Reopen the file and merge your changes. **New file** accepts a destination path and content. Deletion requires confirmation and includes a directory’s children.
+3. In **Retrieval**, select `find` or `search` to retrieve memories and resources by meaning. Set an optional scope path, content type and result limit of 1–100. Results show abstracts and scores; select a result to read its content without editing.
+4. In **Agent Experience**, select an item to read its content, related task outcomes and application trajectories. Open a trajectory to inspect its source. Missing execution or actual read evidence remains an empty state; search hits are not counted as applications. Not every conversation turn produces experience.
 
-1. Select the **Model profile** to follow. Extraction uses its default model; temporary model changes within a chat do not change this selection.
-2. Turn on **Enable long-term memory** and wait for **Ready**. If it shows **Needs configuration** or **Error**, follow the displayed error to check your default model and local resources, then select **Refresh**. A running service alone does not mean extraction is available.
-3. **Statistics** opens by default with recorded context counts, today's token usage and retrievals, a 14-day token trend and activity over the past year. Dates use the displayed timezone. Disabled statistics or missing records show an empty state. Expand the data table below the trend for exact values.
-4. In **Filesystem**, browse directories by path or search memories and resources. Open a file to view, edit and save it; read-only content can only be viewed. If another operation has changed the file, saving preserves your draft and reports a conflict. Reopen the file and merge your changes. **New file** accepts a destination path and content; **Import file** uploads only the selected file. A successful submission can still have indexing running in the background. Deletion requires confirmation and includes a directory’s children.
-5. In **Arranger**, select **Add source**, enter a name, Streamable HTTP MCP URL and any required headers, then **Test connection** and **Save**. Credentials are never displayed in the source list. Sync the source to refresh its tools, then **Add node** to choose a tool, a node path ending in `.md` and fixed JSON arguments. Expand the input schema when needed. Use the preview icon beside a node to read its actual tool result. Reading or previewing a node can execute an external tool action, so use trusted sources.
-6. In **Retrieval**, select `find`, `search`, `grep` or `glob`. The first two use semantic retrieval; `grep` matches content with a regular expression and `glob` matches paths with a wildcard pattern. Set an optional scope path, content type and result limit of 1–100. Results show abstracts, scores or matching lines; select a result to read its content without editing.
-7. In **Agent Experience**, select an item to read its content, related task outcomes and application trajectories. Open a trajectory to inspect its source. Missing execution or actual read evidence remains an empty state; search hits are not counted as applications. Not every conversation turn produces experience.
-
-Turning memory off stops new capture and recall while retaining saved data. Knowledge bases continue using the shared embedding model. File drafts remain when switching tabs; save or confirm discarding changes before leaving the page.
+Turning memory off stops new capture and recall while the remote data is retained. File drafts remain when switching tabs; save or confirm discarding changes before leaving the page.
 
 For longer file and experience lists, select **Load more** at the bottom to continue browsing.
 
-**Extensions → MCP Servers** shows the built-in OpenViking service's actual status and three memory tools. Select **Manage long-term memory** to return here. HaulBot manages its connection; control its switch on this page.
+**Extensions → MCP Servers** shows the built-in OpenViking service's remote address, actual status and three memory tools. Select **Manage long-term memory** to return here. HaulBot manages its connection; control its switch on this page.
 
 New knowledge bases preselect **Built-in default · Local · 512 dimensions**. Enter a name to continue creating a base without an extra embedding API key, or explicitly select another configured model. Existing bases keep their bound models; editing does not change their vector space. View the built-in model under **Providers → Embedding**.
 

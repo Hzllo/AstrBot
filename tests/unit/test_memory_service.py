@@ -1,3 +1,4 @@
+import hashlib
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -6,85 +7,56 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
+from astrbot.core.memory.manager import MemoryOperationError
 from astrbot.dashboard.api.memory import get_service, router
 from astrbot.dashboard.responses import ApiError
 from astrbot.dashboard.services.memory_service import MemoryService
 from astrbot.dashboard.services.tools_service import ToolsService, ToolsServiceError
 
+ROOT = "viking://user/tms-7"
+
+
+def service_with(api=None):
+    manager = SimpleNamespace(user_root=ROOT, api=api or AsyncMock())
+    return MemoryService(SimpleNamespace(memory_manager=manager)), manager.api
+
 
 @pytest.mark.parametrize(
     "uri",
     [
-        "viking://~/privacy/credential/key",
-        "viking://user/other/memories/a.md",
-        "viking://~/memories/../privacy/key",
-        "viking://~/memories/%2e%2e/privacy/key",
-        "viking://~/memories/.hidden",
+        "viking://user/tms-7/privacy/credential/key",
+        "viking://user/owner/memories/a.md",
+        "viking://user/tms-8/memories/a.md",
+        "viking://~/memories/a.md",
+        f"{ROOT}/memories/../privacy/key",
+        f"{ROOT}/memories/%2e%2e/privacy/key",
+        f"{ROOT}/memories/.hidden",
+        f"{ROOT}/sessions/hb-1/messages.jsonl",
         "file:///etc/passwd",
     ],
 )
-def test_memory_paths_cannot_escape_visible_owner_data(uri):
+def test_memory_paths_are_limited_to_the_current_users_visible_roots(uri):
     with pytest.raises(ApiError):
-        MemoryService._uri(uri)
+        service_with()[0]._uri(uri)
+
+
+def test_session_sources_are_readable_only_for_the_current_user():
+    service = service_with()[0]
+    uri = f"{ROOT}/sessions/hb-1/messages.jsonl"
+    assert service._uri(uri, read_source=True) == uri
 
 
 @pytest.mark.asyncio
-async def test_source_response_does_not_disclose_connection_headers():
-    manager = SimpleNamespace(
-        call=AsyncMock(
-            side_effect=[
-                [
-                    {
-                        "name": "source",
-                        "url": "https://example.com/mcp",
-                        "headers": {"Authorization": "secret"},
-                    }
-                ],
-                {
-                    "headers": {"Authorization": "secret"},
-                    "tools": [
-                        {
-                            "uri": "viking://~/tools/source/read",
-                            "tool": {"name": "read", "inputSchema": {}},
-                        }
-                    ],
-                },
-            ]
-        )
-    )
-    service = MemoryService(SimpleNamespace(memory_manager=manager))
-    value = await service.sources()
-    assert "secret" not in str(value)
-    assert value["items"][0]["tools"][0]["name"] == "read"
+async def test_memory_identity_absence_is_a_service_unavailable_response():
+    class Missing:
+        @property
+        def user_root(self):
+            raise ValueError("unavailable")
 
-
-@pytest.mark.asyncio
-async def test_file_import_uses_bounded_staging_and_removes_upload(
-    monkeypatch, tmp_path
-):
-    import astrbot.dashboard.services.memory_service as module
-
-    monkeypatch.setattr(module, "get_astrbot_data_path", lambda: str(tmp_path))
-    calls = []
-
-    async def call(operation, arguments):
-        from pathlib import Path
-
-        path = Path(arguments["path"])
-        assert path.read_text() == "document"
-        calls.append(path)
-        return {"uri": "viking://resources/document"}
-
-    async def save(path, *, max_bytes):
-        assert max_bytes == 32 * 1024 * 1024
-        path.write_text("document")
-
-    service = MemoryService(SimpleNamespace(memory_manager=SimpleNamespace(call=call)))
-    result = await service.import_file(
-        SimpleNamespace(filename="../../a.md", save=save)
-    )
-    assert result["uri"].startswith("viking://resources/")
-    assert not calls[0].exists()
+    service = MemoryService(SimpleNamespace(memory_manager=Missing()))
+    with pytest.raises(ApiError) as error:
+        await service.files(f"{ROOT}/memories")
+    assert error.value.status_code == 503
 
 
 @pytest.mark.asyncio
@@ -110,88 +82,195 @@ async def test_memory_management_requires_existing_dashboard_login():
 
 
 @pytest.mark.asyncio
-async def test_unconfigured_status_has_no_model_and_keeps_shared_embedding_available():
+async def test_status_reports_remote_service_without_credentials():
     manager = SimpleNamespace(
         status=lambda: {
             "enabled": True,
-            "profile_id": "default",
-            "state": "pending_configuration",
-            "model": None,
-            "pending": 0,
-            "failed": 0,
+            "state": "unreachable",
+            "pending": 2,
+            "failed": 1,
+            "last_error": "Memory service is unreachable (ConnectError)",
+            "endpoint": "https://memory.test",
+            "account": "haulgo-test",
+            "runtime_version": "0.5.8",
         }
     )
-    core = SimpleNamespace(
-        memory_manager=manager,
-        provider_manager=SimpleNamespace(
-            get_provider_by_id=AsyncMock(return_value=None)
-        ),
-    )
-    result = await MemoryService(core).status()
-    assert result["model"] == {"provider_id": None, "model": None, "ready": False}
-    assert result["embedding"]["dimension"] == 512
+    result = await MemoryService(SimpleNamespace(memory_manager=manager)).status()
+    assert result == {
+        "enabled": True,
+        "state": "unreachable",
+        "endpoint": "https://memory.test",
+        "account": "haulgo-test",
+        "version": "0.5.8",
+        "pending_count": 2,
+        "failed_count": 1,
+        "error": "Memory service is unreachable (ConnectError)",
+    }
 
 
 @pytest.mark.asyncio
-async def test_files_pagination_uses_raw_page_and_hides_private_paths():
-    call = AsyncMock(
+async def test_root_lists_the_current_users_roots():
+    service = service_with()[0]
+    page = await service.files("viking://")
+    assert [item["uri"] for item in page["items"]] == [
+        f"{ROOT}/memories",
+        f"{ROOT}/resources",
+        "viking://resources",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_files_use_official_listing_and_hide_private_paths():
+    api = AsyncMock(
         return_value={
-            "items": [
-                {"uri": "viking://user/owner/memories/folder", "isDir": True},
-                {"uri": "viking://user/owner/privacy/key", "isDir": False},
+            "status": "ok",
+            "result": [
+                {"uri": f"{ROOT}/memories/folder", "isDir": True},
+                {"uri": f"{ROOT}/privacy/key", "isDir": False},
             ],
             "has_more": True,
         }
     )
-    service = MemoryService(SimpleNamespace(memory_manager=SimpleNamespace(call=call)))
-    result = await service.files("viking://~/memories", offset=50)
+    service, api = service_with(api)
+    result = await service.files(f"{ROOT}/memories", offset=50)
     assert len(result["items"]) == 1 and result["items"][0]["is_dir"]
     assert result["has_more"] is True
-    call.assert_awaited_once_with(
-        "files.list", {"uri": "viking://~/memories", "offset": 50, "limit": 50}
+    api.assert_awaited_once_with(
+        "GET",
+        "/api/v1/fs/ls",
+        params={
+            "uri": f"{ROOT}/memories",
+            "output": "original",
+            "offset": 50,
+            "node_limit": 50,
+        },
+        envelope=True,
     )
 
 
 @pytest.mark.asyncio
-async def test_root_exposes_the_owner_resources_used_by_file_imports():
-    service = MemoryService(SimpleNamespace())
-    page = await service.files("viking://~")
-    assert "viking://~/resources" in {item["uri"] for item in page["items"]}
+@pytest.mark.parametrize("raw,editable", [("body", True), ("{{secret}}", False)])
+async def test_file_reads_visible_content_and_raw_revision(raw, editable):
+    async def api(method, path, params=None, **kwargs):
+        return raw if params.get("raw") else "body"
+
+    service, _ = service_with(AsyncMock(side_effect=api))
+    value = await service.file(f"{ROOT}/memories/a.md")
+    assert value["content"] == "body"
+    assert value["revision"] == hashlib.sha256(raw.encode()).hexdigest()
+    assert value["editable"] is editable
+
+
+@pytest.mark.asyncio
+async def test_write_checks_the_revision_and_delete_never_removes_a_root():
+    uri = f"{ROOT}/resources/a.md"
+    revision = hashlib.sha256(b"old").hexdigest()
+    service, api = service_with(AsyncMock(return_value="old"))
+    await service.write(uri, "new", expected_revision=revision)
+    api.assert_awaited_with(
+        "POST",
+        "/api/v1/content/write",
+        json={"uri": uri, "content": "new", "mode": "replace", "wait": True},
+    )
+    with pytest.raises(ApiError) as conflict:
+        await service.write(uri, "new", expected_revision="b" * 64)
+    assert conflict.value.status_code == 409
+
+    api.side_effect = MemoryOperationError("NOT_FOUND")
+    with pytest.raises(ApiError):
+        await service.write(uri, "new", expected_revision=revision)
+    api.side_effect = [MemoryOperationError("NOT_FOUND"), {"uri": uri}]
+    await service.write(uri, "new")
+
+    api.side_effect = None
+    for root in (f"{ROOT}/memories", "viking://resources"):
+        with pytest.raises(ApiError):
+            await service.delete(root)
+    await service.delete(uri)
+    api.assert_awaited_with(
+        "DELETE",
+        "/api/v1/fs",
+        params={"uri": uri, "recursive": True, "wait": True},
+    )
+
+
+@pytest.mark.asyncio
+async def test_retrieval_uses_official_search_within_the_current_user():
+    api = AsyncMock(
+        return_value={
+            "memories": [
+                {"uri": f"{ROOT}/memories/a.md", "abstract": "concise", "score": 0.9},
+                {"uri": "viking://user/tms-8/memories/b.md", "score": 1.0},
+            ],
+            "resources": [{"uri": "viking://resources/c.md", "score": 0.5}],
+        }
+    )
+    service, api = service_with(api)
+    query = {"mode": "search", "query": "reports", "context_type": "all", "limit": 10}
+    result = await service.retrieve(query)
+    assert [item["uri"] for item in result["items"]] == [
+        f"{ROOT}/memories/a.md",
+        "viking://resources/c.md",
+    ]
+    assert result["items"][0]["context_type"] == "memory"
+    assert result["items"][1]["context_type"] == "resource"
+    api.assert_awaited_once_with(
+        "POST",
+        "/api/v1/search/search",
+        json={
+            "query": "reports",
+            "target_uri": [
+                f"{ROOT}/memories",
+                f"{ROOT}/resources",
+                "viking://resources",
+            ],
+            "limit": 10,
+        },
+    )
+    with pytest.raises(ApiError):
+        await service.retrieve(
+            {**query, "context_type": "memory", "uri": f"{ROOT}/resources"}
+        )
+
+
+@pytest.mark.asyncio
+async def test_file_search_uses_official_find():
+    api = AsyncMock(return_value={"resources": [{"uri": "viking://resources/c.md"}]})
+    service, api = service_with(api)
+    result = await service.search("delivery")
+    assert result["items"] == [
+        {"uri": "viking://resources/c.md", "name": "c.md", "is_dir": False}
+    ]
+    assert api.await_args.args[1] == "/api/v1/search/find"
 
 
 @pytest.mark.asyncio
 async def test_experience_displays_real_outcome_counts():
-    call = AsyncMock(
-        side_effect=[
-            {"content": "experience", "revision": "a" * 64, "editable": True},
-            {"items": [{"uri": "viking://user/owner/memories/trajectories/1.md"}]},
-            {
-                "experience_uri": "viking://~/memories/experiences/1.md",
-                "outcome_distribution": [{"outcome": "success", "count": 2}],
-            },
-        ]
-    )
-    service = MemoryService(SimpleNamespace(memory_manager=SimpleNamespace(call=call)))
-    value = await service.experience("viking://~/memories/experiences/1.md")
+    uri = f"{ROOT}/memories/experiences/1.md"
+    calls = []
+
+    async def api(method, path, params=None, **kwargs):
+        calls.append(path)
+        if path == "/api/v1/content/read":
+            return "experience"
+        if path.endswith("/trajectories"):
+            return {"items": [{"uri": f"{ROOT}/memories/trajectories/1.md"}]}
+        return {"outcome_distribution": [{"outcome": "success", "count": 2}]}
+
+    service, _ = service_with(AsyncMock(side_effect=api))
+    value = await service.experience(uri)
     assert value["outcomes"] == {"success": 2}
-    assert value["revision"] == "a" * 64
+    assert len(value["trajectories"]) == 1
+    assert calls[-2:] == [
+        "/api/v1/agent-evolution/experiences/trajectories",
+        "/api/v1/agent-evolution/experiences/outcomes",
+    ]
 
-
-@pytest.mark.asyncio
-async def test_write_forwards_revision_and_delete_never_removes_a_root():
-    call = AsyncMock()
-    service = MemoryService(SimpleNamespace(memory_manager=SimpleNamespace(call=call)))
-    await service.write("viking://resources/a.md", "body", expected_revision="b" * 64)
-    call.assert_awaited_once_with(
-        "files.write",
-        {
-            "uri": "viking://resources/a.md",
-            "content": "body",
-            "expected_revision": "b" * 64,
-        },
+    service, api = service_with(
+        AsyncMock(side_effect=MemoryOperationError("NOT_FOUND"))
     )
-    with pytest.raises(ApiError):
-        await service.delete("viking://~/memories")
+    assert await service.experiences() == {"items": [], "has_more": False}
+    assert api.await_args.kwargs["params"]["uri"] == f"{ROOT}/memories/experiences"
 
 
 @pytest.mark.asyncio
@@ -233,17 +312,21 @@ async def test_native_error_codes_preserve_http_semantics_without_raw_details(
 
 
 @pytest.mark.parametrize(
-    "state,enabled",
-    [("ready", True), ("disabled", False), ("pending_configuration", True)],
+    "state,enabled,endpoint",
+    [
+        ("ready", True, "https://memory.test"),
+        ("disabled", False, None),
+        ("unreachable", True, "https://memory.test"),
+    ],
 )
-def test_default_mcp_is_visible_with_actual_state_and_no_private_configuration(
-    state, enabled
+def test_default_mcp_shows_the_remote_address_and_actual_state(
+    state, enabled, endpoint
 ):
     from unittest.mock import Mock
 
     tool_mgr = SimpleNamespace(load_mcp_config=Mock(return_value={"mcpServers": {}}))
     memory = SimpleNamespace(
-        status=lambda: {"enabled": enabled, "state": state, "profile_id": "default"}
+        status=lambda: {"enabled": enabled, "state": state, "endpoint": endpoint}
     )
     core = SimpleNamespace(
         provider_manager=SimpleNamespace(llm_tools=tool_mgr), memory_manager=memory
@@ -251,8 +334,9 @@ def test_default_mcp_is_visible_with_actual_state_and_no_private_configuration(
     item = ToolsService(core).get_mcp_servers()[0]
     assert item["builtin"] and item["display_name"] == "OpenViking"
     assert item["active"] is enabled and item["connected"] is (state == "ready")
-    assert len(item["tools"]) == 3 and "haulbot_manage" not in item["tools"]
-    assert not {"headers", "url", "config", "root_key"}.intersection(item)
+    assert item["url"] == (f"{endpoint}/mcp" if endpoint else "")
+    assert len(item["tools"]) == 3
+    assert not {"headers", "config", "apiKey"}.intersection(item)
 
 
 @pytest.mark.asyncio
@@ -275,41 +359,18 @@ async def test_generic_mcp_mutations_cannot_modify_or_delete_the_managed_server(
 
 
 @pytest.mark.asyncio
-async def test_retrieval_uses_native_mode_filters_and_owner_scope():
-    call = AsyncMock(
-        return_value={
-            "items": [
-                {
-                    "uri": "viking://user/owner/memories/preferences/a.md",
-                    "context_type": "memory",
-                    "abstract": "concise",
-                    "score": 0.9,
-                },
-                {
-                    "uri": "viking://user/other/memories/private.md",
-                    "context_type": "memory",
-                },
-            ]
-        }
-    )
-    service = MemoryService(SimpleNamespace(memory_manager=SimpleNamespace(call=call)))
-    query = {"mode": "find", "query": "reports", "context_type": "memory", "limit": 10}
-    result = await service.retrieve(query)
-    assert result["total"] == 1 and result["items"][0]["score"] == 0.9
-    call.assert_awaited_once_with("retrieval.query", query)
-    with pytest.raises(ApiError):
-        await service.retrieve({**query, "uri": "viking://user/other/memories"})
+@pytest.mark.parametrize(
+    "path", ["/stats", "/import", "/sources", "/sources/validate", "/mounts"]
+)
+async def test_retired_memory_endpoints_are_gone(path):
+    from astrbot.dashboard.api.auth import require_dashboard_user
 
-
-@pytest.mark.asyncio
-async def test_stats_returns_actual_native_audit_data():
-    data = {
-        "enabled": True,
-        "summary": {"today_tokens": {"total": 42}},
-        "daily_usage": {"items": []},
-        "activity": {"items": []},
-    }
-    call = AsyncMock(return_value=data)
-    service = MemoryService(SimpleNamespace(memory_manager=SimpleNamespace(call=call)))
-    assert await service.stats() == data
-    call.assert_awaited_once_with("stats.get", {})
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    app.dependency_overrides[require_dashboard_user] = lambda: {"username": "owner"}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for method in ("GET", "POST"):
+            response = await client.request(method, "/api/v1/memory" + path)
+            assert response.status_code in {404, 405}

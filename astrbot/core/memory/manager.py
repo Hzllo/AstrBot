@@ -1,30 +1,32 @@
-"""Own the single-user memory process and access it exclusively through MCP."""
+"""Connect HaulBot to the account's remote OpenViking memory service."""
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import json
-import os
 import re
 import secrets
-import socket
-import sys
+import time
+from contextlib import suppress
 from datetime import timedelta
-from pathlib import Path
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
 
-import aiohttp
+import httpx
 
 from astrbot.core import logger
 from astrbot.core.agent.mcp_client import MCPClient
-from astrbot.core.provider.provider import Provider
-from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 from .capture import event_messages, source_session_id
+from .identity import MemoryIdentityStore
 
 _RPC_CAPACITY = 4
+_CYCLE_SECONDS = 5
+_HEALTH_INTERVAL_SECONDS = 30
+_REQUEST_TIMEOUT_SECONDS = 15
+_BREAKER_FAILURES = 3
+_BREAKER_SECONDS = 60
+_ARCHIVE_RETRIES = 3
+# The official batch endpoint accepts at most 100 messages per request.
+_BATCH_MESSAGES = 100
 
 if TYPE_CHECKING:
     from astrbot.core.agent.conversation_events import ConversationEventWriter
@@ -49,27 +51,34 @@ class MemoryOperationError(ValueError):
 
 
 class MemoryManager:
-    """Manage optional memory without changing chat or knowledge-base ownership."""
+    """Manage optional memory without changing chat or knowledge-base ownership.
+
+    States: ``disabled`` (switched off), ``no_identity`` (no key from the
+    bootstrap), ``unreachable`` (the remote service failed its health check)
+    and ``ready``.
+    """
 
     def __init__(self, context, config_manager, provider_manager, db) -> None:
         self.context = context
         self.config_manager = config_manager
         self.provider_manager = provider_manager
         self.db = db
-        self.root = Path(get_astrbot_data_path()) / "memory"
+        self.identity = MemoryIdentityStore(self)
         self._client: MCPClient | None = None
-        self._process: asyncio.subprocess.Process | None = None
-        self._embedding_server = None
+        self._http: httpx.AsyncClient | None = None
+        self._identity: dict | None = None
         self._task: asyncio.Task | None = None
+        self._wake = asyncio.Event()
         self._closed = False
-        self._lock = asyncio.Lock()
         self._calls = asyncio.Semaphore(_RPC_CAPACITY)
         self._stop_lock = asyncio.Lock()
         self._stopping = False
-        self._state = "starting"
+        self._state = "no_identity"
         self._error = ""
-        self._model = None
-        self._fingerprint = ""
+        self._remote_version: str | None = None
+        self._next_health = 0.0
+        self._failures = 0
+        self._breaker_until = 0.0
         self._run_id = secrets.token_hex(12)
         self._pending = 0
         self._failed = 0
@@ -77,25 +86,30 @@ class MemoryManager:
 
     def _settings(self) -> dict:
         settings = self.config_manager.default_conf.get("long_term_memory", {})
-        return {
-            "enabled": bool(settings.get("enabled", True)),
-            "profile_id": settings.get("profile_id", "default"),
-        }
+        return {"enabled": bool(settings.get("enabled", True))}
 
     def status(self) -> dict:
+        identity = self._identity or {}
         return {
             **self._config,
             "state": self._state,
-            "model": self._model,
             "pending": self._pending,
             "failed": self._failed,
             "last_error": self._error or None,
-            "runtime_version": "0.5.7",
+            "endpoint": identity.get("endpoint"),
+            "account": identity.get("account"),
+            "runtime_version": self._remote_version,
         }
 
+    @property
+    def user_root(self) -> str:
+        """The current OpenViking user's namespace, such as ``viking://user/tms-1``."""
+        identity = self._identity
+        if not identity:
+            raise ValueError("Long-term memory is disabled or unavailable")
+        return f"viking://user/{identity['ovUserId']}"
+
     async def initialize(self) -> None:
-        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        (self.root / "imports").mkdir(exist_ok=True, mode=0o700)
         from .agent import MemoryTool
 
         tools = [MemoryTool(operation) for operation in ("search", "read", "remember")]
@@ -103,75 +117,27 @@ class MemoryManager:
         self._tools = tools
         self._task = asyncio.create_task(self._run(), name="haulbot-memory")
 
-    def _project_model(self) -> tuple[dict, dict | None]:
-        profile_id = self._config["profile_id"]
-        profile = self.config_manager.confs.get(profile_id)
-        if profile is None:
-            raise ValueError("The selected memory configuration no longer exists")
-        runner = profile.get("agent", {})
-        model_id = (
-            runner.get("config", {}).get("model", {}).get("provider_id")
-            if runner.get("runtime") == "astrbot"
-            else None
-        )
-        provider = self.provider_manager.inst_map.get(model_id)
-        if provider is None:
-            provider = next(iter(self.provider_manager.provider_insts), None)
-        if provider is None:
-            return {}, None
-        if not isinstance(provider, Provider):
-            raise ValueError("The selected memory model is not a chat provider")
-        config = provider.provider_config
-        provider_type = str(config.get("type", ""))
-        protocol = (
-            "responses" if provider_type == "openai_responses" else "chat_completions"
-        )
-        if provider_type not in {
-            "openai_chat_completion",
-            "openai_responses",
-            "openai",
-            "openrouter",
-            "oai_aihubmix",
-            "mirarouter",
-        } or config.get("api_version"):
-            raise ValueError(
-                "Memory requires an OpenAI-compatible Chat Completions or Responses provider"
-            )
-        base = str(config.get("api_base") or "https://api.openai.com/v1").rstrip("/")
-        if urlsplit(base).scheme not in {"http", "https"}:
-            raise ValueError("The selected memory model has an invalid endpoint")
-        key = provider.get_current_key()
-        key = key or "local-no-key"
-        vlm = {
-            "provider": "openai-responses" if protocol == "responses" else "openai",
-            "api_base": base,
-            "api_key": key,
-            "model": provider.get_model(),
-            "max_concurrent": 2,
-            "extra_headers": dict(provider.request_headers),
-        }
-        return vlm, {
-            "provider_id": config.get("id"),
-            "model": provider.get_model(),
-            "protocol": protocol,
-        }
+    def wake(self) -> None:
+        """Re-evaluate the identity now instead of at the next cycle."""
+        self._wake.set()
 
-    async def configure(self, enabled: bool, profile_id: str) -> dict:
-        if type(enabled) is not bool or profile_id not in self.config_manager.confs:
+    def _set_state(self, state: str, error: str = "") -> None:
+        self._state = state
+        self._error = error
+        for tool in getattr(self, "_tools", []):
+            tool.active = state == "ready"
+
+    async def configure(self, enabled: bool) -> dict:
+        if type(enabled) is not bool or self._closed:
             raise ValueError("Invalid memory configuration")
-        async with self._lock:
-            if self._closed:
-                raise ValueError("Long-term memory is disabled or unavailable")
-            self._config = {"enabled": enabled, "profile_id": profile_id}
-            config = self.config_manager.default_conf
-            config["long_term_memory"] = dict(self._config)
-            self._state = "starting" if enabled else "disabled"
-            self._error = ""
-            for tool in getattr(self, "_tools", []):
-                tool.active = enabled
-            await config.save_config_async()
-            if not enabled:
-                await self._stop()
+        self._config = {"enabled": enabled}
+        config = self.config_manager.default_conf
+        config["long_term_memory"] = dict(self._config)
+        await config.save_config_async()
+        if not enabled:
+            self._set_state("disabled")
+            await self._stop()
+        self.wake()
         return self.status()
 
     async def capture_permission(
@@ -187,10 +153,12 @@ class MemoryManager:
                 "delivery",
                 {"cursor": writer.head_seq, "archives": []},
             )
+        identity = await self.identity.saved()
         permission = {
-            "allowed": self._config["enabled"],
-            "owner": "owner",
-            "version": 1,
+            "allowed": self._config["enabled"] and identity is not None,
+            # Only the account that owned the turn may ever receive it.
+            "owner": identity["userId"] if identity else None,
+            "version": 2,
             "run_id": self._run_id,
         }
         if permission["allowed"] and prompt:
@@ -221,344 +189,295 @@ class MemoryManager:
             "plugin.haulbot_memory.tool", {"turn_id": writer.turn_id, **data}
         )
 
-    def _check_client(
-        self, client: MCPClient | None, *, allow_unready: bool = False
-    ) -> MCPClient:
+    def _check_ready(self) -> None:
         if (
             self._closed
             or self._stopping
             or not self._config["enabled"]
-            or client is None
-            or client is not self._client
-            or (self._state != "ready" and not allow_unready)
+            or self._state != "ready"
+            or self._http is None
         ):
             raise ValueError("Long-term memory is disabled or unavailable")
-        return client
 
-    async def call(self, operation: str, arguments: dict):
-        allow_unready = operation in {"task_status", "tasks.list"}
-        client = self._check_client(self._client, allow_unready=allow_unready)
+    async def api(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: dict | None = None,
+        json: dict | None = None,
+        envelope: bool = False,
+    ):
+        """Call one official OpenViking HTTP API as the current user.
+
+        Args:
+            method: HTTP method.
+            path: Path below the endpoint, such as ``/api/v1/fs/ls``.
+            params: Query parameters.
+            json: JSON body.
+            envelope: Return the whole ``{"status", "result", ...}`` body.
+
+        Returns:
+            The ``result`` field, or the whole body when ``envelope`` is set.
+
+        Raises:
+            MemoryOperationError: The service rejected the request.
+        """
+        self._check_ready()
+        return await self._request(
+            method, path, params=params, json=json, envelope=envelope
+        )
+
+    async def _request(self, method, path, *, params=None, json=None, envelope=False):
+        http, identity = self._http, self._identity
+        if http is None or identity is None:
+            raise ValueError("Long-term memory is disabled or unavailable")
         async with self._calls:
-            self._check_client(client, allow_unready=allow_unready)
-            async with asyncio.timeout(120):
-                result = await client.call_tool_with_reconnect(
-                    "haulbot_manage",
-                    {"operation": operation, "arguments": arguments},
-                    timedelta(seconds=115),
-                )
-        texts = [
-            part.text
-            for part in result.content
-            if getattr(part, "type", None) == "text"
-        ]
-        if result.isError:
-            error = (result.structuredContent or {}).get("error", {})
-            raise MemoryOperationError(
-                str(error.get("code", "MEMORY_OPERATION_FAILED"))
+            response = await http.request(
+                method,
+                path,
+                params=params,
+                json=json,
+                headers={"X-API-Key": identity["apiKey"]},
             )
         try:
-            return json.loads("\n".join(texts))
-        except ValueError as exc:
-            raise ValueError("Memory returned an invalid result") from exc
+            body = response.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict) or body.get("status") != "ok":
+            error = body.get("error") if isinstance(body, dict) else None
+            code = error.get("code") if isinstance(error, dict) else None
+            logger.warning(
+                "Memory request rejected path=%s http_status=%s code=%s",
+                path,
+                response.status_code,
+                code,
+            )
+            raise MemoryOperationError(str(code or "MEMORY_OPERATION_FAILED"))
+        return body if envelope else body.get("result")
 
-    async def raw_tool(self, name: str, arguments: dict):
+    async def raw_tool(self, name: str, arguments: dict, *, timeout: float = 20):
+        """Call the official MCP ``search`` or ``read`` tool.
+
+        Three consecutive transport failures or timeouts pause calls for 60s so
+        recall does not add its timeout to every reply during an outage.
+        """
         if name not in {"search", "read"}:
             raise ValueError("Memory tool is unavailable")
-        client = self._check_client(self._client)
-        async with self._calls:
-            self._check_client(client)
-            async with asyncio.timeout(20):
-                result = await client.call_tool_with_reconnect(
-                    name, arguments, timedelta(seconds=18)
-                )
+        if time.monotonic() < self._breaker_until:
+            raise ValueError("Memory is temporarily paused after repeated failures")
+        self._check_ready()
+        client = self._client
+        if client is None:
+            raise ValueError("Long-term memory is disabled or unavailable")
+        try:
+            async with asyncio.timeout(timeout):
+                async with self._calls:
+                    result = await client.call_tool_with_reconnect(
+                        name, arguments, timedelta(seconds=timeout)
+                    )
+        except Exception:
+            self._failures += 1
+            if self._failures >= _BREAKER_FAILURES:
+                self._failures = 0
+                self._breaker_until = time.monotonic() + _BREAKER_SECONDS
+                logger.warning("Memory calls paused for %ds", _BREAKER_SECONDS)
+            raise
+        self._failures = 0
         if result.isError:
             raise ValueError("The memory tool failed")
         return result
 
+    async def ingest(self, session_id: str, messages: list[dict]) -> dict:
+        """Append source messages to an official session, then commit it.
+
+        Args:
+            session_id: OpenViking session ID.
+            messages: Messages from :func:`event_messages`, with ``source_id``.
+
+        Returns:
+            The commit result with ``status``, ``task_id`` and ``archive_uri``.
+        """
+        await self.add_messages(session_id, messages)
+        return await self.commit(session_id)
+
+    async def add_messages(self, session_id: str, messages: list[dict]) -> None:
+        specs = [
+            {
+                "role": message["role"],
+                "parts": message["parts"],
+                "created_at": message.get("created_at"),
+                "turn_id": message.get("turn_id"),
+                "source_message_ids": [message["source_id"]],
+                "interrupted": bool(message.get("interrupted", False)),
+            }
+            for message in messages
+        ]
+        for offset in range(0, len(specs), _BATCH_MESSAGES):
+            await self.api(
+                "POST",
+                f"/api/v1/sessions/{session_id}/messages/batch",
+                json={"messages": specs[offset : offset + _BATCH_MESSAGES]},
+            )
+
+    async def commit(self, session_id: str) -> dict:
+        result = await self.api(
+            "POST",
+            f"/api/v1/sessions/{session_id}/commit",
+            json={"keep_recent_count": 0},
+        )
+        return result if isinstance(result, dict) else {}
+
+    def archive_id(self, session_id: str, archive_uri: object) -> str | None:
+        """Return the archive ID of a commit receipt issued for the current user."""
+        match = re.fullmatch(
+            re.escape(f"{self.user_root}/sessions/{session_id}/history/")
+            + r"(archive_[0-9]+)",
+            str(archive_uri),
+        )
+        return match[1] if match else None
+
+    async def archive(self, session_id: str, archive_id: str) -> dict:
+        result = await self.api(
+            "GET", f"/api/v1/sessions/{session_id}/archives/{archive_id}"
+        )
+        if (
+            not isinstance(result, dict)
+            or result.get("archive_id") != archive_id
+            or result.get("status") not in {"pending", "completed", "failed"}
+        ):
+            raise ValueError("Memory returned an invalid archive status")
+        return result
+
+    async def retry_archive(
+        self, session_id: str, archive_id: str, messages_sha256: str
+    ) -> dict:
+        result = await self.api(
+            "POST",
+            f"/api/v1/sessions/{session_id}/archives/{archive_id}/retry",
+            json={"expected_messages_sha256": messages_sha256},
+        )
+        return result if isinstance(result, dict) else {}
+
     async def _run(self) -> None:
         while not self._closed:
             try:
-                async with self._lock:
-                    self._config = self._settings()
-                    if not self._config["enabled"]:
-                        self._state = "disabled"
-                        for tool in getattr(self, "_tools", []):
-                            tool.active = False
-                        await self._stop()
-                    else:
-                        try:
-                            vlm, model = self._project_model()
-                        except ValueError:
-                            vlm, model = {}, None
-                        if model is None:
-                            self._state = "pending_configuration"
-                            self._model = None
-                            self._error = (
-                                "A supported chat model must be configured for memory."
-                            )
-                            for tool in getattr(self, "_tools", []):
-                                tool.active = False
-                            if (
-                                self._client is None
-                                or not await self._has_active_tasks()
-                            ):
-                                await self._stop()
-                            await asyncio.sleep(3)
-                            continue
-                        self._model = model
-                        fingerprint = hashlib.sha256(
-                            json.dumps(vlm, sort_keys=True).encode()
-                        ).hexdigest()
-                        if self._client is None or fingerprint != self._fingerprint:
-                            self._state = "starting"
-                            if (
-                                self._client is not None
-                                and await self._has_active_tasks()
-                            ):
-                                continue
-                            await self._stop()
-                            await self._start(vlm)
-                            self._fingerprint = fingerprint
-                        for tool in getattr(self, "_tools", []):
-                            tool.active = True
-                        self._state = "ready" if model else "pending_configuration"
-                        self._error = ""
-                        await self._deliver()
+                await self._cycle()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self._state = "error"
-                self._error = (
-                    f"Memory initialization or delivery failed ({type(exc).__name__})"
+                self._set_state(
+                    "unreachable",
+                    f"Memory service is unreachable ({type(exc).__name__})",
                 )
+                self._next_health = 0.0
                 logger.warning(
-                    "Managed memory operation failed error_type=%s", type(exc).__name__
+                    "Remote memory unavailable error_type=%s", type(exc).__name__
                 )
-                if self._process is not None and self._process.returncode is not None:
-                    await self._stop()
-            await asyncio.sleep(3)
+            self._wake.clear()
+            with suppress(TimeoutError):
+                async with asyncio.timeout(_CYCLE_SECONDS):
+                    await self._wake.wait()
 
-    async def _has_active_tasks(self) -> bool:
-        for status in ("pending", "running", "cancelling"):
-            result = await self.call("tasks.list", {"status": status, "limit": 1})
-            if result:
-                await asyncio.sleep(3)
-                return True
-        return False
-
-    async def _start(self, vlm: dict) -> None:
-        from astrbot.core.provider.shared_embedding import SharedEmbeddingServer
-
-        runtime = Path(os.environ.get("HAULBOT_MEMORY_RUNTIME_DIR", ""))
-        if not runtime.is_absolute() or not (runtime / "site-packages").is_dir():
-            raise ValueError("Bundled OpenViking runtime is unavailable")
-        provider = self.provider_manager.inst_map.get("haulbot_local_embedding")
-        if provider is None:
-            raise ValueError("The shared embedding provider is unavailable")
-        await provider.get_embedding("memory readiness")
-        self._embedding_server = SharedEmbeddingServer(provider)
-        await self._embedding_server.start()
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            port = listener.getsockname()[1]
-        identity_path = self.root / "identity.json"
-        if identity_path.is_file():
-            identity = json.loads(
-                await asyncio.to_thread(identity_path.read_text, encoding="utf-8")
+    async def _cycle(self) -> None:
+        self._config = self._settings()
+        identity = await self.identity.saved()
+        if not self._config["enabled"] or identity is None:
+            self._set_state(
+                "disabled" if not self._config["enabled"] else "no_identity"
             )
-        else:
-            identity = {
-                "root_key": secrets.token_urlsafe(48),
-                "seed": secrets.token_urlsafe(48),
-            }
-            await self._write_json(identity_path, identity)
-        config = {
-            "default_account": "haulbot",
-            "default_user": "owner",
-            "storage": {"workspace": str((self.root / "workspace").resolve())},
-            "server": {
-                "host": "127.0.0.1",
-                "port": port,
-                "root_api_key": identity["root_key"],
-                "auth_mode": "api_key",
-                "cors_origins": [],
-                "agent_evolution": {"enabled": True},
-                "executor_threads": 4,
-                "observability": {
-                    "usage_audit": {"enabled": True, "usage_retention_days": 366}
-                },
-            },
-            "embedding": {
-                "dense": {
-                    "provider": "openai",
-                    "model": "bge-small-zh-v1.5-f16",
-                    "api_key": self._embedding_server.token,
-                    "api_base": self._embedding_server.base_url,
-                    "dimension": 512,
-                    "input": "text",
-                    "encoding_format": "float",
-                    "batch_size": 16,
-                }
-            },
-            "vlm": vlm,
-        }
-        config_path = self.root / "runtime.json"
-        await self._write_json(config_path, config)
-        env = dict(os.environ)
-        env.update(
-            HAULBOT_MANAGED_MEMORY="1",
-            HAULBOT_MEMORY_IMPORT_DIR=str((self.root / "imports").resolve()),
-            PYTHONDONTWRITEBYTECODE="1",
-        )
-        log = await asyncio.to_thread((self.root / "runtime.log").open, "ab")
-        try:
-            self._process = await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-I",
-                "-S",
-                str(Path(__file__).with_name("worker.py")),
-                "--runtime",
-                str(runtime),
-                "--config",
-                str(config_path),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=log,
-                stderr=log,
-                env=env,
-                cwd=self.root,
-            )
-        finally:
-            log.close()
-        base = f"http://127.0.0.1:{port}"
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=4)
-        ) as http:
-            for _ in range(60):
-                if self._process.returncode is not None:
-                    raise RuntimeError("The bundled memory process exited")
-                try:
-                    async with http.get(base + "/health") as response:
-                        if response.status == 200:
-                            break
-                except (aiohttp.ClientError, TimeoutError):
-                    pass
-                await asyncio.sleep(1)
-            else:
-                raise TimeoutError("Memory readiness timed out")
-            headers = {"X-API-Key": identity["root_key"]}
-            async with http.get(
-                base + "/api/v1/admin/accounts/haulbot", headers=headers
-            ) as response:
-                exists = (
-                    response.status == 200
-                    and (await response.json()).get("status") == "ok"
-                )
-            if not exists:
-                async with http.post(
-                    base + "/api/v1/admin/accounts",
-                    headers=headers,
-                    json={
-                        "account_id": "haulbot",
-                        "admin_user_id": "owner",
-                        "seed": identity["seed"],
-                    },
-                ) as response:
-                    response.raise_for_status()
-            async with http.post(
-                base + "/api/v1/admin/accounts/haulbot/users/owner/key",
-                headers=headers,
-                json={"seed": identity["seed"]},
-            ) as response:
-                response.raise_for_status()
-                token = (await response.json())["result"]["user_key"]
-        client = MCPClient()
-        try:
-            await client.connect_to_server(
-                {
-                    "url": base + "/mcp",
-                    "type": "streamable_http",
-                    "headers": {"X-API-Key": token},
-                    "timeout": 15,
-                    "terminate_on_close": False,
-                },
-                "haulbot_memory",
-            )
-            await client.list_tools_and_save()
-            if "haulbot_manage" not in {tool.name for tool in client.tools}:
-                raise ValueError(
-                    "The bundled memory source has no HaulBot MCP integration"
-                )
-        except BaseException:
-            await client.cleanup()
-            raise
-        self._client = client
-        self._stopping = False
-
-    async def _write_json(self, path: Path, value: dict) -> None:
-        def write():
-            descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-                json.dump(value, stream)
-            path.chmod(0o600)
-
-        await asyncio.to_thread(write)
-
-    async def _restore_delivery_archives(self, cid: str, state: dict) -> dict:
-        """Convert installed task checkpoints only after proving their native archives."""
-        if "archives" in state:
-            return state
-        tasks = state.get("tasks")
-        if not isinstance(tasks, list) or any(
-            not isinstance(task_id, str) or not task_id.strip() or len(task_id) > 128
-            for task_id in tasks
-        ):
-            raise ValueError("Memory delivery checkpoint contains invalid task IDs")
-        tasks = list(dict.fromkeys(tasks))
-        sid = source_session_id(cid)
-        archives = []
-        for offset in range(0, len(tasks), 1000):
-            batch = tasks[offset : offset + 1000]
-            result = await self.call(
-                "tasks.receipts", {"session_id": sid, "task_ids": batch}
-            )
-            if not isinstance(result, list) or len(result) != len(batch):
-                raise ValueError("Memory returned incomplete task archive receipts")
-            receipts = {}
-            requested = set(batch)
-            for receipt in result:
-                if (
-                    not isinstance(receipt, dict)
-                    or not isinstance(receipt.get("task_id"), str)
-                    or receipt["task_id"] not in requested
-                    or receipt["task_id"] in receipts
-                    or receipt.get("session_id") != sid
-                    or not isinstance(receipt.get("archive_id"), str)
-                    or not re.fullmatch(r"archive_[0-9]+", receipt["archive_id"])
-                    or receipt.get("status") not in ("pending", "completed", "failed")
-                ):
-                    raise ValueError("Memory returned an invalid task archive receipt")
-                receipts[receipt["task_id"]] = receipt
-            for task_id in batch:
-                receipt = receipts[task_id]
-                archive = {"session_id": sid, "archive_id": receipt["archive_id"]}
-                if receipt["status"] != "completed" and archive not in archives:
-                    archives.append(archive)
-        restored = {key: value for key, value in state.items() if key != "tasks"}
-        restored["archives"] = archives
-        await self.db.insert_preference_or_update(
-            "haulbot_memory", cid, "delivery", restored
-        )
-        return restored
-
-    async def _deliver(self) -> None:
-        if self._model is None:
+            if self._http is not None:
+                await self._stop()
+            self._identity = None
             return
+        current = self._identity
+        if current is None or any(
+            current.get(name) != identity.get(name) for name in ("userId", "version")
+        ):
+            # Version or account changed: never reuse a connection with the old key.
+            await self._stop()
+        self._identity = identity
+        if self._http is None or time.monotonic() >= self._next_health:
+            await self._check_health(identity)
+            self._next_health = time.monotonic() + _HEALTH_INTERVAL_SECONDS
+        self._set_state("ready")
+        try:
+            await self._deliver(identity)
+        except Exception as exc:
+            self._error = f"Memory delivery failed ({type(exc).__name__})"
+            self._next_health = 0.0
+            logger.warning("Memory delivery failed error_type=%s", type(exc).__name__)
+
+    async def _check_health(self, identity: dict) -> None:
+        if self._http is None:
+            self._http = httpx.AsyncClient(
+                base_url=identity["endpoint"], timeout=_REQUEST_TIMEOUT_SECONDS
+            )
+            self._stopping = False
+        response = await self._http.get("/health")
+        body = response.json() if response.status_code == 200 else None
+        if not isinstance(body, dict) or body.get("healthy") is False:
+            raise ConnectionError("Memory health check failed")
+        status = await self._request("GET", "/api/v1/system/status")
+        if not isinstance(status, dict) or status.get("user") != identity["ovUserId"]:
+            raise PermissionError("Memory key does not belong to this account")
+        self._remote_version = str(body.get("version") or "") or None
+        if self._client is None:
+            client = MCPClient()
+            try:
+                await client.connect_to_server(
+                    {
+                        "url": identity["endpoint"] + "/mcp",
+                        "type": "streamable_http",
+                        "headers": {"X-API-Key": identity["apiKey"]},
+                        "timeout": _REQUEST_TIMEOUT_SECONDS,
+                        "terminate_on_close": False,
+                    },
+                    "haulbot_memory",
+                )
+                await client.list_tools_and_save()
+                if not {"search", "read"} <= {tool.name for tool in client.tools}:
+                    raise ValueError("The memory service has no search or read tool")
+            except BaseException:
+                await client.cleanup()
+                raise
+            self._client = client
+
+    async def _save_delivery(self, cid: str, state: dict) -> None:
+        await self.db.insert_preference_or_update(
+            "haulbot_memory", cid, "delivery", state
+        )
+
+    async def _commit_delivery(self, cid: str, sid: str, state: dict) -> None:
+        result = await self.commit(sid)
+        if result.get("archive_uri"):
+            archive_id = self.archive_id(sid, result["archive_uri"])
+            if archive_id is None:
+                raise ValueError("Memory returned an invalid archive receipt")
+            state["archives"] = [
+                *state["archives"],
+                {"session_id": sid, "archive_id": archive_id, "retries": 0},
+            ]
+        state["uncommitted"] = False
+        await self._save_delivery(cid, state)
+
+    async def _deliver(self, identity: dict) -> None:
+        owner = identity["userId"]
         records = await self.db.get_preferences(scope="haulbot_memory", key="delivery")
-        self._pending = 0
-        self._failed = 0
+        pending = failed = 0
         for record in records:
             cid = record.scope_id
-            state = await self._restore_delivery_archives(cid, dict(record.value))
+            sid = source_session_id(cid)
+            state = dict(record.value)
+            if state.get("owner") != owner:
+                # Archives and commits of another account are never polled or retried.
+                state = {
+                    "cursor": state.get("cursor", 0),
+                    "archives": [],
+                    "owner": owner,
+                }
+            if state.get("uncommitted"):
+                await self._commit_delivery(cid, sid, state)
             events = []
             cursor = state.get("cursor", 0)
             while True:
@@ -596,11 +515,11 @@ class MemoryManager:
                         open_turns.add(source.event_id)
                 if source.type != "turn.finished":
                     continue
-                turn_id = (source.payload or {}).get("turn_id")
-                open_turns.discard(turn_id)
+                open_turns.discard((source.payload or {}).get("turn_id"))
                 group.append(source)
                 if open_turns:
                     continue
+                messages = []
                 for finished in group:
                     turn_id = (finished.payload or {}).get("turn_id")
                     start = starts.get(turn_id)
@@ -611,71 +530,48 @@ class MemoryManager:
                         if start
                         else {}
                     )
-                    if permission.get("allowed") is True:
-                        messages = event_messages(
-                            events,
-                            turn_id,
-                            (finished.payload or {}).get("status", "failed"),
+                    if (
+                        permission.get("allowed") is True
+                        and permission.get("owner") == owner
+                    ):
+                        messages.extend(
+                            event_messages(
+                                events,
+                                turn_id,
+                                (finished.payload or {}).get("status", "failed"),
+                            )
                         )
-                        if messages:
-                            sid = source_session_id(cid)
-                            result = await self.call(
-                                "ingest_turn",
-                                {
-                                    "session_id": sid,
-                                    "messages": messages,
-                                },
-                            )
-                            archive = re.fullmatch(
-                                r"viking://user/owner/sessions/"
-                                + re.escape(sid)
-                                + r"/history/(archive_[0-9]+)",
-                                str(result.get("archive_uri")),
-                            )
-                            if archive is None or result.get("status") not in {
-                                "accepted",
-                                "pending",
-                                "completed",
-                                "failed",
-                            }:
-                                raise ValueError(
-                                    "Memory returned an invalid archive receipt"
-                                )
-                            receipt = {"session_id": sid, "archive_id": archive[1]}
-                            if (
-                                result["status"] != "completed"
-                                and receipt not in state["archives"]
-                            ):
-                                state["archives"] = [*state["archives"], receipt]
-                                await self.db.insert_preference_or_update(
-                                    "haulbot_memory", cid, "delivery", state
-                                )
+                if messages:
+                    await self.add_messages(sid, messages)
+                    state["uncommitted"] = True
                 state["cursor"] = source.seq
-                await self.db.insert_preference_or_update(
-                    "haulbot_memory", cid, "delivery", state
-                )
+                await self._save_delivery(cid, state)
+                if state.get("uncommitted"):
+                    await self._commit_delivery(cid, sid, state)
                 group = []
             archives = []
             for receipt in state["archives"]:
-                archive = await self.call("sessions.archive", receipt)
-                status = archive.get("status")
-                if archive.get("archive_id") != receipt["archive_id"] or status not in {
-                    "pending",
-                    "completed",
-                    "failed",
-                }:
-                    raise ValueError("Memory returned an invalid archive status")
-                if status == "failed":
-                    self._failed += 1
-                    archives.append(receipt)
-                elif status != "completed":
-                    self._pending += 1
-                    archives.append(receipt)
-            if archives != state["archives"]:
+                archive = await self.archive(sid, receipt["archive_id"])
+                if archive["status"] == "completed":
+                    continue
+                if (
+                    archive["status"] == "failed"
+                    and receipt.get("retries", 0) < _ARCHIVE_RETRIES
+                ):
+                    await self.retry_archive(
+                        sid, receipt["archive_id"], str(archive.get("messages_sha256"))
+                    )
+                    receipt = {**receipt, "retries": receipt.get("retries", 0) + 1}
+                    archive = {**archive, "status": "pending"}
+                if archive["status"] == "failed":
+                    failed += 1
+                else:
+                    pending += 1
+                archives.append(receipt)
+            if archives != state["archives"] or record.value != state:
                 state["archives"] = archives
-                await self.db.insert_preference_or_update(
-                    "haulbot_memory", cid, "delivery", state
-                )
+                await self._save_delivery(cid, state)
+        self._pending, self._failed = pending, failed
 
     async def _stop(self) -> None:
         self._stopping = True
@@ -689,19 +585,9 @@ class MemoryManager:
                 if self._client is not None:
                     await self._client.cleanup()
                     self._client = None
-                if self._process is not None:
-                    process = self._process
-                    if process.stdin is not None:
-                        process.stdin.close()
-                    try:
-                        await asyncio.wait_for(process.wait(), 12)
-                    except TimeoutError:
-                        process.kill()
-                        await process.wait()
-                    self._process = None
-                if self._embedding_server is not None:
-                    await self._embedding_server.close()
-                    self._embedding_server = None
+                if self._http is not None:
+                    await self._http.aclose()
+                    self._http = None
             finally:
                 for _ in range(acquired):
                     self._calls.release()

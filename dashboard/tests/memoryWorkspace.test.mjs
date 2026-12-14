@@ -21,8 +21,7 @@ const context = {
   require: () => ({ isAxiosError: (error) => Boolean(error?.isAxiosError) }),
 };
 vm.runInNewContext(compiled, context);
-const { createMemoryRequest, parseMemoryObject, memoryData, memoryError } =
-  context.exports;
+const { createMemoryRequest, memoryData, memoryError } = context.exports;
 
 test("superseded and cancelled reads cannot replace the current file selection", () => {
   const requests = createMemoryRequest();
@@ -33,12 +32,6 @@ test("superseded and cancelled reads cannot replace the current file selection",
   assert.equal(requests.current(second), true);
   requests.cancel();
   assert.equal(requests.current(second), false);
-});
-
-test("tool arguments accept JSON objects and reject arrays, null and malformed input", () => {
-  assert.equal(parseMemoryObject('{"city":"Shanghai","limit":3}').limit, 3);
-  for (const value of ["null", "[]", '"value"', "3", "{"])
-    assert.throws(() => parseMemoryObject(value));
 });
 
 test("backend failures remain failures and preserve safe response messages", () => {
@@ -91,14 +84,14 @@ test("the memory entry follows future tasks and all locales expose the complete 
         "utf8",
       ),
     );
-    assert.ok(
-      values.tabs.files && values.tabs.arranger && values.tabs.experiences,
-    );
-    assert.ok(
-      values.files.deleteConfirm &&
-        values.arranger.httpOnly &&
-        values.experiences.noOutcomes,
-    );
+    assert.deepEqual(Object.keys(values.tabs).sort(), [
+      "experiences",
+      "files",
+      "retrieval",
+    ]);
+    assert.ok(values.files.deleteConfirm && values.experiences.noOutcomes);
+    assert.equal(values.arranger, undefined);
+    assert.equal(values.stats, undefined);
   }
 });
 
@@ -199,19 +192,4 @@ test("appending list pages keeps prior rows and updates repeated URIs without du
   assert.equal(merged.length, 2);
   assert.equal(merged[0].name, "new");
   assert.equal(context.exports.appendMemoryPage(merged, []).length, 2);
-});
-
-test("activity data distinguishes a recorded zero from a missing date", () => {
-  const cells = context.exports.memoryActivityCells({
-    start_date: "2026-12-01",
-    end_date: "2026-12-03",
-    items: [
-      { date: "2026-12-01", count: 0 },
-      { date: "2026-12-03", count: 7 },
-    ],
-  });
-  assert.equal(cells.length, 3);
-  assert.equal(cells[0].count, 0);
-  assert.equal(cells[1].count, null);
-  assert.equal(cells[2].count, 7);
 });

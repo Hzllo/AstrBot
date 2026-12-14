@@ -9,6 +9,7 @@
 
     <TmsAccountCard />
     <TmsProviderNotice />
+    <MemoryNotice />
 
     <v-alert v-if="statsFailed" type="warning" variant="tonal" class="mb-4">
       {{ tm('metrics.loadFailed') }}
@@ -114,6 +115,7 @@ import OverviewSystemStats from '@/components/overview/OverviewSystemStats.vue';
 import VirtualPersonCard from '@/components/overview/VirtualPersonCard.vue';
 import TmsAccountCard from '@/components/overview/TmsAccountCard.vue';
 import TmsProviderNotice from '@/components/overview/TmsProviderNotice.vue';
+import MemoryNotice from '@/components/overview/MemoryNotice.vue';
 import type { StatsDailyUsage, StatsSystemResources as SystemStats } from '@/api/generated/openapi-v1';
 import AddNewPlatform from '@/components/platform/AddNewPlatform.vue';
 import ProviderConfigDialog from '@/components/chat/ProviderConfigDialog.vue';

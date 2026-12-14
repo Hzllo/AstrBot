@@ -1527,8 +1527,9 @@ class VirtualPersonService:
                         if receipt["task_id"] is None:
                             submitted = await retry_provider_request(
                                 "Virtual-person memory submission",
-                                lambda: manager.call(
-                                    "ingest_turn", copy.deepcopy(receipt["arguments"])
+                                lambda: manager.ingest(
+                                    receipt["arguments"]["session_id"],
+                                    copy.deepcopy(receipt["arguments"]["messages"]),
                                 ),
                                 max_attempts=3,
                                 log_error_details=False,
@@ -1596,27 +1597,16 @@ class VirtualPersonService:
         uri = receipt["archive_uri"]
         sid = receipt["arguments"]["session_id"]
         # The URI is a persisted native receipt; validate it before reading its archive.
-        match = re.fullmatch(
-            r"viking://user/owner/sessions/"
-            + re.escape(sid)
-            + r"/history/(archive_[0-9]+)",
-            str(uri),
-        )
-        if match is None:
+        archive_id = manager.archive_id(sid, uri)
+        if archive_id is None:
             raise _error("MEMORY_INVALID_RECEIPT")
         archive = await retry_provider_request(
             "Virtual-person memory receipt",
-            lambda: manager.call(
-                "sessions.archive", {"session_id": sid, "archive_id": match[1]}
-            ),
+            lambda: manager.archive(sid, archive_id),
             max_attempts=3,
             log_error_details=False,
         )
-        if (
-            archive.get("archive_id") != match[1]
-            or archive.get("status") not in {"pending", "completed", "failed"}
-            or not re.fullmatch(r"[0-9a-f]{64}", str(archive.get("messages_sha256")))
-        ):
+        if not re.fullmatch(r"[0-9a-f]{64}", str(archive.get("messages_sha256"))):
             raise _error("MEMORY_INVALID_RECEIPT")
         return archive
 
@@ -1629,13 +1619,10 @@ class VirtualPersonService:
         else:
             result = await retry_provider_request(
                 "Virtual-person memory retry",
-                lambda: manager.call(
-                    "tasks.retry",
-                    {
-                        "session_id": receipt["arguments"]["session_id"],
-                        "archive_id": archive["archive_id"],
-                        "messages_sha256": archive["messages_sha256"],
-                    },
+                lambda: manager.retry_archive(
+                    receipt["arguments"]["session_id"],
+                    archive["archive_id"],
+                    archive["messages_sha256"],
                 ),
                 max_attempts=3,
                 log_error_details=False,

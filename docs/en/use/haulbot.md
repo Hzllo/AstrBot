@@ -20,13 +20,13 @@ Open **Overview → below Quick Onboarding → Initialize my virtual persona**. 
 3. Select **Generate and save collected data** to stop collection, complete extraction and consolidation, then save automatically. Alternatively, **Review and save** the topics, profile, expression samples, sources, evidence dates and confidence states. Supported facts are preselected for memory. When no usable persona prompt was generated, save knowledge and memory first. A draft cannot be saved while a different model is selected. Saved tasks without a model require an explicit selection.
 4. Check **Persona, Work knowledge base, Long-term memory** separately. Interrupted outputs retain their counts and receipts and await retry. **Retry unfinished work** keeps successful batches and completed results, uses the model for this run, and does not collect more after choosing collected data. Memory stays shared on this device and disabled memory is not enabled automatically. See [WebUI: Initialize my virtual persona](./webui.md#virtual-person-initialization) for review, cancellation, exit and recovery behavior.
 
-## Long-term memory models
+## Long-term memory service
 
-Memory extraction follows the selected configuration profile's default model and supports OpenAI-compatible Chat Completions and Responses. It starts with **Default configuration**; select another profile on the Long-term Memory page when needed. The installer supplies the shared local embedding model, while extraction uses your existing model service configuration.
+Long-term memory connects to a remote OpenViking service. Its extraction and embedding models are configured on the server and do not follow your local default chat model. The address and your personal key are issued at TMS sign-in and removed on sign-out. When the service is unreachable, replies continue and recall waits at most 3 seconds; after 3 consecutive failures recall pauses for 60 seconds. Conversations queue locally meanwhile and are submitted after recovery.
 
-Long-term memory follows HaulBot's existing conversation admission rules. Authorized conversations entering the native main Agent, including internal chat and Feishu private/group chats, recall memory before a request and submit extraction asynchronously through MCP after the turn. OpenViking decides whether to create memories; a retrieval count does not indicate that a new memory was written.
+Long-term memory follows HaulBot's existing conversation admission rules. Authorized conversations entering the native main Agent, including internal chat and Feishu private/group chats, recall memory through MCP before a request and submit extraction asynchronously through the official session API after the turn. OpenViking decides whether to create memories; a retrieval count does not indicate that a new memory was written.
 
-These conversations share the existing single-user memory store across channels and bots, while source conversations remain separately archived. The memory switch controls automatic recall and capture; persona tool selection controls explicit memory tools. Capture starts with new turns, without importing past conversations automatically.
+These conversations share the signed-in account's memory store across channels and bots, while source conversations remain separately archived. The memory switch controls automatic recall and capture; persona tool selection controls explicit memory tools. Capture starts with new turns, without importing past conversations automatically.
 
 ## Theme and plugin version requirements
 

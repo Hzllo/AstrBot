@@ -1870,7 +1870,9 @@ async def test_plugin_view_list_issues_a_scoped_icon_url(
     assert response.headers["x-content-type-options"] == "nosniff"
     assert "sandbox" in response.headers["content-security-policy"]
 
-    other_page = icon_url.replace(f"/views/{PLUGIN_PAGE_DEMO_PAGE_NAME}/", "/views/other/")
+    other_page = icon_url.replace(
+        f"/views/{PLUGIN_PAGE_DEMO_PAGE_NAME}/", "/views/other/"
+    )
     assert (await client.get(other_page)).status_code == 401
     asset_url = icon_url.replace("/icon/", "/_t/") + "/app.js"
     assert (await client.get(asset_url)).status_code == 401
@@ -1880,7 +1882,13 @@ async def test_plugin_view_list_issues_a_scoped_icon_url(
 
 @pytest.mark.parametrize(
     "icon_path",
-    ["missing.svg", "../outside.svg", "C:/outside.svg", "pages/bridge-demo/app.js", "linked.svg"],
+    [
+        "missing.svg",
+        "../outside.svg",
+        "C:/outside.svg",
+        "pages/bridge-demo/app.js",
+        "linked.svg",
+    ],
 )
 @pytest.mark.asyncio
 async def test_plugin_view_icon_rejects_unavailable_files(
@@ -1902,7 +1910,9 @@ async def test_plugin_view_icon_rejects_unavailable_files(
                 pytest.skip("symlink creation is not permitted on this platform")
             raise
 
-    registered_plugin_page.views = [ViewSpec(name=PLUGIN_PAGE_DEMO_PAGE_NAME, icon=icon_path)]
+    registered_plugin_page.views = [
+        ViewSpec(name=PLUGIN_PAGE_DEMO_PAGE_NAME, icon=icon_path)
+    ]
     client = app.test_client()
     view = await client.get(
         f"/api/v1/plugins/{PLUGIN_PAGE_DEMO_NAME}/views/{PLUGIN_PAGE_DEMO_PAGE_NAME}",
@@ -4218,6 +4228,105 @@ async def test_tms_login_installs_read_only_masked_providers(
     # Reloading a user provider must keep the builtin instances alive.
     await pm.reload({"id": "user-provider", "enable": False})
     assert "tms_managed/resp-model" in pm.inst_map
+
+
+_FAKE_MEMORY_KEY = "fake-memory-key-0123456789"
+
+
+def _memory_section(**overrides) -> dict:
+    return {
+        "available": True,
+        "reason": None,
+        # Unroutable on purpose; the memory health check is replaced below.
+        "endpoint": "http://127.0.0.1:9",
+        "account": "haulgo-test",
+        "userId": f"tms-{_FAKE_TMS_USER['userId']}",
+        "apiKey": _FAKE_MEMORY_KEY,
+        "version": "1",
+        "contributeToTeam": True,
+        "canWithdrawTeam": False,
+        **overrides,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bootstrap_response", "saved_user_id", "keeps_identity"),
+    [
+        (
+            lambda: httpx.Response(
+                200, json={**_bootstrap_body(), "memory": _memory_section()}
+            ),
+            None,
+            True,
+        ),
+        (
+            lambda: httpx.Response(
+                200,
+                json={
+                    **_bootstrap_body(),
+                    "memory": {"available": False, "reason": "MEMORY_UNAVAILABLE"},
+                },
+            ),
+            _FAKE_TMS_USER["userId"],
+            False,
+        ),
+        (lambda: httpx.Response(502), _FAKE_TMS_USER["userId"], True),
+        (lambda: httpx.Response(403), "another-user", False),
+        (
+            lambda: httpx.Response(
+                200, json={**_bootstrap_body(), "memory": _memory_section(apiKey="")}
+            ),
+            None,
+            False,
+        ),
+    ],
+)
+async def test_tms_login_memory_identity_outcomes(
+    app: FastAPIAppAdapter,
+    core_lifecycle_td: AstrBotCoreLifecycle,
+    fake_tms,
+    tms_provider_cleanup,
+    monkeypatch: pytest.MonkeyPatch,
+    bootstrap_response,
+    saved_user_id,
+    keeps_identity,
+):
+    from astrbot.core.memory.identity import MEMORY_IDENTITY_PREF_KEY
+
+    memory = core_lifecycle_td.memory_manager
+    monkeypatch.setattr(
+        memory, "_check_health", AsyncMock(side_effect=ConnectionError("offline"))
+    )
+    await memory.identity.clear()
+    if saved_user_id:
+        fake_tms.bootstrap_response = lambda: httpx.Response(
+            200, json={**_bootstrap_body(), "memory": _memory_section()}
+        )
+        await _tms_login(app)
+        saved = await sp.global_get(MEMORY_IDENTITY_PREF_KEY, None)
+        await sp.global_put(
+            MEMORY_IDENTITY_PREF_KEY, {**saved, "userId": saved_user_id}
+        )
+    fake_tms.bootstrap_response = bootstrap_response
+
+    response, data = await _tms_login(app)
+
+    # Memory never blocks login and its key never reaches the browser.
+    assert response.status_code == 200, data
+    assert _FAKE_MEMORY_KEY not in str(data)
+    saved = await memory.identity.saved()
+    assert (saved is not None) is keeps_identity
+    if saved is not None:
+        assert saved["apiKey"] == _FAKE_MEMORY_KEY
+        assert saved["ovUserId"] == f"tms-{_FAKE_TMS_USER['userId']}"
+        assert saved["contributeToTeam"] is True
+
+    token = data["data"]["token"]
+    await app.test_client().post(
+        "/api/v1/auth/logout", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert await memory.identity.saved() is None
 
 
 @pytest.mark.asyncio

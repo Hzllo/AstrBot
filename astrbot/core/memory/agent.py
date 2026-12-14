@@ -11,6 +11,9 @@ from astrbot.core.agent.message import TextPart
 from astrbot.core.agent.tool import FunctionTool
 from astrbot.core.platform.astr_message_event import RETRIEVAL_QUERY_EXTRA
 
+# Recall never delays a reply by more than this; a slower memory service is skipped.
+RECALL_TIMEOUT_SECONDS = 3
+
 if TYPE_CHECKING:
     from astrbot.core.platform.astr_message_event import AstrMessageEvent
     from astrbot.core.provider.entities import ProviderRequest
@@ -70,25 +73,19 @@ class MemoryTool(FunctionTool):
             operation_id = "remember:" + hashlib.sha256(source.encode()).hexdigest()
             from .capture import redact, source_session_id
 
-            result = await manager.call(
-                "ingest_turn",
-                {
-                    "session_id": source_session_id(operation_id),
-                    "messages": [
-                        {
-                            "source_id": operation_id,
-                            "role": "user",
-                            "parts": [{"type": "text", "text": redact(text)}],
-                        }
-                    ],
-                },
+            result = await manager.ingest(
+                source_session_id(operation_id),
+                [
+                    {
+                        "source_id": operation_id,
+                        "role": "user",
+                        "parts": [{"type": "text", "text": redact(text)}],
+                    }
+                ],
             )
             return json.dumps(result, ensure_ascii=False)
         if self.operation == "read":
-            return json.dumps(
-                await manager.call("files.read", {"uri": arguments["uri"]}),
-                ensure_ascii=False,
-            )
+            return await manager.raw_tool("read", {"uri": str(arguments["uri"])})
         return await manager.raw_tool(
             "search",
             {
@@ -131,6 +128,7 @@ async def apply_memory(
                 "max_tokens": 1800,
                 "limit": 8,
             },
+            timeout=RECALL_TIMEOUT_SECONDS,
         )
         text = "\n".join(
             part.text

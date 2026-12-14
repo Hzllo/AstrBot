@@ -72,25 +72,24 @@ async def admission_host(tmp_path, monkeypatch, database, request):
         database,
     )
     memory._state = "ready"
-    memory._model = {"id": "offline"}
+    memory._http = MagicMock()
+    memory._identity = {"userId": "1", "ovUserId": "tms-1", "apiKey": "k"}
+    memory.identity.saved = AsyncMock(return_value=memory._identity)
+    memory.add_messages = AsyncMock()
+    memory.commit = AsyncMock(
+        side_effect=lambda sid: {
+            "status": "accepted",
+            "task_id": "fixture-native-task",
+            "archive_uri": f"viking://user/tms-1/sessions/{sid}/history/archive_001",
+        }
+    )
+    memory.archive = AsyncMock(
+        return_value={"archive_id": "archive_001", "status": "completed"}
+    )
 
     async def mcp_response(name, arguments, timeout):
-        if name == "search":
-            text = "Fixture memory"
-        else:
-            assert name == "haulbot_manage"
-            assert arguments["operation"] == "ingest_turn"
-            sid = arguments["arguments"]["session_id"]
-            text = json.dumps(
-                {
-                    "session_id": sid,
-                    "status": "completed",
-                    "task_id": "fixture-native-task",
-                    "archive_uri": f"viking://user/owner/sessions/{sid}/history/archive_001",
-                    "archived": True,
-                }
-            )
-        return CallToolResult(content=[TextContent(type="text", text=text)])
+        assert name == "search"
+        return CallToolResult(content=[TextContent(type="text", text="Fixture memory")])
 
     client = SimpleNamespace(
         call_tool_with_reconnect=AsyncMock(side_effect=mcp_response)
@@ -170,7 +169,7 @@ async def admission_host(tmp_path, monkeypatch, database, request):
             input, admit=partial(admit_agent_input, context, input)
         )
         result = await asyncio.wait_for(turn.result(), 10)
-        await memory._deliver()
+        await memory._deliver(memory._identity)
         return result
 
     yield SimpleNamespace(
@@ -195,13 +194,10 @@ async def test_authorized_native_turn_recalls_and_captures_memory(admission_host
     result = await host.dispatch(source)
     assert result is not None and result.text == "Offline reply", result
     calls = host.client.call_tool_with_reconnect.await_args_list
-    assert [call.args[0] for call in calls] == ["search", "haulbot_manage"]
-    assert calls[1].args[1]["operation"] == "ingest_turn"
-    arguments = calls[1].args[1]["arguments"]
-    assert {message["role"] for message in arguments["messages"]} == {
-        "user",
-        "assistant",
-    }
+    assert [call.args[0] for call in calls] == ["search"]
+    host.memory.commit.assert_awaited_once()
+    messages = host.memory.add_messages.await_args.args[1]
+    assert {message["role"] for message in messages} == {"user", "assistant"}
 
 
 @pytest.mark.asyncio
@@ -223,6 +219,7 @@ async def test_transport_rejects_untrusted_sources_before_memory(
         host.event(kind, **changes)
     host.provider.text_chat.assert_not_awaited()
     host.client.call_tool_with_reconnect.assert_not_awaited()
+    host.memory.add_messages.assert_not_awaited()
     assert await host.database.get_preferences(scope="haulbot_memory") == []
 
 
@@ -244,6 +241,7 @@ async def test_existing_pipeline_rejections_never_reach_memory(
     assert await host.dispatch(source) is None
     host.provider.text_chat.assert_not_awaited()
     host.client.call_tool_with_reconnect.assert_not_awaited()
+    host.memory.add_messages.assert_not_awaited()
     assert await host.database.get_preferences(scope="haulbot_memory") == []
 
 
@@ -269,7 +267,8 @@ async def test_persona_tool_selection_remains_effective_while_automatic_memory_r
     } == set(selection)
     assert [
         call.args[0] for call in host.client.call_tool_with_reconnect.await_args_list
-    ] == ["search", "haulbot_manage"]
+    ] == ["search"]
+    host.memory.add_messages.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -282,6 +281,7 @@ async def test_global_memory_switch_keeps_normal_chat_but_disables_recall_and_ca
     assert result is not None and result.text == "Offline reply"
     host.provider.text_chat.assert_awaited_once()
     host.client.call_tool_with_reconnect.assert_not_awaited()
+    host.memory.add_messages.assert_not_awaited()
     records = await host.database.get_preferences(
         scope="haulbot_memory", key="delivery"
     )

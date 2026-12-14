@@ -340,12 +340,56 @@ class MemoryFixture:
 
 
 def enable_memory(host):
+    """Serve the official session API from the fixture's operation vocabulary."""
     remote = MemoryFixture()
     manager = MemoryManager(
         SimpleNamespace(), host.acm, host.core.provider_manager, host.db
     )
+    pending = {}
+
+    async def handle(request):
+        _, sid, *rest = request.url.path.removeprefix("/api/v1/").split("/")
+        body = json.loads(request.content or b"{}")
+        if rest == ["messages", "batch"]:
+            pending.setdefault(sid, []).extend(
+                {
+                    "source_id": message["source_message_ids"][0],
+                    "role": message["role"],
+                    "parts": message["parts"],
+                    "created_at": message["created_at"],
+                }
+                for message in body["messages"]
+            )
+            return httpx.Response(200, json={"status": "ok", "result": {}})
+        if rest == ["commit"]:
+            operation = "ingest_turn"
+            arguments = {"session_id": sid, "messages": pending.pop(sid, [])}
+        elif rest[-1] == "retry":
+            operation = "tasks.retry"
+            arguments = {
+                "session_id": sid,
+                "archive_id": rest[1],
+                "messages_sha256": body["expected_messages_sha256"],
+            }
+        else:
+            operation = "sessions.archive"
+            arguments = {"session_id": sid, "archive_id": rest[1]}
+        result = await remote.call_tool_with_reconnect(
+            "haulbot_manage", {"operation": operation, "arguments": arguments}, None
+        )
+        if result.isError:
+            error = {"code": "INVALID_ARGUMENT", "message": "rejected"}
+            return httpx.Response(400, json={"status": "error", "error": error})
+        return httpx.Response(
+            200,
+            json={"status": "ok", "result": json.loads(result.content[0].text)},
+        )
+
     manager._state = "ready"
-    manager._client = remote
+    manager._identity = {"userId": "tms-user", "ovUserId": "owner", "apiKey": "k"}
+    manager._http = httpx.AsyncClient(
+        transport=httpx.MockTransport(handle), base_url="http://memory.test"
+    )
     host.core.memory_manager = manager
     return remote
 

@@ -34,7 +34,6 @@ const editorLoadFailed = ref(false);
 const revision = ref<string>();
 const editable = ref(true);
 const isNew = ref(false);
-const upload = ref<HTMLInputElement>();
 const listRequest = createMemoryRequest();
 const fileRequest = createMemoryRequest();
 let active = true;
@@ -175,25 +174,6 @@ async function remove(item: MemoryFile) {
     if (active) busy.value = false;
   }
 }
-async function importFile(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  if (!file) return;
-  busy.value = true;
-  error.value = "";
-  try {
-    memoryData(await memoryApi.importFile(file));
-    if (active) {
-      await load();
-      notice.value = t("files.imported");
-    }
-  } catch (err) {
-    if (active) error.value = memoryError(err, t("requestFailed"));
-  } finally {
-    input.value = "";
-    if (active) busy.value = false;
-  }
-}
 function search() {
   void load(uri.value, Boolean((query.value || "").trim()));
 }
@@ -219,20 +199,6 @@ onBeforeUnmount(() => {
         @click="newFile"
         >{{ t("files.new") }}</v-btn
       >
-      <v-btn
-        variant="text"
-        prepend-icon="mdi-upload"
-        :loading="busy"
-        @click="upload?.click()"
-        >{{ t("files.import") }}</v-btn
-      >
-      <input
-        ref="upload"
-        type="file"
-        accept=".txt,.md,.pdf,.docx,.csv,.json"
-        hidden
-        @change="importFile"
-      />
       <v-spacer />
       <v-btn
         variant="text"

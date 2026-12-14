@@ -5937,31 +5937,6 @@ paths:
           $ref: '#/components/responses/Error'
       security:
       - BearerAuth: []
-  /api/v1/memory/import:
-    post:
-      tags:
-      - Long-term Memory
-      summary: Import File
-      operationId: importMemoryFile
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
-        '401':
-          $ref: '#/components/responses/Error'
-      security:
-      - BearerAuth: []
-      requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              type: object
-              required:
-              - file
-              properties:
-                file:
-                  type: string
-                  format: binary
   /api/v1/memory/search:
     post:
       tags:
@@ -5974,183 +5949,6 @@ paths:
             schema:
               $ref: '#/components/schemas/MemorySearchRequest'
         required: true
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          $ref: '#/components/responses/Error'
-      security:
-      - BearerAuth: []
-  /api/v1/memory/sources:
-    get:
-      tags:
-      - Long-term Memory
-      summary: Sources
-      operationId: listMemorySources
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
-        '401':
-          $ref: '#/components/responses/Error'
-      security:
-      - BearerAuth: []
-    post:
-      tags:
-      - Long-term Memory
-      summary: Save Source
-      operationId: saveMemorySource
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/MemorySourceRequest'
-        required: true
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          $ref: '#/components/responses/Error'
-      security:
-      - BearerAuth: []
-  /api/v1/memory/sources/validate:
-    post:
-      tags:
-      - Long-term Memory
-      summary: Validate Source
-      operationId: validateMemorySource
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/MemorySourceRequest'
-        required: true
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          $ref: '#/components/responses/Error'
-      security:
-      - BearerAuth: []
-  /api/v1/memory/sources/{name}:
-    delete:
-      tags:
-      - Long-term Memory
-      summary: Delete Source
-      operationId: deleteMemorySource
-      parameters:
-      - name: name
-        in: path
-        required: true
-        schema:
-          type: string
-          title: Name
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          $ref: '#/components/responses/Error'
-      security:
-      - BearerAuth: []
-  /api/v1/memory/sources/{name}/sync:
-    post:
-      tags:
-      - Long-term Memory
-      summary: Sync Source
-      operationId: syncMemorySource
-      parameters:
-      - name: name
-        in: path
-        required: true
-        schema:
-          type: string
-          title: Name
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          $ref: '#/components/responses/Error'
-      security:
-      - BearerAuth: []
-  /api/v1/memory/mounts:
-    get:
-      tags:
-      - Long-term Memory
-      summary: Mounts
-      operationId: listMemoryMounts
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
-        '401':
-          $ref: '#/components/responses/Error'
-      security:
-      - BearerAuth: []
-    post:
-      tags:
-      - Long-term Memory
-      summary: Mount
-      operationId: mountMemoryContext
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/MemoryMountRequest'
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          $ref: '#/components/responses/Error'
-      security:
-      - BearerAuth: []
-    delete:
-      tags:
-      - Long-term Memory
-      summary: Unmount
-      operationId: unmountMemoryContext
-      parameters:
-      - name: uri
-        in: query
-        required: true
-        schema:
-          type: string
-          maxLength: 2048
-          title: Uri
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -6224,19 +6022,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          $ref: '#/components/responses/Error'
-      security:
-      - BearerAuth: []
-  /api/v1/memory/stats:
-    get:
-      tags:
-      - Long-term Memory
-      summary: Memory Statistics
-      operationId: getMemoryStats
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
         '401':
           $ref: '#/components/responses/Error'
       security:
@@ -6898,34 +6683,6 @@ components:
       - uri
       - content
       title: MemoryFileWriteRequest
-    MemoryMountRequest:
-      properties:
-        node_uri:
-          type: string
-          maxLength: 2048
-          minLength: 1
-          title: Node Uri
-        tool_uri:
-          type: string
-          maxLength: 2048
-          minLength: 1
-          title: Tool Uri
-        arguments:
-          additionalProperties: true
-          type: object
-          title: Arguments
-        title:
-          type: string
-          maxLength: 256
-          minLength: 1
-          title: Title
-          default: Context
-      additionalProperties: false
-      type: object
-      required:
-      - node_uri
-      - tool_uri
-      title: MemoryMountRequest
     MemorySearchRequest:
       properties:
         query:
@@ -6943,42 +6700,11 @@ components:
         enabled:
           type: boolean
           title: Enabled
-        profile_id:
-          type: string
-          maxLength: 128
-          minLength: 1
-          title: Profile Id
-          default: default
       additionalProperties: false
       type: object
       required:
       - enabled
       title: MemorySettingsRequest
-    MemorySourceRequest:
-      properties:
-        name:
-          type: string
-          maxLength: 64
-          minLength: 1
-          pattern: ^[\w-]+$
-          title: Name
-        url:
-          type: string
-          maxLength: 2048
-          minLength: 1
-          title: Url
-        headers:
-          additionalProperties:
-            type: string
-          type: object
-          maxProperties: 32
-          title: Headers
-      additionalProperties: false
-      type: object
-      required:
-      - name
-      - url
-      title: MemorySourceRequest
     MemoryRetrievalRequest:
       additionalProperties: false
       properties:
@@ -6987,8 +6713,6 @@ components:
           enum:
           - find
           - search
-          - grep
-          - glob
           title: Mode
           type: string
         query:
@@ -7018,10 +6742,6 @@ components:
           minimum: 1
           title: Limit
           type: integer
-        case_insensitive:
-          default: false
-          title: Case Insensitive
-          type: boolean
       required:
       - query
       title: MemoryRetrievalRequest

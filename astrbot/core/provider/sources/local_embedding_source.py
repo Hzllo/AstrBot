@@ -1,4 +1,4 @@
-"""The bundled BGE model shared by knowledge bases and OpenViking."""
+"""The bundled BGE model shared by knowledge bases and virtual persons."""
 
 import asyncio
 import hashlib
