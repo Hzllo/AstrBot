@@ -306,17 +306,26 @@ test("polling rebaselines after a gap greater than 24 hours", async (t) => {
   const cursor = s.now - 86_400_001;
   s.worker.state.set("cursor", cursor);
   s.messages.push(pollingMessage("om_stale", s.now - 60_000));
+  const source = { chat_id: "oc_friend", chat_type: "p2p", peer_id: "ou_friend" };
+  s.worker.state.add({
+    ...source,
+    message_id: "om_backlog",
+    bot_id: "bot_private",
+    activation_at: s.worker.routeFor(source).activated_at,
+  });
   await s.worker.start();
+  const rebased = s.worker.state.get("cursor");
+  await s.tick();
+  assert.equal(s.worker.state.inboundStatus("om_backlog"), "cancelled");
   assert.equal(s.worker.running, true);
   assert.equal(s.worker.status().status, "running");
-  const rebased = s.worker.state.get("cursor");
   assert.ok(rebased > cursor + 86_400_000);
   assert.ok(s.searches.every(({ start }) => start >= rebased - 901_000));
   assert.equal(s.events.filter(({ event }) => event === "inbound").length, 0);
   const warning = s.events.find(({ event }) => event === "warning");
   assert.match(
     warning.data.message,
-    new RegExp(`from ${new Date(cursor).toISOString()} to ${new Date(rebased).toISOString()}`),
+    new RegExp(`from ${new Date(cursor).toISOString()} to ${new Date(rebased).toISOString()} and cancelled 1 pending messages`),
   );
 });
 

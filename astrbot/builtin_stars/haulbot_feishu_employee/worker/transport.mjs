@@ -787,10 +787,13 @@ export class FeishuWorker {
     const cursor = this.state.get("cursor", now);
     if (!baseline && !(cursor >= now - 86400000)) {
       // Older or unreadable cursors restart from the first-start baseline instead of stopping the employee.
+      const cancelled = this.state.cancelPending(
+        "Polling gap exceeded 24 hours; backlog was not replied to",
+      );
       this.notify("warning", {
         message: `Feishu polling gap exceeded 24 hours; skipped messages from ${
           Number.isFinite(cursor) ? new Date(cursor).toISOString() : "unknown"
-        } to ${new Date(now).toISOString()}`,
+        } to ${new Date(now).toISOString()} and cancelled ${cancelled} pending messages`,
       });
       baseline = true;
     }

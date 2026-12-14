@@ -47,6 +47,13 @@ export class TransportState {
       .all()
       .map((row) => JSON.parse(row.payload));
   }
+  cancelPending(error) {
+    return Number(
+      this.db
+        .prepare("UPDATE inbox SET status='cancelled',error=? WHERE status='pending'")
+        .run(error).changes,
+    );
+  }
   configureRoutes(activations, isActive) {
     this.db.exec("BEGIN IMMEDIATE");
     try {
