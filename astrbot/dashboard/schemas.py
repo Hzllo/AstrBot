@@ -42,11 +42,6 @@ class EnabledPatch(BaseModel):
     enabled: bool
 
 
-class MemorySettingsRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    enabled: bool
-
-
 class VirtualPersonStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider_id: str = Field(min_length=1, max_length=128)

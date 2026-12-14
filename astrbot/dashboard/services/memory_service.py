@@ -63,19 +63,12 @@ class MemoryService:
     async def status(self) -> dict:
         value = self.manager.status()
         return {
-            "enabled": value["enabled"],
             "state": value["state"],
-            "endpoint": value.get("endpoint"),
             "account": value.get("account"),
-            "version": value.get("runtime_version"),
             "pending_count": value.get("pending", 0),
             "failed_count": value.get("failed", 0),
             "error": value.get("last_error"),
         }
-
-    async def settings(self, enabled: bool) -> dict:
-        await self.manager.configure(enabled=enabled)
-        return await self.status()
 
     def _matches(self, result: Any) -> list[dict]:
         items = []

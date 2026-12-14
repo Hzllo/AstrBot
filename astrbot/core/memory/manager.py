@@ -53,9 +53,10 @@ class MemoryOperationError(ValueError):
 class MemoryManager:
     """Manage optional memory without changing chat or knowledge-base ownership.
 
-    States: ``disabled`` (switched off), ``no_identity`` (no key from the
-    bootstrap), ``unreachable`` (the remote service failed its health check)
-    and ``ready``.
+    Whether memory is on comes only from the bootstrap (``memory.available``).
+    States: ``no_identity`` (no key from the bootstrap or the first check is
+    still running), ``unreachable`` (the remote service failed its health
+    check) and ``ready``.
     """
 
     def __init__(self, context, config_manager, provider_manager, db) -> None:
@@ -82,16 +83,10 @@ class MemoryManager:
         self._run_id = secrets.token_hex(12)
         self._pending = 0
         self._failed = 0
-        self._config = self._settings()
-
-    def _settings(self) -> dict:
-        settings = self.config_manager.default_conf.get("long_term_memory", {})
-        return {"enabled": bool(settings.get("enabled", True))}
 
     def status(self) -> dict:
         identity = self._identity or {}
         return {
-            **self._config,
             "state": self._state,
             "pending": self._pending,
             "failed": self._failed,
@@ -127,19 +122,6 @@ class MemoryManager:
         for tool in getattr(self, "_tools", []):
             tool.active = state == "ready"
 
-    async def configure(self, enabled: bool) -> dict:
-        if type(enabled) is not bool or self._closed:
-            raise ValueError("Invalid memory configuration")
-        self._config = {"enabled": enabled}
-        config = self.config_manager.default_conf
-        config["long_term_memory"] = dict(self._config)
-        await config.save_config_async()
-        if not enabled:
-            self._set_state("disabled")
-            await self._stop()
-        self.wake()
-        return self.status()
-
     async def capture_permission(
         self, writer: ConversationEventWriter, *, prompt: str | None = None
     ) -> dict:
@@ -155,7 +137,7 @@ class MemoryManager:
             )
         identity = await self.identity.saved()
         permission = {
-            "allowed": self._config["enabled"] and identity is not None,
+            "allowed": identity is not None,
             # Only the connection that owned the turn may ever receive it.
             "owner": delivery_owner(identity) if identity else None,
             "version": 2,
@@ -193,7 +175,6 @@ class MemoryManager:
         if (
             self._closed
             or self._stopping
-            or not self._config["enabled"]
             or self._state != "ready"
             or self._http is None
         ):
@@ -380,12 +361,9 @@ class MemoryManager:
                     await self._wake.wait()
 
     async def _cycle(self) -> None:
-        self._config = self._settings()
         identity = await self.identity.saved()
-        if not self._config["enabled"] or identity is None:
-            self._set_state(
-                "disabled" if not self._config["enabled"] else "no_identity"
-            )
+        if identity is None:
+            self._set_state("no_identity")
             if self._http is not None:
                 await self._stop()
             self._identity = None

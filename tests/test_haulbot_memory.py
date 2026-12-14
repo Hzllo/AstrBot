@@ -27,7 +27,7 @@ IDENTITY = {
 
 
 def manager(tmp_path, database=None):
-    config = {"long_term_memory": {"enabled": True}}
+    config = {}
     config_manager = SimpleNamespace(default_conf=config)
     result = MemoryManager(MagicMock(), config_manager, None, database or MagicMock())
     result._state = "ready"
@@ -112,18 +112,13 @@ def test_secret_redaction_and_stable_source_session():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "enabled,identity,allowed",
-    [
-        (True, IDENTITY, True),
-        (False, IDENTITY, False),
-        (True, None, False),
-    ],
+    "identity,allowed",
+    [(IDENTITY, True), (None, False)],
 )
 async def test_admitted_turn_records_consent_and_owning_account_before_start(
-    tmp_path, database, enabled, identity, allowed
+    tmp_path, database, identity, allowed
 ):
     memory = manager(tmp_path, database)
-    memory._config["enabled"] = enabled
     memory.identity.saved = AsyncMock(return_value=identity)
     writer = SimpleNamespace(cid="cid", head_seq=7)
     permission = await memory.capture_permission(writer)
@@ -189,14 +184,11 @@ async def test_recalled_context_is_temporary_and_keeps_selected_tools(tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "enabled,state",
-    [(False, "ready"), (True, "no_identity"), (True, "unreachable")],
+    "state",
+    ["no_identity", "unreachable"],
 )
-async def test_disabled_or_unready_memory_skips_recall_and_tool_calls(
-    tmp_path, enabled, state
-):
+async def test_unready_memory_skips_recall_and_tool_calls(tmp_path, state):
     memory = manager(tmp_path)
-    memory._config["enabled"] = enabled
     memory._state = state
     client = SimpleNamespace(call_tool_with_reconnect=AsyncMock())
     memory._client = client

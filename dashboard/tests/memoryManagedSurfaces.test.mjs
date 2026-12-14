@@ -84,7 +84,7 @@ test("managed MCP services cannot be selected, edited, toggled or deleted with o
   });
   assert.equal(
     summary({ ...builtin, url: "https://memory.example/mcp" }),
-    "https://memory.example/mcp",
+    "mcp.builtin",
   );
   assert.equal(summary(builtin), "mcp.builtin");
   component.methods.toggleSelectAll.call(instance);
@@ -160,7 +160,7 @@ test("both retrieval modes send the requested scope and limit and open results w
 test("home memory notice shows only when unreachable and refreshes until unmounted", async () => {
   const file = new URL("../src/components/overview/MemoryNotice.vue", import.meta.url);
   const { descriptor } = parse(fs.readFileSync(file, "utf8"));
-  assert.match(descriptor.template.content, /status\.state === 'unreachable'/);
+  assert.match(descriptor.template.content, /status\?\.state === 'unreachable'/);
   const ast = source("../src/components/overview/MemoryNotice.vue");
   const code = ast.statements
     .filter((statement) => !ts.isImportDeclaration(statement))

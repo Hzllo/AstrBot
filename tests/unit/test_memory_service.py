@@ -85,7 +85,6 @@ async def test_memory_management_requires_existing_dashboard_login():
 async def test_status_reports_remote_service_without_credentials():
     manager = SimpleNamespace(
         status=lambda: {
-            "enabled": True,
             "state": "unreachable",
             "pending": 2,
             "failed": 1,
@@ -97,11 +96,8 @@ async def test_status_reports_remote_service_without_credentials():
     )
     result = await MemoryService(SimpleNamespace(memory_manager=manager)).status()
     assert result == {
-        "enabled": True,
         "state": "unreachable",
-        "endpoint": "https://memory.test",
         "account": "haulgo-test",
-        "version": "0.5.8",
         "pending_count": 2,
         "failed_count": 1,
         "error": "Memory service is unreachable (ConnectError)",
@@ -312,29 +308,25 @@ async def test_native_error_codes_preserve_http_semantics_without_raw_details(
 
 
 @pytest.mark.parametrize(
-    "state,enabled,endpoint",
+    "state,endpoint",
     [
-        ("ready", True, "https://memory.test"),
-        ("disabled", False, None),
-        ("unreachable", True, "https://memory.test"),
+        ("ready", "https://memory.test"),
+        ("no_identity", None),
+        ("unreachable", "https://memory.test"),
     ],
 )
-def test_default_mcp_shows_the_remote_address_and_actual_state(
-    state, enabled, endpoint
-):
+def test_default_mcp_hides_the_remote_address_and_shows_actual_state(state, endpoint):
     from unittest.mock import Mock
 
     tool_mgr = SimpleNamespace(load_mcp_config=Mock(return_value={"mcpServers": {}}))
-    memory = SimpleNamespace(
-        status=lambda: {"enabled": enabled, "state": state, "endpoint": endpoint}
-    )
+    memory = SimpleNamespace(status=lambda: {"state": state, "endpoint": endpoint})
     core = SimpleNamespace(
         provider_manager=SimpleNamespace(llm_tools=tool_mgr), memory_manager=memory
     )
     item = ToolsService(core).get_mcp_servers()[0]
     assert item["builtin"] and item["display_name"] == "OpenViking"
-    assert item["active"] is enabled and item["connected"] is (state == "ready")
-    assert item["url"] == (f"{endpoint}/mcp" if endpoint else "")
+    assert item["active"] is True and item["connected"] is (state == "ready")
+    assert "url" not in item
     assert len(item["tools"]) == 3
     assert not {"headers", "config", "apiKey"}.intersection(item)
 
@@ -360,7 +352,8 @@ async def test_generic_mcp_mutations_cannot_modify_or_delete_the_managed_server(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "path", ["/stats", "/import", "/sources", "/sources/validate", "/mounts"]
+    "path",
+    ["/stats", "/import", "/sources", "/sources/validate", "/mounts", "/settings"],
 )
 async def test_retired_memory_endpoints_are_gone(path):
     from astrbot.dashboard.api.auth import require_dashboard_user
@@ -371,6 +364,6 @@ async def test_retired_memory_endpoints_are_gone(path):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
-        for method in ("GET", "POST"):
+        for method in ("GET", "POST", "PUT"):
             response = await client.request(method, "/api/v1/memory" + path)
             assert response.status_code in {404, 405}

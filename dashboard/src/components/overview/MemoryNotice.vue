@@ -1,6 +1,6 @@
 <template>
   <v-alert
-    v-if="status?.enabled && status.state === 'unreachable'"
+    v-if="status?.state === 'unreachable'"
     type="info"
     variant="tonal"
     class="mb-4"

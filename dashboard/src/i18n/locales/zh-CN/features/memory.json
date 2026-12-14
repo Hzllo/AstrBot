@@ -5,23 +5,17 @@
   "loading": "正在加载",
   "requestFailed": "请求失败，请重试。",
   "status": "运行状态",
-  "service": "记忆服务",
-  "remoteVersion": "版本 {version}",
-  "unknownVersion": "版本未知",
-  "enabled": "启用长期记忆",
   "queue": "待处理 {pending} · 失败 {failed}",
   "required": "请填写所有必填项。",
   "save": "保存",
   "cancel": "取消",
   "close": "关闭",
   "states": {
-    "disabled": "已关闭",
     "no_identity": "未登录",
     "unreachable": "暂不可用",
     "ready": "就绪"
   },
   "stateHints": {
-    "disabled": "长期记忆已关闭，已有记忆仍保留在远程服务中，知识库不受影响。",
     "no_identity": "使用已开通记忆的 TMS 账号登录后可用。",
     "unreachable": "记忆服务暂不可用，对话照常回复，期间的对话会在恢复后补交。",
     "ready": "长期记忆已就绪。"

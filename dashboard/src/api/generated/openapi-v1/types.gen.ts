@@ -462,10 +462,6 @@ export type MemorySearchRequest = {
     query: string;
 };
 
-export type MemorySettingsRequest = {
-    enabled: boolean;
-};
-
 export type MessagePart = {
     type: 'text' | 'plain' | 'image' | 'file' | 'audio' | 'record' | 'video' | 'reply';
     text?: string;
@@ -4311,14 +4307,6 @@ export type GetChatViewActionApiV1ChatViewsViewIdActionsInteractionIdGetError = 
 export type GetMemoryStatusResponse = (SuccessEnvelope);
 
 export type GetMemoryStatusError = (ErrorEnvelope);
-
-export type UpdateMemorySettingsData = {
-    body: MemorySettingsRequest;
-};
-
-export type UpdateMemorySettingsResponse = (SuccessEnvelope);
-
-export type UpdateMemorySettingsError = (ErrorEnvelope | HTTPValidationError);
 
 export type ListMemoryFilesData = {
     query?: {

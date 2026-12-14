@@ -443,7 +443,7 @@ export default {
     },
     getServerConfigSummary() {
       return (server) => {
-        if (server.builtin) return server.url || this.memoryText('mcp.builtin');
+        if (server.builtin) return this.memoryText('mcp.builtin');
         if (server.transport) {
           return String(server.transport).trim();
         }

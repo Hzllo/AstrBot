@@ -52,11 +52,7 @@ class MemoryTool(FunctionTool):
     async def call(self, context, **arguments):
         event = context.context.event
         manager = getattr(context.context.context, "memory_manager", None)
-        if (
-            manager is None
-            or not manager.status()["enabled"]
-            or manager.status()["state"] != "ready"
-        ):
+        if manager is None or manager.status()["state"] != "ready":
             return "Memory is not available for this conversation."
         if self.operation == "remember":
             text = str(arguments["content"])
@@ -108,11 +104,7 @@ async def apply_memory(
         context: Services holding the memory manager.
     """
     manager = getattr(context, "memory_manager", None)
-    if (
-        manager is None
-        or not manager.status()["enabled"]
-        or manager.status()["state"] != "ready"
-    ):
+    if manager is None or manager.status()["state"] != "ready":
         if req.func_tool:
             for operation in ("search", "read", "remember"):
                 req.func_tool.remove_tool(f"haulbot_memory_{operation}")

@@ -5790,31 +5790,6 @@ paths:
           $ref: '#/components/responses/Error'
       security:
       - BearerAuth: []
-  /api/v1/memory/settings:
-    put:
-      tags:
-      - Long-term Memory
-      summary: Settings
-      operationId: updateMemorySettings
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/MemorySettingsRequest'
-        required: true
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
-        '422':
-          description: Validation Error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HTTPValidationError'
-        '401':
-          $ref: '#/components/responses/Error'
-      security:
-      - BearerAuth: []
   /api/v1/memory/files:
     get:
       tags:
@@ -6695,16 +6670,6 @@ components:
       required:
       - query
       title: MemorySearchRequest
-    MemorySettingsRequest:
-      properties:
-        enabled:
-          type: boolean
-          title: Enabled
-      additionalProperties: false
-      type: object
-      required:
-      - enabled
-      title: MemorySettingsRequest
     MemoryRetrievalRequest:
       additionalProperties: false
       properties:

@@ -51,18 +51,18 @@ The processing area shows completed, failed and total batches separately for **B
 
 Memories are stored on a remote OpenViking service. Its address and your personal memory key are issued by the data service when you sign in with TMS; they cannot be entered locally. Signing out removes the key, and after switching accounts you only see the new account's memories.
 
-Select **Long-term Memory** below **Future Tasks** in the sidebar. The header shows status, the enable switch, the memory service address and its version.
+Select **Long-term Memory** below **Future Tasks** in the sidebar. The header shows status and pending and failed counts. Whether memory is on is decided only by the TMS AI configuration; it cannot be turned off locally.
 
-1. Turn on **Enable long-term memory** and wait for **Ready**. **Not signed in** means the current account has no memory identity; **Unavailable** means the remote service cannot be reached. Replies continue meanwhile, and those conversations are submitted after it recovers.
+1. Wait for **Ready**. **Not signed in** means the current account has no memory identity; **Unavailable** means the remote service cannot be reached. Replies continue meanwhile, and those conversations are submitted after it recovers.
 2. In **Filesystem**, browse directories by path or search memories and resources. Open a file to view, edit and save it; read-only content can only be viewed. If another operation has changed the file, saving preserves your draft and reports a conflict. Reopen the file and merge your changes. **New file** accepts a destination path and content. Deletion requires confirmation and includes a directory’s children.
 3. In **Retrieval**, select `find` or `search` to retrieve memories and resources by meaning. Set an optional scope path, content type and result limit of 1–100. Results show abstracts and scores; select a result to read its content without editing.
 4. In **Agent Experience**, select an item to read its content, related task outcomes and application trajectories. Open a trajectory to inspect its source. Missing execution or actual read evidence remains an empty state; search hits are not counted as applications. Not every conversation turn produces experience.
 
-Turning memory off stops new capture and recall while the remote data is retained. File drafts remain when switching tabs; save or confirm discarding changes before leaving the page.
+Turning memory off in TMS stops new capture and recall while the remote data is retained. File drafts remain when switching tabs; save or confirm discarding changes before leaving the page.
 
 For longer file and experience lists, select **Load more** at the bottom to continue browsing.
 
-**Extensions → MCP Servers** shows the built-in OpenViking service's remote address, actual status and three memory tools. Select **Manage long-term memory** to return here. HaulBot manages its connection; control its switch on this page.
+**Extensions → MCP Servers** shows the built-in OpenViking service's actual status and three memory tools. Select **Manage long-term memory** to return here. HaulBot manages its connection.
 
 New knowledge bases preselect **Built-in default · Local · 512 dimensions**. Enter a name to continue creating a base without an extra embedding API key, or explicitly select another configured model. Existing bases keep their bound models; editing does not change their vector space. View the built-in model under **Providers → Embedding**.
 

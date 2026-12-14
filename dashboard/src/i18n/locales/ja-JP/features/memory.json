@@ -5,23 +5,17 @@
   "loading": "読み込み中",
   "requestFailed": "リクエストに失敗しました。再試行してください。",
   "status": "状態",
-  "service": "記憶サービス",
-  "remoteVersion": "バージョン {version}",
-  "unknownVersion": "バージョン不明",
-  "enabled": "長期メモリを有効にする",
   "queue": "処理待ち {pending} · 失敗 {failed}",
   "required": "必須項目を入力してください。",
   "save": "保存",
   "cancel": "キャンセル",
   "close": "閉じる",
   "states": {
-    "disabled": "オフ",
     "no_identity": "未ログイン",
     "unreachable": "利用不可",
     "ready": "準備完了"
   },
   "stateHints": {
-    "disabled": "長期記憶はオフです。既存の記憶はリモートサービスに残り、ナレッジベースには影響しません。",
     "no_identity": "記憶が有効な TMS アカウントでログインすると利用できます。",
     "unreachable": "記憶サービスは現在利用できません。返信は通常どおり行われ、会話は復旧後に送信されます。",
     "ready": "長期記憶の準備ができました。"

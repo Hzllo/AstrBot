@@ -7,7 +7,6 @@ from astrbot.dashboard.schemas import (
     MemoryFileWriteRequest,
     MemoryRetrievalRequest,
     MemorySearchRequest,
-    MemorySettingsRequest,
 )
 from astrbot.dashboard.services.memory_service import MemoryService
 
@@ -34,13 +33,6 @@ async def retrieve(
     payload: MemoryRetrievalRequest, service: MemoryService = Depends(get_service)
 ):
     return ok(await service.retrieve(payload.model_dump()))
-
-
-@router.put("/settings")
-async def settings(
-    payload: MemorySettingsRequest, service: MemoryService = Depends(get_service)
-):
-    return ok(await service.settings(**payload.model_dump()))
 
 
 @router.get("/files")

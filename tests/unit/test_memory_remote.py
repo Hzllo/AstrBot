@@ -148,7 +148,7 @@ def remote(monkeypatch):
 
 
 def make_manager(db=None):
-    config = SimpleNamespace(default_conf={"long_term_memory": {"enabled": True}})
+    config = SimpleNamespace(default_conf={})
     memory = MemoryManager(MagicMock(), config, None, db or MagicMock())
     memory._tools = [SimpleNamespace(name="haulbot_memory_search", active=False)]
     return memory
@@ -299,9 +299,13 @@ async def test_cycle_states_and_reconnect_on_version_endpoint_or_account_change(
         assert memory.status()["account"] == change.get("account", "haulgo-test")
     assert len(FakeMCP.connections) == 4
 
-    memory.config_manager.default_conf["long_term_memory"]["enabled"] = False
+    # A stale local switch is ignored; only the bootstrap identity turns memory off.
+    memory.config_manager.default_conf["long_term_memory"] = {"enabled": False}
     await memory._cycle()
-    assert memory.status()["state"] == "disabled" and memory._client is None
+    assert memory.status()["state"] == "ready" and memory._client is not None
+    await memory.identity.clear()
+    await memory._cycle()
+    assert memory.status()["state"] == "no_identity" and memory._client is None
     await memory.close()
 
 

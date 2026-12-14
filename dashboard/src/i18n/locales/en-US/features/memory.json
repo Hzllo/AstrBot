@@ -5,23 +5,17 @@
   "loading": "Loading",
   "requestFailed": "The request failed. Please try again.",
   "status": "Status",
-  "service": "Memory service",
-  "remoteVersion": "Version {version}",
-  "unknownVersion": "Version unknown",
-  "enabled": "Enable long-term memory",
   "queue": "Pending {pending} · Failed {failed}",
   "required": "Complete all required fields.",
   "save": "Save",
   "cancel": "Cancel",
   "close": "Close",
   "states": {
-    "disabled": "Off",
     "no_identity": "Not signed in",
     "unreachable": "Unavailable",
     "ready": "Ready"
   },
   "stateHints": {
-    "disabled": "Long-term memory is off. Existing memories stay on the remote service and knowledge bases are unaffected.",
     "no_identity": "Sign in with a TMS account that has memory enabled.",
     "unreachable": "The memory service is unavailable. Replies continue, and conversations are submitted once it recovers.",
     "ready": "Long-term memory is ready."

@@ -1996,11 +1996,8 @@ export const changelogApi = {
 
 
 export interface MemoryStatus {
-  enabled: boolean;
-  state: 'disabled' | 'no_identity' | 'unreachable' | 'ready';
-  endpoint?: string | null;
+  state: 'no_identity' | 'unreachable' | 'ready';
   account?: string | null;
-  version?: string | null;
   pending_count: number;
   failed_count: number;
   error?: string | null;
@@ -2031,9 +2028,6 @@ export const memoryApi = {
   },
   retrieve(body: MemoryRetrievalInput, signal?: AbortSignal) {
     return typed<{ mode: MemoryRetrievalInput['mode']; items: MemoryRetrievalItem[]; total: number }>(openApiV1.retrieveMemory({ body, signal }));
-  },
-  settings(body: { enabled: boolean }) {
-    return typed<MemoryStatus>(openApiV1.updateMemorySettings({ body }));
   },
   files(uri: string, signal?: AbortSignal, offset = 0) {
     return typed<{ uri: string; items: MemoryFile[]; has_more: boolean }>(openApiV1.listMemoryFiles({ query: { uri, offset, limit: 50 }, signal }));

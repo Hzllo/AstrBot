@@ -39,7 +39,6 @@ from astrbot.core.star.context import Context
 async def admission_host(tmp_path, monkeypatch, database, request):
     config = copy.deepcopy(DEFAULT_CONFIG)
     config["dashboard"]["username"] = "owner"
-    config["long_term_memory"]["enabled"] = getattr(request, "param", True)
     config["provider_settings"]["streaming_response"] = False
     config["provider_settings"]["datetime_system_prompt"] = False
     config["agent"]["config"]["model"]["provider_id"] = "offline"
@@ -80,7 +79,13 @@ async def admission_host(tmp_path, monkeypatch, database, request):
         "ovUserId": "tms-1",
         "apiKey": "k",
     }
-    memory.identity.saved = AsyncMock(return_value=memory._identity)
+    # param False: the bootstrap issued no memory identity (memory.available=false).
+    available = getattr(request, "param", True)
+    if not available:
+        memory._state = "no_identity"
+    memory.identity.saved = AsyncMock(
+        return_value=memory._identity if available else None
+    )
     memory.add_messages = AsyncMock()
     memory.commit = AsyncMock(
         side_effect=lambda sid: {
@@ -279,7 +284,7 @@ async def test_persona_tool_selection_remains_effective_while_automatic_memory_r
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("admission_host", [False], indirect=True)
-async def test_global_memory_switch_keeps_normal_chat_but_disables_recall_and_capture(
+async def test_memory_off_in_bootstrap_keeps_normal_chat_without_recall_or_capture(
     admission_host,
 ):
     host = admission_host

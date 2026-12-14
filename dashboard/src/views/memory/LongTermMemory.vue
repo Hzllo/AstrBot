@@ -10,7 +10,6 @@ import { createMemoryRequest, memoryData, memoryError } from "./memoryState";
 const { tm: t } = useModuleI18n("features/memory");
 const status = ref<MemoryStatus>();
 const loading = ref(true);
-const saving = ref(false);
 const error = ref("");
 const tab = ref("files");
 const requests = createMemoryRequest();
@@ -33,7 +32,6 @@ const stateColor = computed(() =>
 );
 
 async function refresh() {
-  if (saving.value) return;
   const signal = requests.start();
   try {
     const next = memoryData(await memoryApi.status(signal));
@@ -46,27 +44,6 @@ async function refresh() {
       error.value = memoryError(err, t("requestFailed"));
   } finally {
     if (requests.current(signal)) loading.value = false;
-  }
-}
-
-async function saveSettings(enabled: boolean) {
-  if (saving.value) return;
-  saving.value = true;
-  requests.cancel();
-  try {
-    const next = memoryData(await memoryApi.settings({ enabled }));
-    if (active) {
-      status.value = next;
-      if (next.state === "ready") opened.value = true;
-      error.value = "";
-    }
-  } catch (err) {
-    if (active) error.value = memoryError(err, t("requestFailed"));
-  } finally {
-    if (active) {
-      saving.value = false;
-      loading.value = false;
-    }
   }
 }
 
@@ -114,7 +91,7 @@ onBeforeUnmount(() => {
       :aria-label="t('loading')"
     />
     <v-card v-if="status" variant="outlined" class="rounded-lg mb-5">
-      <v-card-text class="memory-settings">
+      <v-card-text>
         <div>
           <div class="d-flex align-center ga-2 mb-2">
             <h2 class="text-h5">{{ t("status") }}</h2>
@@ -128,27 +105,6 @@ onBeforeUnmount(() => {
                 pending: status.pending_count,
                 failed: status.failed_count,
               })
-            }}
-          </div>
-        </div>
-        <v-switch
-          :model-value="status.enabled"
-          :label="t('enabled')"
-          color="primary"
-          hide-details
-          inset
-          :disabled="saving"
-          :loading="saving"
-          @update:model-value="saveSettings(Boolean($event))"
-        />
-        <div class="memory-model">
-          <div class="text-caption text-medium-emphasis">{{ t("service") }}</div>
-          <div>{{ status.endpoint || "—" }}</div>
-          <div class="text-caption text-medium-emphasis">
-            {{
-              status.version
-                ? t("remoteVersion", { version: status.version })
-                : t("unknownVersion")
             }}
           </div>
         </div>
@@ -187,21 +143,5 @@ onBeforeUnmount(() => {
   align-items: start;
   gap: 16px;
   margin-bottom: 24px;
-}
-.memory-settings {
-  display: grid;
-  grid-template-columns: minmax(150px, 1fr) auto minmax(190px, 1fr);
-  align-items: center;
-  gap: 24px;
-}
-.memory-model {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-@media (max-width: 800px) {
-  .memory-settings {
-    grid-template-columns: 1fr;
-    gap: 16px;
-  }
 }
 </style>
