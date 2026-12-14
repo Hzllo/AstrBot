@@ -61,4 +61,3 @@ export function status(currentTask = task()) {
     task: currentTask,
   };
 }
-
