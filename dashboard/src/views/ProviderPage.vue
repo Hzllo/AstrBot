@@ -63,7 +63,41 @@
 
           <div class="provider-workbench__main">
             <template v-if="selectedProviderType === 'chat_completion'">
-            <div v-if="selectedProviderSource" class="provider-config-shell">
+            <v-card v-if="selectedProviderSource?.builtin" variant="outlined" class="ma-4 pa-6 rounded-lg">
+              <h3 class="text-h4 mb-1">{{ tm('providers.tmsManaged.title') }}</h3>
+              <p class="text-body-2 text-medium-emphasis mb-4">{{ tm('providers.tmsManaged.hint') }}</p>
+              <dl class="tms-provider-fields text-body-2">
+                <dt>{{ tm('providers.tmsManaged.configName') }}</dt>
+                <dd>{{ selectedProviderSource.config_name || '-' }}</dd>
+                <dt>{{ tm('providers.tmsManaged.protocol') }}</dt>
+                <dd>{{ tm(protocolLabelKey(selectedProviderSource.type)) }}</dd>
+                <dt>API Base</dt>
+                <dd>{{ selectedProviderSource.api_base }}</dd>
+                <dt>API Key</dt>
+                <dd><code>{{ (selectedProviderSource.key || []).join(', ') }}</code></dd>
+                <dt>{{ tm('providers.tmsManaged.fetchedAt') }}</dt>
+                <dd>{{ formatFetchedAt(selectedProviderSource.fetched_at) }}</dd>
+              </dl>
+              <v-list density="compact" class="mt-4 pa-0" :aria-label="tm('providers.tmsManaged.models')">
+                <v-list-item v-for="provider in sourceProviders" :key="provider.id" class="px-0">
+                  <v-list-item-title>{{ provider.model }}</v-list-item-title>
+                  <template #append>
+                    <v-chip size="small" variant="tonal" class="mr-2">
+                      {{ tm(protocolLabelKey(selectedProviderSource.type)) }}
+                    </v-chip>
+                    <v-btn
+                      size="small"
+                      variant="text"
+                      :loading="testingProviders.includes(provider.id)"
+                      @click="testProvider(provider)"
+                    >
+                      {{ tm('availability.test') }}
+                    </v-btn>
+                  </template>
+                </v-list-item>
+              </v-list>
+            </v-card>
+            <div v-else-if="selectedProviderSource" class="provider-config-shell">
               <div class="provider-config-header">
                 <div class="provider-config-headline">
                   <div class="provider-config-title">{{ selectedProviderSource.id }}</div>
@@ -386,6 +420,7 @@ const {
   displayedProviderSources,
   filteredMergedModelEntries,
   filteredProviders,
+  sourceProviders,
   basicSourceConfig,
   advancedSourceConfig,
   manualProviderId,
@@ -416,6 +451,16 @@ const {
   tm,
   showMessage
 })
+
+function protocolLabelKey(type) {
+  return type === 'openai_responses'
+    ? 'providers.tmsManaged.protocols.responses'
+    : 'providers.tmsManaged.protocols.chat'
+}
+
+function formatFetchedAt(value) {
+  return value ? new Date(value).toLocaleString() : '-'
+}
 
 const decisionHintKeys = {
   system_one_decision: 'decisionHints',
@@ -787,6 +832,23 @@ async function testSingleProvider(provider) {
 </script>
 
 <style scoped>
+.tms-provider-fields {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 0;
+}
+
+.tms-provider-fields dt {
+  color: rgba(var(--v-theme-on-surface), 0.62);
+}
+
+.tms-provider-fields dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .provider-page {
   --provider-surface: rgb(var(--v-theme-surface));
   --provider-border: rgba(var(--v-theme-on-surface), 0.08);

@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue';
 import { authApi } from '@/api/v1';
 import { useAuthStore } from '@/stores/auth';
 import { useModuleI18n } from '@/i18n/composables';
+import { useToast } from '@/utils/toast';
 import AuthStageAccount from './stages/AuthStageAccount.vue';
 import AuthStageTotp from './stages/AuthStageTotp.vue';
 import AuthStageRecovery from './stages/AuthStageRecovery.vue';
@@ -20,15 +21,30 @@ const apiError = ref('');
 const stage = ref<'account' | 'totp' | 'recovery'>('account');
 const source = ref<'tms' | 'local'>('tms');
 const localLoginEnabled = ref(false);
+const environmentOverridden = ref(false);
+const toast = useToast();
+const PROVIDER_NOTICES = ['no_config', 'stale', 'fetch_failed'];
+const PROVIDER_REASONS = ['NO_DEFAULT_CONFIG', 'CONFIG_DISABLED', 'NO_API_KEY'];
 
 onMounted(async () => {
   try {
     const res = await authApi.setupStatus();
     localLoginEnabled.value = res.data?.data?.local_login_enabled === true;
+    environmentOverridden.value = res.data?.data?.environment_overridden === true;
   } catch {
     localLoginEnabled.value = false;
   }
 });
+
+function showProviderNotice() {
+  const notice = authStore.providerNotice;
+  authStore.providerNotice = null;
+  if (!notice || !PROVIDER_NOTICES.includes(notice.notice)) return;
+  const reason = notice.notice === 'no_config' && PROVIDER_REASONS.includes(notice.reason || '')
+    ? ` ${t(`tms.providerReasons.${notice.reason}`)}`
+    : '';
+  toast.warning(`${t(`tms.providerNotices.${notice.notice}`)}${reason}`);
+}
 
 function toggleSource() {
   source.value = source.value === 'tms' ? 'local' : 'tms';
@@ -75,6 +91,8 @@ async function submitAccountStage() {
       goToTotpStage();
     } else if (res === 'upgrade_recovery_required') {
       return;
+    } else {
+      showProviderNotice();
     }
   } catch (err) {
     apiError.value = String(err || '') || 'Login failed';
@@ -130,6 +148,14 @@ async function submitRecoveryStage() {
 
 <template>
   <div class="mt-4 login-form">
+    <v-alert
+      v-if="environmentOverridden"
+      type="warning"
+      variant="tonal"
+      density="compact"
+      class="mb-4"
+      :text="t('tms.testEnvironment')"
+    />
     <template v-if="stage === 'account'">
       <AuthStageAccount
         :username="username"

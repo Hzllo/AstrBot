@@ -111,7 +111,7 @@
 
         <div class="provider-source-item__content">
           <div class="provider-source-item__title">
-            {{ source.builtin ? tm('providers.builtInEmbedding') : getSourceDisplayName(source) }}
+            {{ source.builtin ? builtinTitle(source) : getSourceDisplayName(source) }}
           </div>
           <div class="provider-source-item__subtitle">
             {{ source.api_base || sourceBadge(source) }}
@@ -212,6 +212,12 @@ const isActive = (source) => {
   return selectedId.value !== null && selectedId.value === source.id
 }
 
+const builtinTitle = (source) => {
+  if (source.managed_by !== 'tms') return props.tm('providers.builtInEmbedding')
+  const protocol = source.type === 'openai_responses' ? 'responses' : 'chat'
+  return `${props.tm('providers.tmsManaged.title')} · ${props.tm(`providers.tmsManaged.protocols.${protocol}`)}`
+}
+
 const sourceBadge = (source) => source.builtin
   ? source.embedding_model || source.model || props.tm('providers.builtInEmbedding')
   : source.provider || source.templateKey || 'source'
@@ -222,7 +228,7 @@ const sourceValue = (source) => (
 
 const sourceOptions = computed(() =>
   props.displayedProviderSources.map((source) => ({
-    title: source.builtin ? props.tm('providers.builtInEmbedding') : props.getSourceDisplayName(source),
+    title: source.builtin ? builtinTitle(source) : props.getSourceDisplayName(source),
     subtitle: source.api_base || sourceBadge(source),
     value: sourceValue(source),
     source

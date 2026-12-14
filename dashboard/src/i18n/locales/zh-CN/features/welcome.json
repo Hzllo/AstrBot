@@ -402,5 +402,8 @@
     "loginAt": "登录时间",
     "expiresAt": "到期时间",
     "local": "本地应急账号"
+  },
+  "providerNotice": {
+    "noChatProvider": "当前没有可用的对话模型。请让 TMS 管理员为你配置模型后重新登录，或自行添加模型供应商。"
   }
 }

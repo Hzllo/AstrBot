@@ -426,6 +426,7 @@
           </div>
 
           <div v-else-if="!activeMessages.length" class="welcome-state">
+            <TmsProviderNotice />
             <div class="welcome-title">{{ tm("welcome.title") }}</div>
           </div>
 
@@ -695,6 +696,7 @@ import ChatMessageList from "@/components/chat/ChatMessageList.vue";
 import ChatUILogo from "@/components/chat/ChatUILogo.vue";
 import type { RegenerateModelSelection } from "@/components/chat/RegenerateMenu.vue";
 import ChatLoadError from "@/components/chat/ChatLoadError.vue";
+import TmsProviderNotice from "@/components/overview/TmsProviderNotice.vue";
 import ThreadPanel from "@/components/chat/ThreadPanel.vue";
 import ChatWorkbench from "@/components/chat/ChatWorkbench.vue";
 import { workbenchChatKey } from "@/utils/chatViews";

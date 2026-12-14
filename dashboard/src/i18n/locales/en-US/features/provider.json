@@ -4,6 +4,18 @@
   "providers": {
     "builtInEmbedding": "Built-in embedding model",
     "builtInEmbeddingHint": "Knowledge bases and long-term memory share this local model. No API key is required. Model resources are included with HaulBot.",
+    "tmsManaged": {
+      "title": "Issued by TMS",
+      "hint": "Configured by a TMS administrator. It cannot be edited, deleted or disabled in HaulBot. You can switch between its models or set one as the default chat model.",
+      "configName": "Configuration",
+      "protocol": "Protocol",
+      "fetchedAt": "Fetched at",
+      "models": "Available models",
+      "protocols": {
+        "chat": "Chat",
+        "responses": "Responses"
+      }
+    },
     "title": "Service Providers",
     "settings": "Settings",
     "addProvider": "Add Provider",

@@ -402,5 +402,8 @@
     "loginAt": "Signed in",
     "expiresAt": "Expires",
     "local": "Local emergency account"
+  },
+  "providerNotice": {
+    "noChatProvider": "No chat model is available. Ask your TMS administrator to assign one and sign in again, or add a model provider yourself."
   }
 }

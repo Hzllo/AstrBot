@@ -664,9 +664,17 @@ export type TmsUser = {
   expires_at: string;
 };
 
-export type AuthAccount =
+export type TmsProviderStatus = {
+  available: boolean;
+  config_name: string | null;
+  fetched_at: string | null;
+  has_chat_provider: boolean;
+};
+
+export type AuthAccount = { tms_provider?: TmsProviderStatus } & (
   | { source: 'tms'; tms_user: TmsUser }
-  | { source: 'local'; username: string };
+  | { source: 'local'; username: string }
+);
 
 export const authApi = {
   login(payload: LoginRequest) {

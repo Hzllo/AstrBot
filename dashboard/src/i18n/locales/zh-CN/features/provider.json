@@ -4,6 +4,18 @@
   "providers": {
     "builtInEmbedding": "内置默认向量模型",
     "builtInEmbeddingHint": "知识库与长期记忆共享此本地模型，无需填写 API Key。模型随 HaulBot 安装资源提供。",
+    "tmsManaged": {
+      "title": "TMS 下发",
+      "hint": "由 TMS 管理员配置，不能在 HaulBot 中编辑、删除或停用。可以在模型之间切换，或设为默认对话模型。",
+      "configName": "配置名称",
+      "protocol": "协议",
+      "fetchedAt": "获取时间",
+      "models": "可用模型",
+      "protocols": {
+        "chat": "Chat",
+        "responses": "Responses"
+      }
+    },
     "title": "模型提供商",
     "settings": "设置",
     "addProvider": "新增模型提供商",

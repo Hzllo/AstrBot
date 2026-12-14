@@ -22,12 +22,17 @@ export const useAuthStore = defineStore("auth", {
     username: '',
     returnUrl: null,
     account: null as AuthAccount | null,
+    // Set by a TMS login; the login form turns it into a toast.
+    providerNotice: null as { notice: string; reason: string | null } | null,
   }),
   actions: {
     async finishAuthenticatedSession(data: any, continueSetup = false): Promise<void> {
       // `username` is the local data owner; the TMS identity lives in `account`.
       this.username = data.username;
       this.account = data.tms_user ? { source: 'tms', tms_user: data.tms_user } : null;
+      this.providerNotice = data.provider_notice
+        ? { notice: data.provider_notice, reason: data.provider_reason ?? null }
+        : null;
       localStorage.setItem('user', this.username);
       localStorage.setItem('token', data.token);
       useProviderModelSelection();
@@ -207,7 +212,9 @@ export const useAuthStore = defineStore("auth", {
       }
       return this.account;
     },
-    logout() {
+    async logout() {
+      // The server clears TMS-issued providers only for an authenticated session.
+      await authApi.logout().catch(() => undefined);
       this.username = '';
       this.account = null;
       useProviderModelSelection().resetSelection();
@@ -221,7 +228,6 @@ export const useAuthStore = defineStore("auth", {
       } catch {
         // Storage availability must not prevent logout or the in-memory reset.
       }
-      void authApi.logout().catch(() => undefined);
       router.push('/auth/login');
     },
     has_token(): boolean {

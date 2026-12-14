@@ -4,6 +4,18 @@
   "providers": {
     "builtInEmbedding": "内蔵の埋め込みモデル",
     "builtInEmbeddingHint": "ナレッジベースと長期メモリでローカルモデルを共有します。API キーは不要です。モデルは HaulBot に同梱されます。",
+    "tmsManaged": {
+      "title": "TMS 配信",
+      "hint": "TMS 管理者が設定します。HaulBot では編集・削除・無効化できません。モデルの切り替えや既定のチャットモデルへの設定は可能です。",
+      "configName": "設定名",
+      "protocol": "プロトコル",
+      "fetchedAt": "取得日時",
+      "models": "利用可能なモデル",
+      "protocols": {
+        "chat": "Chat",
+        "responses": "Responses"
+      }
+    },
     "title": "モデルプロバイダー",
     "settings": "設定",
     "addProvider": "モデルプロバイダーを追加",
