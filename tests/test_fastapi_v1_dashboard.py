@@ -27,6 +27,7 @@ import astrbot.dashboard.services.stat_service as stat_service
 from astrbot.core import file_token_service
 from astrbot.core.agent.mcp_client import MCPTool
 from astrbot.core.db import BaseDatabase
+from astrbot.core.provider.sources.local_embedding_source import LOCAL_EMBEDDING_CONFIG
 from astrbot.core.star.star import StarMetadata
 from astrbot.core.star.star_manager import PluginManager
 from astrbot.core.utils import llm_metadata
@@ -206,6 +207,12 @@ class FakeProviderManager:
         self.tts_provider_insts: list[object] = []
         self.set_provider_calls: list[dict] = []
         self.llm_tools = FakeLlmTools()
+        self.builtin_provider_sources: list[dict] = []
+        self.builtin_providers = [LOCAL_EMBEDDING_CONFIG]
+
+    @staticmethod
+    def is_builtin_provider_source_id(source_id: object) -> bool:
+        return source_id in {"tms_managed_chat", "tms_managed_responses"}
 
     def get_merged_provider_config(self, provider_config: dict) -> dict:
         config = copy.deepcopy(provider_config)

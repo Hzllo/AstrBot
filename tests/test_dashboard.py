@@ -25,6 +25,7 @@ from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
 from astrbot.core.db.sqlite import SQLiteDatabase
 from astrbot.core.desktop_runtime import DESKTOP_MANAGED_RESTART_MESSAGE
 from astrbot.core.message.interactive_ui import ViewSpec
+from astrbot.core.provider.tms_managed import TMS_PROVIDER_PREF_KEY
 from astrbot.core.resource_settings import ResourceRef
 from astrbot.core.skills.skill_manager import SkillInfo
 from astrbot.core.star.star import StarMetadata, star_registry
@@ -3793,8 +3794,32 @@ _FAKE_TMS_USER = {
     "userId": "100000000000000001",
     "userType": 1,
     "username": "测试用户",
-    "permissions": ["admin-profile:read", "carrier-rate:disable"],
+    "permissions": ["admin-profile:read", "haulbot:use"],
 }
+_FAKE_PROVIDER_KEY = "fake-provider-key-0123456789"
+
+
+def _bootstrap_body(**model_provider) -> dict:
+    return {
+        "userId": _FAKE_TMS_USER["userId"],
+        "modelProvider": {
+            "available": True,
+            "reason": None,
+            "configId": "cfg-1",
+            "configName": "Team gateway",
+            "apiBase": "https://gateway.example.test/v1",
+            "models": [
+                {"name": "chat-model", "protocol": "openai_chat_completion"},
+                {"name": "resp-model", "protocol": "openai_responses"},
+            ],
+            "defaultModel": "chat-model",
+            "apiKey": _FAKE_PROVIDER_KEY,
+            "keySource": "SHARED",
+            "configVersion": "cfg-1.1.1",
+            **model_provider,
+        },
+        "memory": {"available": False, "reason": "MEMORY_NOT_CONFIGURED"},
+    }
 
 
 def _tms_ok_token() -> httpx.Response:
@@ -3817,6 +3842,7 @@ def fake_tms(monkeypatch: pytest.MonkeyPatch):
     state = SimpleNamespace(
         token_response=_tms_ok_token,
         user_response=_tms_ok_user,
+        bootstrap_response=lambda: httpx.Response(200, json=_bootstrap_body()),
         requests=[],
     )
 
@@ -3826,6 +3852,8 @@ def fake_tms(monkeypatch: pytest.MonkeyPatch):
             return state.token_response()
         if request.url.path == "/api/internal/auth/current-user":
             return state.user_response()
+        if request.url.path == "/haulbot/bootstrap":
+            return state.bootstrap_response()
         return httpx.Response(404)
 
     real_client = httpx.AsyncClient
@@ -3896,11 +3924,15 @@ async def test_tms_login_issues_local_owner_session_and_snapshot(
     lifetime = payload["exp"] - datetime.now().timestamp()
     assert 3 * 86400 - 60 < lifetime <= 3 * 86400
 
-    token_request, user_request = fake_tms.requests
+    token_request, user_request, bootstrap_request = fake_tms.requests
     assert str(token_request.url) == (
         "https://tms.haulgonb.com/api/admin/auth/password-token"
     )
     assert user_request.headers["Authorization"] == f"Bearer {_FAKE_TMS_TOKEN}"
+    assert str(bootstrap_request.url) == "https://data.haulgonb.com/haulbot/bootstrap"
+    assert bootstrap_request.headers["Authorization"] == f"Bearer {_FAKE_TMS_TOKEN}"
+    assert data["data"]["provider_notice"] is None
+    assert _FAKE_PROVIDER_KEY not in str(data)
     snapshot = await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None)
     assert snapshot == tms_user
 
@@ -3909,10 +3941,17 @@ async def test_tms_login_issues_local_owner_session_and_snapshot(
     me_response = await client.get("/api/v1/auth/me", headers=headers)
     me_data = await me_response.get_json()
     assert me_response.status_code == 200
-    assert me_data["data"] == {"source": "tms", "tms_user": tms_user}
+    assert me_data["data"]["source"] == "tms"
+    assert me_data["data"]["tms_user"] == tms_user
+    assert me_data["data"]["tms_provider"]["available"] is True
+    assert me_data["data"]["tms_provider"]["config_name"] == "Team gateway"
+    pm = core_lifecycle_td.provider_manager
+    assert "tms_managed/chat-model" in pm.inst_map
 
     await client.post("/api/v1/auth/logout", headers=headers)
     assert await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None) is None
+    assert await sp.global_get(TMS_PROVIDER_PREF_KEY, None) is None
+    assert "tms_managed/chat-model" not in pm.inst_map
     me_response = await client.get("/api/v1/auth/me", headers=headers)
     assert me_response.status_code == 401
 
@@ -3965,6 +4004,14 @@ def _raise_connect_timeout() -> httpx.Response:
         (
             None,
             lambda: _tms_ok_user({**_FAKE_TMS_USER, "permissions": []}),
+            403,
+            "该 TMS 账号未开通 HaulBot 使用权限",
+        ),
+        (
+            None,
+            lambda: _tms_ok_user(
+                {**_FAKE_TMS_USER, "permissions": ["admin-profile:read"]}
+            ),
             403,
             "该 TMS 账号未开通 HaulBot 使用权限",
         ),
@@ -4027,6 +4074,180 @@ async def test_tms_login_validates_input_before_calling_tms(
 
     assert response.status_code == 400
     assert fake_tms.requests == []
+
+
+@pytest_asyncio.fixture
+async def tms_provider_cleanup(core_lifecycle_td: AstrBotCoreLifecycle):
+    store = core_lifecycle_td.provider_manager.tms_store
+    await store.unload()
+    yield store
+    await store.unload()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("bootstrap_response", "saved_user_id", "notice", "keeps_provider"),
+    [
+        (
+            lambda: httpx.Response(
+                200,
+                json={
+                    **_bootstrap_body(),
+                    "modelProvider": {
+                        "available": False,
+                        "reason": "NO_DEFAULT_CONFIG",
+                    },
+                },
+            ),
+            _FAKE_TMS_USER["userId"],
+            "no_config",
+            False,
+        ),
+        (lambda: httpx.Response(502), _FAKE_TMS_USER["userId"], "stale", True),
+        (lambda: httpx.Response(403), "another-user", "fetch_failed", False),
+        (
+            lambda: httpx.Response(200, json={**_bootstrap_body(), "userId": "x"}),
+            _FAKE_TMS_USER["userId"],
+            "stale",
+            True,
+        ),
+        (
+            lambda: httpx.Response(200, json=_bootstrap_body(models="bad")),
+            None,
+            "fetch_failed",
+            False,
+        ),
+        (_raise_connect_timeout, None, "fetch_failed", False),
+    ],
+)
+async def test_tms_login_bootstrap_outcomes(
+    app: FastAPIAppAdapter,
+    core_lifecycle_td: AstrBotCoreLifecycle,
+    fake_tms,
+    tms_provider_cleanup,
+    bootstrap_response,
+    saved_user_id,
+    notice,
+    keeps_provider,
+):
+    pm = core_lifecycle_td.provider_manager
+    if saved_user_id:
+        response, _ = await _tms_login(app)
+        assert response.status_code == 200
+        record = await sp.global_get(TMS_PROVIDER_PREF_KEY, None)
+        await sp.global_put(TMS_PROVIDER_PREF_KEY, {**record, "userId": saved_user_id})
+    fake_tms.bootstrap_response = bootstrap_response
+
+    response, data = await _tms_login(app)
+
+    assert response.status_code == 200, data
+    assert data["data"]["provider_notice"] == notice
+    if notice == "no_config":
+        assert data["data"]["provider_reason"] == "NO_DEFAULT_CONFIG"
+    assert ("tms_managed/chat-model" in pm.inst_map) is keeps_provider
+    saved = await sp.global_get(TMS_PROVIDER_PREF_KEY, None)
+    assert (saved is not None) is keeps_provider
+
+
+@pytest.mark.asyncio
+async def test_tms_login_installs_read_only_masked_providers(
+    app: FastAPIAppAdapter,
+    core_lifecycle_td: AstrBotCoreLifecycle,
+    fake_tms,
+    tms_provider_cleanup,
+):
+    response, data = await _tms_login(app)
+    assert response.status_code == 200, data
+    headers = {"Authorization": f"Bearer {data['data']['token']}"}
+    client = app.test_client()
+    pm = core_lifecycle_td.provider_manager
+    agent_model = core_lifecycle_td.astrbot_config["agent"]["config"]["model"]
+    assert agent_model["provider_id"] == "tms_managed/chat-model"
+
+    schema = await (
+        await client.get("/api/v1/providers/schema", headers=headers)
+    ).get_json()
+    sources = schema["data"]["provider_sources"]
+    assert [s["id"] for s in sources[:2]] == [
+        "tms_managed_chat",
+        "tms_managed_responses",
+    ]
+    assert sources[1]["type"] == "openai_responses"
+    assert sources[0]["key"] == ["fake****6789"]
+    assert _FAKE_PROVIDER_KEY not in str(schema)
+    ids = [p["id"] for p in schema["data"]["providers"]]
+    assert ids[:3] == [
+        "haulbot_local_embedding",
+        "tms_managed/chat-model",
+        "tms_managed/resp-model",
+    ]
+
+    for method, url, body in [
+        (
+            "put",
+            "/api/v1/providers/tms_managed/chat-model",
+            {"config": {"enable": False}},
+        ),
+        (
+            "patch",
+            "/api/v1/providers/tms_managed/chat-model/enabled",
+            {"enabled": False},
+        ),
+        ("delete", "/api/v1/providers/tms_managed/chat-model", None),
+        (
+            "put",
+            "/api/v1/provider-sources/tms_managed_chat",
+            {"config": {"key": ["x"]}},
+        ),
+        ("delete", "/api/v1/provider-sources/tms_managed_chat", None),
+        (
+            "post",
+            "/api/v1/provider-sources/tms_managed_chat/providers",
+            {"config": {"id": "tms_managed_chat/x", "model": "x"}},
+        ),
+    ]:
+        kwargs = {"headers": headers}
+        if body is not None:
+            kwargs["json"] = body
+        result = await getattr(client, method)(url, **kwargs)
+        assert (
+            result.status_code >= 400 or (await result.get_json())["status"] == "error"
+        ), url
+    assert "tms_managed/chat-model" in pm.inst_map
+
+    # Reloading a user provider must keep the builtin instances alive.
+    await pm.reload({"id": "user-provider", "enable": False})
+    assert "tms_managed/resp-model" in pm.inst_map
+
+
+@pytest.mark.asyncio
+async def test_logout_requires_dashboard_session(app: FastAPIAppAdapter):
+    client = app.test_client()
+    assert (await client.post("/api/v1/auth/logout")).status_code == 401
+    assert (await client.post("/api/auth/logout")).status_code == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("desktop", "expected_tms", "expected_data", "overridden"),
+    [
+        (None, "http://tms.local/api", "http://data.local", True),
+        ("1", auth_service.TMS_API_BASE_URL, auth_service.DATA_API_BASE_URL, False),
+    ],
+)
+async def test_source_run_base_url_override(
+    monkeypatch: pytest.MonkeyPatch, desktop, expected_tms, expected_data, overridden
+):
+    monkeypatch.setenv("HAULBOT_TMS_BASE_URL", "http://tms.local/api/")
+    monkeypatch.setenv("HAULBOT_DATA_BASE_URL", "http://data.local")
+    if desktop:
+        monkeypatch.setenv("ASTRBOT_DESKTOP_CLIENT", desktop)
+    else:
+        monkeypatch.delenv("ASTRBOT_DESKTOP_CLIENT", raising=False)
+
+    assert auth_service.tms_base_url() == expected_tms
+    assert auth_service.data_base_url() == expected_data
+    assert auth_service.is_environment_overridden() is overridden
 
 
 @pytest.mark.asyncio
@@ -4153,10 +4374,12 @@ async def test_auth_me_reports_local_emergency_session(
     )
     data = await response.get_json()
 
-    assert data["data"] == {
-        "source": "local",
-        "username": core_lifecycle_td.astrbot_config["dashboard"]["username"],
-    }
+    assert data["data"]["source"] == "local"
+    assert (
+        data["data"]["username"]
+        == core_lifecycle_td.astrbot_config["dashboard"]["username"]
+    )
+    assert data["data"]["tms_provider"]["available"] is False
 
 
 @pytest.mark.asyncio

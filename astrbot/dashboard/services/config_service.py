@@ -42,6 +42,12 @@ from astrbot.dashboard.async_utils import run_maybe_async
 from astrbot.dashboard.responses import ApiError
 from astrbot.dashboard.schemas import BotCleanupTarget
 from astrbot.dashboard.services.bot_cleanup_service import delete_bot_data
+from astrbot.dashboard.services.provider_secrets import (
+    mask_config_providers,
+    mask_provider_config,
+    mask_provider_configs,
+    restore_provider_secrets,
+)
 
 PROTECTED_2FA_CONFIG_PATHS = (
     ("dashboard", "totp", "enable"),
@@ -590,7 +596,7 @@ class ConfigProfileService:
 
     def get_system_schema(self) -> dict:
         return {
-            "config": self.acm.confs["default"],
+            "config": mask_config_providers(self.acm.confs["default"]),
             "metadata": ConfigMetadataI18n.convert_to_i18n_keys(
                 CONFIG_METADATA_3_SYSTEM
             ),
@@ -687,7 +693,7 @@ class ConfigProfileService:
         if config_id not in self.acm.confs:
             raise ValueError(f"Config file {config_id} does not exist")
         return {
-            "config": self.acm.confs[config_id],
+            "config": mask_config_providers(self.acm.confs[config_id]),
             "metadata": ConfigMetadataI18n.convert_to_i18n_keys(CONFIG_METADATA_3),
         }
 
@@ -985,7 +991,7 @@ class ConfigDisplayService:
 
         return {
             "metadata": metadata,
-            "config": self.config,
+            "config": mask_config_providers(self.config),
             "platform_i18n_translations": platform_i18n_translations,
         }
 
@@ -1635,13 +1641,12 @@ class ProviderConfigService:
         for provider in provider_registry:
             if provider.default_config_tmpl:
                 provider_default_tmpl[provider.type] = provider.default_config_tmpl
-        from astrbot.core.provider.sources.local_embedding_source import (
-            LOCAL_EMBEDDING_CONFIG,
-        )
-
         providers = [
-            copy.deepcopy(provider)
-            for provider in [LOCAL_EMBEDDING_CONFIG, *self.config.get("provider", [])]
+            mask_provider_config(provider)
+            for provider in [
+                *self.provider_manager.builtin_providers,
+                *self.config.get("provider", []),
+            ]
             if provider.get("provider_type") != "agent_runner"
         ]
         from astrbot.core.utils.llm_metadata import LLM_METADATAS
@@ -1655,26 +1660,38 @@ class ProviderConfigService:
         return {
             "config_schema": config_schema,
             "providers": providers,
-            "provider_sources": self.config.get("provider_sources", []),
+            "provider_sources": self.list_provider_sources()["provider_sources"],
             "model_metadata": model_metadata,
         }
 
     def list_provider_sources(self) -> dict:
         return {
-            "provider_sources": copy.deepcopy(self.config.get("provider_sources", []))
+            "provider_sources": mask_provider_configs(
+                [
+                    *self.provider_manager.builtin_provider_sources,
+                    *self.config.get("provider_sources", []),
+                ]
+            )
         }
 
     def get_provider_source(self, source_id: str) -> dict:
         source = self._find_provider_source(source_id)
         if source is None:
             raise ValueError(f"Provider source {source_id} not found")
-        return {"provider_source": copy.deepcopy(source)}
+        return {"provider_source": mask_provider_config(source)}
+
+    def _reject_builtin_source(self, *source_ids: object) -> None:
+        if any(
+            self.provider_manager.is_builtin_provider_source_id(i) for i in source_ids
+        ):
+            raise ValueError("Builtin providers are managed by HaulBot.")
 
     async def upsert_provider_source(self, source_id: str, config: dict) -> None:
         config = copy.deepcopy(config)
         next_source_id = str(config.get("id") or source_id).strip()
         if not next_source_id:
             raise ValueError("Provider source config must have an 'id' field")
+        self._reject_builtin_source(source_id, next_source_id)
         config["id"] = next_source_id
         sources = self.config.setdefault("provider_sources", [])
 
@@ -1687,7 +1704,7 @@ class ProviderConfigService:
         for idx, source in enumerate(sources):
             if source.get("id") == source_id:
                 old_source_id = source.get("id") or source_id
-                sources[idx] = config
+                sources[idx] = restore_provider_secrets(config, source)
                 affected_providers = self._move_providers_to_source(
                     old_source_id,
                     next_source_id,
@@ -1702,6 +1719,7 @@ class ProviderConfigService:
         self.provider_manager.provider_sources_config = sources
 
     async def delete_provider_source(self, source_id: str) -> None:
+        self._reject_builtin_source(source_id)
         sources = self.config.get("provider_sources", [])
         next_sources = [source for source in sources if source.get("id") != source_id]
         if len(next_sources) == len(sources):
@@ -1837,6 +1855,12 @@ class ProviderConfigService:
     async def get_embedding_dimension(self, provider_config: dict | None) -> dict:
         if not provider_config:
             raise ValueError("缺少参数 provider_config")
+        provider_config = restore_provider_secrets(
+            copy.deepcopy(provider_config),
+            self.provider_manager.get_provider_config_by_id(
+                str(provider_config.get("id") or ""), merged=True
+            ),
+        )
 
         from astrbot.core.provider.provider import EmbeddingProvider
         from astrbot.core.provider.register import provider_cls_map
@@ -1906,14 +1930,14 @@ class ProviderConfigService:
         model_metadata = {}
         source_provider_type = {
             source["id"]: source.get("provider_type", "chat_completion")
-            for source in self.provider_manager.provider_sources_config
+            for source in [
+                *self.provider_manager.builtin_provider_sources,
+                *self.provider_manager.provider_sources_config,
+            ]
         }
-        from astrbot.core.provider.sources.local_embedding_source import (
-            LOCAL_EMBEDDING_CONFIG,
-        )
 
         for provider in [
-            LOCAL_EMBEDDING_CONFIG,
+            *self.provider_manager.builtin_providers,
             *self.provider_manager.providers_config,
         ]:
             if provider.get("provider_type") == "agent_runner":
@@ -1939,7 +1963,7 @@ class ProviderConfigService:
             model_id = provider_response.get("model")
             if isinstance(model_id, str) and model_id in LLM_METADATAS:
                 model_metadata[model_id] = LLM_METADATAS[model_id]
-            providers.append(provider_response)
+            providers.append(mask_provider_config(provider_response))
         return {"providers": providers, "model_metadata": model_metadata}
 
     def list_providers_for_dashboard_types(
@@ -1970,7 +1994,7 @@ class ProviderConfigService:
         )
         if provider is None:
             raise ValueError(f"Provider {provider_id} not found")
-        provider_response = copy.deepcopy(provider)
+        provider_response = mask_provider_config(provider)
         self._strip_legacy_reasoning_metadata(provider_response)
         from astrbot.core.utils.llm_metadata import LLM_METADATAS
 
@@ -1991,6 +2015,9 @@ class ProviderConfigService:
         config = copy.deepcopy(config)
         if not config.get("id"):
             config["id"] = provider_id
+        restore_provider_secrets(
+            config, self.provider_manager.get_provider_config_by_id(provider_id)
+        )
         self._strip_legacy_reasoning_metadata(config)
         await self.provider_manager.update_provider(provider_id, config)
 
@@ -2058,7 +2085,10 @@ class ProviderConfigService:
         return await self.test_provider(provider_id)
 
     def _find_provider_source(self, source_id: str) -> dict | None:
-        for source in self.config.get("provider_sources", []):
+        for source in [
+            *self.provider_manager.builtin_provider_sources,
+            *self.config.get("provider_sources", []),
+        ]:
             if source.get("id") == source_id:
                 return source
         return None

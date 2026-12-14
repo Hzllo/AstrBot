@@ -142,7 +142,13 @@ def create_dashboard_asgi_app(
         config_files=ConfigFileService(core_lifecycle),
         config_routes=ConfigRoutingService(core_lifecycle),
         api_keys=ApiKeyService(db),
-        auth=AuthService(db, core_lifecycle.astrbot_config),
+        auth=AuthService(
+            db,
+            core_lifecycle.astrbot_config,
+            tms_provider_store=getattr(
+                getattr(core_lifecycle, "provider_manager", None), "tms_store", None
+            ),
+        ),
         backups=BackupService(db, core_lifecycle),
         chat=chat_service,
         chat_projects=ChatUIProjectService(db),

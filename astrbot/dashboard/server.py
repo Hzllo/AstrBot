@@ -337,7 +337,6 @@ class AstrBotDashboard:
 
         allowed_exact_endpoints = {
             "/api/auth/login",
-            "/api/auth/logout",
             "/api/auth/setup-status",
             "/api/auth/setup",
             "/api/stat/versions",

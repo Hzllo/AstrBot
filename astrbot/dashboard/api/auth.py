@@ -447,7 +447,7 @@ async def me(
 
 
 @router.post("/auth/logout")
-async def logout(request: Request):
+async def logout(request: Request, _user: str = Depends(require_dashboard_user)):
     await request.app.state.services.auth.logout()
     response = JSONResponse(
         {"status": "ok", "message": "已退出登录", "data": {}},
@@ -458,8 +458,10 @@ async def logout(request: Request):
 
 
 @legacy_router.post("/logout")
-async def dashboard_logout(request: Request):
-    return await logout(request)
+async def dashboard_logout(
+    request: Request, user: str = Depends(require_dashboard_user)
+):
+    return await logout(request, user)
 
 
 @router.get("/auth/setup-status")

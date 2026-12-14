@@ -14,12 +14,14 @@ from astrbot import logger
 from astrbot.core import DEMO_MODE, sp
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.db import BaseDatabase
+from astrbot.core.provider.tms_managed import TmsProviderStore, parse_model_provider
 from astrbot.core.utils.auth_password import (
     is_default_dashboard_password,
     is_md5_dashboard_password,
     validate_dashboard_password,
     verify_dashboard_password,
 )
+from astrbot.core.utils.runtime_env import is_frozen_runtime
 from astrbot.core.utils.totp import (
     TOTP_TRUSTED_DEVICE_COOKIE_NAME as _TOTP_TRUSTED_DEVICE_COOKIE_NAME,
 )
@@ -80,6 +82,10 @@ DASHBOARD_JWT_COOKIE_NAME = "astrbot_dashboard_jwt"
 DASHBOARD_SESSION_DAYS = 3
 DASHBOARD_JWT_COOKIE_MAX_AGE = DASHBOARD_SESSION_DAYS * 24 * 60 * 60
 TMS_API_BASE_URL = "https://tms.haulgonb.com/api"
+DATA_API_BASE_URL = "https://data.haulgonb.com"
+TMS_BASE_URL_ENV = "HAULBOT_TMS_BASE_URL"
+DATA_BASE_URL_ENV = "HAULBOT_DATA_BASE_URL"
+HAULBOT_USE_PERMISSION = "haulbot:use"
 TMS_REQUEST_TIMEOUT_SECONDS = 15.0
 TMS_ACCOUNT_SNAPSHOT_KEY = "dashboard_tms_account"
 TMS_ACCOUNT_MAX_LENGTH = 256
@@ -114,6 +120,27 @@ MD5_PASSWORD_LOGIN_FAILURE_MESSAGE = (
 )
 TOTP_TRUSTED_DEVICE_COOKIE_NAME = _TOTP_TRUSTED_DEVICE_COOKIE_NAME
 TOTP_TRUSTED_DEVICE_MAX_AGE = _TOTP_TRUSTED_DEVICE_MAX_AGE
+
+
+def _source_run_override(name: str) -> str | None:
+    """Read a base-URL override; packaged desktop builds always use production."""
+    if os.environ.get("ASTRBOT_DESKTOP_CLIENT") or is_frozen_runtime():
+        return None
+    return os.environ.get(name, "").strip().rstrip("/") or None
+
+
+def tms_base_url() -> str:
+    return _source_run_override(TMS_BASE_URL_ENV) or TMS_API_BASE_URL
+
+
+def data_base_url() -> str:
+    return _source_run_override(DATA_BASE_URL_ENV) or DATA_API_BASE_URL
+
+
+def is_environment_overridden() -> bool:
+    return any(
+        _source_run_override(name) for name in (TMS_BASE_URL_ENV, DATA_BASE_URL_ENV)
+    )
 
 
 def is_local_login_enabled(config) -> bool:
@@ -157,10 +184,12 @@ class AuthService:
         config: AstrBotConfig,
         *,
         demo_mode: bool = DEMO_MODE,
+        tms_provider_store: TmsProviderStore | None = None,
     ) -> None:
         self.db = db
         self.config = config
         self.demo_mode = demo_mode
+        self.tms_provider_store = tms_provider_store
 
     async def setup_status(self) -> AuthServiceResult:
         return AuthServiceResult(
@@ -172,6 +201,7 @@ class AuthService:
                     self.config,
                 ),
                 "local_login_enabled": is_local_login_enabled(self.config),
+                "environment_overridden": is_environment_overridden(),
             }
         )
 
@@ -451,7 +481,7 @@ class AuthService:
         try:
             async with httpx.AsyncClient(timeout=TMS_REQUEST_TIMEOUT_SECONDS) as client:
                 token_response = await client.post(
-                    f"{TMS_API_BASE_URL}/admin/auth/password-token",
+                    f"{tms_base_url()}/admin/auth/password-token",
                     json={"account": account, "password": password},
                 )
                 token_body = _json_dict(token_response)
@@ -472,32 +502,33 @@ class AuthService:
                     return fail(message, status_code, http_status=200, body=token_body)
 
                 user_response = await client.get(
-                    f"{TMS_API_BASE_URL}/internal/auth/current-user",
+                    f"{tms_base_url()}/internal/auth/current-user",
                     headers={"Authorization": f"Bearer {access_token}"},
                 )
+                user = self._current_user(user_response)
+                bootstrap = None
+                if (
+                    isinstance(user, dict)
+                    and HAULBOT_USE_PERMISSION in user["permissions"]
+                    and self.tms_provider_store is not None
+                ):
+                    bootstrap = await self._fetch_bootstrap(
+                        client, access_token, user["userId"]
+                    )
         except httpx.HTTPError as exc:
             return fail(TMS_UNREACHABLE_MESSAGE, 502, error_type=type(exc).__name__)
 
         if user_response.status_code == 401:
             return fail("该账号已在 TMS 停用，请联系管理员", 403, http_status=401)
         user_body = _json_dict(user_response)
-        user = user_body.get("data") if user_body else None
-        if (
-            user_response.status_code != 200
-            or user_body is None
-            or user_body.get("code") != 0
-            or not isinstance(user, dict)
-            or not isinstance(user.get("userId"), str)
-            or not user["userId"]
-            or not isinstance(user.get("permissions"), list)
-        ):
+        if user is None:
             return fail(
                 TMS_UNREACHABLE_MESSAGE,
                 502,
                 http_status=user_response.status_code,
                 body=user_body,
             )
-        if not user["permissions"]:
+        if HAULBOT_USE_PERMISSION not in user["permissions"]:
             return fail(
                 "该 TMS 账号未开通 HaulBot 使用权限",
                 403,
@@ -516,6 +547,7 @@ class AuthService:
             "login_at": login_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "expires_at": expires_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
+        provider_notice = await self._apply_bootstrap(user["userId"], bootstrap)
         await sp.global_put(TMS_ACCOUNT_SNAPSHOT_KEY, tms_user)
         username = self.config["dashboard"]["username"]
         token = self.generate_jwt(
@@ -527,6 +559,7 @@ class AuthService:
                 "token": token,
                 "username": username,
                 "tms_user": tms_user,
+                **provider_notice,
                 "change_pwd_hint": False,
                 "md5_pwd_hint": False,
                 "password_upgrade_required": False,
@@ -534,20 +567,107 @@ class AuthService:
             jwt_token=token,
         )
 
+    @staticmethod
+    def _current_user(response: httpx.Response) -> dict | None:
+        body = _json_dict(response)
+        user = body.get("data") if body else None
+        if (
+            response.status_code != 200
+            or body is None
+            or body.get("code") != 0
+            or not isinstance(user, dict)
+            or not isinstance(user.get("userId"), str)
+            or not user["userId"]
+            or not isinstance(user.get("permissions"), list)
+        ):
+            return None
+        return user
+
+    @staticmethod
+    async def _fetch_bootstrap(
+        client: httpx.AsyncClient, access_token: str, user_id: str
+    ) -> dict | None:
+        """Fetch this account's bootstrap; None means it could not be trusted."""
+        started_at = time.monotonic()
+        error_type = None
+        status_code = None
+        body = None
+        try:
+            response = await client.get(
+                f"{data_base_url()}/haulbot/bootstrap",
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            status_code = response.status_code
+            body = _json_dict(response) if status_code == 200 else None
+        except httpx.HTTPError as exc:
+            error_type = type(exc).__name__
+        # A bootstrap issued for another account must never be applied.
+        valid = (
+            body is not None
+            and body.get("userId") == user_id
+            and isinstance(body.get("modelProvider"), dict)
+        )
+        logger.info(
+            "HaulBot bootstrap: http_status=%s valid=%s error=%s elapsed_ms=%d",
+            status_code,
+            valid,
+            error_type,
+            int((time.monotonic() - started_at) * 1000),
+        )
+        return body if valid else None
+
+    async def _apply_bootstrap(self, user_id: str, bootstrap: dict | None) -> dict:
+        """Install or remove the TMS provider and describe the outcome for the UI."""
+        store = self.tms_provider_store
+        if store is None:
+            return {}
+        section = bootstrap["modelProvider"] if bootstrap else None
+        if section is not None and section.get("available") is False:
+            await store.unload()
+            return {
+                "provider_notice": "no_config",
+                "provider_reason": section.get("reason"),
+            }
+        record = (
+            parse_model_provider(user_id, section)
+            if section is not None and section.get("available") is True
+            else None
+        )
+        if record is not None:
+            await store.apply(record)
+            return {"provider_notice": None}
+        saved = await store.saved()
+        if saved is not None and saved.get("userId") == user_id:
+            return {"provider_notice": "stale"}
+        await store.unload()
+        return {"provider_notice": "fetch_failed"}
+
+    def _provider_status(self) -> dict:
+        store = self.tms_provider_store
+        return {"tms_provider": store.status()} if store is not None else {}
+
     async def account_info(self, payload: dict) -> AuthServiceResult:
         if payload.get("auth_source") != "tms":
             return AuthServiceResult(
-                data={"source": "local", "username": payload.get("username")}
+                data={
+                    "source": "local",
+                    "username": payload.get("username"),
+                    **self._provider_status(),
+                }
             )
         snapshot = await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None)
         if not isinstance(snapshot, dict) or snapshot.get("userId") != payload.get(
             "tms_user_id"
         ):
             return self.error("登录已失效，请重新登录", status_code=401)
-        return AuthServiceResult(data={"source": "tms", "tms_user": snapshot})
+        return AuthServiceResult(
+            data={"source": "tms", "tms_user": snapshot, **self._provider_status()}
+        )
 
     async def logout(self) -> None:
         await sp.global_remove(TMS_ACCOUNT_SNAPSHOT_KEY)
+        if self.tms_provider_store is not None:
+            await self.tms_provider_store.unload()
 
     async def edit_account(self, post_data: object) -> AuthServiceResult:
         if self.demo_mode:

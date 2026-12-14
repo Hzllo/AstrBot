@@ -28,6 +28,7 @@ from .sources.local_embedding_source import (
     DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID,
     LOCAL_EMBEDDING_CONFIG,
 )
+from .tms_managed import TMS_PROVIDER_PREFIX, TMS_SOURCE_IDS, TmsProviderStore
 
 if TYPE_CHECKING:
     from ..persona_mgr import PersonaManager
@@ -101,6 +102,28 @@ class ProviderManager:
             Callable[[str, ProviderType, str | None], None]
         ] = []
         self._mcp_init_task: asyncio.Task | None = None
+        self.tms_sources: list[dict] = []
+        """Runtime-only provider sources issued by TMS; never saved to cmd_config."""
+        self.tms_providers: list[dict] = []
+        self.tms_store = TmsProviderStore(self)
+
+    @property
+    def builtin_providers(self) -> list[dict]:
+        """Read-only providers managed by HaulBot, listed before user providers."""
+        return [LOCAL_EMBEDDING_CONFIG, *self.tms_providers]
+
+    @property
+    def builtin_provider_sources(self) -> list[dict]:
+        return list(self.tms_sources)
+
+    def is_builtin_provider_id(self, provider_id: object) -> bool:
+        return isinstance(provider_id, str) and (
+            provider_id == DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID
+            or provider_id.startswith(TMS_PROVIDER_PREFIX)
+        )
+
+    def is_builtin_provider_source_id(self, source_id: object) -> bool:
+        return source_id in TMS_SOURCE_IDS
 
     def set_provider_change_callback(
         self,
@@ -349,6 +372,7 @@ class ProviderManager:
 
     async def initialize(self) -> None:
         await self.load_provider(LOCAL_EMBEDDING_CONFIG)
+        await self.tms_store.load()
         # 逐个初始化提供商
         for provider_config in self.providers_config:
             try:
@@ -653,7 +677,7 @@ class ProviderManager:
         provider_source_id = pc.get("provider_source_id", "")
         if provider_source_id:
             provider_source = None
-            for ps in self.provider_sources_config:
+            for ps in [*self.builtin_provider_sources, *self.provider_sources_config]:
                 if ps.get("id") == provider_source_id:
                     provider_source = ps
                     break
@@ -678,9 +702,7 @@ class ProviderManager:
             provider_id: Provider id to resolve.
             merged: Whether to merge provider_source config into the provider config.
         """
-        if provider_id == DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID:
-            return copy.deepcopy(LOCAL_EMBEDDING_CONFIG)
-        for provider_config in self.providers_config:
+        for provider_config in [*self.builtin_providers, *self.providers_config]:
             if provider_config.get("id") != provider_id:
                 continue
             if merged:
@@ -904,8 +926,8 @@ class ProviderManager:
             self.providers_config = astrbot_config["provider"]
             self.provider_sources_config = astrbot_config.get("provider_sources", [])
             config_ids = [
-                DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID,
-                *(provider["id"] for provider in self.providers_config),
+                provider["id"]
+                for provider in [*self.builtin_providers, *self.providers_config]
             ]
             logger.info(f"providers in user's config: {config_ids}")
             for key in list(self.inst_map.keys()):
@@ -1011,8 +1033,10 @@ class ProviderManager:
         self, provider_id: str | None = None, provider_source_id: str | None = None
     ) -> None:
         """Delete provider and/or provider source from config and terminate the instances. Config will be saved after deletion."""
-        if provider_id == DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID:
-            raise ValueError("The bundled embedding provider is managed by HaulBot.")
+        if self.is_builtin_provider_id(
+            provider_id
+        ) or self.is_builtin_provider_source_id(provider_source_id):
+            raise ValueError("Builtin providers are managed by HaulBot.")
         async with self.resource_lock:
             # delete from config
             target_prov_ids = []
@@ -1035,11 +1059,12 @@ class ProviderManager:
 
     async def update_provider(self, origin_provider_id: str, new_config: dict) -> None:
         """Update provider config and reload the instance. Config will be saved after update."""
-        if DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID in {
-            origin_provider_id,
-            new_config.get("id"),
-        }:
-            raise ValueError("The bundled embedding provider is managed by HaulBot.")
+        if (
+            self.is_builtin_provider_id(origin_provider_id)
+            or self.is_builtin_provider_id(new_config.get("id"))
+            or self.is_builtin_provider_source_id(new_config.get("provider_source_id"))
+        ):
+            raise ValueError("Builtin providers are managed by HaulBot.")
         async with self.resource_lock:
             npid = new_config.get("id", None)
             if not npid:
@@ -1064,8 +1089,10 @@ class ProviderManager:
 
     async def create_provider(self, new_config: dict) -> None:
         """Add and load a provider, saving config only after it loads successfully."""
-        if new_config.get("id") == DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID:
-            raise ValueError("The bundled embedding provider is managed by HaulBot.")
+        if self.is_builtin_provider_id(
+            new_config.get("id")
+        ) or self.is_builtin_provider_source_id(new_config.get("provider_source_id")):
+            raise ValueError("Builtin providers are managed by HaulBot.")
         async with self.resource_lock:
             npid = new_config.get("id", None)
             if not npid:
