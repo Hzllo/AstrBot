@@ -65,6 +65,7 @@ class MemoryService:
         return {
             "state": value["state"],
             "account": value.get("account"),
+            "user_root": value.get("user_root"),
             "pending_count": value.get("pending", 0),
             "failed_count": value.get("failed", 0),
             "error": value.get("last_error"),

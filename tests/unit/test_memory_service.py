@@ -91,6 +91,7 @@ async def test_status_reports_remote_service_without_credentials():
             "last_error": "Memory service is unreachable (ConnectError)",
             "endpoint": "https://memory.test",
             "account": "haulgo-test",
+            "user_root": ROOT,
             "runtime_version": "0.5.8",
         }
     )
@@ -98,6 +99,7 @@ async def test_status_reports_remote_service_without_credentials():
     assert result == {
         "state": "unreachable",
         "account": "haulgo-test",
+        "user_root": ROOT,
         "pending_count": 2,
         "failed_count": 1,
         "error": "Memory service is unreachable (ConnectError)",

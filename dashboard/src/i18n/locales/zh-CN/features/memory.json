@@ -92,5 +92,10 @@
     "empty": "选择模式并输入查询以开始检索。",
     "content": "查看结果正文",
     "allScopes": "全部上下文"
+  },
+  "roots": {
+    "memories": "我的记忆",
+    "resources": "我的资料",
+    "shared": "团队资料"
   }
 }

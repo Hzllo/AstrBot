@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import {
   memoryApi,
   type MemoryExperience,
@@ -8,12 +8,17 @@ import {
 import { useModuleI18n } from "@/i18n/composables";
 import {
   appendMemoryPage,
+  displayMemoryPath,
+  memoryRoots,
   createMemoryRequest,
   memoryData,
   memoryError,
 } from "./memoryState";
 
 const { tm: t } = useModuleI18n("features/memory");
+const props = defineProps<{ userRoot?: string | null }>();
+const roots = computed(() => memoryRoots(props.userRoot, t));
+const show = (uri: string) => displayMemoryPath(uri, roots.value);
 const items = ref<MemoryExperience[]>([]);
 const detail = ref<MemoryExperienceDetail>();
 const selected = ref("");
@@ -71,7 +76,7 @@ async function select(item: MemoryExperience) {
 async function openSource(uri: string) {
   const signal = sourceRequest.start();
   sourceDialog.value = true;
-  sourceUri.value = uri;
+  sourceUri.value = show(uri);
   sourceContent.value = "";
   sourceError.value = "";
   sourceLoading.value = true;
@@ -137,7 +142,7 @@ onBeforeUnmount(() => {
           v-for="item in items"
           :key="item.uri"
           :title="item.name"
-          :subtitle="item.description || item.uri"
+          :subtitle="item.description || show(item.uri)"
           :active="selected === item.uri"
           color="primary"
           rounded="lg"
@@ -171,7 +176,7 @@ onBeforeUnmount(() => {
           <template v-if="detail">
             <h2 class="text-h4 mb-2">{{ t("experiences.content") }}</h2>
             <p class="text-caption text-medium-emphasis text-break mb-4">
-              {{ detail.uri }}
+              {{ show(detail.uri) }}
             </p>
             <pre class="experience-content">{{ detail.content }}</pre>
             <v-divider class="my-5" />
@@ -200,7 +205,7 @@ onBeforeUnmount(() => {
                 v-for="trajectory in detail.trajectories"
                 :key="trajectory.uri"
                 :title="trajectory.name"
-                :subtitle="trajectory.uri"
+                :subtitle="show(trajectory.uri)"
                 prepend-icon="mdi-file-link-outline"
                 @click="openSource(trajectory.uri)"
               />

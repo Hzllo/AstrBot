@@ -6,9 +6,19 @@ import {
   type MemoryRetrievalItem,
 } from "@/api/v1";
 import { useModuleI18n } from "@/i18n/composables";
-import { createMemoryRequest, memoryData, memoryError } from "./memoryState";
+import {
+  createMemoryRequest,
+  displayMemoryPath,
+  memoryData,
+  memoryError,
+  memoryPathUri,
+  memoryRoots,
+} from "./memoryState";
 
 const { tm: t } = useModuleI18n("features/memory");
+const props = defineProps<{ userRoot?: string | null }>();
+const roots = computed(() => memoryRoots(props.userRoot, t));
+const show = (uri: string) => displayMemoryPath(uri, roots.value);
 const modes = ["find", "search"] as const;
 const mode = ref<MemoryRetrievalInput["mode"]>("find");
 const query = ref("");
@@ -57,7 +67,7 @@ async function retrieve() {
         {
           mode: mode.value,
           query: query.value.trim(),
-          uri: uri.value.trim() || undefined,
+          uri: memoryPathUri(uri.value.trim(), roots.value) || undefined,
           context_type: contextType.value,
           limit: count,
         },
@@ -79,7 +89,7 @@ async function retrieve() {
 async function openContent(item: MemoryRetrievalItem) {
   const signal = contentRequest.start();
   contentDialog.value = true;
-  contentUri.value = item.uri;
+  contentUri.value = show(item.uri);
   content.value = "";
   contentError.value = "";
   contentLoading.value = true;
@@ -202,7 +212,7 @@ onBeforeUnmount(() => {
           v-for="(item, index) in items"
           :key="`${item.uri}:${index}`"
           :title="item.name"
-          :subtitle="item.uri"
+          :subtitle="show(item.uri)"
           class="mb-3 rounded-lg"
           @click="openContent(item)"
         >

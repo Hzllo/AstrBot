@@ -6,6 +6,9 @@ import { useModuleI18n } from "@/i18n/composables";
 import { askForConfirmation, useConfirmDialog } from "@/utils/confirmDialog";
 import {
   appendMemoryPage,
+  displayMemoryPath,
+  memoryPathUri,
+  memoryRoots,
   createMemoryRequest,
   memoryData,
   memoryError,
@@ -13,8 +16,11 @@ import {
 
 const { tm: t } = useModuleI18n("features/memory");
 const confirm = useConfirmDialog();
+const props = defineProps<{ userRoot?: string | null }>();
+const roots = computed(() => memoryRoots(props.userRoot, t));
+const show = (uri: string) => displayMemoryPath(uri, roots.value);
 const uri = ref("viking://");
-const path = ref(uri.value);
+const path = ref(show(uri.value));
 const query = ref("");
 const searching = ref(false);
 const hasMore = ref(false);
@@ -60,7 +66,7 @@ async function load(target = uri.value, search = false, append = false) {
     searching.value = search;
     if (!search) {
       uri.value = target;
-      path.value = target;
+      path.value = show(target);
     }
   } catch (err) {
     if (listRequest.current(signal)) {
@@ -79,7 +85,7 @@ async function openFile(item: MemoryFile) {
   const signal = fileRequest.start();
   dialog.value = true;
   isNew.value = false;
-  fileUri.value = item.uri;
+  fileUri.value = show(item.uri);
   content.value = "";
   original.value = "";
   editorError.value = "";
@@ -109,10 +115,11 @@ function newFile() {
   isNew.value = true;
   editable.value = true;
   revision.value = undefined;
-  fileUri.value =
+  fileUri.value = `${show(
     uri.value === "viking://"
-      ? "viking://resources/"
-      : `${uri.value.replace(/\/$/, "")}/`;
+      ? "viking://resources"
+      : uri.value.replace(/\/$/, ""),
+  )}/`;
   content.value = "";
   original.value = "";
   editorError.value = "";
@@ -139,7 +146,7 @@ async function save() {
   try {
     memoryData(
       await memoryApi.writeFile({
-        uri: fileUri.value.trim(),
+        uri: memoryPathUri(fileUri.value.trim(), roots.value),
         content: content.value,
         expected_revision: revision.value,
       }),
@@ -208,7 +215,10 @@ onBeforeUnmount(() => {
         >{{ t("refresh") }}</v-btn
       >
     </div>
-    <form class="d-flex ga-2 mb-3" @submit.prevent="load(path.trim())">
+    <form
+      class="d-flex ga-2 mb-3"
+      @submit.prevent="load(memoryPathUri(path.trim(), roots))"
+    >
       <v-text-field
         v-model="path"
         :label="t('files.path')"
@@ -270,8 +280,10 @@ onBeforeUnmount(() => {
       <v-list-item
         v-for="item in items"
         :key="item.uri"
-        :title="item.name"
-        :subtitle="item.uri"
+        :title="
+          roots.some(([root]) => root === item.uri) ? show(item.uri) : item.name
+        "
+        :subtitle="show(item.uri)"
         :prepend-icon="
           item.is_dir ? 'mdi-folder-outline' : 'mdi-file-document-outline'
         "

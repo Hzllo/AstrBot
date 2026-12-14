@@ -128,6 +128,9 @@ test("both retrieval modes send the requested scope and limit and open results w
       contentError: ref(""),
       contentLoading: ref(false),
       t: (key) => key,
+      roots: ref([]),
+      show: (uri) => uri,
+      memoryPathUri: (path) => path,
       memoryData: (data) => data,
       memoryError: (error) => error.message,
       memoryApi: {

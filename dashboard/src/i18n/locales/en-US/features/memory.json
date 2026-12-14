@@ -92,5 +92,10 @@
     "empty": "Select a mode and enter a query to start.",
     "content": "View result content",
     "allScopes": "All contexts"
+  },
+  "roots": {
+    "memories": "My memory",
+    "resources": "My resources",
+    "shared": "Team resources"
   }
 }

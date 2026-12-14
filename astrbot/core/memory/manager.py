@@ -93,6 +93,7 @@ class MemoryManager:
             "last_error": self._error or None,
             "endpoint": identity.get("endpoint"),
             "account": identity.get("account"),
+            "user_root": self.user_root if identity else None,
             "runtime_version": self._remote_version,
         }
 

@@ -1998,6 +1998,7 @@ export const changelogApi = {
 export interface MemoryStatus {
   state: 'no_identity' | 'unreachable' | 'ready';
   account?: string | null;
+  user_root?: string | null;
   pending_count: number;
   failed_count: number;
   error?: string | null;

@@ -21,7 +21,14 @@ const context = {
   require: () => ({ isAxiosError: (error) => Boolean(error?.isAxiosError) }),
 };
 vm.runInNewContext(compiled, context);
-const { createMemoryRequest, memoryData, memoryError } = context.exports;
+const {
+  createMemoryRequest,
+  displayMemoryPath,
+  memoryData,
+  memoryError,
+  memoryPathUri,
+  memoryRoots,
+} = context.exports;
 
 test("superseded and cancelled reads cannot replace the current file selection", () => {
   const requests = createMemoryRequest();
@@ -137,6 +144,8 @@ function fileEditorSave({ editable = true, fail = false } = {}) {
     t: (key) => key,
     memoryData,
     memoryError,
+    memoryPathUri,
+    roots: { value: [] },
     load: async () => {},
     memoryApi: {
       writeFile: async (payload) => {
@@ -192,4 +201,36 @@ test("appending list pages keeps prior rows and updates repeated URIs without du
   assert.equal(merged.length, 2);
   assert.equal(merged[0].name, "new");
   assert.equal(context.exports.appendMemoryPage(merged, []).length, 2);
+});
+
+test("memory paths show root labels and convert back to the original URI", () => {
+  const roots = memoryRoots("viking://user/tms-7", (key) => key);
+  const cases = [
+    ["viking://user/tms-7/memories", "roots.memories"],
+    ["viking://user/tms-7/memories/a/b.md", "roots.memories/a/b.md"],
+    ["viking://user/tms-7/resources/doc.md", "roots.resources/doc.md"],
+    ["viking://resources", "roots.shared"],
+    ["viking://resources/team/x.md", "roots.shared/team/x.md"],
+  ];
+  for (const [uri, label] of cases) {
+    assert.equal(displayMemoryPath(uri, roots), label);
+    assert.equal(memoryPathUri(label, roots), uri);
+    assert.equal(memoryPathUri(uri, roots), uri);
+  }
+  for (const uri of [
+    "viking://",
+    "viking://user/tms-7/sessions/s1/messages.jsonl",
+    "viking://resourcesX/a",
+  ])
+    assert.equal(displayMemoryPath(uri, roots), uri);
+  assert.equal(
+    memoryPathUri("roots.memories/../privacy", roots),
+    "viking://user/tms-7/memories/../privacy",
+  );
+  assert.equal(
+    memoryRoots(undefined, (key) => key)
+      .map(([uri]) => uri)
+      .join(),
+    "viking://resources",
+  );
 });

@@ -37,3 +37,37 @@ export function appendMemoryPage<T extends { uri: string }>(
     new Map([...current, ...next].map((item) => [item.uri, item])).values(),
   );
 }
+
+/** Display prefixes for the three visible roots, as [original URI, label]. */
+export function memoryRoots(
+  userRoot: string | null | undefined,
+  t: (key: string) => string,
+): [string, string][] {
+  const roots: [string, string][] = [["viking://resources", t("roots.shared")]];
+  if (userRoot)
+    roots.unshift(
+      [`${userRoot}/memories`, t("roots.memories")],
+      [`${userRoot}/resources`, t("roots.resources")],
+    );
+  return roots;
+}
+
+function swapPrefix(value: string, pairs: [string, string][]) {
+  for (const [from, to] of pairs)
+    if (value === from || value.startsWith(`${from}/`))
+      return to + value.slice(from.length);
+  return value;
+}
+
+/** Shows a URI under its root label; unknown prefixes stay as they are. */
+export function displayMemoryPath(uri: string, roots: [string, string][]) {
+  return swapPrefix(uri, roots);
+}
+
+/** Turns a label path back into its URI; the backend still validates the result. */
+export function memoryPathUri(path: string, roots: [string, string][]) {
+  return swapPrefix(
+    path,
+    roots.map(([uri, label]) => [label, uri]),
+  );
+}

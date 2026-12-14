@@ -125,7 +125,9 @@ onBeforeUnmount(() => {
       <v-tab value="experiences">{{ t("tabs.experiences") }}</v-tab>
     </v-tabs>
     <div v-if="opened" v-show="ready">
-      <KeepAlive><component :is="panel" /></KeepAlive>
+      <KeepAlive
+        ><component :is="panel" :user-root="status?.user_root"
+      /></KeepAlive>
     </div>
   </div>
 </template>
