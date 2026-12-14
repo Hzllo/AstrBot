@@ -49,7 +49,7 @@ The processing area shows completed, failed and total batches separately for **B
 
 ## Long-term Memory
 
-Memories are stored on a remote OpenViking service. Its address and your personal memory key are issued by the data service when you sign in with TMS; they cannot be entered locally. Signing out removes the key, and after switching accounts you only see the new account's memories.
+Memories are stored on the remote Memory Brain service. Its address and your personal memory key are issued by the data service when you sign in with TMS; they cannot be entered locally. Signing out removes the key, and after switching accounts you only see the new account's memories.
 
 Select **Long-term Memory** below **Future Tasks** in the sidebar. The header shows status and pending and failed counts. Whether memory is on is decided only by the TMS AI configuration; it cannot be turned off locally.
 
@@ -62,7 +62,7 @@ Turning memory off in TMS stops new capture and recall while the remote data is 
 
 For longer file and experience lists, select **Load more** at the bottom to continue browsing.
 
-**Extensions → MCP Servers** shows the built-in OpenViking service's actual status and three memory tools. Select **Manage long-term memory** to return here. HaulBot manages its connection.
+**Extensions → MCP Servers** shows the built-in Memory Brain's actual status and three memory tools. Select **Manage long-term memory** to return here. HaulBot manages its connection.
 
 New knowledge bases preselect **Built-in default · Local · 512 dimensions**. Enter a name to continue creating a base without an extra embedding API key, or explicitly select another configured model. Existing bases keep their bound models; editing does not change their vector space. View the built-in model under **Providers → Embedding**.
 

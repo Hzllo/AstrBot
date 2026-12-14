@@ -87,6 +87,12 @@ test("managed MCP services cannot be selected, edited, toggled or deleted with o
     "mcp.builtin",
   );
   assert.equal(summary(builtin), "mcp.builtin");
+  const title = component.computed.serverTitle.call({
+    memoryText: (key) => key,
+  });
+  assert.equal(title({ ...builtin, display_name: "Memory Brain" }), "mcp.name");
+  assert.equal(title({ ...external, display_name: "Ext" }), "Ext");
+  assert.equal(title(external), "external");
   component.methods.toggleSelectAll.call(instance);
   assert.equal(instance.selectedMcpServerNames.join(","), "external");
   for (const action of [

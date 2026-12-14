@@ -70,7 +70,7 @@ class ToolsService:
                 servers.append(
                     {
                         "name": MANAGED_MEMORY_MCP_NAME,
-                        "display_name": "OpenViking",
+                        "display_name": "Memory Brain",
                         "builtin": True,
                         "active": True,
                         "connected": state["state"] == "ready",
@@ -140,7 +140,9 @@ class ToolsService:
             if not name:
                 raise ToolsServiceError("Server name cannot be empty")
             if name == MANAGED_MEMORY_MCP_NAME:
-                raise ToolsServiceError("OpenViking is a built-in managed MCP server.")
+                raise ToolsServiceError(
+                    "Memory Brain is a built-in managed MCP server."
+                )
 
             has_valid_config, server_config = self._build_server_config(server_data)
             if not has_valid_config:
@@ -185,7 +187,7 @@ class ToolsService:
             old_name = server_data.get("oldName") or name
 
             if MANAGED_MEMORY_MCP_NAME in {name, old_name}:
-                raise ToolsServiceError("Manage OpenViking in Long-term Memory.")
+                raise ToolsServiceError("Manage Memory Brain in Long-term Memory.")
 
             if not name:
                 raise ToolsServiceError("Server name cannot be empty")
@@ -251,7 +253,7 @@ class ToolsService:
 
             if name == MANAGED_MEMORY_MCP_NAME:
                 raise ToolsServiceError(
-                    "The built-in OpenViking MCP server cannot be deleted."
+                    "The built-in Memory Brain MCP server cannot be deleted."
                 )
 
             if not name:

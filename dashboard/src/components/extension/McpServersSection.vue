@@ -72,7 +72,7 @@
           <OutlinedActionListItem
           v-for="server in filteredMcpServers"
           :key="server.name"
-          :title="server.display_name || server.name"
+          :title="serverTitle(server)"
           :class="{ 'mcp-server-list-item--selected': batchSelectionEnabled && selectedMcpServerNames.includes(server.name) }"
           :clickable="!batchSelectionEnabled && !server.builtin"
           @click="editServer(server)"
@@ -428,7 +428,7 @@ export default {
       return this.mcpServers.filter((server) => {
         const args = Array.isArray(server.args) ? server.args.join(' ') : '';
         const tools = Array.isArray(server.tools) ? server.tools.join(' ') : '';
-        return [server.name, server.display_name, server.transport, server.command, args, tools].some(
+        return [server.name, this.serverTitle(server), server.transport, server.command, args, tools].some(
           (field) => matchesText(field, query),
         );
       });
@@ -440,6 +440,9 @@ export default {
       return this.selectableMcpServers.length > 0 && this.selectableMcpServers.every(
         server => this.selectedMcpServerNames.includes(server.name)
       );
+    },
+    serverTitle() {
+      return (server) => server.builtin ? this.memoryText('mcp.name') : server.display_name || server.name;
     },
     getServerConfigSummary() {
       return (server) => {

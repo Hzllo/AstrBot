@@ -62,6 +62,7 @@
   },
   "loadMore": "Load more",
   "mcp": {
+    "name": "Memory Brain",
     "builtin": "Remote memory service · Managed by Long-term Memory after sign-in",
     "manage": "Manage long-term memory"
   },

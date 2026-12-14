@@ -324,7 +324,7 @@ def test_default_mcp_hides_the_remote_address_and_shows_actual_state(state, endp
         provider_manager=SimpleNamespace(llm_tools=tool_mgr), memory_manager=memory
     )
     item = ToolsService(core).get_mcp_servers()[0]
-    assert item["builtin"] and item["display_name"] == "OpenViking"
+    assert item["builtin"] and item["display_name"] == "Memory Brain"
     assert item["active"] is True and item["connected"] is (state == "ready")
     assert "url" not in item
     assert len(item["tools"]) == 3
