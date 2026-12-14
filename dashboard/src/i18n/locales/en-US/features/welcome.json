@@ -420,10 +420,11 @@
     "stop": "Stop",
     "stopGenerateHint": "After stopping, generate and save the persona and work knowledge base from organized materials. Unfinished work can be retried later.",
     "analysisIncomplete": "Some materials remain unfinished and can be retried.",
-    "restartOfflineDraftConfirm": "The model for this run is offline. Initializing again will discard unsaved results. Save them first.",
+    "restartOfflineDraftConfirm": "The model for this run is offline. Initializing again will discard unsaved results. We recommend saving them first. Initialize again anyway?",
     "memoryNotWritten": "No memories saved to Memory Brain",
     "factsReadOnlyHint": "These memories were extracted in this run. Saved memory selections cannot be changed.",
-    "uncertainMemoryHint": "The {n} memories needing confirmation are unchecked by default. They will only be saved to Memory Brain if selected."
+    "uncertainMemoryHint": "The {n} memories needing confirmation are unchecked by default. They will only be saved to Memory Brain if selected.",
+    "providerOfflineDraftHint": "The model for this run is offline. You can review and save this draft, or initialize again (unsaved results will be discarded)."
   },
   "account": {
     "title": "Current account",

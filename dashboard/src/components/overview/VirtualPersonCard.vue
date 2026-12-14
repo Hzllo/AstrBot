@@ -96,7 +96,9 @@
       <p v-if="canStop" id="virtual-person-stop-hint" class="text-body-2 text-medium-emphasis mt-2">{{ t(state.task?.can_use_collected ? 'stopGenerateHint' : 'cancelHint') }}</p>
       <p v-else-if="canRetry" id="virtual-person-retry-hint" class="text-body-2 text-medium-emphasis mt-2">{{ t(state.task?.use_collected ? 'retryCollectedHint' : 'retryHint') }}</p>
       <p v-else-if="!state.task" class="text-body-2 text-medium-emphasis mt-2">{{ t('exitHint') }}</p>
-      <p v-if="state.task && !state.task.provider_available" class="text-body-2 virtual-person-warning-text mt-2">{{ t('providerOfflineHint') }}</p>
+      <p v-if="state.task && !state.task.provider_available" class="text-body-2 virtual-person-warning-text mt-2">
+        {{ t(virtualPersonCanRestartDraft(state.task) ? 'providerOfflineDraftHint' : 'providerOfflineHint') }}
+      </p>
 
       <section v-if="state.task && (hasOutputs || state.task.draft)" class="virtual-person-results">
         <div class="d-flex align-center justify-space-between flex-wrap ga-3 mb-3">
@@ -344,7 +346,7 @@ onUnmounted(model.dispose);
 .virtual-person-model-check > .v-icon { margin-block-start: 0; }
 .virtual-person-model-check > .virtual-person-model { display: contents; }
 .virtual-person-model-check .v-select { grid-column: 3; }
-.virtual-person-model-check p { grid-column: 2 / -1; }
+.virtual-person-model-check p { grid-column: 2 / -1; contain: inline-size; }
 .virtual-person-checks li > div, .virtual-person-output { overflow-wrap: anywhere; }
 .virtual-person-progress-section, .virtual-person-results { border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); padding-block-start: 20px; margin-block-start: 24px; }
 .virtual-person-table-scroll { overflow-x: auto; }

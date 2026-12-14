@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { task, status } from './fixtures/virtualPerson.mjs';
 import * as state from './helpers/virtualPersonState.mjs';
@@ -126,7 +127,11 @@ test('offline ready drafts expose restart and use the existing localized confirm
     assert.equal(Boolean(component.binding.canStart.value), true);
     await component.binding.startReviewed();
     assert.deepEqual(messages, [component.messages.virtualPerson.restartOfflineDraftConfirm]);
-    assert.ok(messages[0].includes({ 'zh-CN': '建议先保存', 'en-US': 'Save them first', 'ja-JP': '先に保存', 'ru-RU': 'сначала сохранить' }[locale]));
+    assert.ok(messages[0].includes({ 'zh-CN': '建议先保存', 'en-US': 'We recommend saving them first', 'ja-JP': '先に保存', 'ru-RU': 'сначала сохранить' }[locale]));
+    assert.ok(messages[0].endsWith({
+      'zh-CN': '仍要重新初始化吗？', 'en-US': 'Initialize again anyway?',
+      'ja-JP': 'それでも再初期化しますか？', 'ru-RU': 'Всё равно выполнить повторную инициализацию?',
+    }[locale]));
     assert.equal(component.binding.state.task.id, original);
     assert.equal(component.binding.state.error, '');
     const html = await renderUi(component);
@@ -192,7 +197,8 @@ test('offline ready drafts expose both review-save and restart without asking fo
     assert.equal(binding.locked.value, false);
     assert.ok(html.includes(messages.virtualPerson.reviewApply));
     assert.ok(html.includes(messages.virtualPerson.startAgain));
-    assert.ok(html.includes(messages.virtualPerson.providerOfflineHint));
+    assert.ok(html.includes(messages.virtualPerson.providerOfflineDraftHint));
+    assert.ok(!html.includes(messages.virtualPerson.providerOfflineHint));
     assert.ok(!html.includes(messages.virtualPerson.draftModelHint));
     binding.state.reviewOpen = true;
     html = await renderUi(component);
@@ -228,5 +234,41 @@ test('empty-memory reasons omit repeated status prefixes and punctuation, and ac
     for (const code of ['ANALYSIS_STOPPED', 'CATEGORIZATION_FAILED']) assert.ok(messages.issues[code].includes(messages.retry));
     if (locale === 'en-US') assert.doesNotMatch(reason, /\b1 memories\b/);
     if (locale === 'ru-RU') for (const group of ['stages', 'issues']) assert.ok(messages[group].TASK_SUPERSEDED.includes(messages.startAgain));
+  }
+});
+
+test('model hints retain the same grid and readable content when the selection is cleared', async t => {
+  const source = readFileSync(new URL('../src/components/overview/VirtualPersonCard.vue', import.meta.url), 'utf8');
+  const hintStyle = source.match(/\.virtual-person-model-check p\s*\{([^}]*)\}/)?.[1];
+  assert.ok(hintStyle);
+  assert.match(hintStyle, /contain:\s*inline-size\s*;/);
+  assert.match(hintStyle, /grid-column:\s*2\s*\/\s*-1\s*;/);
+  assert.doesNotMatch(hintStyle, /overflow:\s*(hidden|clip)|text-overflow/);
+  const component = await card(t, status(null));
+  for (const selected of ['model-1', '', 'model-2']) {
+    component.binding.state.selectedProviderId = selected;
+    const html = await renderUi(component);
+    const row = html.match(/<li class="virtual-person-model-check">([\s\S]*?)<\/li>/)?.[1];
+    assert.ok(row);
+    assert.match(row, /<select/);
+    assert.equal(row.includes(component.messages.virtualPerson.modelHint), !selected);
+    if (!selected) assert.ok(row.includes(component.messages.virtualPerson.manageModels));
+  }
+});
+
+test('dual-exit copy is restricted to an offline ready draft and other offline cases keep their original hint', async t => {
+  const cases = [
+    [task({ provider_available: false }), 'providerOfflineDraftHint'],
+    [task({ status: 'partial', can_apply: false, provider_available: false }), 'providerOfflineHint'],
+    [task({ status: 'paused', can_apply: false, provider_available: false }), 'providerOfflineHint'],
+    [task({ draft: null, can_apply: false, provider_available: false }), 'providerOfflineHint'],
+    [task({ provider_available: false, can_apply: false, review: { persona_prompt: 'Frozen', memory_fact_ids: [], apply_to_employee: true } }), 'providerOfflineHint'],
+    [task(), null],
+  ];
+  for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ru-RU']) for (const [current, expected] of cases) {
+    const component = await card(t, status(current), locale);
+    const messages = component.messages.virtualPerson;
+    const html = await renderUi(component);
+    for (const key of ['providerOfflineDraftHint', 'providerOfflineHint']) assert.equal(html.includes(messages[key]), expected === key);
   }
 });

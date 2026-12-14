@@ -420,10 +420,11 @@
     "stop": "停止",
     "stopGenerateHint": "停止后，用已经整理好的资料生成人格和工作知识库并保存；没整理完的部分之后可以补齐。",
     "analysisIncomplete": "仍有未整理成功的资料，可以补齐",
-    "restartOfflineDraftConfirm": "本轮模型已下线，重新初始化会丢弃尚未保存的结果，建议先保存。",
+    "restartOfflineDraftConfirm": "本轮模型已下线，重新初始化会丢弃尚未保存的结果，建议先保存。仍要重新初始化吗？",
     "memoryNotWritten": "没有写入记忆大脑",
     "factsReadOnlyHint": "以下为本轮提炼的记忆；已保存的记忆选择不能修改。",
-    "uncertainMemoryHint": "有 {n} 条待确认的记忆默认不勾选，勾选后才会写入记忆大脑。"
+    "uncertainMemoryHint": "有 {n} 条待确认的记忆默认不勾选，勾选后才会写入记忆大脑。",
+    "providerOfflineDraftHint": "本轮模型已下线：可以先查看并保存这份草稿，或重新初始化（会丢弃未保存的结果）。"
   },
   "account": {
     "title": "当前账号",
