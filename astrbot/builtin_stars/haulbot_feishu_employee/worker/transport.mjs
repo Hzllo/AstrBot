@@ -785,11 +785,15 @@ export class FeishuWorker {
     if (!this.running || generation !== this.generation) return;
     const now = Date.now();
     const cursor = this.state.get("cursor", now);
-    if (!baseline && cursor < now - 86400000)
-      throw fail(
-        "POLL_GAP",
-        "More than 24 hours of messages require manual review",
-      );
+    if (!baseline && !(cursor >= now - 86400000)) {
+      // Older or unreadable cursors restart from the first-start baseline instead of stopping the employee.
+      this.notify("warning", {
+        message: `Feishu polling gap exceeded 24 hours; skipped messages from ${
+          Number.isFinite(cursor) ? new Date(cursor).toISOString() : "unknown"
+        } to ${new Date(now).toISOString()}`,
+      });
+      baseline = true;
+    }
     const window = baseline
       ? { startMs: now - 900000, endMs: now }
       : planPollWindow(cursor, now, {
@@ -1067,7 +1071,6 @@ export class FeishuWorker {
               "ACCOUNT_CHANGED",
               "MISSING_SCOPE",
               "IDENTITY_MISMATCH",
-              "POLL_GAP",
             ].includes(error.code)
           )
             this.running = false;
