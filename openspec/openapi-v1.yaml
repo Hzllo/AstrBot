@@ -6519,13 +6519,85 @@ components:
       - total
       title: VirtualPersonProgressCount
       type: object
+    VirtualPersonOutput:
+      additionalProperties: false
+      properties:
+        status:
+          description: 'empty: nothing was selected; error holds the reason.'
+          enum:
+          - pending
+          - processing
+          - completed
+          - failed
+          - paused
+          - unavailable
+          - conflict
+          - empty
+          title: Status
+          type: string
+        id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Id
+        completed:
+          minimum: 0
+          title: Completed
+          type: integer
+        failed:
+          minimum: 0
+          title: Failed
+          type: integer
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Error
+      required:
+      - status
+      - id
+      - completed
+      - failed
+      - error
+      title: VirtualPersonOutput
+      type: object
+    VirtualPersonOutputs:
+      additionalProperties: false
+      properties:
+        persona:
+          $ref: '#/components/schemas/VirtualPersonOutput'
+        knowledge_base:
+          $ref: '#/components/schemas/VirtualPersonOutput'
+        memory:
+          $ref: '#/components/schemas/VirtualPersonOutput'
+      required:
+      - persona
+      - knowledge_base
+      - memory
+      title: VirtualPersonOutputs
+      type: object
     VirtualPersonTaskResult:
       additionalProperties: true
       properties:
         progress:
           $ref: '#/components/schemas/VirtualPersonProgress'
+        outputs:
+          $ref: '#/components/schemas/VirtualPersonOutputs'
+        provider_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Model display name saved when the round started.
+          title: Provider Name
+        provider_available:
+          description: Whether the round's model is still an enabled chat model.
+          title: Provider Available
+          type: boolean
       required:
       - progress
+      - outputs
+      - provider_name
+      - provider_available
       title: VirtualPersonTaskResult
       type: object
     VirtualPersonTaskResponse:
@@ -6546,14 +6618,31 @@ components:
       - data
       title: VirtualPersonTaskResponse
       type: object
+    VirtualPersonMemoryStatus:
+      additionalProperties: false
+      properties:
+        state:
+          enum:
+          - ready
+          - no_identity
+          - unreachable
+          title: State
+          type: string
+      required:
+      - state
+      title: VirtualPersonMemoryStatus
+      type: object
     VirtualPersonStatusResult:
       additionalProperties: true
       properties:
+        memory:
+          $ref: '#/components/schemas/VirtualPersonMemoryStatus'
         task:
           anyOf:
           - $ref: '#/components/schemas/VirtualPersonTaskResult'
           - type: 'null'
       required:
+      - memory
       - task
       title: VirtualPersonStatusResult
       type: object

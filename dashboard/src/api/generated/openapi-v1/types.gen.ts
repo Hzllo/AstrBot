@@ -912,6 +912,34 @@ export type VirtualPersonApplyRequest = {
     apply_to_employee?: (boolean | null);
 };
 
+export type VirtualPersonMemoryStatus = {
+    state: 'ready' | 'no_identity' | 'unreachable';
+};
+
+export type state = 'ready' | 'no_identity' | 'unreachable';
+
+export type VirtualPersonOutput = {
+    /**
+     * empty: nothing was selected; error holds the reason.
+     */
+    status: 'pending' | 'processing' | 'completed' | 'failed' | 'paused' | 'unavailable' | 'conflict' | 'empty';
+    id: (string | null);
+    completed: number;
+    failed: number;
+    error: (string | null);
+};
+
+/**
+ * empty: nothing was selected; error holds the reason.
+ */
+export type status2 = 'pending' | 'processing' | 'completed' | 'failed' | 'paused' | 'unavailable' | 'conflict' | 'empty';
+
+export type VirtualPersonOutputs = {
+    persona: VirtualPersonOutput;
+    knowledge_base: VirtualPersonOutput;
+    memory: VirtualPersonOutput;
+};
+
 export type VirtualPersonProgress = {
     analysis: VirtualPersonProgressCount;
     merge: VirtualPersonProgressCount;
@@ -939,8 +967,9 @@ export type VirtualPersonStatusResponse = {
 };
 
 export type VirtualPersonStatusResult = {
+    memory: VirtualPersonMemoryStatus;
     task: (VirtualPersonTaskResult | null);
-    [key: string]: unknown;
+    [key: string]: unknown | VirtualPersonMemoryStatus;
 };
 
 export type VirtualPersonTaskResponse = {
@@ -951,7 +980,16 @@ export type VirtualPersonTaskResponse = {
 
 export type VirtualPersonTaskResult = {
     progress: VirtualPersonProgress;
-    [key: string]: unknown | VirtualPersonProgress;
+    outputs: VirtualPersonOutputs;
+    /**
+     * Model display name saved when the round started.
+     */
+    provider_name: (string | null);
+    /**
+     * Whether the round's model is still an enabled chat model.
+     */
+    provider_available: boolean;
+    [key: string]: unknown | VirtualPersonProgress | VirtualPersonOutputs | boolean;
 };
 
 export type VirtualPersonUseCollectedRequest = {

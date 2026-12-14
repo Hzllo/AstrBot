@@ -2973,14 +2973,18 @@ async def test_v1_plugin_market_blocks_incompatible_download(
         "astrbot_version": ">=999.0",
     }
     market = {"astrbot-plugin-demo": entry}
-    monkeypatch.setattr(service, "get_online_plugins", AsyncMock(return_value=(market, None)))
+    monkeypatch.setattr(
+        service, "get_online_plugins", AsyncMock(return_value=(market, None))
+    )
     monkeypatch.setattr(
         service.plugin_manager,
         "_validate_astrbot_version_specifier",
         PluginManager._validate_astrbot_version_specifier,
     )
     install = AsyncMock()
-    monkeypatch.setattr(service.plugin_manager, "install_plugin", install, raising=False)
+    monkeypatch.setattr(
+        service.plugin_manager, "install_plugin", install, raising=False
+    )
 
     listing = await asgi_client.get("/api/v1/plugins/market", headers=_jwt_headers())
     listed_entry = listing.json()["data"]["astrbot-plugin-demo"]
@@ -3015,9 +3019,13 @@ async def test_v1_plugin_github_blocks_incompatible_download_after_metadata_chec
         PluginManager._validate_astrbot_version_specifier,
     )
     inspect = AsyncMock(return_value={"astrbot_version": ">=999.0"})
-    monkeypatch.setattr(service.plugin_manager, "inspect_plugin_repository", inspect, raising=False)
+    monkeypatch.setattr(
+        service.plugin_manager, "inspect_plugin_repository", inspect, raising=False
+    )
     install = AsyncMock()
-    monkeypatch.setattr(service.plugin_manager, "install_plugin", install, raising=False)
+    monkeypatch.setattr(
+        service.plugin_manager, "install_plugin", install, raising=False
+    )
 
     repository = "https://github.com/AstrBotDevs/astrbot-plugin-demo"
     validation = await asgi_client.post(
@@ -3591,12 +3599,20 @@ async def test_v1_failed_plugin_can_bind_a_source_and_update(
         raising=False,
     )
     monkeypatch.setattr(manager, "plugin_store_path", str(tmp_path), raising=False)
-    monkeypatch.setattr(service, "get_plugin_install_sources", AsyncMock(side_effect=lambda: sources.copy()))
-    monkeypatch.setattr(service, "save_plugin_install_sources", AsyncMock(side_effect=sources.update))
+    monkeypatch.setattr(
+        service,
+        "get_plugin_install_sources",
+        AsyncMock(side_effect=lambda: sources.copy()),
+    )
+    monkeypatch.setattr(
+        service, "save_plugin_install_sources", AsyncMock(side_effect=sources.update)
+    )
     monkeypatch.setattr(service, "get_plugin_installed_at", lambda _plugin: None)
     monkeypatch.setattr(service, "sync_skills_after_plugin_change", AsyncMock())
 
-    async def repair_plugin(plugin_name, proxy, *, download_url, repo_url, failed_dir_name):
+    async def repair_plugin(
+        plugin_name, proxy, *, download_url, repo_url, failed_dir_name
+    ):
         assert plugin_name == dir_name == failed_dir_name
         assert download_url == ""
         assert repo_url == repo
@@ -3656,12 +3672,16 @@ async def test_v1_plugin_update_rejects_ambiguous_installation_id(
     manager = asgi_app.state.services.plugins.plugin_manager
     loaded = StarMetadata(name="shared_id", root_dir_name="loaded_dir")
     manager.failed_plugin_dict["shared_id"] = {"name": "failed_plugin"}
-    monkeypatch.setattr(manager.context, "get_registered_star", Mock(return_value=loaded), raising=False)
+    monkeypatch.setattr(
+        manager.context, "get_registered_star", Mock(return_value=loaded), raising=False
+    )
     update = AsyncMock()
     monkeypatch.setattr(manager, "update_plugin", update, raising=False)
 
     response = await asgi_client.post(
-        "/api/v1/plugins/update", json={"plugin_id": "shared_id"}, headers=_jwt_headers()
+        "/api/v1/plugins/update",
+        json={"plugin_id": "shared_id"},
+        headers=_jwt_headers(),
     )
 
     assert response.json()["status"] == "error"
@@ -5829,14 +5849,40 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
         "knowledge_base": {"completed": 0, "failed": 0, "total": None},
         "memory": {"completed": 0, "failed": 0, "total": None},
     }
+    outputs = {
+        name: {
+            "status": "pending",
+            "id": None,
+            "completed": 0,
+            "failed": 0,
+            "error": None,
+        }
+        for name in ("persona", "knowledge_base")
+    }
+    outputs["memory"] = {
+        "status": "empty",
+        "id": None,
+        "completed": 0,
+        "failed": 0,
+        "error": "MEMORY_ONLY_UNCERTAIN",
+    }
     task = {
         "id": task_id,
         "status": "ready",
         "provider_id": "fixture",
+        "provider_name": "fixture-model",
+        "provider_available": False,
+        "outputs": outputs,
         "progress": progress,
     }
     service = SimpleNamespace(
-        status=AsyncMock(return_value={"account": {"authorized": True}, "task": task}),
+        status=AsyncMock(
+            return_value={
+                "account": {"authorized": True},
+                "memory": {"state": "unreachable"},
+                "task": task,
+            }
+        ),
         start=AsyncMock(return_value=task),
         task=AsyncMock(return_value=task),
         apply=AsyncMock(return_value={**task, "status": "applying"}),
@@ -5852,6 +5898,10 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
     assert response.status_code == 200
     assert response.json()["data"]["account"]["authorized"] is True
     assert response.json()["data"]["task"]["progress"] == progress
+    assert response.json()["data"]["memory"] == {"state": "unreachable"}
+    assert response.json()["data"]["task"]["outputs"] == outputs
+    assert response.json()["data"]["task"]["provider_name"] == "fixture-model"
+    assert response.json()["data"]["task"]["provider_available"] is False
     response = await asgi_client.post(
         "/api/v1/virtual-person/tasks", headers=headers, json={"provider_id": "work"}
     )
@@ -5921,8 +5971,26 @@ async def test_virtual_person_apply_preserves_knowledge_only_review_and_all_fact
         kind: {"completed": 0, "failed": 0, "total": None}
         for kind in ("analysis", "merge", "knowledge_base", "memory")
     }
+    outputs = {
+        name: {
+            "status": "pending",
+            "id": None,
+            "completed": 0,
+            "failed": 0,
+            "error": None,
+        }
+        for name in ("persona", "knowledge_base", "memory")
+    }
     service = SimpleNamespace(
-        apply=AsyncMock(return_value={"id": task_id, "progress": progress})
+        apply=AsyncMock(
+            return_value={
+                "id": task_id,
+                "progress": progress,
+                "outputs": outputs,
+                "provider_name": None,
+                "provider_available": True,
+            }
+        )
     )
     asgi_app.state.services.virtual_person = service
     review = {

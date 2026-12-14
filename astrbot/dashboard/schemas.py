@@ -87,8 +87,45 @@ class VirtualPersonProgress(BaseModel):
     memory: VirtualPersonProgressCount
 
 
+class VirtualPersonOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal[
+        "pending",
+        "processing",
+        "completed",
+        "failed",
+        "paused",
+        "unavailable",
+        "conflict",
+        "empty",
+    ] = Field(description="empty: nothing was selected; error holds the reason.")
+    id: str | None
+    completed: int = Field(ge=0)
+    failed: int = Field(ge=0)
+    error: str | None
+
+
+class VirtualPersonOutputs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    persona: VirtualPersonOutput
+    knowledge_base: VirtualPersonOutput
+    memory: VirtualPersonOutput
+
+
 class VirtualPersonTaskResult(OpenModel):
     progress: VirtualPersonProgress
+    outputs: VirtualPersonOutputs
+    provider_name: str | None = Field(
+        description="Model display name saved when the round started."
+    )
+    provider_available: bool = Field(
+        description="Whether the round's model is still an enabled chat model."
+    )
+
+
+class VirtualPersonMemoryStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    state: Literal["ready", "no_identity", "unreachable"]
 
 
 class VirtualPersonTaskResponse(BaseModel):
@@ -98,6 +135,7 @@ class VirtualPersonTaskResponse(BaseModel):
 
 
 class VirtualPersonStatusResult(OpenModel):
+    memory: VirtualPersonMemoryStatus
     task: VirtualPersonTaskResult | None
 
 
