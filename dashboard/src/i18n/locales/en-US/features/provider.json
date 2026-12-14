@@ -3,7 +3,8 @@
   "subtitle": "Can configure chat models in \"Chat Completion\". Additionally, \"Agent Runner\" includes integrations with third-party services like Dify, Coze, and Alibaba Bailian(DashScope).",
   "providers": {
     "builtInEmbedding": "Built-in embedding model",
-    "builtInEmbeddingHint": "Knowledge bases and long-term memory share this local model. No API key is required. Model resources are included with HaulBot.",
+    "builtInEmbeddingHint": "Knowledge bases use this local model. No API key is required. Model resources are included with HaulBot.",
+    "builtInEmbeddingDimensions": "{count} dimensions",
     "tmsManaged": {
       "title": "Issued by TMS",
       "hint": "Configured by a TMS administrator. It cannot be edited, deleted or disabled in HaulBot. You can switch between its models or set one as the default chat model.",
