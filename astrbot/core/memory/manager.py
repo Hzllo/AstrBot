@@ -414,7 +414,6 @@ class MemoryManager:
             self._http = httpx.AsyncClient(
                 base_url=identity["endpoint"], timeout=_REQUEST_TIMEOUT_SECONDS
             )
-            self._stopping = False
         response = await self._http.get("/health")
         body = response.json() if response.status_code == 200 else None
         if not isinstance(body, dict) or body.get("healthy") is False:
@@ -443,6 +442,8 @@ class MemoryManager:
                 await client.cleanup()
                 raise
             self._client = client
+        # Page and recall calls stay refused until the new key is verified and MCP is up.
+        self._stopping = False
 
     async def _save_delivery(self, cid: str, state: dict) -> None:
         await self.db.insert_preference_or_update(

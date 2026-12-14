@@ -515,3 +515,42 @@ async def test_stop_drains_inflight_calls_before_closing_the_connection():
     await asyncio.gather(pending, stopping)
     client.cleanup.assert_awaited_once()
     assert memory._client is None and memory._http is None
+
+
+@pytest.mark.asyncio
+async def test_reconnect_refuses_page_and_recall_until_the_new_key_is_verified(
+    prefs, remote
+):
+    memory = make_manager()
+    memory._deliver = AsyncMock()
+    await memory.identity.apply(parse_memory_identity("7", SECTION))
+    await memory._cycle()
+    assert await memory.api("GET", "/api/v1/system/status") == {"user": "tms-7"}
+
+    verifying, release = asyncio.Event(), asyncio.Event()
+    request = memory._request
+
+    async def slow_request(method, path, **kwargs):
+        if path == "/api/v1/system/status" and not release.is_set():
+            verifying.set()
+            await release.wait()
+        return await request(method, path, **kwargs)
+
+    memory._request = slow_request
+    await memory.identity.apply(
+        parse_memory_identity("7", {**SECTION, "endpoint": "https://memory-2.test"})
+    )
+    cycle = asyncio.create_task(memory._cycle())
+    await verifying.wait()
+    for call in (
+        memory.api("GET", "/api/v1/fs/ls"),
+        memory.api("POST", "/api/v1/fs/write", json={}),
+        memory.api("DELETE", "/api/v1/fs"),
+        memory.raw_tool("search", {"query": "q"}),
+    ):
+        with pytest.raises(ValueError, match="unavailable"):
+            await call
+    release.set()
+    await cycle
+    assert await memory.api("GET", "/api/v1/system/status") == {"user": "tms-7"}
+    await memory.close()
