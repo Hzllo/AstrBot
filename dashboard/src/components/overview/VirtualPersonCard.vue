@@ -47,8 +47,8 @@
       <p v-if="state.task?.can_apply && state.selectedProviderId !== state.task.provider_id" class="text-body-2 text-warning mt-2">{{ t('draftModelHint') }}</p>
       <p class="text-body-2 text-medium-emphasis mt-2">{{ t('resourceHint') }}</p>
       <p class="text-body-2 text-medium-emphasis mt-4">{{ t('memoryShared') }}</p>
-      <p v-if="!state.data.memory.enabled || state.data.memory.state !== 'ready'" class="text-body-2 text-medium-emphasis mt-2">
-        {{ t(!state.data.memory.enabled ? 'memoryDisabled' : 'memoryNotReady') }}
+      <p v-if="state.data.memory.state !== 'ready'" class="text-body-2 text-medium-emphasis mt-2">
+        {{ t('memoryNotReady') }}
         <router-link to="/memory">{{ t('manageMemory') }}</router-link>
       </p>
 

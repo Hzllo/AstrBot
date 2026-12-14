@@ -454,7 +454,6 @@ class VirtualPersonService:
                 for provider in self._providers()
             ],
             "memory": {
-                "enabled": state.get("enabled", False),
                 "state": state.get("state", "unavailable"),
                 "shared": True,
             },
@@ -1435,13 +1434,8 @@ class VirtualPersonService:
             return
         manager = getattr(self.core, "memory_manager", None)
         state = manager.status() if manager is not None else {}
-        if not state.get("enabled") or state.get("state") != "ready":
-            output.update(
-                status="unavailable",
-                error="MEMORY_DISABLED"
-                if not state.get("enabled")
-                else "MEMORY_UNAVAILABLE",
-            )
+        if state.get("state") != "ready":
+            output.update(status="unavailable", error="MEMORY_UNAVAILABLE")
             await self._save(record)
             return
         pending_ids = [

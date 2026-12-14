@@ -85,7 +85,7 @@ function status(currentTask = task()) {
       { id: "model-1", name: "First provider", model: "Fixture model" },
       { id: "model-2", name: "Second provider", model: "Another model" },
     ],
-    memory: { enabled: false, state: "disabled", shared: true },
+    memory: { state: "no_identity", shared: true },
     task: currentTask,
   };
 }
@@ -153,7 +153,7 @@ test("opening the card restores the server draft and selects only evidenced fact
   await model.load();
 
   assert.equal(model.state.selectedProviderId, "model-1");
-  assert.equal(model.state.data.memory.enabled, false);
+  assert.equal(model.state.data.memory.state, "no_identity");
   assert.equal(model.state.personaPrompt, "Use concise, clear work replies.");
   assert.deepEqual(Array.from(model.state.memoryFactIds), ["fact-1"]);
   assert.deepEqual(requests, ["status"]);
@@ -415,7 +415,7 @@ test("one click starts the selected configured chat model even with memory disab
   started.resolve(ok(task({ status: "collecting", provider_id: "model-2", draft: null, can_apply: false })));
   await Promise.all([first, second]);
   assert.equal(model.state.task.provider_id, "model-2");
-  assert.equal(model.state.data.memory.enabled, false);
+  assert.equal(model.state.data.memory.state, "no_identity");
 });
 
 test("cancel retains completed output receipts and retry acts on the same task", async (t) => {

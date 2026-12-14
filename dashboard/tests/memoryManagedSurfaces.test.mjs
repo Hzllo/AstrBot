@@ -175,7 +175,7 @@ test("home memory notice shows only when unreachable and refreshes until unmount
     onUnmounted: (fn) => (hooks.unmounted = fn),
     useModuleI18n: () => ({ tm: (key) => key }),
     memoryData: (data) => data,
-    memoryApi: { status: async () => ({ enabled: true, state: states.shift() }) },
+    memoryApi: { status: async () => ({ state: states.shift() }) },
     document: { hidden: false },
     setInterval: (fn, ms) => timers.push({ fn, ms }) - 1,
     clearInterval: (id) => (timers[id].cleared = true),

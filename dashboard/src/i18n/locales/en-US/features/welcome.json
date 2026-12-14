@@ -176,7 +176,6 @@
     "startAgain": "Initialize again",
     "modelHint": "Select the analysis model for this run. If the list is empty, configure a chat model under Providers.",
     "memoryShared": "Long-term memory is shared by bots on this device.",
-    "memoryDisabled": "Long-term memory is disabled. Collection and other results can continue; memory writes will remain incomplete.",
     "memoryNotReady": "Long-term memory is not ready. Collection can continue; memory write results are reported separately.",
     "manageMemory": "Manage long-term memory",
     "reviewApply": "Review and save",

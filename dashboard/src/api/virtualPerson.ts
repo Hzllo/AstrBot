@@ -78,7 +78,7 @@ export interface VirtualPersonTask {
 export interface VirtualPersonStatus {
   account: { authorized: boolean; name: string | null };
   providers: { id: string; name: string; model: string }[];
-  memory: { enabled: boolean; state: string; shared: true };
+  memory: { state: string; shared: true };
   task: VirtualPersonTask | null;
 }
 

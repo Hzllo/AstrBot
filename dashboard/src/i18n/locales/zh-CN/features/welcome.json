@@ -176,7 +176,6 @@
     "startAgain": "重新初始化",
     "modelHint": "请选择本轮分析模型；列表为空时，请先在模型提供商中配置聊天模型。",
     "memoryShared": "长期记忆由本机各 Bot 共享。",
-    "memoryDisabled": "长期记忆当前未启用，采集和其他结果仍可继续；记忆写入会显示为未完成。",
     "memoryNotReady": "长期记忆尚未就绪，采集仍可继续，记忆写入结果将单独显示。",
     "manageMemory": "管理长期记忆",
     "reviewApply": "查看并保存",

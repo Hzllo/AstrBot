@@ -444,7 +444,7 @@ async def host(tmp_path, monkeypatch, database):
     providers = SimpleNamespace(get_provider_by_id=provider, provider_insts=[model])
     knowledge = kb_mgr.KnowledgeBaseManager(providers)
     await knowledge.initialize()
-    memory = SimpleNamespace(status=lambda: {"enabled": False, "state": "disabled"})
+    memory = SimpleNamespace(status=lambda: {"state": "no_identity"})
     reloads = []
 
     async def reload_pipeline_scheduler(conf_id):
@@ -840,7 +840,7 @@ async def test_status_is_available_before_employee_plugin_or_models_load(databas
     assert status == {
         "account": {"authorized": False, "name": None},
         "providers": [],
-        "memory": {"enabled": False, "state": "unavailable", "shared": True},
+        "memory": {"state": "unavailable", "shared": True},
         "task": None,
     }
     await service.close()
@@ -1598,7 +1598,8 @@ async def test_apply_uses_real_persona_kb_without_changing_bot_settings(
         host.acm.get_conf(umo)["agent"]["config"]["persona"]["persona_id"] == "default"
     )
     assert result["outputs"]["memory"]["status"] == "unavailable"
-    assert host.core.memory_manager.status()["enabled"] is False
+    assert result["outputs"]["memory"]["error"] == "MEMORY_UNAVAILABLE"
+    assert host.core.memory_manager.status()["state"] == "no_identity"
     await host.service.apply(task["id"])
     repeated = await settled(
         host.service, task["id"], ("completed", "partial", "failed")
