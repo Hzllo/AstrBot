@@ -48,11 +48,12 @@ test('failed analysis stays partial after saved outputs and does not become 100 
   current.outputs.persona.status = 'completed';
   current.outputs.knowledge_base.status = 'completed';
   current.outputs.memory = { status: 'empty', id: null, completed: 0, failed: 0, error: 'MEMORY_ONLY_UNCERTAIN' };
-  const component = progress(current, '没有写入记忆大脑：只提炼出 1 条待确认的记忆，保存时没有勾选。');
+  const component = progress(current, '只提炼出 1 条待确认的记忆，保存时没有勾选');
   const html = await renderUi(component);
   assert.match(html, /已完成 54%/);
   assert.match(html, /没有写入记忆大脑/);
   assert.match(html, /只提炼出 1 条待确认的记忆，保存时没有勾选/);
+  assert.equal(html.split('没有写入记忆大脑').length - 1, 1);
   assert.deepEqual(Array.from(component.binding.steps.value, step => step.status), ['completed', 'partial', 'completed', 'empty']);
   assert.doesNotMatch(html, /<progress|0 \/ 0|100%|批/);
 });

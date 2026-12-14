@@ -43,7 +43,7 @@
               </p>
             </div>
           </li>
-          <li>
+          <li :class="{ 'virtual-person-model-check': state.data.providers.length > 1 }">
             <v-icon size="20" :color="selectedProvider ? 'success' : undefined" :class="{ 'virtual-person-warning-text': !selectedProvider }" aria-hidden="true">
               {{ selectedProvider ? 'mdi-check-circle' : 'mdi-alert-circle-outline' }}
             </v-icon>
@@ -74,7 +74,7 @@
           <v-chip v-if="!state.task.provider_available" size="small" variant="tonal" class="virtual-person-warning">{{ t('providerOffline') }}</v-chip>
           <span>{{ t('taskAccount', { name: state.task.account_name }) }}</span>
         </div>
-        <p v-if="state.task?.can_apply && state.selectedProviderId !== state.task.provider_id" class="text-body-2 virtual-person-warning-text mt-2">{{ t('draftModelHint') }}</p>
+        <p v-if="state.task?.can_apply && state.task.provider_available && state.selectedProviderId !== state.task.provider_id" class="text-body-2 virtual-person-warning-text mt-2">{{ t('draftModelHint') }}</p>
       </form>
 
       <section class="virtual-person-progress-section">
@@ -340,6 +340,11 @@ onUnmounted(model.dispose);
 .virtual-person-model { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-inline-size: 0; }
 .virtual-person-model .v-select { flex: 0 1 360px; min-inline-size: 0; }
 .virtual-person-model p { flex-basis: 100%; }
+.virtual-person-checks .virtual-person-model-check { grid-template-columns: 20px max-content minmax(0, 360px); align-items: center; }
+.virtual-person-model-check > .v-icon { margin-block-start: 0; }
+.virtual-person-model-check > .virtual-person-model { display: contents; }
+.virtual-person-model-check .v-select { grid-column: 3; }
+.virtual-person-model-check p { grid-column: 2 / -1; }
 .virtual-person-checks li > div, .virtual-person-output { overflow-wrap: anywhere; }
 .virtual-person-progress-section, .virtual-person-results { border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); padding-block-start: 20px; margin-block-start: 24px; }
 .virtual-person-table-scroll { overflow-x: auto; }
@@ -361,5 +366,5 @@ onUnmounted(model.dispose);
 .virtual-person-example { border-inline-start: 2px solid rgb(var(--v-theme-primary)); padding-inline-start: 14px; white-space: pre-wrap; }
 .virtual-person-evidence { border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); padding-block-start: 14px; overflow-wrap: anywhere; }
 .virtual-person-evidence p { white-space: pre-wrap; }
-@media (max-width: 600px) { .virtual-person-card { padding: 18px; } .virtual-person-header { flex-wrap: wrap; } .virtual-person-outputs, .virtual-person-summary { grid-template-columns: 1fr; gap: 12px; } .virtual-person-table th, .virtual-person-table td { padding-inline: 8px; } .virtual-person-model .v-select { flex-basis: 100%; } }
+@media (max-width: 600px) { .virtual-person-card { padding: 18px; } .virtual-person-header { flex-wrap: wrap; } .virtual-person-outputs, .virtual-person-summary { grid-template-columns: 1fr; gap: 12px; } .virtual-person-table th, .virtual-person-table td { padding-inline: 8px; } .virtual-person-model .v-select { flex-basis: 100%; } .virtual-person-checks .virtual-person-model-check { grid-template-columns: 20px minmax(0, 1fr); } .virtual-person-model-check .v-select { grid-column: 2; } }
 </style>

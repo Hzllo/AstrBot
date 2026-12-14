@@ -90,7 +90,7 @@ const steps = computed(() => {
 .virtual-person-step-copy { min-inline-size: 0; }
 .virtual-person-step h4 { font-size: 14px; font-weight: 600; line-height: 1.5; }
 .virtual-person-step p { margin-block-start: 4px; overflow-wrap: anywhere; }
-.virtual-person-step--pending { color: rgb(var(--v-theme-secondaryText)); }
+.virtual-person-step--pending { color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity)); }
 .virtual-person-step--partial > .v-icon { color: var(--virtual-person-warning-color); }
 .virtual-person-warning { color: var(--virtual-person-warning-color); background: rgba(var(--v-theme-warning), .14); }
 progress { appearance: none; display: block; inline-size: 100%; block-size: 4px; margin-block-start: 10px; border: 0; border-radius: 4px; overflow: hidden; background: rgba(var(--v-theme-on-surface), .16); }

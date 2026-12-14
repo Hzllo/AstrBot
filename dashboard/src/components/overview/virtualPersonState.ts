@@ -19,7 +19,8 @@ export function virtualPersonCharacters(text: string | null | undefined) {
 }
 
 export function virtualPersonCanApply(task: VirtualPersonTask | null, providerId: string) {
-  return Boolean(task?.can_apply && task.review === null && task.provider_id === providerId);
+  if (!task?.can_apply || task.review !== null || virtualPersonRunning(task)) return false;
+  return virtualPersonCanRestartDraft(task) || Boolean(task.status === 'ready' && task.draft && task.provider_id === providerId);
 }
 
 export function virtualPersonCanRetry(task: VirtualPersonTask | null) {

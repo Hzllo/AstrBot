@@ -244,7 +244,7 @@ test("applying sends the reviewed prompt, explicit facts and revision while reta
   assert.equal(model.state.busy, "");
 });
 
-test("selecting a different model cannot silently save a draft produced by the original model", async (t) => {
+test("selecting a different model cannot silently save an online draft produced by the original model", async (t) => {
   const calls = [];
   const model = createVirtualPersonState({
     status: async () => ok(status()),
@@ -736,7 +736,7 @@ test("a retired run keeps its review, stops writes and explains how to continue 
       DOCUMENT_CONFLICT: "業務ナレッジベースの文書に手動の変更があります。内容は保持されています。先に競合を解消してください。",
     },
     "ru-RU": {
-      TASK_SUPERSEDED: "Этот запуск остановлен и не может продолжиться или повториться: его материалы собраны старой версией (не за годовой период) либо его заменил более новый запуск. Нажмите «Инициализировать снова». Уже сохранённые персона, база знаний и память не затрагиваются.",
+      TASK_SUPERSEDED: "Этот запуск остановлен и не может продолжиться или повториться: его материалы собраны старой версией (не за годовой период) либо его заменил более новый запуск. Нажмите «Инициализировать повторно». Уже сохранённые персона, база знаний и память не затрагиваются.",
       APPLICATION_PUBLISH_FAILED: "Не удалось начать сохранение ресурсов. Повторите попытку позже.",
       DOCUMENT_CONFLICT: "Рабочий документ базы знаний изменён вручную. Его содержимое сохранено; сначала разрешите конфликт.",
     },
@@ -918,6 +918,7 @@ test("confirming an offline ready restart sends only one start request, with one
   const confirm = async () => { confirmations++; return confirmation.promise; };
   const first = model.start(confirm);
   const second = model.start(confirm);
+  await model.apply();
   assert.equal(model.state.busy, 'start');
   assert.equal(confirmations, 1);
   assert.equal(requests.length, 0);
@@ -963,4 +964,96 @@ test("disposing while restart confirmation is open prevents a late approval from
   confirmation.resolve(true);
   await pending;
   assert.equal(writes, 0);
+});
+
+test("an offline ready draft saves the same reviewed content once without selecting its model or starting model work", async t => {
+  for (const hasReplacement of [false, true]) {
+    const current = task({ provider_available: false });
+    const data = status(current);
+    data.providers = hasReplacement ? [data.providers[1]] : [];
+    const response = deferred();
+    const calls = [];
+    const model = createVirtualPersonState({
+      status: async () => ok(data),
+      apply: async (id, body, signal) => { calls.push(['apply', id, JSON.parse(JSON.stringify(body)), signal]); return response.promise; },
+      start: async () => { calls.push(['start']); }, cancel: async () => { calls.push(['cancel']); }, useCollected: async () => { calls.push(['useCollected']); },
+    });
+    t.after(() => model.dispose());
+    await model.load();
+    model.state.personaPrompt = 'Reviewed before the model went offline';
+    model.state.memoryFactIds = ['fact-2'];
+    const first = model.apply();
+    const second = model.apply();
+    let confirmations = 0;
+    await model.start(async () => { confirmations++; return true; });
+    assert.equal(confirmations, 0);
+    assert.equal(model.state.busy, 'apply');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0], 'apply');
+    assert.equal(calls[0][1], current.id);
+    assert.deepEqual(calls[0][2], {
+      persona_prompt: 'Reviewed before the model went offline', memory_fact_ids: ['fact-2'],
+      expected_revision: current.draft.revision, apply_to_employee: true,
+    });
+    assert.ok(calls[0][3] instanceof AbortSignal);
+    response.resolve(ok({ ...current, status: 'completed', can_apply: false, review: {
+      persona_prompt: calls[0][2].persona_prompt, memory_fact_ids: calls[0][2].memory_fact_ids, apply_to_employee: true,
+    } }));
+    await Promise.all([first, second]);
+    await model.apply();
+    assert.equal(calls.length, 1);
+    assert.equal(model.state.task.id, current.id);
+    assert.equal(model.state.task.provider_id, current.provider_id);
+    assert.equal(model.state.task.draft.revision, current.draft.revision);
+  }
+});
+
+test("offline model availability never bypasses other-state, frozen-review or server eligibility guards", async t => {
+  const invalid = ['collecting', 'analyzing', 'applying', 'completed', 'partial', 'failed', 'cancelled', 'paused']
+    .map(taskStatus => task({ status: taskStatus, provider_available: false }));
+  invalid.push(task({ provider_available: false, can_apply: false }), task({ provider_available: false, draft: null }),
+    task({ provider_available: false, use_collected: true }), task({ provider_available: false, stage: 'waiting_employee' }),
+    task({ provider_available: false, review: { persona_prompt: 'Frozen', memory_fact_ids: [], apply_to_employee: true } }));
+  for (const current of invalid) {
+    let calls = 0;
+    const model = createVirtualPersonState({ status: async () => ok(status(current)), apply: async () => { calls++; } });
+    t.after(() => model.dispose());
+    await model.load();
+    await model.apply();
+    assert.equal(calls, 0, `${current.status}/${current.stage}`);
+  }
+});
+
+test("an offline draft identity rejection retains the reviewed draft and restores busy state", async t => {
+  const current = task({ provider_available: false });
+  const model = createVirtualPersonState({
+    status: async () => ok(status(current)),
+    apply: async () => { throw { isAxiosError: true, response: { data: { data: { code: 'ACCOUNT_CHANGED' } } } }; },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  model.state.personaPrompt = 'Preserve my review';
+  await model.apply();
+  assert.equal(model.state.errorCode, 'ACCOUNT_CHANGED');
+  assert.equal(model.state.error, 'apply');
+  assert.equal(model.state.busy, '');
+  assert.equal(model.state.personaPrompt, 'Preserve my review');
+  assert.equal(model.state.task.id, current.id);
+});
+
+test("leaving during an offline draft save aborts the request and ignores its late result", async () => {
+  const response = deferred();
+  let signal;
+  const current = task({ provider_available: false });
+  const model = createVirtualPersonState({
+    status: async () => ok(status(current)),
+    apply: async (_id, _body, requestSignal) => { signal = requestSignal; return response.promise; },
+  });
+  await model.load();
+  const pending = model.apply();
+  model.dispose();
+  response.resolve(ok({ ...current, status: 'completed', can_apply: false }));
+  await pending;
+  assert.equal(signal.aborted, true);
+  assert.equal(model.state.task.status, 'ready');
 });

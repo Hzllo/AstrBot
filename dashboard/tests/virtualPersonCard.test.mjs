@@ -25,6 +25,7 @@ test('a single model has no dropdown, and every memory readiness state still all
     const html = await renderUi(component);
     assert.match(html, /gpt-6.1-sol（已自动选择）|gpt-6.1-sol （已自动选择）/);
     assert.doesNotMatch(html, /<select|internal\/model/);
+    assert.doesNotMatch(html, /virtual-person-model-check/);
     assert.equal(Boolean(component.binding.canStart.value), true);
     assert.ok(html.includes(component.messages.virtualPerson.memoryStates[memoryState]));
     if (memoryState !== 'ready') assert.match(html, /不影响开始初始化/);
@@ -40,6 +41,7 @@ test('multiple providers show deduplicated display labels, while zero models exp
   let component = await card(t, data);
   let html = await renderUi(component);
   assert.match(html, /<select/);
+  assert.equal((html.match(/<li class="virtual-person-model-check">/g) || []).length, 1);
   assert.match(html, />gpt-6.1-sol<\/option>/);
   assert.match(html, />Work · other-model<\/option>/);
   data.providers = [];
@@ -124,6 +126,7 @@ test('offline ready drafts expose restart and use the existing localized confirm
     assert.equal(Boolean(component.binding.canStart.value), true);
     await component.binding.startReviewed();
     assert.deepEqual(messages, [component.messages.virtualPerson.restartOfflineDraftConfirm]);
+    assert.ok(messages[0].includes({ 'zh-CN': '建议先保存', 'en-US': 'Save them first', 'ja-JP': '先に保存', 'ru-RU': 'сначала сохранить' }[locale]));
     assert.equal(component.binding.state.task.id, original);
     assert.equal(component.binding.state.error, '');
     const html = await renderUi(component);
@@ -160,7 +163,7 @@ test('uncertain memories show selection guidance only before saving, and frozen 
       assert.ok(html.includes(binding.issueText('MEMORY_ONLY_UNCERTAIN')));
       assert.equal(binding.outputSummary('memory'), component.messages.virtualPerson.memoryNotWritten);
     }
-    if (locale === 'zh-CN') assert.equal(binding.issueText('MEMORY_ONLY_UNCERTAIN'), '没有写入记忆大脑：只提炼出 2 条待确认的记忆，保存时没有勾选。');
+    if (locale === 'zh-CN') assert.equal(binding.issueText('MEMORY_ONLY_UNCERTAIN'), '只提炼出 2 条待确认的记忆，保存时没有勾选');
   }
 });
 
@@ -176,4 +179,54 @@ test('review guidance is absent with no uncertain memories or when the selected 
   assert.equal(binding.uncertainMemoryCount.value, 0);
   assert.equal(binding.canReviewMemory.value, true);
   assert.doesNotMatch(await renderUi(component), /有 0 条待确认的记忆默认不勾选/);
+});
+
+test('offline ready drafts expose both review-save and restart without asking for the removed model', async t => {
+  for (const hasReplacement of [false, true]) {
+    const data = status(task({ provider_available: false }));
+    data.providers = hasReplacement ? [data.providers[1]] : [];
+    const component = await card(t, data);
+    const { binding, messages } = component;
+    let html = await renderUi(component);
+    assert.equal(binding.canApply.value, true);
+    assert.equal(binding.locked.value, false);
+    assert.ok(html.includes(messages.virtualPerson.reviewApply));
+    assert.ok(html.includes(messages.virtualPerson.startAgain));
+    assert.ok(html.includes(messages.virtualPerson.providerOfflineHint));
+    assert.ok(!html.includes(messages.virtualPerson.draftModelHint));
+    binding.state.reviewOpen = true;
+    html = await renderUi(component);
+    const submit = html.match(/<button\b[^>]*form="virtual-person-review-form"[^>]*>[\s\S]*?<\/button>/)?.[0];
+    assert.ok(submit?.includes(messages.virtualPerson.apply));
+    assert.doesNotMatch(submit, /\bdisabled\b/);
+    assert.equal(binding.state.task.provider_id, 'model-1');
+  }
+});
+
+test('an online draft with a different selected model still requires its original model', async t => {
+  const component = await card(t, status(task()));
+  const { binding, messages } = component;
+  binding.state.selectedProviderId = 'model-2';
+  binding.state.reviewOpen = true;
+  const html = await renderUi(component);
+  assert.equal(binding.canApply.value, false);
+  assert.ok(html.includes(messages.virtualPerson.draftModelHint));
+  assert.doesNotMatch(html, /<button\b[^>]*form="virtual-person-review-form"/);
+});
+
+test('empty-memory reasons omit repeated status prefixes and punctuation, and action references match the current labels', async t => {
+  for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ru-RU']) {
+    const current = task({ status: 'completed', can_apply: false });
+    current.outputs.memory = { status: 'empty', completed: 0, failed: 0, id: null, error: 'MEMORY_ONLY_UNCERTAIN' };
+    const component = await card(t, status(current), locale);
+    const messages = component.messages.virtualPerson;
+    const reason = component.binding.issueText('MEMORY_ONLY_UNCERTAIN');
+    assert.ok(!reason.includes(messages.memoryNotWritten));
+    assert.doesNotMatch(reason, /[.!?。？！]$/);
+    const html = await renderUi(component);
+    assert.equal(html.split(messages.memoryNotWritten).length - 1, 1);
+    for (const code of ['ANALYSIS_STOPPED', 'CATEGORIZATION_FAILED']) assert.ok(messages.issues[code].includes(messages.retry));
+    if (locale === 'en-US') assert.doesNotMatch(reason, /\b1 memories\b/);
+    if (locale === 'ru-RU') for (const group of ['stages', 'issues']) assert.ok(messages[group].TASK_SUPERSEDED.includes(messages.startAgain));
+  }
 });
