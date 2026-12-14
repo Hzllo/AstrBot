@@ -13,11 +13,6 @@ export function virtualPersonRunning(task: VirtualPersonTask | null) {
   return Boolean(task && (['collecting', 'analyzing', 'applying'].includes(task.status) || task.stage === 'waiting_employee' || task.use_collected && task.status === 'ready'));
 }
 
-// Using collected data again during an approved extraction stops its remaining batches.
-export function virtualPersonExtracting(task: VirtualPersonTask | null) {
-  return Boolean(task?.use_collected && task.status === 'analyzing' && task.stage === 'analyzing');
-}
-
 // Count characters by code point, as the server limits the persona.
 export function virtualPersonCharacters(text: string | null | undefined) {
   return [...(text || '')].length;
@@ -25,6 +20,18 @@ export function virtualPersonCharacters(text: string | null | undefined) {
 
 export function virtualPersonCanApply(task: VirtualPersonTask | null, providerId: string) {
   return Boolean(task?.can_apply && task.review === null && task.provider_id === providerId);
+}
+
+export function virtualPersonCanRetry(task: VirtualPersonTask | null) {
+  return Boolean(task?.can_retry && task.provider_available && !virtualPersonRunning(task));
+}
+
+export function virtualPersonCanRestartDraft(task: VirtualPersonTask | null) {
+  return Boolean(task?.status === 'ready' && task.draft && task.review === null && task.provider_available === false);
+}
+
+export function virtualPersonProviderLabel(provider: VirtualPersonStatus['providers'][number]) {
+  return provider.name === provider.model ? provider.name : `${provider.name} · ${provider.model}`;
 }
 
 export function virtualPersonCanSkipPersona(task: VirtualPersonTask | null) {
@@ -133,9 +140,13 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
       const initial = state.data === null;
       state.data = response.data.data;
       acceptTask(state.data.task);
-      if (initial) {
+      if (state.data.providers.length === 1) {
+        state.selectedProviderId = state.data.providers[0].id;
+      } else if (initial) {
         const providerId = state.task ? state.task.provider_id : state.data.providers[0]?.id;
         state.selectedProviderId = state.data.providers.find(provider => provider.id === providerId)?.id || '';
+      } else if (!state.data.providers.some(provider => provider.id === state.selectedProviderId)) {
+        state.selectedProviderId = '';
       }
     } catch (error) {
       if (current(request)) {
@@ -164,7 +175,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
       if (disposed || !response) return;
       if (response.data.status !== 'ok') throw new Error(action);
       acceptTask(response.data.data);
-      if (action === 'useCollected' || state.task?.status === 'completed') state.reviewOpen = false;
+      if (action === 'start' || action === 'useCollected' || state.task?.status === 'completed') state.reviewOpen = false;
     } catch (error) {
       if (!disposed) {
         state.error = action;
@@ -191,11 +202,15 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     await perform('apply', signal => api.apply(taskId, body, signal));
   }
 
-  async function start() {
+  async function start(confirmDiscard?: () => Promise<boolean>) {
     const providerId = state.selectedProviderId;
     const provider = state.data?.providers.find(item => item.id === providerId);
-    if (!state.data?.account.authorized || !provider || virtualPersonRunning(state.task)) return;
-    await perform('start', signal => api.start(providerId, signal));
+    const needsConfirmation = virtualPersonCanRestartDraft(state.task);
+    if (!state.data?.account.authorized || !provider || state.loading || state.task?.can_apply && !needsConfirmation || virtualPersonRunning(state.task)) return;
+    await perform('start', async signal => {
+      if (needsConfirmation && !(await confirmDiscard?.())) return null;
+      return signal.aborted ? null : api.start(providerId, signal);
+    });
   }
 
   async function cancel() {
@@ -211,8 +226,14 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     await perform('useCollected', signal => api.useCollected(taskId, providerId, state.applyToEmployee, signal));
   }
 
+  async function stop() {
+    if (!state.task || !state.task.can_use_collected && !['collecting', 'analyzing', 'applying', 'ready', 'paused'].includes(state.task.status)) return;
+    if (state.task.can_use_collected) await useCollected();
+    else await cancel();
+  }
+
   async function retry(confirmDiscard?: () => Promise<boolean>) {
-    if (!state.task?.can_retry) return;
+    if (!virtualPersonCanRetry(state.task) || !state.task) return;
     const taskId = state.task.id;
     const draft = state.task.draft;
     const defaults = new Set(draft?.facts.filter(fact => fact.supported).map(fact => fact.id));
@@ -231,5 +252,5 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     mutation?.abort();
   }
 
-  return { state, load, start, apply, cancel, useCollected, retry, dispose };
+  return { state, load, start, apply, cancel, useCollected, stop, retry, dispose };
 }

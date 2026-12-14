@@ -1,0 +1,179 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { task, status } from './fixtures/virtualPerson.mjs';
+import * as state from './helpers/virtualPersonState.mjs';
+import { renderUi, vueSetup } from './helpers/vueSetup.mjs';
+
+async function card(t, data, locale = 'zh-CN', globals = {}) {
+  const model = state.createVirtualPersonState({ status: async () => ({ data: { status: 'ok', data } }) });
+  t.after(() => model.dispose());
+  await model.load();
+  return vueSetup('components/overview/VirtualPersonCard.vue', {
+    ...state, createVirtualPersonState: () => model, virtualPersonApi: {},
+    useTheme: () => ({ current: { value: { dark: false } } }),
+    useConfirmDialog: () => ({}), askForConfirmationDialog: async () => false,
+    ...globals,
+  }, locale);
+}
+
+test('a single model has no dropdown, and every memory readiness state still allows starting', async t => {
+  for (const memoryState of ['ready', 'no_identity', 'unreachable']) {
+    const data = status(null);
+    data.providers = [{ id: 'internal/model', name: 'gpt-6.1-sol', model: 'gpt-6.1-sol' }];
+    data.memory.state = memoryState;
+    const component = await card(t, data);
+    const html = await renderUi(component);
+    assert.match(html, /gpt-6.1-sol（已自动选择）|gpt-6.1-sol （已自动选择）/);
+    assert.doesNotMatch(html, /<select|internal\/model/);
+    assert.equal(Boolean(component.binding.canStart.value), true);
+    assert.ok(html.includes(component.messages.virtualPerson.memoryStates[memoryState]));
+    if (memoryState !== 'ready') assert.match(html, /不影响开始初始化/);
+  }
+});
+
+test('multiple providers show deduplicated display labels, while zero models explains the next step', async t => {
+  const data = status(null);
+  data.providers = [
+    { id: 'one', name: 'gpt-6.1-sol', model: 'gpt-6.1-sol' },
+    { id: 'two', name: 'Work', model: 'other-model' },
+  ];
+  let component = await card(t, data);
+  let html = await renderUi(component);
+  assert.match(html, /<select/);
+  assert.match(html, />gpt-6.1-sol<\/option>/);
+  assert.match(html, />Work · other-model<\/option>/);
+  data.providers = [];
+  component = await card(t, data);
+  html = await renderUi(component);
+  assert.match(html, /当前没有可用的对话模型/);
+  assert.equal(Boolean(component.binding.canStart.value), false);
+});
+
+test('the persisted task name and offline flag override a stale provider cache for retry', async t => {
+  const current = task({ status: 'partial', can_apply: false, can_retry: true, provider_name: 'Original display name', provider_available: false });
+  const component = await card(t, status(current));
+  const html = await renderUi(component);
+  assert.match(html, /本轮模型：Original display name/);
+  assert.match(html, /已下线/);
+  assert.match(html, /本轮模型已不可用，请重新初始化/);
+  assert.equal(component.binding.canRetry.value, false);
+  assert.doesNotMatch(html, /本轮模型：model-1|>补齐未完成部分<\/button>/);
+});
+
+test('running actions contain only stop, using the existing collected-data operation', async t => {
+  const current = task({ status: 'analyzing', stage: 'analyzing', draft: null, can_apply: false, can_use_collected: true });
+  const component = await card(t, status(current));
+  const html = await renderUi(component);
+  assert.match(html, />停止<\/button>/);
+  const buttons = Array.from(html.matchAll(/<button\b[^>]*>([\s\S]*?)<\/button>/g), match => match[1]);
+  assert.deepEqual(buttons, ['刷新', '停止']);
+  assert.equal(component.binding.cardStatus.value, 'running');
+});
+
+test('empty memory counts only uncertain facts, preserves three result cards, and keeps coverage folded', async t => {
+  const current = task({ status: 'partial', can_apply: false, can_retry: false, employee_profiles: ['Employee profile'] });
+  current.draft.facts = [
+    { ...current.draft.facts[0], id: 'uncertain-1', status: 'uncertain' },
+    { ...current.draft.facts[1], id: 'uncertain-2', status: 'uncertain' },
+    { ...current.draft.facts[1], id: 'current', status: 'current' },
+    { ...current.draft.facts[1], id: 'historical', status: 'historical' },
+  ];
+  current.outputs.memory = { status: 'empty', completed: 0, failed: 0, id: null, error: 'MEMORY_ONLY_UNCERTAIN' };
+  for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ru-RU']) {
+    const component = await card(t, status(current), locale);
+    const html = await renderUi(component);
+    assert.equal((html.match(/<article /g) || []).length, 3);
+    assert.match(html, /<details class="virtual-person-details mt-5"><summary>/);
+    assert.ok(html.indexOf('<table ') > html.indexOf('<details '));
+    assert.ok(component.binding.issueText('MEMORY_ONLY_UNCERTAIN').includes('2'));
+    assert.equal(component.binding.canRetry.value, false);
+    assert.doesNotMatch(html, /0 \/ 0|undefined|\{\w+\}/);
+    assert.equal(component.messages.virtualPerson.issues.MEMORY_UNAVAILABLE, undefined);
+    assert.equal(component.messages.virtualPerson.issues.MEMORY_DISABLED, undefined);
+  }
+});
+
+test('all empty reasons are displayed and completion uses written memory receipts', async t => {
+  for (const reason of ['MEMORY_NO_FACTS', 'MEMORY_ONLY_UNCERTAIN', 'MEMORY_NONE_SELECTED']) {
+    const current = task({ status: 'completed', can_apply: false });
+    current.outputs.memory = { status: 'empty', completed: 0, failed: 0, id: null, error: reason };
+    const component = await card(t, status(current));
+    const html = await renderUi(component);
+    assert.match(html, reason === 'MEMORY_ONLY_UNCERTAIN' ? /没有写入记忆大脑/ : /没有可写入的记忆/);
+    assert.ok(html.includes(component.binding.issueText(reason)));
+    assert.doesNotMatch(html, /已完成 0|0 \/ 0/);
+  }
+  const current = task({ status: 'completed', can_apply: false });
+  current.outputs.memory = { status: 'completed', completed: 7, failed: 0, id: null, error: null };
+  current.progress.memory.completed = 1;
+  const component = await card(t, status(current));
+  assert.equal(component.binding.cardStatus.value, 'completed');
+  assert.match(await renderUi(component), /已写入 7 条记忆/);
+});
+
+test('offline ready drafts expose restart and use the existing localized confirmation before discarding', async t => {
+  for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ru-RU']) {
+    const data = status(task({ provider_available: false }));
+    data.providers = [data.providers[1]];
+    const messages = [];
+    const component = await card(t, data, locale, {
+      askForConfirmationDialog: async message => { messages.push(message); return false; },
+    });
+    const original = component.binding.state.task.id;
+    assert.equal(component.binding.locked.value, false);
+    assert.equal(Boolean(component.binding.canStart.value), true);
+    await component.binding.startReviewed();
+    assert.deepEqual(messages, [component.messages.virtualPerson.restartOfflineDraftConfirm]);
+    assert.equal(component.binding.state.task.id, original);
+    assert.equal(component.binding.state.error, '');
+    const html = await renderUi(component);
+    assert.ok(html.includes(component.messages.virtualPerson.startAgain));
+  }
+});
+
+test('uncertain memories show selection guidance only before saving, and frozen results explain what was not written', async t => {
+  for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ru-RU']) {
+    const current = task();
+    current.draft.facts.push(
+      { ...current.draft.facts[0], id: 'uncertain-supported', status: 'uncertain' },
+      { ...current.draft.facts[1], id: 'historical-unselected', status: 'historical' },
+    );
+    const component = await card(t, status(current), locale);
+    const { binding } = component;
+    binding.state.reviewOpen = true;
+    const selectionHint = binding.t('uncertainMemoryHint', { n: (2).toLocaleString(locale) });
+    assert.equal(binding.uncertainMemoryCount.value, 2);
+    assert.ok((await renderUi(component)).includes(selectionHint));
+
+    binding.state.busy = 'apply';
+    assert.ok(!(await renderUi(component)).includes(selectionHint));
+    binding.state.busy = '';
+    binding.state.task.review = { persona_prompt: current.draft.persona_prompt, memory_fact_ids: [], apply_to_employee: true };
+    binding.state.task.outputs.memory = { status: 'empty', completed: 0, failed: 0, id: null, error: 'MEMORY_ONLY_UNCERTAIN' };
+    for (const taskStatus of ['ready', 'applying', 'completed']) {
+      binding.state.task.status = taskStatus;
+      const html = await renderUi(component);
+      assert.equal(binding.canReviewMemory.value, false);
+      assert.ok(!html.includes(selectionHint));
+      assert.ok(!html.includes(component.messages.virtualPerson.factsHint));
+      assert.ok(html.includes(component.messages.virtualPerson.factsReadOnlyHint));
+      assert.ok(html.includes(binding.issueText('MEMORY_ONLY_UNCERTAIN')));
+      assert.equal(binding.outputSummary('memory'), component.messages.virtualPerson.memoryNotWritten);
+    }
+    if (locale === 'zh-CN') assert.equal(binding.issueText('MEMORY_ONLY_UNCERTAIN'), '没有写入记忆大脑：只提炼出 2 条待确认的记忆，保存时没有勾选。');
+  }
+});
+
+test('review guidance is absent with no uncertain memories or when the selected model cannot save the draft', async t => {
+  const component = await card(t, status(task()));
+  const { binding } = component;
+  binding.state.reviewOpen = true;
+  binding.state.selectedProviderId = 'model-2';
+  assert.equal(binding.canReviewMemory.value, false);
+  assert.doesNotMatch(await renderUi(component), /有 1 条待确认的记忆默认不勾选/);
+  binding.state.selectedProviderId = 'model-1';
+  binding.state.task.draft.facts = binding.state.task.draft.facts.filter(fact => fact.status !== 'uncertain');
+  assert.equal(binding.uncertainMemoryCount.value, 0);
+  assert.equal(binding.canReviewMemory.value, true);
+  assert.doesNotMatch(await renderUi(component), /有 0 条待确认的记忆默认不勾选/);
+});

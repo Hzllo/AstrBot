@@ -4,91 +4,9 @@ import { createRequire } from "node:module";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
+import { task, status } from "./fixtures/virtualPerson.mjs";
 
-const source = fs.readFileSync(
-  new URL("../src/components/overview/virtualPersonState.ts", import.meta.url),
-  "utf8",
-);
-const scope = {
-  exports: {},
-  require: createRequire(import.meta.url),
-  AbortController,
-  URL,
-  setTimeout: (...args) => setTimeout(...args),
-  clearTimeout: (...args) => clearTimeout(...args),
-};
-vm.runInNewContext(
-  ts.transpileModule(source, {
-    compilerOptions: {
-      module: ts.ModuleKind.CommonJS,
-      target: ts.ScriptTarget.ES2022,
-    },
-  }).outputText,
-  scope,
-);
-const { createVirtualPersonState, virtualPersonCharacters, virtualPersonEvidenceUrl, virtualPersonExtracting, virtualPersonHasOutputs, virtualPersonRunning } = scope.exports;
-
-function task(overrides = {}) {
-  return {
-    id: "initialization-1",
-    status: "ready",
-    stage: "ready",
-    provider_id: "model-1",
-    account_name: "Fixture employee",
-    created_at: "2026-12-03T08:00:00Z",
-    updated_at: "2026-12-03T08:01:00Z",
-    counts: Object.fromEntries(
-      ["messages", "documents", "meetings"].map((kind) => [
-        kind,
-        { discovered: 3, fetched: 2, skipped: 1, failed: 0 },
-      ]),
-    ),
-    progress: Object.fromEntries(
-      ["analysis", "merge", "knowledge_base", "memory"].map(kind => [kind, { completed: 0, failed: 0, total: null }]),
-    ),
-    issues: [{ source: "documents", code: "SOURCE_UNAVAILABLE", count: 1 }],
-    draft: {
-      revision: "a".repeat(64),
-      persona_prompt: "Use concise, clear work replies.",
-      persona_error: null,
-      knowledge: [],
-      categories: ["Operations"],
-      profile: [],
-      work_topics: ["Delivery exceptions"],
-      facts: [
-        { id: "fact-1", text: "Prefers concise updates", source_ids: ["messages:1"], supported: true, as_of: null, status: "current" },
-        { id: "fact-2", text: "A possible new responsibility", source_ids: ["messages:2"], supported: false, as_of: null, status: "uncertain" },
-      ],
-      examples: [{ text: "Please send the delivery time.", source_id: "messages:1" }],
-      evidence: [{ source_id: "messages:1", title: "A work discussion", url: null, created_at: "2026-11-30T08:00:00Z", excerpt: "Please send the delivery time." }],
-    },
-    review: null,
-    outputs: Object.fromEntries(
-      ["persona", "knowledge_base", "memory"].map((kind) => [
-        kind,
-        { status: "pending", id: null, completed: 0, failed: 0, error: null },
-      ]),
-    ),
-    can_apply: true,
-    can_retry: false,
-    can_use_collected: false,
-    use_collected: false,
-    window: { start: "2025-12-01T00:00:00+00:00", end: "2026-12-01T00:00:00+00:00", documents_outside_window: 2, documents_undated: 1 },
-    ...overrides,
-  };
-}
-
-function status(currentTask = task()) {
-  return {
-    account: { authorized: true, name: "Fixture employee" },
-    providers: [
-      { id: "model-1", name: "First provider", model: "Fixture model" },
-      { id: "model-2", name: "Second provider", model: "Another model" },
-    ],
-    memory: { state: "no_identity", shared: true },
-    task: currentTask,
-  };
-}
+import { createVirtualPersonState, virtualPersonCanRestartDraft, virtualPersonCanRetry, virtualPersonCharacters, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonProviderLabel, virtualPersonRunning } from "./helpers/virtualPersonState.mjs";
 
 for (const personaError of [null, "PERSONA_TOO_LONG"]) {
   test(`knowledge-only review can save an empty persona (${personaError || "no profile evidence"})`, async (t) => {
@@ -293,7 +211,7 @@ test("applying sends the reviewed prompt, explicit facts and revision while reta
     outputs: {
       persona: { status: "completed", id: "my-persona", completed: 1, failed: 0, error: null },
       knowledge_base: { status: "completed", id: "my-kb", completed: 4, failed: 0, error: null },
-      memory: { status: "unavailable", id: null, completed: 0, failed: 1, error: "MEMORY_DISABLED" },
+      memory: { status: "unavailable", id: null, completed: 0, failed: 1, error: "MEMORY_NOT_ENABLED" },
     },
   });
   const model = createVirtualPersonState({
@@ -488,9 +406,6 @@ test("using collected data follows server eligibility and sends one request with
 test("an approved extraction offers to stop with the task's saved employee choice", async (t) => {
   const calls = [];
   const current = task({ status: "analyzing", stage: "analyzing", draft: null, can_apply: false, can_use_collected: true, use_collected: true, apply_to_employee: false });
-  assert.equal(virtualPersonExtracting(current), true);
-  assert.equal(virtualPersonExtracting({ ...current, use_collected: false }), false);
-  assert.equal(virtualPersonExtracting({ ...current, stage: "consolidating" }), false);
   const model = createVirtualPersonState({
     status: async () => ok(status(current)),
     async useCollected(...args) {
@@ -501,7 +416,7 @@ test("an approved extraction offers to stop with the task's saved employee choic
   t.after(() => model.dispose());
   await model.load();
   assert.equal(model.state.applyToEmployee, false, "The approved choice is shown, not the default");
-  await model.useCollected();
+  await model.stop();
   assert.equal(calls.length, 1);
   assert.equal(calls[0][1], "model-1");
   assert.equal(calls[0][2], false);
@@ -509,7 +424,7 @@ test("an approved extraction offers to stop with the task's saved employee choic
 
 test("saved materials without a selected model require an explicit configured model before continuing", async (t) => {
   const calls = [];
-  const current = task({ provider_id: null, status: "paused", stage: "paused", draft: null, can_apply: false, can_use_collected: true });
+  const current = task({ provider_id: null, provider_name: null, provider_available: false, status: "paused", stage: "paused", draft: null, can_apply: false, can_use_collected: true });
   const model = createVirtualPersonState({
     status: async () => ok(status(current)),
     async useCollected(id, providerId) {
@@ -846,4 +761,206 @@ test("persona length counts characters the way the server limits them", () => {
   assert.equal(virtualPersonCharacters("我确认下😀"), 5);
   assert.equal("我确认下😀".length, 6);
   assert.equal(virtualPersonCharacters(null), 0);
+});
+
+test("a sole available model is selected on every status refresh, including after the task model goes offline", async (t) => {
+  const current = status(task({ provider_available: false }));
+  current.providers = [{ id: 'model-2', name: 'Only model', model: 'Only model' }];
+  const model = createVirtualPersonState({ status: async () => ok(current) });
+  t.after(() => model.dispose());
+  await model.load();
+  assert.equal(model.state.selectedProviderId, 'model-2');
+  current.providers = [{ id: 'model-3', name: 'Replacement', model: 'Replacement' }];
+  current.memory.state = 'unreachable';
+  await model.load();
+  assert.equal(model.state.selectedProviderId, 'model-3');
+  assert.equal(model.state.data.memory.state, 'unreachable');
+});
+
+test("zero models clears a stale selection and cannot start a request", async (t) => {
+  let writes = 0;
+  let current = status(null);
+  const model = createVirtualPersonState({ status: async () => ok(current), start: async () => { writes++; } });
+  t.after(() => model.dispose());
+  await model.load();
+  current = { ...current, providers: [] };
+  await model.load();
+  await model.start();
+  assert.equal(model.state.selectedProviderId, '');
+  assert.equal(writes, 0);
+});
+
+test("provider labels show the model only when it differs from the name", () => {
+  assert.equal(virtualPersonProviderLabel({ id: 'private/id', name: 'gpt-6.1-sol', model: 'gpt-6.1-sol' }), 'gpt-6.1-sol');
+  assert.equal(virtualPersonProviderLabel({ id: 'private/id', name: 'Work', model: 'gpt-6.1-sol' }), 'Work · gpt-6.1-sol');
+});
+
+test("retry requires server eligibility and the live task model flag, independent of the cached providers", async (t) => {
+  for (const canRetry of [false, true]) for (const available of [false, true]) {
+    let writes = 0;
+    const current = task({ status: 'partial', can_apply: false, can_retry: canRetry, provider_available: available });
+    const model = createVirtualPersonState({
+      status: async () => ok(status(current)),
+      retry: async () => { writes++; return ok(current); },
+    });
+    t.after(() => model.dispose());
+    await model.load();
+    await model.retry();
+    assert.equal(writes, Number(canRetry && available));
+  }
+  assert.equal(virtualPersonCanRetry(task({ status: 'analyzing', can_retry: true })), false);
+});
+
+test("a task poll can take a model offline without refreshing the provider list", async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const current = task({ status: 'analyzing', stage: 'analyzing', can_apply: false });
+  const model = createVirtualPersonState({
+    status: async () => ok(status(current)),
+    task: async () => ok({ ...current, status: 'partial', provider_available: false, can_retry: true }),
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal(model.state.data.providers[0].id, 'model-1');
+  assert.equal(model.state.task.provider_available, false);
+  assert.equal(virtualPersonCanRetry(model.state.task), false);
+});
+
+test("the single stop action preserves collected-data eligibility and prevents duplicate requests", async (t) => {
+  for (const canUseCollected of [false, true]) {
+    const response = deferred();
+    const calls = [];
+    const current = task({ status: 'analyzing', stage: 'analyzing', can_apply: false, can_use_collected: canUseCollected });
+    const model = createVirtualPersonState({
+      status: async () => ok(status(current)),
+      cancel: async id => { calls.push(['cancel', id]); return response.promise; },
+      useCollected: async (id, providerId, applyToEmployee) => { calls.push(['useCollected', id, providerId, applyToEmployee]); return response.promise; },
+    });
+    t.after(() => model.dispose());
+    await model.load();
+    const first = model.stop();
+    const second = model.stop();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0], canUseCollected ? 'useCollected' : 'cancel');
+    response.resolve(ok({ ...current, status: 'partial', stage: 'finished', can_use_collected: false }));
+    await Promise.all([first, second]);
+    assert.equal(model.state.busy, '');
+  }
+});
+
+test("start keeps an unsubmitted review protected and never starts during an active read", async (t) => {
+  let writes = 0;
+  const model = createVirtualPersonState({ status: async () => ok(status()), start: async () => { writes++; } });
+  t.after(() => model.dispose());
+  await model.load();
+  await model.start();
+  model.state.task = null;
+  model.state.loading = true;
+  await model.start();
+  assert.equal(writes, 0);
+});
+
+test("only an unsaved ready draft with an offline task model bypasses the review lock", () => {
+  assert.equal(virtualPersonCanRestartDraft(task({ provider_available: false })), true);
+  for (const current of [null, task(), task({ status: 'analyzing', provider_available: false }),
+    task({ status: 'partial', provider_available: false }), task({ provider_available: false, draft: null }),
+    task({ provider_available: false, review: { persona_prompt: 'Saved', memory_fact_ids: [], apply_to_employee: true } })]) {
+    assert.equal(virtualPersonCanRestartDraft(current), false);
+  }
+});
+
+test("declining an offline draft restart leaves edits intact and sends no mutation", async (t) => {
+  let writes = 0;
+  let confirmations = 0;
+  const current = task({ provider_available: false });
+  const data = status(current);
+  data.providers = [data.providers[1]];
+  const model = createVirtualPersonState({
+    status: async () => ok(data),
+    start: async () => { writes++; }, cancel: async () => { writes++; }, useCollected: async () => { writes++; },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  model.state.personaPrompt = 'My unsaved edited persona';
+  model.state.memoryFactIds = ['fact-2'];
+  model.state.reviewOpen = true;
+  const draft = JSON.stringify(model.state.task.draft);
+  await model.start(async () => { confirmations++; return false; });
+  assert.equal(confirmations, 1);
+  assert.equal(writes, 0);
+  assert.equal(model.state.task.id, current.id);
+  assert.equal(JSON.stringify(model.state.task.draft), draft);
+  assert.equal(model.state.personaPrompt, 'My unsaved edited persona');
+  assert.deepEqual(Array.from(model.state.memoryFactIds), ['fact-2']);
+  assert.equal(model.state.reviewOpen, true);
+  assert.equal(model.state.busy, '');
+  await model.start();
+  assert.equal(writes, 0, 'A missing confirmation handler cannot discard a draft');
+});
+
+test("confirming an offline ready restart sends only one start request, with one confirmation under repeated clicks", async (t) => {
+  const confirmation = deferred();
+  const response = deferred();
+  const requests = [];
+  let confirmations = 0;
+  const data = status(task({ provider_available: false }));
+  data.providers = [data.providers[1]];
+  const model = createVirtualPersonState({
+    status: async () => ok(data),
+    start: async (providerId, signal) => { requests.push(['start', providerId, signal]); return response.promise; },
+    cancel: async () => { requests.push(['cancel']); },
+    useCollected: async () => { requests.push(['useCollected']); },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  model.state.personaPrompt = 'Unsaved changes';
+  const confirm = async () => { confirmations++; return confirmation.promise; };
+  const first = model.start(confirm);
+  const second = model.start(confirm);
+  assert.equal(model.state.busy, 'start');
+  assert.equal(confirmations, 1);
+  assert.equal(requests.length, 0);
+  confirmation.resolve(true);
+  await settle();
+  const third = model.start(confirm);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0][0], 'start');
+  assert.equal(requests[0][1], 'model-2');
+  assert.ok(requests[0][2] instanceof AbortSignal);
+  response.resolve(ok(task({ id: 'new-run', status: 'collecting', can_apply: false, draft: null, provider_id: 'model-2', provider_name: 'Another model' })));
+  await Promise.all([first, second, third]);
+  assert.equal(confirmations, 1);
+  assert.equal(model.state.task.id, 'new-run');
+  assert.equal(model.state.personaPrompt, '');
+  assert.equal(model.state.busy, '');
+});
+
+test("running and other eligible-review locks still block restart even when the task model is offline", async (t) => {
+  for (const current of [task(), task({ status: 'analyzing', provider_available: false }),
+    task({ provider_available: false, use_collected: true }), task({ status: 'partial', provider_available: false })]) {
+    let writes = 0;
+    let confirmations = 0;
+    const model = createVirtualPersonState({ status: async () => ok(status(current)), start: async () => { writes++; } });
+    t.after(() => model.dispose());
+    await model.load();
+    await model.start(async () => { confirmations++; return true; });
+    assert.equal(writes, 0);
+    assert.equal(confirmations, 0);
+  }
+});
+
+test("disposing while restart confirmation is open prevents a late approval from starting work", async () => {
+  const confirmation = deferred();
+  let writes = 0;
+  const model = createVirtualPersonState({
+    status: async () => ok(status(task({ provider_available: false }))),
+    start: async () => { writes++; },
+  });
+  await model.load();
+  const pending = model.start(async () => confirmation.promise);
+  model.dispose();
+  confirmation.resolve(true);
+  await pending;
+  assert.equal(writes, 0);
 });

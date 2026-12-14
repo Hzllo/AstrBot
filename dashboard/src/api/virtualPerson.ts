@@ -5,7 +5,7 @@ export type { VirtualPersonProgress, VirtualPersonProgressCount };
 
 export type VirtualPersonSource = 'messages' | 'documents' | 'meetings';
 export type VirtualPersonTaskStatus = 'collecting' | 'analyzing' | 'ready' | 'applying' | 'completed' | 'partial' | 'failed' | 'cancelled' | 'paused';
-export type VirtualPersonOutputStatus = 'pending' | 'processing' | 'completed' | 'failed' | 'paused' | 'unavailable' | 'conflict';
+export type VirtualPersonOutputStatus = 'pending' | 'processing' | 'completed' | 'failed' | 'paused' | 'unavailable' | 'conflict' | 'empty';
 export type VirtualPersonEvidenceStatus = 'current' | 'historical' | 'uncertain';
 
 export interface VirtualPersonEvidenceClaim {
@@ -56,6 +56,8 @@ export interface VirtualPersonTask {
   status: VirtualPersonTaskStatus;
   stage: string;
   provider_id: string | null;
+  provider_name: string | null;
+  provider_available: boolean;
   account_name: string;
   created_at: string;
   updated_at: string;
@@ -78,7 +80,7 @@ export interface VirtualPersonTask {
 export interface VirtualPersonStatus {
   account: { authorized: boolean; name: string | null };
   providers: { id: string; name: string; model: string }[];
-  memory: { state: string; shared: true };
+  memory: { state: 'ready' | 'no_identity' | 'unreachable' };
   task: VirtualPersonTask | null;
 }
 

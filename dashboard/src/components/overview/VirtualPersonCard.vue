@@ -1,10 +1,14 @@
 <template>
-  <section class="virtual-person-card">
+  <section class="virtual-person-card" :class="{ 'virtual-person-card--light': !theme.current.value.dark }">
     <header class="virtual-person-header">
       <div class="virtual-person-heading">
         <v-icon size="24" color="primary" aria-hidden="true">mdi-account-outline</v-icon>
         <div>
-          <h2 id="virtual-person-title">{{ t('title') }}</h2>
+          <div class="virtual-person-title-row">
+            <h2 id="virtual-person-title">{{ t('title') }}</h2>
+            <v-chip size="small" variant="tonal" :color="cardStatus === 'completed' ? 'success' : cardStatus === 'running' ? 'primary' : undefined"
+              :class="{ 'virtual-person-warning': cardStatus === 'partial' }" role="status">{{ t(`cardStates.${cardStatus}`) }}</v-chip>
+          </div>
           <p class="text-medium-emphasis">{{ t('description') }}</p>
         </div>
       </div>
@@ -23,63 +27,100 @@
     </div>
 
     <template v-if="state.data">
-      <div class="virtual-person-account mt-4">
-        <span>{{ t('account') }}</span>
-        <strong>{{ state.data.account.name || t('unknownAccount') }}</strong>
-        <v-chip size="small" variant="tonal" :color="state.data.account.authorized ? 'success' : 'warning'">
-          {{ t(state.data.account.authorized ? 'authorized' : 'notAuthorized') }}
-        </v-chip>
-      </div>
-      <v-alert v-if="!state.data.account.authorized" type="info" variant="tonal" class="mt-4">
-        {{ t('connectHint') }}
-        <v-btn type="button" variant="text" to="/platforms">{{ t('manageBots') }}</v-btn>
-      </v-alert>
-
-      <form class="virtual-person-setup mt-4" action="/api/v1/virtual-person/tasks" method="post" aria-labelledby="virtual-person-title" @submit.prevent="model.start">
-        <v-select v-model="state.selectedProviderId" :items="providerOptions" :label="t('model')" name="provider_id"
-          :disabled="Boolean(state.busy) || state.task?.status === 'applying' || running && Boolean(state.task?.use_collected)" variant="outlined" density="comfortable" hide-details />
-        <v-btn v-if="!locked" type="submit" variant="tonal" color="primary" :loading="state.busy === 'start'"
-          :disabled="!canStart" class="virtual-person-start">
-          {{ t(state.task ? 'startAgain' : 'start') }}
-        </v-btn>
+      <form id="virtual-person-setup" class="virtual-person-setup" action="/api/v1/virtual-person/tasks" method="post"
+        aria-labelledby="virtual-person-title" @submit.prevent="startReviewed">
+        <h3>{{ t('preparation') }}</h3>
+        <ul class="virtual-person-checks" role="list">
+          <li>
+            <v-icon size="20" :color="state.data.account.authorized ? 'success' : undefined" :class="{ 'virtual-person-warning-text': !state.data.account.authorized }" aria-hidden="true">
+              {{ state.data.account.authorized ? 'mdi-check-circle' : 'mdi-alert-circle-outline' }}
+            </v-icon>
+            <div>
+              <span>{{ t(state.data.account.authorized ? 'employeeConnected' : 'notAuthorized') }}</span>
+              <span class="text-medium-emphasis ml-2">{{ state.data.account.name || t('unknownAccount') }}</span>
+              <p v-if="!state.data.account.authorized" class="text-body-2 text-medium-emphasis mt-2">
+                {{ t('connectHint') }} <router-link to="/platforms">{{ t('manageBots') }}</router-link>
+              </p>
+            </div>
+          </li>
+          <li>
+            <v-icon size="20" :color="selectedProvider ? 'success' : undefined" :class="{ 'virtual-person-warning-text': !selectedProvider }" aria-hidden="true">
+              {{ selectedProvider ? 'mdi-check-circle' : 'mdi-alert-circle-outline' }}
+            </v-icon>
+            <div class="virtual-person-model">
+              <span>{{ t(selectedProvider ? 'modelReady' : 'noModel') }}</span>
+              <span v-if="state.data.providers.length === 1" class="text-medium-emphasis">{{ virtualPersonProviderLabel(state.data.providers[0]) }} {{ t('modelAutoSelected') }}</span>
+              <v-select v-if="state.data.providers.length > 1" v-model="state.selectedProviderId" :items="providerOptions" :label="t('model')" name="provider_id"
+                :disabled="Boolean(state.busy) || state.task?.status === 'applying' || running && Boolean(state.task?.use_collected)"
+                variant="outlined" density="compact" hide-details />
+              <p v-if="!selectedProvider" class="text-body-2 virtual-person-warning-text">
+                {{ t('modelHint') }} <router-link to="/providers">{{ t('manageModels') }}</router-link>
+              </p>
+            </div>
+          </li>
+          <li>
+            <v-icon size="20" :color="state.data.memory.state === 'ready' ? 'success' : undefined"
+              :class="{ 'virtual-person-warning-text': state.data.memory.state !== 'ready' }" aria-hidden="true">
+              {{ state.data.memory.state === 'ready' ? 'mdi-check-circle' : 'mdi-alert-circle-outline' }}
+            </v-icon>
+            <div>
+              <span>{{ t(`memoryStates.${state.data.memory.state}`) }}</span>
+              <p v-if="state.data.memory.state !== 'ready'" class="text-body-2 text-medium-emphasis mt-1">{{ t('memoryOptional') }}</p>
+            </div>
+          </li>
+        </ul>
+        <div v-if="state.task" class="d-flex align-center flex-wrap ga-2 mt-4 text-caption text-medium-emphasis">
+          <span>{{ t('taskModel', { model: state.task.provider_name || t('noModel') }) }}</span>
+          <v-chip v-if="!state.task.provider_available" size="small" variant="tonal" class="virtual-person-warning">{{ t('providerOffline') }}</v-chip>
+          <span>{{ t('taskAccount', { name: state.task.account_name }) }}</span>
+        </div>
+        <p v-if="state.task?.can_apply && state.selectedProviderId !== state.task.provider_id" class="text-body-2 virtual-person-warning-text mt-2">{{ t('draftModelHint') }}</p>
       </form>
-      <p v-if="!selectedProvider" class="text-warning mt-2">{{ t('modelHint') }} <router-link to="/providers">{{ t('manageModels') }}</router-link></p>
-      <p v-if="state.task?.can_apply && state.selectedProviderId !== state.task.provider_id" class="text-body-2 text-warning mt-2">{{ t('draftModelHint') }}</p>
-      <p class="text-body-2 text-medium-emphasis mt-2">{{ t('resourceHint') }}</p>
-      <p class="text-body-2 text-medium-emphasis mt-4">{{ t('memoryShared') }}</p>
-      <p v-if="state.data.memory.state !== 'ready'" class="text-body-2 text-medium-emphasis mt-2">
-        {{ t('memoryNotReady') }}
-        <router-link to="/memory">{{ t('manageMemory') }}</router-link>
-      </p>
 
-      <div v-if="state.task" class="virtual-person-task mt-5">
-        <div class="d-flex align-center flex-wrap ga-3">
-          <v-progress-circular v-if="running" indeterminate size="20" width="2" :aria-label="stageLabel" />
-          <p class="font-weight-medium" role="status">{{ stageLabel }}</p>
-          <v-chip size="small" variant="tonal">{{ t('taskModel', { model: taskProvider?.name || state.task.provider_id || t('noModel') }) }}</v-chip>
-          <span class="text-caption text-medium-emphasis">{{ t('taskAccount', { name: state.task.account_name }) }}</span>
-          <v-spacer />
-          <v-btn v-if="state.task.can_use_collected" type="button" variant="tonal" color="primary" :loading="state.busy === 'useCollected'" :disabled="Boolean(state.busy) || !selectedProvider" aria-describedby="virtual-person-use-collected-hint" @click="model.useCollected">
-            {{ t(finishing ? 'finishAnalysis' : 'useCollected') }}
-          </v-btn>
-          <v-btn v-if="state.task.draft" type="button" variant="tonal" color="primary" @click="state.reviewOpen = true">
-            {{ t(canApply ? 'reviewApply' : 'viewResult') }}
-          </v-btn>
-          <v-btn v-if="state.task.can_retry" type="button" variant="text" :loading="state.busy === 'retry'" :disabled="Boolean(state.busy)" aria-describedby="virtual-person-retry-hint" @click="retryReviewed">
-            {{ t('retry') }}
-          </v-btn>
-          <v-btn v-if="canCancel" type="button" variant="text" :loading="state.busy === 'cancel'" :disabled="Boolean(state.busy)" @click="model.cancel">
-            {{ t('cancel') }}
-          </v-btn>
+      <section class="virtual-person-progress-section">
+        <h3 class="mb-3">{{ t('progressTitle') }}</h3>
+        <VirtualPersonProgress :task="state.task" :memory-reason="state.task?.outputs.memory.error ? issueText(state.task.outputs.memory.error) : ''" />
+      </section>
+      <p v-if="state.task" class="text-body-2 text-medium-emphasis mt-3">{{ stageLabel }}</p>
+      <div class="d-flex align-center flex-wrap ga-3 mt-4">
+        <v-btn v-if="canStop" type="button" variant="tonal" :loading="state.busy === 'cancel' || state.busy === 'useCollected'"
+          :disabled="Boolean(state.busy) || state.task?.can_use_collected && !selectedProvider" aria-describedby="virtual-person-stop-hint" @click="model.stop">{{ t('stop') }}</v-btn>
+        <template v-if="!running">
+          <v-btn v-if="canRetry" type="button" variant="tonal" color="primary" prepend-icon="mdi-refresh" :loading="state.busy === 'retry'"
+            :disabled="Boolean(state.busy) || state.loading" aria-describedby="virtual-person-retry-hint" @click="retryReviewed">{{ t('retry') }}</v-btn>
+          <v-btn v-if="!locked" type="submit" form="virtual-person-setup" :variant="state.task ? 'text' : 'tonal'" :color="state.task ? undefined : 'primary'"
+            :prepend-icon="state.task ? undefined : 'mdi-play'" :loading="state.busy === 'start'" :disabled="!canStart">{{ t(state.task ? 'startAgain' : 'start') }}</v-btn>
+          <v-btn v-if="state.task?.can_apply" type="button" variant="tonal" color="primary" :disabled="Boolean(state.busy)" @click="state.reviewOpen = true">{{ t(canApply ? 'reviewApply' : 'viewResult') }}</v-btn>
+        </template>
+      </div>
+      <p v-if="canStop" id="virtual-person-stop-hint" class="text-body-2 text-medium-emphasis mt-2">{{ t(state.task?.can_use_collected ? 'stopGenerateHint' : 'cancelHint') }}</p>
+      <p v-else-if="canRetry" id="virtual-person-retry-hint" class="text-body-2 text-medium-emphasis mt-2">{{ t(state.task?.use_collected ? 'retryCollectedHint' : 'retryHint') }}</p>
+      <p v-else-if="!state.task" class="text-body-2 text-medium-emphasis mt-2">{{ t('exitHint') }}</p>
+      <p v-if="state.task && !state.task.provider_available" class="text-body-2 virtual-person-warning-text mt-2">{{ t('providerOfflineHint') }}</p>
+
+      <section v-if="state.task && (hasOutputs || state.task.draft)" class="virtual-person-results">
+        <div class="d-flex align-center justify-space-between flex-wrap ga-3 mb-3">
+          <h3>{{ t('resultsTitle') }}</h3>
+          <v-chip v-if="state.task.employee_profiles?.length" size="small" color="success" variant="tonal" prepend-icon="mdi-check">{{ t('employeeAppliedLabel') }}</v-chip>
         </div>
-        <p v-if="state.task.can_use_collected || state.task.use_collected" id="virtual-person-use-collected-hint" class="text-body-2 text-medium-emphasis mt-2">{{ t(finishing ? 'finishAnalysisHint' : 'useCollectedHint') }}</p>
-        <v-checkbox v-if="state.task.can_use_collected" v-model="state.applyToEmployee" :label="t('applyToEmployee')" :hint="t('applyToEmployeeHint')" persistent-hint :disabled="Boolean(state.busy)" density="compact" class="mt-2" />
-        <p v-if="state.task.can_retry" id="virtual-person-retry-hint" class="text-caption text-medium-emphasis mt-2">{{ t(state.task.use_collected ? 'retryCollectedHint' : 'retryHint') }}</p>
-        <div class="virtual-person-analysis-progress mt-4">
-          <VirtualPersonProgress v-for="kind in analysisKinds" :key="kind" :label="t(`progressStages.${kind}`)"
-            unit="batches" :progress="state.task.progress[kind]" />
+        <div class="virtual-person-outputs">
+          <article v-for="kind in outputKinds" :key="kind" class="virtual-person-output">
+            <div class="d-flex align-center ga-3 mb-3">
+              <v-avatar color="primary" variant="tonal" rounded="lg" size="36"><v-icon size="22" aria-hidden="true">{{ outputIcons[kind] }}</v-icon></v-avatar>
+              <h4>{{ t(`outputs.${kind}`) }}</h4>
+            </div>
+            <strong class="virtual-person-output-summary">{{ outputSummary(kind) }}</strong>
+            <p v-if="outputDetail(kind)" class="text-body-2 text-medium-emphasis">{{ outputDetail(kind) }}</p>
+            <v-btn v-if="kind === 'persona' && state.task.outputs.persona.id" type="button" variant="text" color="primary" to="/persona" :aria-label="t('viewOutput', { output: t('outputs.persona') })">{{ t('view') }}</v-btn>
+            <v-btn v-else-if="kind === 'knowledge_base' && state.task.outputs.knowledge_base.id" type="button" variant="text" color="primary" :to="`/knowledge-base/${encodeURIComponent(state.task.outputs.knowledge_base.id)}`" :aria-label="t('viewOutput', { output: t('outputs.knowledge_base') })">{{ t('view') }}</v-btn>
+            <v-btn v-else-if="kind === 'memory' && state.task.outputs.memory.status === 'completed'" type="button" variant="text" color="primary" to="/memory" :aria-label="t('viewOutput', { output: t('outputs.memory') })">{{ t('view') }}</v-btn>
+            <v-btn v-else-if="state.task.draft" type="button" variant="text" color="primary" :aria-label="t('viewOutput', { output: t(`outputs.${kind}`) })" @click="state.reviewOpen = true">{{ t('viewResult') }}</v-btn>
+          </article>
         </div>
-        <p class="text-caption text-medium-emphasis mt-2">{{ t('phaseProgressHint') }}</p>
+      </section>
+
+      <details v-if="state.task" class="virtual-person-details mt-5">
+        <summary>{{ t('details') }}</summary>
         <div class="virtual-person-table-scroll mt-3">
           <table class="virtual-person-table">
             <caption>{{ t('coverage') }}</caption>
@@ -92,36 +133,17 @@
           {{ t('window', { start: formatDay(state.task.window.start), end: formatDay(state.task.window.end) }) }} ·
           {{ t('windowSkipped', { outside: formatCount(state.task.window.documents_outside_window), undated: formatCount(state.task.window.documents_undated) }) }}
         </p>
-        <details class="virtual-person-details mt-4">
-          <summary>{{ t('details') }}</summary>
-          <p class="text-body-2 text-medium-emphasis mt-3">{{ t('cancelHint') }} {{ t('exitHint') }}</p>
-          <ul v-if="state.task.issues.length" class="virtual-person-issues mt-3">
-            <li v-for="(issue, index) in state.task.issues" :key="index">
-              {{ sourceName(issue.source) }} · {{ issueText(issue.code) }} · {{ formatCount(issue.count) }}
-            </li>
-          </ul>
-          <p v-else class="text-body-2 mt-3">{{ t('noIssues') }}</p>
-          <p class="text-caption text-medium-emphasis mt-3">{{ t('updatedAt', { time: formatDate(state.task.updated_at) }) }}</p>
-        </details>
-
-        <div v-if="hasOutputs" class="virtual-person-outputs mt-4">
-          <div v-for="kind in outputKinds" :key="kind" class="virtual-person-output">
-            <strong>{{ t(`outputs.${kind}`) }}</strong>
-            <span>{{ t(`outputStates.${state.task.outputs[kind].status}`) }}</span>
-            <VirtualPersonProgress v-if="kind !== 'persona'" :label="t(`progressStages.${kind}`)"
-              :unit="kind === 'knowledge_base' ? 'topics' : 'summaries'" :progress="state.task.progress[kind]" />
-            <span v-if="kind === 'persona'" class="text-caption text-medium-emphasis">{{ t('outputCounts', { completed: formatCount(state.task.outputs[kind].completed), failed: formatCount(state.task.outputs[kind].failed) }) }}</span>
-            <p v-if="state.task.outputs[kind].error" class="text-body-2 text-warning">{{ issueText(state.task.outputs[kind].error!) }}</p>
-          </div>
-        </div>
+        <ul v-if="state.task.issues.length" class="virtual-person-issues mt-3">
+          <li v-for="(issue, index) in state.task.issues" :key="index">{{ sourceName(issue.source) }} · {{ issueText(issue.code) }} · {{ formatCount(issue.count) }}</li>
+        </ul>
+        <p v-else class="text-body-2 mt-3">{{ t('noIssues') }}</p>
+        <v-checkbox v-if="state.task.can_use_collected" v-model="state.applyToEmployee" :label="t('applyToEmployee')" :hint="t('applyToEmployeeHint')" persistent-hint :disabled="Boolean(state.busy)" density="compact" class="mt-2" />
+        <p class="text-body-2 text-medium-emphasis mt-3">{{ t('cancelHint') }} {{ t('exitHint') }}</p>
         <p v-if="hasOutputs" class="text-caption text-medium-emphasis mt-2">{{ t('parallelSaveHint') }}</p>
-        <p v-if="state.task.employee_profiles?.length" class="text-body-2 mt-2">{{ t('employeeApplied', { names: state.task.employee_profiles.join('、') }) }}</p>
-        <div v-if="hasOutputs" class="d-flex flex-wrap ga-2 mt-3">
-          <v-btn v-if="state.task.outputs.persona.id" type="button" variant="text" to="/persona">{{ t('openPersona') }}</v-btn>
-          <v-btn v-if="state.task.outputs.knowledge_base.id" type="button" variant="text" :to="`/knowledge-base/${encodeURIComponent(state.task.outputs.knowledge_base.id)}`">{{ t('openKnowledge') }}</v-btn>
-          <v-btn type="button" variant="text" to="/memory">{{ t('openMemory') }}</v-btn>
-        </div>
-      </div>
+        <p v-if="state.task.employee_profiles?.length" class="text-caption text-medium-emphasis mt-2">{{ t('employeeApplied', { names: state.task.employee_profiles.join('、') }) }}</p>
+        <v-btn v-if="state.task.draft" type="button" variant="text" color="primary" class="mt-2" @click="state.reviewOpen = true">{{ t(canApply ? 'reviewApply' : 'viewResult') }}</v-btn>
+        <p class="text-caption text-medium-emphasis mt-3">{{ t('updatedAt', { time: formatDate(state.task.updated_at) }) }}</p>
+      </details>
     </template>
   </section>
 
@@ -129,12 +151,12 @@
     <v-card v-if="state.task?.draft">
       <v-card-title id="virtual-person-review-title" tag="h2" class="text-h3 pa-4 pb-0 pl-6">{{ t('reviewTitle') }}</v-card-title>
       <v-card-text class="pa-6">
-        <v-alert type="info" variant="tonal" class="mb-4">{{ t('memoryShared') }}</v-alert>
+        <v-alert type="info" variant="tonal" class="mb-4">{{ t('memoryReviewHint') }}</v-alert>
         <p class="mb-4">{{ t('resourceHint') }}</p>
         <v-alert v-if="state.error" type="error" variant="tonal" class="mb-4" role="alert"><p v-if="state.errorCode" class="mb-1">{{ issueText(state.errorCode) }}</p>{{ t(`errors.${state.error}`) }}</v-alert>
         <v-alert v-if="hasOutputs" :type="state.task.status === 'completed' ? 'success' : 'info'" variant="tonal" class="mb-4">
           <p>{{ t(`states.${state.task.status}`) }}</p>
-          <p v-for="kind in outputKinds" :key="kind" class="mt-1">{{ t(`outputs.${kind}`) }} · {{ t(`outputStates.${state.task.outputs[kind].status}`) }}<span v-if="state.task.outputs[kind].error"> · {{ issueText(state.task.outputs[kind].error!) }}</span></p>
+          <p v-for="kind in outputKinds" :key="kind" class="mt-1">{{ t(`outputs.${kind}`) }} · {{ outputStateLabel(kind) }}<span v-if="state.task.outputs[kind].error"> · {{ issueText(state.task.outputs[kind].error!) }}</span></p>
         </v-alert>
         <v-alert v-if="state.task.draft.persona_error" type="warning" variant="tonal" class="mb-4">{{ issueText(state.task.draft.persona_error) }}</v-alert>
         <p v-if="canSkipPersona" id="virtual-person-optional-prompt" class="text-body-2 mb-3">{{ t('promptOptional') }}</p>
@@ -154,7 +176,10 @@
           </div>
           <fieldset class="virtual-person-facts mt-5">
             <legend class="text-subtitle-1 font-weight-medium">{{ t('facts') }}</legend>
-            <p class="text-body-2 text-medium-emphasis my-2">{{ t('factsHint') }}</p>
+            <p class="text-body-2 text-medium-emphasis my-2">
+              {{ t(canReviewMemory ? 'factsHint' : 'factsReadOnlyHint') }}
+              {{ canReviewMemory && uncertainMemoryCount ? t('uncertainMemoryHint', { n: formatCount(uncertainMemoryCount) }) : '' }}
+            </p>
             <div v-for="fact in state.task.draft.facts" :key="fact.id" class="virtual-person-fact">
               <v-checkbox v-model="state.memoryFactIds" :value="fact.id" :label="fact.text" name="memory_fact_ids" multiple density="compact" hide-details :disabled="!canApply || Boolean(state.busy)" />
               <div class="virtual-person-fact-source">
@@ -192,16 +217,18 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { useTheme } from 'vuetify';
 import { virtualPersonApi } from '@/api/v1';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { askForConfirmation as askForConfirmationDialog, useConfirmDialog } from '@/utils/confirmDialog';
-import { createVirtualPersonState, virtualPersonCanApply, virtualPersonCharacters, virtualPersonCanSkipPersona, virtualPersonEvidenceUrl, virtualPersonExtracting, virtualPersonHasOutputs, virtualPersonRunning } from './virtualPersonState';
+import { createVirtualPersonState, virtualPersonCanApply, virtualPersonCanRestartDraft, virtualPersonCanRetry, virtualPersonCharacters, virtualPersonCanSkipPersona, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonProviderLabel, virtualPersonRunning } from './virtualPersonState';
 import VirtualPersonCuration from './VirtualPersonCuration.vue';
 import VirtualPersonEvidenceMeta from './VirtualPersonEvidenceMeta.vue';
 import VirtualPersonProgress from './VirtualPersonProgress.vue';
 
 const { tm, getRaw } = useModuleI18n('features/welcome');
 const { locale } = useI18n();
+const theme = useTheme();
 const t = (key: string, params?: Record<string, string | number>) => tm(`virtualPerson.${key}`, params);
 const model = createVirtualPersonState(virtualPersonApi);
 const { state } = model;
@@ -211,23 +238,25 @@ const personaInput = ref<{ focus(): void } | null>(null);
 const sources = ['messages', 'documents', 'meetings'] as const;
 const countKinds = ['discovered', 'fetched', 'skipped', 'failed'] as const;
 const outputKinds = ['persona', 'knowledge_base', 'memory'] as const;
-const analysisKinds = ['analysis', 'merge'] as const;
+const outputIcons = { persona: 'mdi-account-circle-outline', knowledge_base: 'mdi-book-open-page-variant', memory: 'mdi-brain' };
 const summaryKinds = ['categories', 'work_topics'] as const;
 const running = computed(() => virtualPersonRunning(state.task));
 const canApply = computed(() => virtualPersonCanApply(state.task, state.selectedProviderId));
+const canReviewMemory = computed(() => canApply.value && !state.busy);
+const uncertainMemoryCount = computed(() => state.task?.draft?.facts.filter(fact => fact.status === 'uncertain').length || 0);
 const canSkipPersona = computed(() => virtualPersonCanSkipPersona(state.task));
 const promptRules = computed(() => [
   (value: string) => canSkipPersona.value || Boolean(value?.trim()) || t('promptRequired'),
   (value: string) => virtualPersonCharacters(value) <= 3000 || t('promptTooLong'),
 ]);
-const locked = computed(() => running.value || Boolean(state.task?.can_apply));
+const locked = computed(() => running.value || Boolean(state.task?.can_apply && !virtualPersonCanRestartDraft(state.task)));
 const selectedProvider = computed(() => state.data?.providers.find(provider => provider.id === state.selectedProviderId));
-const taskProvider = computed(() => state.data?.providers.find(provider => provider.id === state.task?.provider_id));
-const providerOptions = computed(() => state.data?.providers.map(provider => ({ title: `${provider.name} · ${provider.model}`, value: provider.id })) || []);
+const providerOptions = computed(() => state.data?.providers.map(provider => ({ title: virtualPersonProviderLabel(provider), value: provider.id })) || []);
 const canStart = computed(() => state.data?.account.authorized && selectedProvider.value && !locked.value && !state.busy && !state.loading);
-const canCancel = computed(() => state.task && ['collecting', 'analyzing', 'applying', 'ready', 'paused'].includes(state.task.status));
+const canStop = computed(() => state.task && (state.task.can_use_collected || ['collecting', 'analyzing', 'applying', 'ready', 'paused'].includes(state.task.status)));
+const canRetry = computed(() => virtualPersonCanRetry(state.task));
 const hasOutputs = computed(() => virtualPersonHasOutputs(state.task));
-const finishing = computed(() => Boolean(state.task?.can_use_collected && virtualPersonExtracting(state.task)));
+const cardStatus = computed(() => !state.task ? 'idle' : running.value ? 'running' : state.task.status === 'completed' ? 'completed' : 'partial');
 const stageLabel = computed(() => {
   if (!state.task) return '';
   const stages = getRaw('virtualPerson.stages') as Record<string, unknown> | null;
@@ -236,7 +265,30 @@ const stageLabel = computed(() => {
 
 function issueText(code: string) {
   const issues = getRaw('virtualPerson.issues') as Record<string, unknown> | null;
-  return typeof issues?.[code] === 'string' ? t(`issues.${code}`) : t('issues.other');
+  return typeof issues?.[code] === 'string' ? t(`issues.${code}`, { n: formatCount(uncertainMemoryCount.value) }) : t('issues.other');
+}
+function outputStateLabel(kind: typeof outputKinds[number]) {
+  const output = state.task?.outputs[kind];
+  if (!output) return '';
+  return t(kind === 'memory' && output.status === 'empty' && output.error === 'MEMORY_ONLY_UNCERTAIN' ? 'memoryNotWritten' : `outputStates.${output.status}`);
+}
+function outputSummary(kind: typeof outputKinds[number]) {
+  const task = state.task;
+  if (!task) return '';
+  const output = task.outputs[kind];
+  if (kind === 'memory' && output.status === 'completed') return t('memoryWritten', { completed: formatCount(output.completed) });
+  if (kind === 'knowledge_base' && (output.completed || task.draft)) return t('knowledgeTopics', { count: formatCount(output.completed || task.draft?.knowledge.length || 0) });
+  if (kind === 'persona' && (output.status === 'completed' || output.status === 'pending' && task.draft?.persona_prompt)) return t('personaGenerated');
+  return outputStateLabel(kind);
+}
+function outputDetail(kind: typeof outputKinds[number]) {
+  const task = state.task;
+  if (!task) return '';
+  const output = task.outputs[kind];
+  if (output.error) return issueText(output.error);
+  if (kind === 'persona' && output.status === 'completed') return t('personaSaved', { count: formatCount(virtualPersonCharacters(task.review?.persona_prompt || task.draft?.persona_prompt)) });
+  if (kind === 'memory') return output.status === 'processing' ? t('memoryProgressUnknown', { completed: formatCount(output.completed), failed: formatCount(output.failed) }) : '';
+  return t(output.status === 'completed' ? 'saved' : `outputStates.${output.status}`);
 }
 function sourceName(source: string) {
   return sources.some(item => item === source) ? t(`sources.${source}`) : t('otherSource');
@@ -258,6 +310,9 @@ async function applyReviewed() {
   if ((await reviewForm.value?.validate())?.valid) await model.apply();
   else personaInput.value?.focus();
 }
+async function startReviewed() {
+  await model.start(() => askForConfirmationDialog(t('restartOfflineDraftConfirm'), confirmDialog));
+}
 async function retryReviewed() {
   await model.retry(() => askForConfirmationDialog(t('retryDraftConfirm'), confirmDialog));
 }
@@ -267,33 +322,44 @@ onUnmounted(model.dispose);
 </script>
 
 <style scoped>
-.virtual-person-card { margin-block-start: 24px; padding: 24px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 16px; background: rgb(var(--v-theme-surface)); }
-.virtual-person-header, .virtual-person-heading, .virtual-person-account { display: flex; align-items: center; gap: 12px; }
+.virtual-person-card { --virtual-person-warning-color: rgb(var(--v-theme-warning)); margin-block-start: 24px; padding: 24px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 16px; background: rgb(var(--v-theme-surface)); }
+.virtual-person-card--light { --virtual-person-warning-color: #8a5a00; }
+.virtual-person-warning-text, .virtual-person-warning { color: var(--virtual-person-warning-color); }
+.virtual-person-warning { background: rgba(var(--v-theme-warning), .14); }
+.virtual-person-header, .virtual-person-heading, .virtual-person-title-row { display: flex; align-items: center; gap: 12px; }
 .virtual-person-header { justify-content: space-between; align-items: flex-start; }
-.virtual-person-heading { align-items: flex-start; }
+.virtual-person-heading { align-items: flex-start; min-inline-size: 0; }
+.virtual-person-title-row { flex-wrap: wrap; }
 .virtual-person-heading h2 { font-size: 18px; font-weight: 600; }
 .virtual-person-heading p { margin-block-start: 4px; font-size: 14px; line-height: 1.6; }
-.virtual-person-account { flex-wrap: wrap; font-size: 14px; }
-.virtual-person-setup { display: grid; grid-template-columns: minmax(220px, 1fr) auto; gap: 20px; align-items: start; }
-.virtual-person-start { align-self: start; }
-.virtual-person-task { border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); padding-block-start: 20px; }
+.virtual-person-card h3 { font-size: 14px; font-weight: 600; }
+.virtual-person-setup { margin-block-start: 24px; }
+.virtual-person-checks { list-style: none; margin-block-start: 12px; padding: 0; display: grid; gap: 10px; font-size: 14px; }
+.virtual-person-checks li { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: start; gap: 12px; }
+.virtual-person-checks .v-icon { margin-block-start: 1px; }
+.virtual-person-model { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-inline-size: 0; }
+.virtual-person-model .v-select { flex: 0 1 360px; min-inline-size: 0; }
+.virtual-person-model p { flex-basis: 100%; }
+.virtual-person-checks li > div, .virtual-person-output { overflow-wrap: anywhere; }
+.virtual-person-progress-section, .virtual-person-results { border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); padding-block-start: 20px; margin-block-start: 24px; }
 .virtual-person-table-scroll { overflow-x: auto; }
 .virtual-person-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .virtual-person-table caption { text-align: start; font-weight: 500; padding-block-end: 8px; }
 .virtual-person-table th, .virtual-person-table td { padding: 9px 12px; text-align: end; border-block-end: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); white-space: nowrap; }
 .virtual-person-table th:first-child { text-align: start; padding-inline-start: 0; }
 .virtual-person-table thead th { font-weight: 500; color: rgb(var(--v-theme-secondaryText)); }
-.virtual-person-details summary { cursor: pointer; font-size: 14px; font-weight: 500; width: fit-content; }
+.virtual-person-details summary { cursor: pointer; font-size: 14px; font-weight: 500; width: fit-content; min-block-size: 24px; }
 .virtual-person-issues, .virtual-person-summary ul { padding-inline-start: 20px; font-size: 14px; line-height: 1.8; }
-.virtual-person-outputs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.virtual-person-outputs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .virtual-person-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
-.virtual-person-analysis-progress { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
-.virtual-person-output { display: flex; flex-direction: column; gap: 5px; font-size: 14px; }
+.virtual-person-output { display: flex; flex-direction: column; align-items: start; gap: 6px; padding: 16px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 12px; min-inline-size: 0; font-size: 14px; }
+.virtual-person-output h4 { font-size: 14px; font-weight: 500; }
+.virtual-person-output-summary { font-size: 16px; font-weight: 600; }
+.virtual-person-output .v-btn { margin-block-start: auto; margin-inline-start: -12px; }
 .virtual-person-facts { border: 0; padding: 0; min-inline-size: 0; }
 .virtual-person-fact-source { margin-inline-start: 40px; }
 .virtual-person-example { border-inline-start: 2px solid rgb(var(--v-theme-primary)); padding-inline-start: 14px; white-space: pre-wrap; }
 .virtual-person-evidence { border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); padding-block-start: 14px; overflow-wrap: anywhere; }
 .virtual-person-evidence p { white-space: pre-wrap; }
-@media (max-width: 960px) { .virtual-person-setup { grid-template-columns: 1fr; gap: 12px; } .virtual-person-start { justify-self: start; } }
-@media (max-width: 600px) { .virtual-person-card { padding: 18px; } .virtual-person-header { flex-wrap: wrap; } .virtual-person-outputs, .virtual-person-summary, .virtual-person-analysis-progress { grid-template-columns: 1fr; gap: 16px; } .virtual-person-table th, .virtual-person-table td { padding-inline: 8px; } }
+@media (max-width: 600px) { .virtual-person-card { padding: 18px; } .virtual-person-header { flex-wrap: wrap; } .virtual-person-outputs, .virtual-person-summary { grid-template-columns: 1fr; gap: 12px; } .virtual-person-table th, .virtual-person-table td { padding-inline: 8px; } .virtual-person-model .v-select { flex-basis: 100%; } }
 </style>

@@ -1,74 +1,78 @@
-import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import test from "node:test";
-import vm from "node:vm";
-import ts from "typescript";
-import { computed, createSSRApp } from "vue";
-import { parse } from "vue/compiler-sfc";
-import { renderToString } from "vue/server-renderer";
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { task } from './fixtures/virtualPerson.mjs';
+import { renderUi, vueSetup } from './helpers/vueSetup.mjs';
 
-const { descriptor } = parse(readFileSync(new URL(
-  "../src/components/overview/VirtualPersonProgress.vue", import.meta.url,
-), "utf8"));
-const program = ts.createSourceFile("progress.ts", descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true);
-const script = ts.transpileModule(program.statements
-  .filter(statement => !ts.isImportDeclaration(statement))
-  .map(statement => statement.getText(program)).join("\n") + "\nglobalThis.binding = { countText };", {
-  compilerOptions: { target: ts.ScriptTarget.ES2022 },
-}).outputText;
+import { virtualPersonRunning } from './helpers/virtualPersonState.mjs';
 
-async function render(progress, locale = "zh-CN") {
-  const messages = JSON.parse(readFileSync(new URL(`../src/i18n/locales/${locale}/features/welcome.json`, import.meta.url), "utf8")).virtualPerson;
-  const props = { label: messages.progressStages.analysis, unit: "batches", progress };
-  const context = vm.createContext({
-    computed,
-    defineProps: () => props,
-    useI18n: () => ({ locale: { value: locale } }),
-    useModuleI18n: () => ({ tm(key, params = {}) {
-      const message = key.replace(/^virtualPerson\./, "").split(".").reduce((value, part) => value[part], messages);
-      return Object.entries(params).reduce((text, [name, value]) => text.replaceAll(`{${name}}`, value), message);
-    } }),
-  });
-  vm.runInContext(script, context);
-  return renderToString(createSSRApp({
-    template: descriptor.template.content,
-    setup: () => ({ ...props, props, ...context.binding }),
-  }));
+function progress(currentTask, memoryReason = '', locale = 'zh-CN') {
+  return vueSetup('components/overview/VirtualPersonProgress.vue', {
+    defineProps: () => ({ task: currentTask, memoryReason }),
+    virtualPersonRunning,
+  }, locale);
 }
 
-test("known phase totals show the actual count with a labelled native progress element", async () => {
-  const html = await render({ completed: 45, failed: 0, total: 100 });
-  assert.match(html, /已完成 45 \/ 100 批/);
-  assert.match(html, /<progress[^>]*aria-label="分批归纳"[^>]*value="45"[^>]*max="100"/);
-  assert.doesNotMatch(html, /45%|100%/);
+test('an idle card shows four waiting steps and no invented percentage', async () => {
+  const component = progress(null);
+  assert.deepEqual(Array.from(component.binding.steps.value, step => step.status), ['pending', 'pending', 'pending', 'pending']);
+  const html = await renderUi(component);
+  assert.equal((html.match(/<li /g) || []).length, 4);
+  assert.doesNotMatch(html, /<progress|0 \/ 0|NaN|Infinity/);
 });
 
-test("retained checkpoints with unknown totals show completed work without inventing a percentage", async () => {
-  const html = await render({ completed: 45, failed: 0, total: null });
-  assert.match(html, /已完成 45 批 · 失败 0，总数待计算/);
-  assert.doesNotMatch(html, /<progress|NaN|Infinity|%/);
+test('analysis shows a labelled percentage while collection shows source counts', async () => {
+  const current = task({ status: 'analyzing', stage: 'analyzing', draft: null, can_apply: false });
+  current.progress.analysis = { completed: 45, failed: 1, total: 100 };
+  const component = progress(current);
+  const html = await renderUi(component);
+  assert.match(html, /消息 2 · 文档 2 · 会议纪要 2/);
+  assert.match(html, /已完成 45%/);
+  assert.match(html, /<progress[^>]*aria-label="理解整理"[^>]*aria-valuetext="已完成 45%"[^>]*value="45"[^>]*max="100"/);
+  assert.doesNotMatch(html, /批|45 \/ 100/);
+  assert.equal(component.binding.steps.value[1].status, 'processing');
 });
 
-test("a known empty phase shows zero counts without an invalid max-zero progress element", async () => {
-  const html = await render({ completed: 0, failed: 0, total: 0 });
-  assert.match(html, /已完成 0 \/ 0 批/);
-  assert.doesNotMatch(html, /<progress|NaN|Infinity/);
-});
-
-test("phase count labels are localized while the original task counts stay unchanged", async () => {
-  const progress = { completed: 1234, failed: 0, total: null };
-  for (const locale of ["zh-CN", "en-US", "ja-JP", "ru-RU"]) {
-    const html = await render(progress, locale);
-    assert.ok(html.includes((1234).toLocaleString(locale)));
-    assert.doesNotMatch(html, /virtualPerson\.|undefined|<progress|%/);
+test('unknown and zero analysis totals never invent a percentage or an invalid progress bar', async () => {
+  for (const total of [null, 0]) {
+    const current = task({ status: 'analyzing', stage: 'analyzing', draft: null, can_apply: false });
+    current.progress.analysis = { completed: 0, failed: 0, total };
+    const html = await renderUi(progress(current));
+    assert.match(html, /正在计算进度/);
+    assert.doesNotMatch(html, /<progress|NaN|Infinity|%|批/);
   }
-  assert.deepEqual(progress, { completed: 1234, failed: 0, total: null });
 });
 
-test("failed batches remain visible and are included in the progress text alternative", async () => {
-  const html = await render({ completed: 54, failed: 1, total: 331 });
-  assert.match(html, /失败 1/);
-  assert.match(html, /aria-valuetext="[^"]*54[^"]*331[^"]*1/);
-  assert.match(html, /value="54"[^>]*max="331"/);
-  assert.doesNotMatch(html, /已完成 331|100%/);
+test('failed analysis stays partial after saved outputs and does not become 100 percent', async () => {
+  const current = task({ status: 'partial', stage: 'finished', can_apply: false });
+  current.progress.analysis = { completed: 54, failed: 46, total: 100 };
+  current.outputs.persona.status = 'completed';
+  current.outputs.knowledge_base.status = 'completed';
+  current.outputs.memory = { status: 'empty', id: null, completed: 0, failed: 0, error: 'MEMORY_ONLY_UNCERTAIN' };
+  const component = progress(current, '没有写入记忆大脑：只提炼出 1 条待确认的记忆，保存时没有勾选。');
+  const html = await renderUi(component);
+  assert.match(html, /已完成 54%/);
+  assert.match(html, /没有写入记忆大脑/);
+  assert.match(html, /只提炼出 1 条待确认的记忆，保存时没有勾选/);
+  assert.deepEqual(Array.from(component.binding.steps.value, step => step.status), ['completed', 'partial', 'completed', 'empty']);
+  assert.doesNotMatch(html, /<progress|0 \/ 0|100%|批/);
+});
+
+test('independent persona and knowledge failures are kept in the generation step', () => {
+  const current = task({ status: 'partial', can_apply: false });
+  current.outputs.persona.status = 'completed';
+  current.outputs.knowledge_base.status = 'conflict';
+  assert.equal(progress(current).binding.steps.value[2].status, 'partial');
+});
+
+test('memory completion uses output receipts and localized memories in all four languages', async () => {
+  const current = task({ status: 'completed', can_apply: false });
+  current.outputs.memory = { status: 'completed', completed: 1234, failed: 0, error: null, id: null };
+  current.progress.memory = { completed: 2, failed: 0, total: 2 };
+  for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ru-RU']) {
+    const component = progress(current, '', locale);
+    const html = await renderUi(component);
+    assert.ok(html.includes((1234).toLocaleString(locale)));
+    assert.doesNotMatch(html, /virtualPerson\.|undefined|\{\w+\}/);
+  }
+  assert.match(await renderUi(progress(current)), /已写入 1,234 条记忆/);
 });

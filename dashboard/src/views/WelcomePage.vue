@@ -34,7 +34,7 @@
 
     <OverviewSystemStats :system="overview?.system" :system-unavailable="statsFailed" />
 
-    <div class="overview-panels">
+    <div v-if="onboardingLoaded && onboardingSteps.some(step => !step.completed)" class="overview-panels">
       <section class="overview-panel">
         <div class="panel-header">
           <div class="panel-icon"><v-icon size="22">mdi-rocket-launch-outline</v-icon></div>
@@ -84,7 +84,6 @@
 
     <AddNewPlatform v-model:show="showAddPlatformDialog" :metadata="platformMetadata" :config_data="platformConfigData"
       @refresh-config="loadPlatformConfigBase" />
-    <ProviderConfigDialog v-model="showProviderDialog" />
     <v-dialog v-model="showComputerAccessHelpDialog" max-width="640">
       <v-card>
         <v-card-title class="text-h3 pa-4 pb-0 pl-6">
@@ -118,8 +117,7 @@ import TmsProviderNotice from '@/components/overview/TmsProviderNotice.vue';
 import MemoryNotice from '@/components/overview/MemoryNotice.vue';
 import type { StatsDailyUsage, StatsSystemResources as SystemStats } from '@/api/generated/openapi-v1';
 import AddNewPlatform from '@/components/platform/AddNewPlatform.vue';
-import ProviderConfigDialog from '@/components/chat/ProviderConfigDialog.vue';
-import { configProfileApi, providerApi, systemConfigApi, statsApi } from '@/api/v1';
+import { configProfileApi, systemConfigApi, statsApi } from '@/api/v1';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { useToast } from '@/utils/toast';
 
@@ -158,7 +156,6 @@ const metrics = computed(() => [
   };
 }));
 const onboardingSteps = computed(() => [
-  { key: 'step1', completed: providerStepState.value === 'completed', action: openProviderDialog },
   { key: 'step2', completed: platformStepState.value === 'completed', action: openPlatformDialog },
   { key: 'step3', completed: computerAccessStepState.value === 'completed', action: () => { showComputerAccessDialog.value = true; } },
 ]);
@@ -180,17 +177,15 @@ async function loadOverview() {
 }
 
 const showAddPlatformDialog = ref(false);
-const showProviderDialog = ref(false);
+const onboardingLoaded = ref(false);
 const showComputerAccessHelpDialog = ref(false);
 const loadingPlatformDialog = ref(false);
 
 const platformMetadata = ref<Record<string, any>>({});
 const platformConfigData = ref<Record<string, any>>({});
 const platformCountBeforeOpen = ref(0);
-const providerCountBeforeOpen = ref(0);
 
 const platformStepState = ref<StepState>('pending');
-const providerStepState = ref<StepState>('pending');
 const computerAccessStepState = ref<StepState>('pending');
 const computerAccessRuntime = ref<ComputerAccessRuntime>('none');
 const savedComputerAccessRuntime = ref<ComputerAccessRuntime>('none');
@@ -267,6 +262,7 @@ const greetingText = computed(() => {
 
 async function loadPlatformConfigBase() {
   const res = await systemConfigApi.runtime();
+  if (res.data.status !== 'ok') throw new Error(res.data.message || tm('onboard.platformLoadFailed'));
   const payload = (res.data.data || {}) as any;
   platformMetadata.value = payload.metadata || {};
   platformConfigData.value = payload.config || {};
@@ -274,65 +270,8 @@ async function loadPlatformConfigBase() {
 
 async function fetchDefaultConfig() {
   const res = await configProfileApi.get('default');
+  if (res.data.status !== 'ok') throw new Error(res.data.message || tm('onboard.computerAccessLoadFailed'));
   return (res.data?.data as any)?.config || {};
-}
-
-function getChatProvidersFromTemplatePayload(payload: any) {
-  const providers = payload?.providers || [];
-  const sources = payload?.provider_sources || [];
-  const sourceMap = new Map();
-  sources.forEach((s: any) => sourceMap.set(s.id, s.provider_type));
-
-  return providers.filter((provider: any) => {
-    if (provider.provider_type) {
-      return provider.provider_type === 'chat_completion';
-    }
-    if (provider.provider_source_id) {
-      const type = sourceMap.get(provider.provider_source_id);
-      if (type === 'chat_completion') return true;
-    }
-    return String(provider.type || '').includes('chat_completion');
-  });
-}
-
-async function fetchChatProviders() {
-  const response = await providerApi.schema();
-  if (response.data.status !== 'ok') {
-    throw new Error(response.data.message || tm('onboard.providerLoadFailed'));
-  }
-  return getChatProvidersFromTemplatePayload(response.data.data);
-}
-
-function pickDefaultProviderId(providers: any[]) {
-  if (!providers.length) return '';
-  const enabledProvider = providers.find((provider) => provider.enable !== false);
-  return (enabledProvider || providers[0]).id || '';
-}
-
-async function syncDefaultConfigProviderIfNeeded() {
-  const providers = await fetchChatProviders();
-  if (!providers.length) return;
-
-  const targetProviderId = pickDefaultProviderId(providers);
-  if (!targetProviderId) return;
-
-  const configData = await fetchDefaultConfig();
-  if (configData?.agent?.runtime !== 'astrbot') {
-    return;
-  }
-  const modelConfig = configData.agent.config?.model;
-  if (!modelConfig) return;
-
-  if (modelConfig.provider_id === targetProviderId) return;
-
-  modelConfig.provider_id = targetProviderId;
-
-  const updateRes = await configProfileApi.update('default', configData);
-  if (updateRes.data.status !== 'ok') {
-    throw new Error(updateRes.data.message || tm('onboard.providerUpdateFailed'));
-  }
-
-  showSuccess(tm('onboard.providerDefaultUpdated', { id: targetProviderId }));
 }
 
 function normalizeComputerAccessRuntime(runtime: unknown): ComputerAccessRuntime {
@@ -403,20 +342,12 @@ onMounted(async () => {
   }
 
   try {
-    const providers = await fetchChatProviders();
-    if (providers.length > 0) {
-      providerStepState.value = 'completed';
-    }
-  } catch (e) {
-    console.error(e);
-  }
-
-  try {
     const defaultConfig = await fetchDefaultConfig();
     syncComputerAccessRuntime(defaultConfig);
   } catch (e) {
     console.error(e);
   }
+  onboardingLoaded.value = true;
 });
 
 onUnmounted(() => clearInterval(overviewTimer));
@@ -434,16 +365,6 @@ async function openPlatformDialog() {
   }
 }
 
-async function openProviderDialog() {
-  try {
-    const providers = await fetchChatProviders();
-    providerCountBeforeOpen.value = providers.length;
-    showProviderDialog.value = true;
-  } catch (err: any) {
-    showError(err?.response?.data?.message || err?.message || tm('onboard.providerLoadFailed'));
-  }
-}
-
 watch(showAddPlatformDialog, async (visible, wasVisible) => {
   if (!wasVisible || visible) return;
   try {
@@ -454,19 +375,6 @@ watch(showAddPlatformDialog, async (visible, wasVisible) => {
     }
   } catch (err: any) {
     showError(err?.response?.data?.message || err?.message || tm('onboard.platformLoadFailed'));
-  }
-});
-
-watch(showProviderDialog, async (visible, wasVisible) => {
-  if (!wasVisible || visible) return;
-  try {
-    const providers = await fetchChatProviders();
-    if (providers.length > providerCountBeforeOpen.value) {
-      providerStepState.value = 'completed';
-      await syncDefaultConfigProviderIfNeeded();
-    }
-  } catch (err: any) {
-    showError(err?.response?.data?.message || err?.message || tm('onboard.providerUpdateFailed'));
   }
 });
 
