@@ -72,6 +72,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
   let read: AbortController | undefined;
   let mutation: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let taskPolls = 0;
 
   function beginRead() {
     clearTimeout(timer);
@@ -104,11 +105,13 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
 
   function schedulePoll() {
     clearTimeout(timer);
-    if (!disposed && virtualPersonRunning(state.task)) timer = setTimeout(poll, 2000);
+    if (!disposed) timer = setTimeout(poll, virtualPersonRunning(state.task) ? 2000 : 10000);
   }
 
   async function poll() {
-    if (disposed || state.busy || !state.task) return;
+    if (disposed || state.busy) return;
+    // Preparation can change after login, including while a task is running.
+    if (!state.task || !virtualPersonRunning(state.task) || ++taskPolls >= 5) return loadStatus(false);
     const taskId = state.task.id;
     const request = beginRead();
     try {
@@ -128,10 +131,10 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     }
   }
 
-  async function load() {
+  async function loadStatus(showLoading: boolean) {
     if (disposed || state.busy) return;
     const request = beginRead();
-    state.loading = true;
+    state.loading = showLoading;
     state.error = '';
     state.errorCode = '';
     try {
@@ -157,6 +160,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     } finally {
       if (current(request)) {
         state.loading = false;
+        taskPolls = 0;
         schedulePoll();
       }
     }
@@ -253,5 +257,5 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     mutation?.abort();
   }
 
-  return { state, load, start, apply, cancel, useCollected, stop, retry, dispose };
+  return { state, load: () => loadStatus(true), start, apply, cancel, useCollected, stop, retry, dispose };
 }

@@ -92,6 +92,186 @@ test("refreshing an unchanged draft retains the user's persona edits and explici
   assert.equal(model.state.selectedProviderId, "model-2");
 });
 
+test("preparation observes a delayed first memory health check without a manual refresh", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let memoryState = "no_identity";
+  let reads = 0;
+  const model = createVirtualPersonState({
+    status: async () => {
+      reads++;
+      return ok({ ...status(null), memory: { state: memoryState } });
+    },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+
+  for (let index = 0; index < 12; index++) {
+    t.mock.timers.tick(10000);
+    await settle();
+    assert.equal(model.state.data.memory.state, "no_identity");
+  }
+  memoryState = "ready";
+  t.mock.timers.tick(10000);
+  await settle();
+
+  assert.equal(model.state.data.memory.state, "ready");
+  assert.equal(reads, 14);
+  assert.equal(model.state.loading, false);
+});
+
+test("loading, unavailable memory and failed status reads never invent readiness", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = deferred();
+  const recovery = deferred();
+  let reads = 0;
+  const model = createVirtualPersonState({
+    status: async () => {
+      reads++;
+      if (reads === 1) return first.promise;
+      if (reads === 2) return ok({ ...status(null), memory: { state: "unreachable" } });
+      if (reads === 3) throw new Error("offline");
+      return recovery.promise;
+    },
+  });
+  t.after(() => model.dispose());
+  const loading = model.load();
+  assert.equal(model.state.loading, true);
+  assert.equal(model.state.data, null);
+  first.resolve(ok(status(null)));
+  await loading;
+  assert.equal(model.state.data.memory.state, "no_identity");
+
+  t.mock.timers.tick(10000);
+  await settle();
+  assert.equal(model.state.data.memory.state, "unreachable");
+  t.mock.timers.tick(10000);
+  await settle();
+  assert.equal(model.state.data.memory.state, "unreachable");
+  assert.equal(model.state.error, "load");
+  t.mock.timers.tick(10000);
+  await settle();
+  assert.equal(model.state.loading, false);
+  assert.equal(model.state.data.memory.state, "unreachable");
+  recovery.resolve(ok({ ...status(null), memory: { state: "ready" } }));
+  await settle();
+  assert.equal(model.state.data.memory.state, "ready");
+  assert.equal(model.state.error, "");
+});
+
+test("running work refreshes preparation through the same polling loop", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let current = task({ status: "collecting", draft: null, can_apply: false });
+  let statusReads = 0;
+  let taskReads = 0;
+  const model = createVirtualPersonState({
+    status: async () => {
+      statusReads++;
+      if (statusReads > 1) current = task({ status: "analyzing", draft: null, can_apply: false });
+      return ok({ ...status(current), memory: { state: statusReads > 1 ? "ready" : "no_identity" } });
+    },
+    task: async () => { taskReads++; return ok(current); },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  model.state.selectedProviderId = "model-2";
+  for (let index = 0; index < 4; index++) {
+    t.mock.timers.tick(2000);
+    await settle();
+  }
+  assert.equal(taskReads, 4);
+  assert.equal(statusReads, 1);
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal(model.state.data.memory.state, "ready");
+  assert.equal(model.state.task.status, "analyzing");
+  assert.equal(model.state.selectedProviderId, "model-2");
+  assert.equal(model.state.loading, false);
+  assert.equal(statusReads, 2);
+  assert.equal(taskReads, 4);
+  t.mock.timers.tick(2000);
+  await settle();
+  assert.equal(taskReads, 5);
+});
+
+test("a manual refresh supersedes a slow preparation read without overlapping polls or losing edits", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stale = deferred();
+  let reads = 0;
+  let oldSignal;
+  const model = createVirtualPersonState({
+    status: async signal => {
+      reads++;
+      if (reads === 2) {
+        oldSignal = signal;
+        return stale.promise;
+      }
+      return ok({ ...status(), memory: { state: reads > 2 ? "ready" : "no_identity" } });
+    },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  model.state.personaPrompt = "My reviewed wording";
+  model.state.memoryFactIds = ["fact-2"];
+  model.state.selectedProviderId = "model-2";
+  model.state.reviewOpen = true;
+  t.mock.timers.tick(10000);
+  await settle();
+  assert.equal(model.state.loading, false);
+  t.mock.timers.tick(60000);
+  await settle();
+  assert.equal(reads, 2);
+  await model.load();
+  assert.equal(oldSignal.aborted, true);
+  stale.resolve(ok(status()));
+  await settle();
+  assert.equal(model.state.data.memory.state, "ready");
+  assert.equal(model.state.personaPrompt, "My reviewed wording");
+  assert.deepEqual(Array.from(model.state.memoryFactIds), ["fact-2"]);
+  assert.equal(model.state.selectedProviderId, "model-2");
+  assert.equal(model.state.reviewOpen, true);
+  t.mock.timers.tick(10000);
+  await settle();
+  assert.equal(reads, 4);
+});
+
+test("a replacement card session ignores a disposed session's late preparation response", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const late = deferred();
+  let oldReads = 0;
+  let newReads = 0;
+  let oldSignal;
+  const old = createVirtualPersonState({
+    status: async signal => {
+      if (++oldReads === 1) return ok(status(null));
+      oldSignal = signal;
+      return late.promise;
+    },
+  });
+  t.after(() => old.dispose());
+  await old.load();
+  t.mock.timers.tick(10000);
+  await settle();
+  old.dispose();
+  const next = createVirtualPersonState({
+    status: async () => {
+      newReads++;
+      return ok({ ...status(null), memory: { state: newReads > 1 ? "ready" : "no_identity" } });
+    },
+  });
+  t.after(() => next.dispose());
+  await next.load();
+  late.resolve(ok({ ...status(null), memory: { state: "ready" } }));
+  await settle();
+  assert.equal(oldSignal.aborted, true);
+  assert.equal(old.state.data.memory.state, "no_identity");
+  assert.equal(next.state.data.memory.state, "no_identity");
+  t.mock.timers.tick(10000);
+  await settle();
+  assert.equal(oldReads, 2);
+  assert.equal(newReads, 2);
+  assert.equal(next.state.data.memory.state, "ready");
+});
+
 test("saving displays all output states immediately, including before any parallel output starts", () => {
   assert.equal(virtualPersonHasOutputs(task({ status: "applying" })), true);
   assert.equal(virtualPersonHasOutputs(task()), false);
@@ -142,7 +322,7 @@ test("parallel output polling retains each output's progress and failure without
   assert.equal(reads, 2);
 });
 
-test("a failed run displays paused outputs and retains real counts without continuing to poll", async (t) => {
+test("a failed run displays paused outputs and retains real counts without continuing task polls", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const initial = task({ status: "applying", stage: "applying", can_apply: false });
   const terminal = task({
@@ -157,9 +337,10 @@ test("a failed run displays paused outputs and retains real counts without conti
     },
   });
   let reads = 0;
+  let current = initial;
   const model = createVirtualPersonState({
-    status: async () => ok(status(initial)),
-    task: async () => { reads++; return ok(terminal); },
+    status: async () => ok(status(current)),
+    task: async () => { reads++; current = terminal; return ok(current); },
   });
   t.after(() => model.dispose());
   await model.load();
@@ -173,6 +354,8 @@ test("a failed run displays paused outputs and retains real counts without conti
   t.mock.timers.tick(20000);
   await settle();
   assert.equal(reads, 1);
+  assert.equal(model.state.task.status, "failed");
+  assert.equal(model.state.task.progress.knowledge_base.completed, 3);
 });
 
 test("the API facade starts with provider_id only and passes the employee choice when using collected materials", async () => {
@@ -285,16 +468,18 @@ test("a status read started before apply cannot replace its completed result", a
   assert.equal(oldSignal.aborted, true);
 });
 
-test("active work polls real task state and stops polling once the draft is ready", async (t) => {
+test("active work polls real task state and stops task polls once the draft is ready", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const requests = [];
+  let current = task({ status: "collecting", draft: null, can_apply: false });
   const model = createVirtualPersonState({
-    status: async () => ok(status(task({ status: "collecting", draft: null, can_apply: false }))),
+    status: async () => ok(status(current)),
     async task(id) {
       requests.push(id);
-      return ok(requests.length === 1
+      current = requests.length === 1
         ? task({ status: "analyzing", draft: null, can_apply: false })
-        : task());
+        : task();
+      return ok(current);
     },
   });
   t.after(() => model.dispose());
@@ -311,6 +496,7 @@ test("active work polls real task state and stops polling once the draft is read
   t.mock.timers.tick(20000);
   await settle();
   assert.equal(requests.length, 2);
+  assert.equal(model.state.task.status, "ready");
 });
 
 test("one click starts the selected configured chat model even with memory disabled, and repeated clicks do not duplicate work", async (t) => {
@@ -450,14 +636,16 @@ test("saved materials without a selected model require an explicit configured mo
 test("direct processing keeps polling through its ready checkpoint and preserves partial output failures", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let polls = 0;
+  let current = task({ status: "ready", use_collected: true, can_apply: false });
   const model = createVirtualPersonState({
-    status: async () => ok(status(task({ status: "ready", use_collected: true, can_apply: false }))),
+    status: async () => ok(status(current)),
     async task() {
       polls++;
-      return ok(polls === 1
+      current = polls === 1
         ? task({ status: "applying", stage: "memory", use_collected: true, can_apply: false })
         : task({ status: "partial", stage: "finished", use_collected: true, can_apply: false, can_retry: true,
-          outputs: { ...task().outputs, memory: { status: "failed", id: null, completed: 0, failed: 1, error: "MEMORY_WRITE_FAILED" } } }));
+          outputs: { ...task().outputs, memory: { status: "failed", id: null, completed: 0, failed: 1, error: "MEMORY_WRITE_FAILED" } } });
+      return ok(current);
     },
   });
   t.after(() => model.dispose());
@@ -474,6 +662,8 @@ test("direct processing keeps polling through its ready checkpoint and preserves
   t.mock.timers.tick(20000);
   await settle();
   assert.equal(polls, 2);
+  assert.equal(model.state.task.status, "partial");
+  assert.equal(model.state.task.outputs.memory.error, "MEMORY_WRITE_FAILED");
 });
 
 test("a rejected use-collected request retains material counts and reports the stable error without claiming success", async (t) => {
