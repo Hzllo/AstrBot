@@ -39,7 +39,7 @@
               <span>{{ t(state.data.account.authorized ? 'employeeConnected' : 'notAuthorized') }}</span>
               <span class="text-medium-emphasis ml-2">{{ state.data.account.name || t('unknownAccount') }}</span>
               <p v-if="!state.data.account.authorized" class="text-body-2 text-medium-emphasis mt-2">
-                {{ t('connectHint') }} <router-link to="/platforms">{{ t('manageBots') }}</router-link>
+                {{ t('connectHint') }} <router-link to="/feishu-employee">{{ t('manageBots') }}</router-link>
               </p>
             </div>
           </li>

@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
-import { computed } from "vue";
+import { computed, ref } from "vue";
+import isEqual from "lodash/isEqual.js";
 import * as identity from "../src/utils/platformTemplates.mjs";
 
 const apiProgram = ts.createSourceFile("api.ts", readFileSync(
@@ -16,7 +17,7 @@ const validatorScript = ts.transpileModule(validator.getText(apiProgram).replace
 }).outputText;
 
 function withValidation(globals) {
-  const context = vm.createContext(globals);
+  const context = vm.createContext({ platformConfigForm: { value: null }, ...globals });
   vm.runInContext(validatorScript, context);
   return context;
 }
@@ -46,6 +47,7 @@ function addForm({ validate = async (config) => ({ data: {
     .replace("export default", "globalThis.component =");
   const context = withValidation({
     ...identity,
+    isEqual,
     VCard: {}, VDialog: {}, AstrBotConfig: {}, AstrBotCoreConfigWrapper: {},
     ConfigProfileDrawer: {}, PlatformRegistrationAction: {}, FeishuEmployeeSettings: {}, UmoSelector: {},
     getPlatformDescription: () => "",
@@ -102,6 +104,56 @@ test("selecting employee then naming and renaming preserves one generated identi
   assert.equal(app.canSave, true);
   app.botName = "  ";
   assert.equal(app.canSave, false);
+});
+
+test("connection entry detects actual new form changes and compares onboarding edits against the saved bot", () => {
+  const { app, select } = addForm();
+  select("feishu_employee");
+  assert.equal(app.hasUnsavedChanges, false);
+  app.botName = "New employee bot";
+  assert.equal(app.hasUnsavedChanges, true);
+  app.botName = "";
+  assert.equal(app.hasUnsavedChanges, false);
+  app.selectedPlatformConfig = Object.fromEntries(Object.entries(app.selectedPlatformConfig).reverse());
+  assert.equal(app.hasUnsavedChanges, false);
+  app.selectedPlatformConfig.enable = false;
+  assert.equal(app.hasUnsavedChanges, true);
+  app.selectedPlatformConfig.enable = true;
+  app.selectedAbConfId = "other-profile";
+  assert.equal(app.hasUnsavedChanges, true);
+
+  const saved = { id: "employee-1", type: "feishu_employee", name: "Saved", enable: false,
+    group_targets: [], private_targets: [] };
+  app.updatingMode = true;
+  app.embedded = true;
+  app.config_data.platform = [structuredClone(saved)];
+  app.originalUpdatingPlatformId = saved.id;
+  app.updatingPlatformConfig = Object.fromEntries(Object.entries(saved).reverse());
+  assert.equal(app.hasUnsavedChanges, false);
+  app.updatingPlatformConfig.private_targets = [{ id: "ou_person", name: "Person" }];
+  assert.equal(app.hasUnsavedChanges, true);
+  app.updatingPlatformConfig = structuredClone(saved);
+  assert.equal(app.hasUnsavedChanges, false);
+});
+
+test("editor dirty state ignores object key order and tracks actual config and route changes", () => {
+  const program = componentScript("../src/components/platform/PlatformEditor.vue");
+  const dirty = program.statements.find(node => ts.isVariableStatement(node) &&
+    node.declarationList.declarations.some(declaration => declaration.name.getText(program) === "isModified"));
+  const original = { id: "employee-1", name: "Saved", enable: false };
+  const context = vm.createContext({ computed, isEqual,
+    draft: ref(Object.fromEntries(Object.entries(original).reverse())),
+    initialConfigSnapshot: ref(JSON.stringify(original)),
+    currentRouteSnapshot: ref("saved-routes"), initialRouteSnapshot: ref("saved-routes"),
+  });
+  vm.runInContext(`${dirty.getText(program)}\nglobalThis.dirty = isModified;`, context);
+  assert.equal(context.dirty.value, false);
+  context.draft.value.name = "Changed";
+  assert.equal(context.dirty.value, true);
+  context.draft.value.name = original.name;
+  assert.equal(context.dirty.value, false);
+  context.currentRouteSnapshot.value = "changed-routes";
+  assert.equal(context.dirty.value, true);
 });
 
 for (const editing of [false, true]) {

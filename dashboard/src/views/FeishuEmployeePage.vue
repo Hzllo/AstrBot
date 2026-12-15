@@ -1,0 +1,34 @@
+<template>
+  <div class="feishu-employee-page">
+    <header class="feishu-employee-page__header">
+      <div>
+        <h1 class="text-h2">{{ t('core.navigation.feishuEmployee') }}</h1>
+        <p class="text-body-1 text-medium-emphasis mt-3">{{ tm('employee.pageDescription') }}</p>
+      </div>
+      <v-btn type="button" variant="text" to="/platforms">{{ tm('employee.backToBots') }}</v-btn>
+    </header>
+    <section class="feishu-employee-page__account">
+      <FeishuEmployeeAuthorization />
+      <v-alert type="warning" variant="tonal" density="compact" class="mt-4 feishu-employee-page__warning">
+        {{ tm('employee.sharedReauthorizationHint') }}
+      </v-alert>
+    </section>
+    <p class="text-body-2 text-medium-emphasis mt-4">{{ tm('employee.botSettingsHint') }}</p>
+    <p class="text-body-2 text-medium-emphasis mt-2">{{ tm('employee.leaveHint') }}</p>
+  </div>
+</template>
+
+<script setup lang="ts">
+import FeishuEmployeeAuthorization from '@/components/platform/FeishuEmployeeAuthorization.vue';
+import { useI18n, useModuleI18n } from '@/i18n/composables';
+
+const { t } = useI18n();
+const { tm } = useModuleI18n('features/platform');
+</script>
+
+<style scoped>
+.feishu-employee-page { max-width: 1200px; margin: 0 auto; padding: 16px 12px 12px; }
+.feishu-employee-page__header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; margin-bottom: 24px; }
+.feishu-employee-page__account { border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 16px; padding: 20px 22px; }
+.feishu-employee-page__warning :deep(.v-alert__content) { color: rgba(var(--v-theme-on-surface), .76); }
+</style>

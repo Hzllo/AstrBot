@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import ts from 'typescript';
+import { computed, createSSRApp, ref } from 'vue';
+import { parse } from 'vue/compiler-sfc';
+import { renderToString } from 'vue/server-renderer';
 import { createServer } from 'vite';
 import { createMemoryHistory, createRouter } from 'vue-router';
 
@@ -30,6 +36,10 @@ test('leaving a ChatUI workspace restores ordinary chat or the last conversation
     history: createMemoryHistory(),
     routes: [stubComponents(main.default), stubComponents(chatbox.default)],
   });
+  const connection = router.resolve({ name: 'FeishuEmployee' });
+  assert.equal(connection.path, '/feishu-employee');
+  assert.equal(connection.meta.requiresAuth, true);
+  assert.equal(connection.params.conversationId, undefined);
   const cached = new Map();
   const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
   Object.defineProperty(globalThis, 'sessionStorage', {
@@ -65,4 +75,51 @@ test('leaving a ChatUI workspace restores ordinary chat or the last conversation
   await router.push(resolveModeRoute(router, 'chat'));
   assert.equal(router.currentRoute.value.fullPath, '/chat/saved-session');
   assert.equal(router.currentRoute.value.params.conversationId, 'saved-session');
+
+  const { descriptor } = parse(readFileSync(new URL('../src/components/chat/Chat.vue', import.meta.url), 'utf8'));
+  const program = ts.createSourceFile('chat.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true);
+  const bindings = program.statements.filter(node =>
+    ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration =>
+      ['sidebarNavigation', 'pairedNavigation', 'isSidebarCollapsed'].includes(declaration.name.getText(program))) ||
+    ts.isFunctionDeclaration(node) && node.name?.text === 'backToNavigation');
+  function sidebarTop(node) {
+    if (node.tag === 'div' && node.props?.some(prop => prop.name === 'class' && prop.value?.content === 'sidebar-top'))
+      return node.loc.source;
+    for (const child of node.children || []) {
+      const found = sidebarTop(child);
+      if (found) return found;
+    }
+  }
+  const template = sidebarTop(descriptor.template.ast);
+  assert.ok(template);
+  const id = 'real-session/part one';
+  cached.set(LAST_CHAT_ROUTE_KEY, encodeURIComponent(id));
+  cached.set(LAST_BOT_ROUTE_KEY, '/config?section=profiles');
+  for (const chatboxMode of [false, true]) for (const inSidebar of [false, true])
+    for (const mobile of [false, true]) for (const collapsed of [false, true]) {
+      const drawer = [];
+      const context = vm.createContext({ computed, router, resolveModeRoute,
+        props: { chatboxMode }, customizer: { chatNavigationInSidebar: inSidebar, chatSidebarCollapsed: collapsed },
+        isMobile: ref(mobile), mobileDrawer: { SET: value => drawer.push(value) } });
+      vm.runInContext(`${bindings.map(node => node.getText(program)).join('\n')}
+        globalThis.binding = { props, sidebarNavigation, pairedNavigation, isSidebarCollapsed, backToNavigation };`, context);
+      const view = createSSRApp({ template, setup: () => ({ ...context.binding,
+        t: key => key, tm: key => key, isProviderWorkspace: false,
+        toggleChatSidebar() {}, openProviderWorkspace() {}, startNewChat() { assert.fail('Returning must not create a chat'); },
+      }) });
+      view.config.compilerOptions.isCustomElement = tag => tag.startsWith('v-') || /^[A-Z]/.test(tag);
+      const html = await renderToString(view);
+      assert.equal((html.match(/aria-label="core.navigation.botMode"/g) || []).length,
+        Number(!chatboxMode && !inSidebar));
+      assert.equal((html.match(/aria-label="core.navigation.backToNavigation"/g) || []).length,
+        Number(!chatboxMode && inSidebar && mobile));
+      if (!chatboxMode) {
+        await router.push(`/chat/${encodeURIComponent(id)}`);
+        await context.binding.backToNavigation();
+        assert.equal(router.currentRoute.value.fullPath, '/config?section=profiles');
+        assert.deepEqual(drawer, mobile ? [true] : []);
+        await router.push(resolveModeRoute(router, 'chat'));
+        assert.equal(router.currentRoute.value.params.conversationId, id);
+      }
+    }
 });

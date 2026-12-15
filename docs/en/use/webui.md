@@ -6,13 +6,16 @@ Overview no longer displays resource cards. **System Settings → About** retain
 
 ## Navigation and Previous Entry Points
 
-These paths use the current default sidebar with a fixed menu order. Extension items still support collapsing, pinning, and grouping by plugin.
+These paths use the current default sidebar. System contains Overview, Chat, Platforms, Connect Feishu, and Config, in that order. System functions contains only Providers, Extensions, and Data & Logs. Extension items still support collapsing, pinning, and grouping by plugin.
 
 | Previous entry point or name | Current entry point |
 | --- | --- |
 | Update AstrBot / update WebUI separately | Top-right menu → Update HaulBot → download the complete installer |
 | Welcome / Welcome page | Overview (the `/welcome` URL remains available) |
 | Top bar → Chat | Left sidebar → System → Chat (below Overview, above Platforms) |
+| Chat header → Bot | Chat sidebar → Bot below New chat; dual sidebars and mobile drawers retain their return controls |
+| System → Providers, Extensions, Data & Logs | System functions → Providers, Extensions, Data & Logs |
+| Bots → Create bot → 飞书数字员工 → shared account authorization | System → Connect Feishu; no bot needs to be created or saved |
 | Providers → Add Provider → Agent Runner | Config → Select a profile → AI → `…` beside the AI heading → Change execution mode |
 | Providers → Decision (after Chat Completion) | Providers → Decision (balance-scale icon, between Text to Speech and Embedding) |
 | Providers → Model configuration → Custom request body parameters → Modify | Providers → Model configuration → Advanced Configuration... → Custom request body parameters → Modify (Reasoning Effort appears in the main model dialog) |
@@ -73,7 +76,7 @@ The Knowledge Bases page no longer has the top-right introduction link or the bo
 
 Under **Bots → Create bot**, select the message platform first. Feishu employee bots then ask for a recognizable name and support renaming without changing identifiers, routes or history. Other platforms retain their existing setup forms.
 
-Employee account integration is under **Bots → Create bot → 飞书数字员工**. Scan to authorize the shared employee account before saving, then select this bot's groups or direct-message contacts by name. Multiple named bots share one employee account. Internal identifiers are generated automatically; ordinary settings need no identifiers or application credentials. The original **Feishu (Lark)** integration remains independent. The Feishu employee system plugin stays enabled; control individual bots on the Bots page. See [Feishu employee](./feishu-employee.md) for permissions and setup.
+Employee account integration is under **System → Connect Feishu**, for use with Feishu employee bots without creating or saving a bot. After authorizing the shared account, use **Bots → Create bot → 飞书数字员工** to select this bot's groups or direct-message contacts by name. Bot forms show account status and a link to the connection page. Leaving a form with unsaved changes asks you to discard them: cancel to keep editing, or confirm to leave without saving or restoring the draft. Multiple named bots share one employee account. Internal identifiers are generated automatically; ordinary settings need no identifiers or application credentials. The original **Feishu (Lark)** integration remains independent. The Feishu employee system plugin stays enabled; control individual bots on the Bots page. See [Feishu employee](./feishu-employee.md) for permissions and setup.
 
 The **Usage → Plugins** documentation group contains Plugins, MCP, and Skills. **Usage → AstrBot Built-in AI** contains Agent Sandbox, SubAgent Orchestration, Proactive Capabilities, Web Search, Knowledge Base, and Context Compression. Their URLs remain unchanged.
 
@@ -132,7 +135,7 @@ Select **Chat** in the left sidebar's **System** menu, below **Overview** and ab
 
 The **Show Chat in the sidebar** option under **System Settings → Appearance** controls the dual-sidebar layout. When enabled, selecting **Chat** on desktop smoothly narrows the main navigation: labels fade out while icons and the logo move into the left rail, with the chat sidebar alongside it. The Chat icon becomes a **left arrow (Back to navigation)**. Select it to return to the previous page and restore the previous navigation width, or select any rail icon to navigate directly. The system settings button at the bottom of the rail is hidden in this mode; chat settings remain in the chat sidebar. Reduced-motion preferences disable the animation; narrow screens keep a single drawer.
 
-This option only changes the chat layout and how you return to the admin panel; **System → Chat** stays in the same location. When it is off, enter Chat from the same menu and return using **Bot** in the chat header (in the top-right options menu on mobile).
+This option only changes the chat layout and how you return to the admin panel; **System → Chat** stays in the same location. When it is off, use **Bot** below **New chat** in the chat sidebar to return to the previous admin page. On mobile, open the chat drawer to return. The header no longer duplicates this action; switching neither creates a new conversation nor clears the current one. The embedded `/chatbox` view has no added admin entry.
 
 ChatUI supports these common workflows:
 

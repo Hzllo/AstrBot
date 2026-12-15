@@ -3,6 +3,7 @@
   "welcome": "总览",
   "dashboard": "数据统计",
   "platforms": "机器人",
+  "feishuEmployee": "连接飞书",
   "providers": "模型提供商",
   "commands": "指令管理",
   "persona": "人格设定",
@@ -51,6 +52,7 @@
   "groups": {
     "more": "更多功能",
     "system": "系统",
+    "systemFunctions": "系统功能",
     "extension": "扩展功能"
   },
   "changelogDialog": {

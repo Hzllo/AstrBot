@@ -330,6 +330,7 @@
                   <FeishuEmployeeSettings
                     v-else-if="isFeishuEmployeePlatform"
                     v-model="selectedPlatformConfig"
+                    :has-unsaved-changes="hasUnsavedChanges"
                     class="mt-4"
                   />
 
@@ -378,6 +379,7 @@
                     <FeishuEmployeeSettings
                       v-else-if="updatingPlatformConfig.type === 'feishu_employee'"
                       :model-value="updatingPlatformConfig"
+                      :has-unsaved-changes="hasUnsavedChanges"
                       @update:model-value="Object.assign(updatingPlatformConfig, $event)"
                     />
                     <AstrBotConfig
@@ -823,6 +825,7 @@
 </template>
 
 <script>
+import isEqual from "lodash/isEqual.js";
 import {
   createPlatformConfig,
   hasPlatformTemplate,
@@ -893,6 +896,7 @@ export default {
     return {
       selectedPlatformType: null,
       selectedPlatformConfig: null,
+      initialPlatformConfigSnapshot: "",
       newPlatformName: "",
       larkCreationMode: "",
       dingtalkCreationMode: "",
@@ -946,6 +950,21 @@ export default {
     return { tm };
   },
   computed: {
+    hasUnsavedChanges() {
+      if (this.updatingMode) {
+        const original = this.config_data.platform?.find(
+          (platform) => platform.id === this.originalUpdatingPlatformId,
+        );
+        return !isEqual(this.updatingPlatformConfig, original);
+      }
+      return Boolean(
+        this.newPlatformName ||
+        !isEqual(this.selectedPlatformConfig, this.initialPlatformConfigSnapshot
+          ? JSON.parse(this.initialPlatformConfigSnapshot) : null) ||
+        this.aBConfigRadioVal !== "0" ||
+        this.selectedAbConfId !== "default",
+      );
+    },
     botName: {
       get() {
         return this.updatingMode
@@ -1168,6 +1187,7 @@ export default {
           this.platformTemplates[newType],
           this.newPlatformName,
         );
+        this.initialPlatformConfigSnapshot = JSON.stringify(this.selectedPlatformConfig);
         this.larkCreationMode = "";
         this.dingtalkCreationMode = "";
         this.qqOfficialCreationMode = "";
@@ -1263,6 +1283,7 @@ export default {
       this.selectedPlatformType = null;
       this.selectedPlatformConfig = null;
       this.newPlatformName = "";
+      this.initialPlatformConfigSnapshot = "";
       this.larkCreationMode = "";
       this.dingtalkCreationMode = "";
       this.qqOfficialCreationMode = "";

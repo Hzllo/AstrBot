@@ -3,6 +3,7 @@
   "welcome": "Overview",
   "dashboard": "Dashboard",
   "platforms": "Platforms",
+  "feishuEmployee": "Connect Feishu",
   "providers": "Providers",
   "commands": "Commands",
   "persona": "Persona",
@@ -51,6 +52,7 @@
   "groups": {
     "more": "More Features",
     "system": "System",
+    "systemFunctions": "System functions",
     "extension": "Extensions"
   },
   "changelogDialog": {

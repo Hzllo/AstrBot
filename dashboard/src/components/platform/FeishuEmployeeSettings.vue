@@ -1,6 +1,6 @@
 <template>
   <div>
-    <FeishuEmployeeAuthorization @status="accountStatus = $event" />
+    <FeishuEmployeeAuthorization status-only @status="accountStatus = $event" @open-connection="openConnection" />
     <p class="mt-4 mb-3">{{ tm("employee.setupDescription") }}</p>
     <v-switch
       :model-value="modelValue.enable === true"
@@ -98,11 +98,19 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import { pluginExtensionApi } from "@/api/v1";
 import { useModuleI18n } from "@/i18n/composables";
+import { useRouter } from "vue-router";
+import { askForConfirmation, useConfirmDialog } from "@/utils/confirmDialog";
 import FeishuEmployeeAuthorization from "./FeishuEmployeeAuthorization.vue";
 
-const props = defineProps({ modelValue: { type: Object, required: true } });
+const props = defineProps({
+  modelValue: { type: Object, required: true },
+  hasUnsavedChanges: { type: Boolean, default: false },
+});
 const emit = defineEmits(["update:modelValue"]);
 const { tm } = useModuleI18n("features/platform");
+const router = useRouter();
+const confirmDialog = useConfirmDialog();
+const openingConnection = ref(false);
 const targetFields = { group: "group_targets", user: "private_targets" };
 const accountStatus = ref({ status: "unauthorized" });
 const accountKey = computed(() => {
@@ -152,6 +160,28 @@ const targetItems = computed(() =>
 );
 const timers = {};
 let disposed = false;
+
+async function openConnection() {
+  if (disposed || openingConnection.value) return;
+  openingConnection.value = true;
+  try {
+    if (props.hasUnsavedChanges) {
+      const options = {
+        title: tm("employee.leaveTitle"),
+        message: tm("employee.leaveConfirm"),
+        cancelText: tm("employee.keepEditing"),
+        confirmText: tm("employee.discardAndConnect"),
+      };
+      const confirmed = confirmDialog
+        ? await confirmDialog(options).catch(() => false)
+        : await askForConfirmation(options.message);
+      if (!confirmed) return;
+    }
+    if (!disposed) await router.push({ name: "FeishuEmployee" });
+  } finally {
+    if (!disposed) openingConnection.value = false;
+  }
+}
 
 function update(key, value) {
   emit("update:modelValue", {

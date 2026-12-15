@@ -3,6 +3,8 @@ import { inject } from 'vue'
 export type ConfirmDialogOptions = {
   title?: string
   message?: string
+  cancelText?: string
+  confirmText?: string
 }
 
 export type ConfirmDialogHandler = (options: ConfirmDialogOptions) => Promise<boolean>

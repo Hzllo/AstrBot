@@ -42,7 +42,7 @@ const qr = (stage) => ({
   },
 });
 
-async function session({ get, post, tm = (key) => key } = {}) {
+async function session({ get, post, tm = (key) => key, statusOnly = false } = {}) {
   const requests = [];
   const timers = new Map();
   const events = [];
@@ -53,6 +53,7 @@ async function session({ get, post, tm = (key) => key } = {}) {
     ref,
     computed,
     safeAuthorizationUrl,
+    defineProps: () => ({ statusOnly }),
     defineEmits:
       () =>
       (...event) =>
@@ -91,6 +92,7 @@ async function session({ get, post, tm = (key) => key } = {}) {
   await settle();
   return {
     ...context.binding,
+    statusOnly,
     events,
     requests,
     timers,
@@ -392,4 +394,46 @@ test("multiple open widgets reuse the active account authorization", async () =>
   assert.equal(first.timers.size, 0);
   assert.equal(second.timers.size, 1);
   second.unmount();
+});
+
+test("status mode only reads the shared account, hides QR actions and still emits identity and permissions", async () => {
+  const account = { open_id: "ou_employee", tenant_key: "tenant", name: "Employee" };
+  const connected = { status: "authorized", app_ready: true, account,
+    scope: ["im:chat:read", "contact:user:search"], missing_scopes: [] };
+  const states = [
+    { status: "unauthorized", app_ready: false },
+    { ...qr("employee"), account, scope: connected.scope, missing_scopes: ["im:message.send_as_user"] },
+    connected,
+  ];
+  const app = await session({ statusOnly: true, get: () => response(states.shift()),
+    tm: (key, params) => `${key}${params ? JSON.stringify(params) : ""}`,
+    post: () => assert.fail("Status mode must never authorize") });
+  assert.equal(app.requests.length, 1);
+  await app.connect(true);
+  assert.equal(app.requests.length, 1);
+  await app.connect();
+  const html = await render(app, (key) => key);
+  assert.ok(html.includes("employee.openConnection"));
+  assert.ok(html.includes("im:message.send_as_user"));
+  assert.ok(!/QrCodeViewer/i.test(html));
+  assert.ok(!html.includes("test-code"));
+  assert.ok(!html.includes("href="));
+  assert.ok(!html.includes("employee.refresh"));
+  assert.equal(app.authorizationUrl.value, "");
+  await app.poll();
+  assert.deepEqual(JSON.parse(JSON.stringify(app.events.at(-1)[1])), connected);
+  assert.ok(app.requests.every(([method]) => method === "get"));
+  app.unmount();
+});
+
+test("leaving a status widget rejects a late account response without emitting it or polling", async () => {
+  let finish;
+  const app = await session({ statusOnly: true, get: () => new Promise(resolve => { finish = resolve; }) });
+  const count = app.events.length;
+  app.unmount();
+  finish(response(qr("employee")));
+  await settle();
+  assert.equal(app.events.length, count);
+  assert.equal(app.state.value.status, "unauthorized");
+  assert.equal(app.timers.size, 0);
 });

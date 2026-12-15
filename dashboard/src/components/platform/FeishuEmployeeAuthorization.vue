@@ -1,20 +1,28 @@
 <template>
   <section class="bot-editor__section">
-    <h3>{{ tm("employee.title") }}</h3>
-    <p class="mb-3">{{ tm("employee.description") }}</p>
-    <div role="status" aria-live="polite" class="mb-3">
-      <strong v-if="state.account?.name" class="mr-2">{{
-        state.account.name
-      }}</strong>
-      {{
-        tm(
-          authorization
-            ? `employee.stages.${authorization.stage}`
-            : state.account?.open_id && state.missing_scopes?.length
-            ? "employee.status.partial"
-            : `employee.status.${state.status || "unauthorized"}`,
-        )
-      }}
+    <div :class="{ 'employee-account-summary': statusOnly }">
+      <div>
+        <h3>{{ tm("employee.title") }}</h3>
+        <p v-if="!statusOnly" class="mb-3">{{ tm("employee.description") }}</p>
+        <div role="status" aria-live="polite" :class="statusOnly ? 'mt-2' : 'mb-3'">
+          <strong v-if="state.account?.name" class="mr-2">{{
+            state.account.name
+          }}</strong>
+          {{
+            tm(
+              authorization
+                ? `employee.stages.${authorization.stage}`
+                : state.account?.open_id && state.missing_scopes?.length
+                ? "employee.status.partial"
+                : `employee.status.${state.status || "unauthorized"}`,
+            )
+          }}
+        </div>
+      </div>
+      <v-btn v-if="statusOnly" type="button" variant="tonal" color="primary"
+        @click="emit('open-connection')">
+        {{ tm("employee.openConnection") }}
+      </v-btn>
     </div>
     <v-alert
       v-if="authorizationError"
@@ -40,7 +48,7 @@
         {{ tm("employee.expires", { seconds: authorization.expires_in }) }}
       </p>
     </div>
-    <div class="d-flex ga-2 flex-wrap">
+    <div v-if="!statusOnly" class="d-flex ga-2 flex-wrap">
       <v-btn
         v-if="state.status !== 'authorizing'"
         type="button"
@@ -76,7 +84,8 @@ import { useModuleI18n } from "@/i18n/composables";
 import { safeAuthorizationUrl } from "@/utils/platformTemplates.mjs";
 import QrCodeViewer from "@/components/shared/QrCodeViewer.vue";
 
-const emit = defineEmits(["status"]);
+const props = defineProps({ statusOnly: { type: Boolean, default: false } });
+const emit = defineEmits(["status", "open-connection"]);
 const { tm } = useModuleI18n("features/platform");
 const state = ref({ status: "unauthorized" });
 const authorization = computed(() => state.value.authorization);
@@ -94,17 +103,18 @@ const authorizationError = computed(() => {
             : scope,
         )
         .join(", "),
-      action: tm("employee.authorize"),
+      action: tm(props.statusOnly ? "employee.openConnection" : "employee.authorize"),
     });
   return state.value.last_error;
 });
 const authorizationUrl = computed(() =>
-  safeAuthorizationUrl(authorization.value?.verification_url),
+  props.statusOnly ? "" : safeAuthorizationUrl(authorization.value?.verification_url),
 );
 let timer;
 let generation = 0;
 
 async function connect(start = false, initial = false) {
+  if (start && props.statusOnly) return;
   clearTimeout(timer);
   if (busy.value) return;
   busy.value = true;
@@ -132,6 +142,7 @@ async function connect(start = false, initial = false) {
   }
   if (
     current === generation &&
+    !props.statusOnly &&
     initial &&
     !error.value &&
     state.value.status === "unauthorized" &&
@@ -148,3 +159,8 @@ onBeforeUnmount(() => {
   clearTimeout(timer);
 });
 </script>
+
+<style scoped>
+.employee-account-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
+.employee-account-summary + .v-alert { margin-top: 12px; }
+</style>

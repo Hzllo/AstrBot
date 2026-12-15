@@ -3,6 +3,7 @@
     "welcome": "Обзор",
     "dashboard": "Статистика",
     "platforms": "Боты",
+    "feishuEmployee": "Подключить Feishu",
     "providers": "Провайдеры моделей",
     "commands": "Команды",
     "persona": "Персонажи",
@@ -51,6 +52,7 @@
     "groups": {
         "more": "Дополнительно",
         "system": "Система",
+        "systemFunctions": "Системные функции",
         "extension": "Расширения"
     },
     "changelogDialog": {

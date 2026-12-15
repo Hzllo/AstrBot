@@ -49,10 +49,48 @@ const bot = (extra = {}) => ({
   ...extra,
 });
 
-function session({ get = empty, model = bot(), reflect = true } = {}) {
-  const props = reactive({ modelValue: model });
+test("connection navigation confirms only dirty forms, cancels without changes and never saves a bot", async () => {
+  for (const dirty of [false, true]) {
+    let accepted = false;
+    const app = session({ hasUnsavedChanges: dirty, confirm: async () => accepted });
+    const original = plain(app.props.modelValue);
+    await app.openConnection();
+    assert.deepEqual(app.navigations, dirty ? [] : [{ name: "FeishuEmployee" }]);
+    assert.equal(app.confirmations.length, Number(dirty));
+    if (dirty) {
+      assert.equal(app.confirmations[0].cancelText, "employee.keepEditing");
+      assert.equal(app.confirmations[0].confirmText, "employee.discardAndConnect");
+      accepted = true;
+      await app.openConnection();
+      assert.deepEqual(app.navigations, [{ name: "FeishuEmployee" }]);
+    }
+    assert.deepEqual(plain(app.props.modelValue), original);
+    assert.equal(app.events.length, 0);
+    assert.equal(app.requests.length, 0);
+    app.unmount();
+  }
+});
+
+test("an outstanding leave confirmation cannot navigate after unmount or open twice", async () => {
+  let finish;
+  const app = session({ hasUnsavedChanges: true, confirm: () => new Promise(resolve => { finish = resolve; }) });
+  const leaving = app.openConnection();
+  await app.openConnection();
+  assert.equal(app.confirmations.length, 1);
+  app.unmount();
+  finish(true);
+  await leaving;
+  assert.deepEqual(app.navigations, []);
+  assert.equal(app.events.length, 0);
+});
+
+function session({ get = empty, model = bot(), reflect = true, hasUnsavedChanges = false,
+  confirm = async () => false } = {}) {
+  const props = reactive({ modelValue: model, hasUnsavedChanges });
   const requests = [];
   const events = [];
+  const navigations = [];
+  const confirmations = [];
   const timers = new Map();
   const watchers = [];
   let timerId = 0;
@@ -75,6 +113,8 @@ function session({ get = empty, model = bot(), reflect = true } = {}) {
           props.modelValue = event[1];
       },
     useModuleI18n: () => ({ tm: (key) => key }),
+    useRouter: () => ({ push: async route => { navigations.push(plain(route)); } }),
+    useConfirmDialog: () => async options => { confirmations.push(plain(options)); return confirm(); },
     pluginExtensionApi: {
       get: async (path, config) => {
         requests.push([path, plain(config.params)]);
@@ -91,7 +131,7 @@ function session({ get = empty, model = bot(), reflect = true } = {}) {
     },
   });
   vm.runInContext(
-    `${script}\nglobalThis.binding = { accountStatus, canSearch, searches, targetItems, update, updateTargets, scheduleSearch, searchTargets };`,
+    `${script}\nglobalThis.binding = { accountStatus, canSearch, searches, targetItems, update, updateTargets, scheduleSearch, searchTargets, openConnection };`,
     context,
   );
   return {
@@ -99,6 +139,8 @@ function session({ get = empty, model = bot(), reflect = true } = {}) {
     props,
     requests,
     events,
+    navigations,
+    confirmations,
     timers,
     async status(value) {
       context.binding.accountStatus.value = value;

@@ -105,6 +105,7 @@
         <FeishuEmployeeSettings
           v-else-if="draft.type === 'feishu_employee'"
           v-model="draft"
+          :has-unsaved-changes="isModified"
         />
         <v-form v-else ref="platformConfigForm" @submit.prevent>
           <AstrBotConfig
@@ -422,6 +423,7 @@
 
 <script setup>
 import { computed, ref, watch } from "vue";
+import isEqual from "lodash/isEqual.js";
 import {
   botApi,
   configProfileApi,
@@ -564,7 +566,7 @@ const currentRouteSnapshot = computed(() =>
 
 const isModified = computed(
   () =>
-    JSON.stringify(draft.value) !== initialConfigSnapshot.value ||
+    !isEqual(draft.value, JSON.parse(initialConfigSnapshot.value || "{}")) ||
     currentRouteSnapshot.value !== initialRouteSnapshot.value,
 );
 

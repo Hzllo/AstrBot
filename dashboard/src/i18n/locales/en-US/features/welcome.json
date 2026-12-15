@@ -167,7 +167,7 @@
     "unknownAccount": "No employee account connected",
     "authorized": "Authorized",
     "notAuthorized": "Not connected",
-    "connectHint": "Connect your Feishu employee account on the Bots page first. Collection uses existing authorization and continues when some sources are inaccessible.",
+    "connectHint": "Connect your employee account on Connect Feishu first; no bot needs to be created. Collection uses existing authorization and continues when some sources are inaccessible.",
     "manageBots": "View Feishu connection",
     "model": "Analysis model",
     "noModel": "No model selected",

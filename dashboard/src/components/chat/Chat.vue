@@ -118,6 +118,20 @@
           <SquarePen :size="18" class="sidebar-action-icon mr-2" />
           <span>{{ tm("actions.newChat") }}</span>
         </v-btn>
+        <v-btn
+          v-if="!props.chatboxMode && !sidebarNavigation"
+          class="new-chat-btn"
+          :class="{ 'icon-only': isSidebarCollapsed }"
+          variant="text"
+          :icon="isSidebarCollapsed"
+          :aria-label="t('core.navigation.botMode')"
+          @click="backToNavigation"
+        >
+          <v-icon :start="!isSidebarCollapsed" size="18">mdi-robot</v-icon>
+          <span v-if="!isSidebarCollapsed">{{ t('core.navigation.botMode') }}</span>
+          <v-tooltip v-if="isSidebarCollapsed" activator="parent" location="right"
+            :text="t('core.navigation.botMode')" :open-delay="0" />
+        </v-btn>
       </div>
 
       <div

@@ -21,7 +21,6 @@ import { getDesktopRuntimeInfo } from "@/utils/desktopRuntime";
 import {
   LAST_BOT_ROUTE_KEY,
   LAST_CHAT_ROUTE_KEY,
-  resolveModeRoute,
 } from "@/router/chatNavigation";
 
 const customizer = useCustomizerStore();
@@ -316,11 +315,6 @@ watch(
 
 const mainMenuOpen = ref(false);
 
-function switchMode() {
-  void router.push(resolveModeRoute(router, "bot"));
-  mainMenuOpen.value = false;
-}
-
 // 语言切换相关
 const { languageOptions, currentLanguage, switchLanguage, locale } =
   useLanguageSwitcher();
@@ -411,20 +405,6 @@ onMounted(async () => {
         </v-icon>
       </v-btn>
 
-      <!-- Return from chat to the previous admin page. -->
-      <v-btn
-        v-if="isChatPath && !isOnboardingPath && !customizer.chatNavigationInSidebar && !$vuetify.display.smAndDown"
-        class="mode-switch-btn"
-        variant="text"
-        size="small"
-        rounded="sm"
-        :ripple="false"
-        @click="switchMode"
-      >
-        <v-icon start>mdi-robot</v-icon>
-        <span class="mode-switch-label">{{ t("core.navigation.botMode") }}</span>
-      </v-btn>
-
       <!-- 功能菜单 -->
       <StyledMenu v-model="mainMenuOpen" offset="12" location="bottom end">
         <template v-slot:activator="{ props: activatorProps }">
@@ -444,29 +424,6 @@ onMounted(async () => {
             <v-icon>mdi-dots-vertical</v-icon>
             <span class="header-toolbar-label">{{ t("core.navigation.options") }}</span>
           </v-btn>
-        </template>
-
-        <!-- Return to the admin page from the chat mobile menu. -->
-        <template
-          v-if="
-            isChatPath &&
-            !isOnboardingPath &&
-            !customizer.chatNavigationInSidebar &&
-            $vuetify.display.smAndDown
-          "
-        >
-          <div class="mobile-mode-switch-wrapper">
-            <v-btn
-              class="mobile-mode-switch-btn"
-              variant="text"
-              block
-              @click="switchMode"
-            >
-              <v-icon start>mdi-robot</v-icon>
-              {{ t("core.navigation.botMode") }}
-            </v-btn>
-          </div>
-          <v-divider class="my-1" />
         </template>
 
         <!-- 语言切换分组 -->
@@ -1007,31 +964,6 @@ onMounted(async () => {
   background: rgba(var(--v-theme-on-surface), 0.08) !important;
 }
 
-.mode-switch-btn {
-  margin: 0;
-  border: 0;
-  color: rgb(var(--v-theme-on-surface));
-  font-size: 14px;
-  font-weight: 500;
-  letter-spacing: 0;
-  text-transform: none;
-  box-shadow: none;
-}
-
-.mode-switch-btn {
-  min-width: 62px;
-  background: transparent !important;
-  padding: 0 6px;
-}
-
-.mode-switch-btn .v-btn__overlay {
-  opacity: 0 !important;
-}
-
-.mode-switch-btn .v-icon {
-  font-size: 19px;
-}
-
 .chat-action-btn {
   margin-right: 0;
   color: rgb(var(--v-theme-on-surface));
@@ -1082,30 +1014,6 @@ onMounted(async () => {
   opacity: 0.85;
 }
 
-.mobile-mode-switch-wrapper {
-  display: flex;
-  justify-content: center;
-  padding: 8px 12px 4px;
-}
-
-.mobile-mode-switch-btn {
-  width: 100%;
-  justify-content: flex-start;
-  color: rgb(var(--v-theme-on-surface));
-  font-size: 14px;
-  font-weight: 500;
-  letter-spacing: 0;
-  text-transform: none;
-}
-
-.mobile-mode-switch-btn .v-icon {
-  font-size: 19px;
-}
-
-.mobile-mode-switch-btn .v-btn__overlay {
-  opacity: 0 !important;
-}
-
 /* 移动端样式优化 */
 @media (max-width: 600px) {
   .action-btn {
@@ -1141,8 +1049,7 @@ onMounted(async () => {
     font-size: 16px;
   }
 
-  .chat-header-actions .chat-action-btn,
-  .chat-header-actions .mode-switch-btn {
+  .chat-header-actions .chat-action-btn {
     margin-right: 0;
   }
 
@@ -1292,7 +1199,6 @@ html[data-astrbot-desktop-platform='macos'] .top-header--window-controls-inset .
   line-height: 1;
 }
 
-.top-header .header-actions .v-btn .mode-switch-label,
 .top-header .header-actions .v-btn .header-toolbar-label {
   display: inline-flex;
   align-items: center;
@@ -1302,14 +1208,8 @@ html[data-astrbot-desktop-platform='macos'] .top-header--window-controls-inset .
 /* Keep the two header variants on the same right edge. The bot view used a
    Vuetify mr-4 utility while chat used the action button's 6px margin, which
    made the same controls shift by a few pixels between panels. */
-.top-header .header-actions .mode-switch-btn,
 .top-header .header-actions .action-btn {
   margin-right: 0 !important;
-}
-
-.top-header .header-actions .mode-switch-btn {
-  width: 66px;
-  min-width: 66px;
 }
 
 .top-header .header-actions .action-btn {

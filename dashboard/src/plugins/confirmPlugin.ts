@@ -1,6 +1,7 @@
 import type { App } from "vue";
 import { h, render } from "vue";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import type { ConfirmDialogOptions } from "@/utils/confirmDialog";
 
 export default {
   install(app: App) {
@@ -11,7 +12,7 @@ export default {
     vNode.appContext = app._context;
     render(vNode, mountNode);
 
-    const confirm = (options: { title?: string; message?: string }) => {
+    const confirm = (options: ConfirmDialogOptions) => {
       return new Promise<boolean>((resolve) => {
         vNode.component?.exposed?.open(options).then(resolve); // ✅ 确保返回 `Promise<boolean>`
       });

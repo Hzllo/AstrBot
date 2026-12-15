@@ -3,6 +3,7 @@
   "welcome": "概要",
   "dashboard": "ダッシュボード",
   "platforms": "ボット",
+  "feishuEmployee": "Feishu に接続",
   "providers": "モデルプロバイダー",
   "commands": "コマンド管理",
   "persona": "ペルソナ設定",
@@ -51,6 +52,7 @@
   "groups": {
     "more": "その他の機能",
     "system": "システム",
+    "systemFunctions": "システム機能",
     "extension": "拡張機能"
   },
   "changelogDialog": {

@@ -22,6 +22,11 @@ const MainRoutes = {
   component: () => import('@/layouts/full/FullLayout.vue'),
   children: [
     {
+      name: 'FeishuEmployee',
+      path: '/feishu-employee',
+      component: () => import('@/views/FeishuEmployeePage.vue'),
+    },
+    {
       name: 'LongTermMemory',
       path: '/memory',
       component: () => import('@/views/memory/LongTermMemory.vue'),

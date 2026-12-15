@@ -8,6 +8,7 @@ import {
   Database,
   House,
   Heart,
+  Link2,
   Puzzle,
   SlidersHorizontal,
 } from '@lucide/vue';
@@ -66,6 +67,19 @@ const sidebarItem: menu[] = [
     to: '/platforms',
   },
   {
+    title: 'core.navigation.feishuEmployee',
+    icon: markRaw(Link2),
+    to: '/feishu-employee',
+  },
+  {
+    title: 'core.navigation.config',
+    icon: markRaw(SlidersHorizontal),
+    to: '/config',
+  },
+  {
+    header: 'core.navigation.groups.systemFunctions',
+  },
+  {
     title: 'core.navigation.providers',
     icon: markRaw(Box),
     to: '/providers',
@@ -74,11 +88,6 @@ const sidebarItem: menu[] = [
     title: 'core.navigation.extension',
     icon: markRaw(Puzzle),
     to: '/extension',
-  },
-  {
-    title: 'core.navigation.config',
-    icon: markRaw(SlidersHorizontal),
-    to: '/config',
   },
   {
     title: 'core.navigation.data',
