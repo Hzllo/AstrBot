@@ -12,6 +12,7 @@ These paths use the current default sidebar with a fixed menu order. Extension i
 | --- | --- |
 | Update AstrBot / update WebUI separately | Top-right menu → Update HaulBot → download the complete installer |
 | Welcome / Welcome page | Overview (the `/welcome` URL remains available) |
+| Top bar → Chat | Left sidebar → System → Chat (below Overview, above Platforms) |
 | Providers → Add Provider → Agent Runner | Config → Select a profile → AI → `…` beside the AI heading → Change execution mode |
 | Providers → Decision (after Chat Completion) | Providers → Decision (balance-scale icon, between Text to Speech and Embedding) |
 | Providers → Model configuration → Custom request body parameters → Modify | Providers → Model configuration → Advanced Configuration... → Custom request body parameters → Modify (Reasoning Effort appears in the main model dialog) |
@@ -127,11 +128,11 @@ To replace the TOTP secret, you can do so in the TOTP management window, where y
 
 AstrBot includes a built-in ChatUI for talking to configured models directly in your browser.
 
-With the sidebar chat entry enabled under **System Settings → Appearance**, selecting **Chat** on desktop smoothly narrows the main navigation: labels fade out while icons and the logo move into the left rail, with the chat sidebar alongside it. The Chat icon becomes a **left arrow (Back to navigation)**. Select it to return to the previous page and restore the previous navigation width, or select any rail icon to navigate directly. The system settings button at the bottom of the rail is hidden in this mode; chat settings remain in the chat sidebar. Reduced-motion preferences disable the animation; narrow screens keep a single drawer.
+Select **Chat** in the left sidebar's **System** menu, below **Overview** and above **Platforms**; use the Chat icon when the sidebar is collapsed. This replaces the **Top bar → Chat** entry.
 
-Entry mapping: **Chat sidebar → Back to navigation** moves to **Left navigation rail → Left arrow**. Disabling this appearance option keeps the existing chat switcher.
+The **Show Chat in the sidebar** option under **System Settings → Appearance** controls the dual-sidebar layout. When enabled, selecting **Chat** on desktop smoothly narrows the main navigation: labels fade out while icons and the logo move into the left rail, with the chat sidebar alongside it. The Chat icon becomes a **left arrow (Back to navigation)**. Select it to return to the previous page and restore the previous navigation width, or select any rail icon to navigate directly. The system settings button at the bottom of the rail is hidden in this mode; chat settings remain in the chat sidebar. Reduced-motion preferences disable the animation; narrow screens keep a single drawer.
 
-![Chat dual sidebars: navigation rail and conversation list (Chinese interface)](images/chat-dual-sidebar.jpg)
+This option only changes the chat layout and how you return to the admin panel; **System → Chat** stays in the same location. When it is off, enter Chat from the same menu and return using **Bot** in the chat header (in the top-right options menu on mobile).
 
 ChatUI supports these common workflows:
 
