@@ -278,6 +278,6 @@ async def apply_skills(
                 req.system_prompt += (
                     "User has not enabled the Computer Use feature. "
                     "You cannot use shell or Python to perform skills. "
-                    "If you need to use these capabilities, ask the user to enable Computer Use in the AstrBot WebUI -> Config."
+                    "If you need to use these capabilities, ask the user to enable Computer Use in the HaulBot WebUI -> Config."
                 )
             req.system_prompt += "\n</skills_instructions>\n"

@@ -46,7 +46,7 @@ from astrbot.core.utils.astrbot_path import get_astrbot_data_path, get_astrbot_t
 PLUGIN_UPDATE_CONCURRENCY = 3
 PLUGIN_OPERATION_FAILED_MESSAGE = "插件操作失败，请查看服务端日志。"
 PLUGIN_UPDATE_FAILED_MESSAGE = "更新失败，请查看服务端日志。"
-PLUGIN_VERSION_UNSUPPORTED_MESSAGE = "当前 AstrBot 版本不满足插件要求，无法安装。"
+PLUGIN_VERSION_UNSUPPORTED_MESSAGE = "当前 HaulBot 版本不满足插件要求，无法安装。"
 PLUGIN_CLONE_TIMEOUT_MESSAGE = (
     "克隆仓库超时，请检查网络连接，并确认该仓库无需登录凭据即可访问。"
 )

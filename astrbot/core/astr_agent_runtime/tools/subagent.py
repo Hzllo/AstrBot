@@ -113,7 +113,7 @@ class SpawnAgentTool(FunctionTool):
 
         native = context.context._runtime
         if not isinstance(native, AstrAgentRuntime):
-            raise ValueError("AstrBot agent runtime is unavailable")
+            raise ValueError("HaulBot agent runtime is unavailable")
         return json.dumps(
             await native.spawn_agent(
                 context.context, messages, config_id=config_id, name=name

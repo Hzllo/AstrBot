@@ -315,7 +315,7 @@ def test_api_key_project_runtime_rejects_root_outside_workspaces(
         workspace_path=None,
     )
 
-    with pytest.raises(ValueError, match="must stay within AstrBot workspaces"):
+    with pytest.raises(ValueError, match="must stay within HaulBot workspaces"):
         resolve_project_workspace_root(
             project,
             fallback_umo="webchat:FriendMessage:webchat!api-key!default",

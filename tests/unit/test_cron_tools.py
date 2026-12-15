@@ -191,7 +191,7 @@ async def test_future_task_edit_rejects_same_umo_different_sender():
 
     assert result == (
         "error: cron job job-1 was created by another member of this group chat, "
-        "so you cannot edit it. Only the member who created it or an AstrBot "
+        "so you cannot edit it. Only the member who created it or an HaulBot "
         "admin can edit it; tell the user to ask that member."
     )
     cron_mgr.update_job.assert_not_awaited()
@@ -215,7 +215,7 @@ async def test_future_task_delete_rejects_same_umo_different_sender():
 
     assert result == (
         "error: cron job job-1 was created by another member of this group chat, "
-        "so you cannot delete it. Only the member who created it or an AstrBot "
+        "so you cannot delete it. Only the member who created it or an HaulBot "
         "admin can delete it; tell the user to ask that member."
     )
     cron_mgr.delete_job.assert_not_awaited()

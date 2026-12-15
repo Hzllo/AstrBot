@@ -247,7 +247,7 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
         ):
             return (
                 "error: Permission denied. Send message to another session is only allowed for admin users. "
-                "Tell user to add their user ID under `AstrBot WebUI -> Config -> "
+                "Tell user to add their user ID under `HaulBot WebUI -> Config -> "
                 "Access Control -> Administrators -> Administrator IDs` in the "
                 "profile used by this bot if they need this feature. "
                 f"User's ID is: {context.context.event.get_sender_id()}. User's ID can be found by using /sid command."

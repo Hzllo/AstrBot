@@ -312,7 +312,7 @@
         "pluginDisabled": "Этот плагин сейчас отключён. Включите его, чтобы открыть страницу.",
         "pluginViewNotFound": "Представление плагина не найдено",
         "pluginViewLoadFailed": "Не удалось загрузить представление плагина",
-        "incompatibleAstrbotVersion": "Плагин несовместим с текущей версией AstrBot.",
+        "incompatibleAstrbotVersion": "Плагин несовместим с текущей версией HaulBot.",
         "missingMarketPluginId": "Эта запись источника не содержит идентификаторов плагина, поэтому его нельзя установить из магазина",
         "sourceBindSuccess": "Источник плагина обновлен",
         "validatingPlugin": "Проверка плагина...",

@@ -312,7 +312,7 @@
     "pluginDisabled": "このプラグインは無効です。ページにアクセスする前に有効化してください。",
     "pluginViewNotFound": "プラグインビューが見つかりません",
     "pluginViewLoadFailed": "プラグインビューの読み込みに失敗しました",
-    "incompatibleAstrbotVersion": "このプラグインは現在の AstrBot バージョンに対応していないため、インストールできません。",
+    "incompatibleAstrbotVersion": "このプラグインは現在の HaulBot バージョンに対応していないため、インストールできません。",
     "missingMarketPluginId": "有効なプラグイン識別子がないため、このプラグインマーケットのソースからインストールできません",
     "sourceBindSuccess": "プラグインソースを更新しました",
     "validatingPlugin": "プラグインを検証中…",

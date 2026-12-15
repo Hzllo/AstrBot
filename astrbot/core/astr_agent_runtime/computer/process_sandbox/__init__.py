@@ -42,7 +42,7 @@ def create_process_sandbox() -> ProcessSandbox:
             from .windows_setup import require_windows_sandbox_ready
         except ImportError as exc:
             raise RuntimeError(
-                "Windows sandbox requires pywin32; run uv sync and restart AstrBot."
+                "Windows sandbox requires pywin32; run uv sync and restart HaulBot."
             ) from exc
 
         require_windows_sandbox_ready()

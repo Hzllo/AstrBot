@@ -1485,7 +1485,7 @@ class MarkdownRenderer:
 
         brand_font = FontManager.get_font(28, bold=True)
         version_font = FontManager.get_font(18)
-        draw.text((CONTENT_MARGIN + 42, 27), "AstrBot", font=brand_font, fill=INK)
+        draw.text((CONTENT_MARGIN + 42, 27), "HaulBot", font=brand_font, fill=INK)
         version_text = f"v{VERSION}"
         version_width = TextMeasurer.get_text_size(version_text, version_font)[0]
         draw.text(

@@ -24,7 +24,7 @@ _startup_lock = threading.Lock()
 _attempted = False
 _ready = False
 _error = (
-    "Windows sandbox initialization has not run. Restart AstrBot with Local enabled."
+    "Windows sandbox initialization has not run. Restart HaulBot with Local enabled."
 )
 
 
@@ -210,5 +210,5 @@ def initialize_windows_sandbox(*, allow_elevation: bool = True) -> None:
                     )
         except Exception as exc:
             _ready = False
-            _error = f"Windows sandbox startup preparation failed: {exc}. Restart AstrBot to retry; tool calls never request elevation."
+            _error = f"Windows sandbox startup preparation failed: {exc}. Restart HaulBot to retry; tool calls never request elevation."
             raise RuntimeError(_error) from exc

@@ -312,7 +312,7 @@
     "pluginDisabled": "This plugin is closed. Open it before accessing its view.",
     "pluginViewNotFound": "Plugin view not found",
     "pluginViewLoadFailed": "Failed to load the plugin view",
-    "incompatibleAstrbotVersion": "This plugin is incompatible with your current AstrBot version.",
+    "incompatibleAstrbotVersion": "This plugin is incompatible with your current HaulBot version.",
     "missingMarketPluginId": "This source record is missing legal plugin identifiers, so it cannot be installed from the market",
     "sourceBindSuccess": "Plugin source updated",
     "validatingPlugin": "Validating plugin...",

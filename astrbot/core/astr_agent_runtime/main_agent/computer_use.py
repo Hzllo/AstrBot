@@ -134,7 +134,7 @@ def _build_local_mode_prompt() -> str:
             "interrupts are unavailable; use session terminate when needed. "
             "Job limits cover CPU time, process count and committed memory; "
             "per-file size and open-handle limits are unavailable. "
-            "Missing startup authorization requires restarting AstrBot; tool calls "
+            "Missing startup authorization requires restarting HaulBot; tool calls "
             "never request administrator access or retry without isolation."
             if system_name.lower() == "windows"
             else ""

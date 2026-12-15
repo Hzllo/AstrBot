@@ -109,7 +109,7 @@ class SubAgentService:
             ValueError: If delegation is unavailable for this execution.
         """
         if self._closing:
-            raise ValueError("Cannot use subagents while AstrBot is shutting down")
+            raise ValueError("Cannot use subagents while HaulBot is shutting down")
         if not isinstance(context, SubAgentContext) or context.subagent_scope is None:
             raise ValueError("Subagent tools require a bound main conversation")
         if context.is_subagent:
@@ -219,7 +219,7 @@ class SubAgentService:
             try:
                 if self._closing:
                     raise ValueError(
-                        "Cannot open an agent while AstrBot is shutting down"
+                        "Cannot open an agent while HaulBot is shutting down"
                     )
                 await self.store.save(agent)
                 registered = True

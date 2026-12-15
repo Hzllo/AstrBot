@@ -56,7 +56,7 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
         "Use action='delete' to remove a task by job_id. "
         "Group members can list all tasks in the current group, including their creators. "
         "Regular members can edit or delete their own tasks. "
-        "AstrBot admins can edit or delete any task in the current group."
+        "HaulBot admins can edit or delete any task in the current group."
     )
     parameters: dict = Field(
         default_factory=lambda: {
@@ -229,7 +229,7 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
                     return (
                         f"error: cron job {job_id} was created by another member of "
                         f"this group chat, so you cannot {action} it. Only the member who "
-                        f"created it or an AstrBot admin can {action} it; tell the user "
+                        f"created it or an HaulBot admin can {action} it; tell the user "
                         "to ask that member."
                     )
                 return (

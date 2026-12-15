@@ -113,7 +113,7 @@ def workspace_path_to_root(path: str) -> Path:
     resolved = (workspaces_root / candidate).resolve(strict=False)
     if resolved == workspaces_root or not resolved.is_relative_to(workspaces_root):
         raise ValueError(
-            "Relative workspace path must stay within a subdirectory of AstrBot workspaces"
+            "Relative workspace path must stay within a subdirectory of HaulBot workspaces"
         )
     return resolved
 
@@ -160,7 +160,7 @@ def resolve_project_workspace_root(project: Any, *, fallback_umo: str) -> Path:
         resolved == workspaces_root or not resolved.is_relative_to(workspaces_root)
     ):
         raise ValueError(
-            "API key project workspace must stay within AstrBot workspaces"
+            "API key project workspace must stay within HaulBot workspaces"
         )
     return resolved
 

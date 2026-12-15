@@ -168,7 +168,7 @@ class AstrAgentRuntime(AgentRuntime):
             ValueError: If the runtime is closed, the session is missing, or ownership differs.
         """
         if self._closed:
-            raise ValueError("AstrBot agent runtime is closed")
+            raise ValueError("HaulBot agent runtime is closed")
         profile = (options or {}).get("profile", "main")
         if (
             profile == "main"
@@ -184,7 +184,7 @@ class AstrAgentRuntime(AgentRuntime):
         if profile == "subagent":
             async with self._opening:
                 if self._closed:
-                    raise ValueError("AstrBot agent runtime is closed")
+                    raise ValueError("HaulBot agent runtime is closed")
                 session = (
                     self._sessions.get((profile, session_id))
                     if session_id is not None
@@ -205,7 +205,7 @@ class AstrAgentRuntime(AgentRuntime):
                 if self._closed:
                     await session.close()
                     raise ValueError(
-                        "AstrBot agent runtime closed during session creation"
+                        "HaulBot agent runtime closed during session creation"
                     )
                 if session.umo != umo:
                     raise ValueError("Agent session belongs to another UMO")
@@ -229,7 +229,7 @@ class AstrAgentRuntime(AgentRuntime):
             # lock so concurrent first messages cannot create competing sessions.
             async with self._opening:
                 if self._closed:
-                    raise ValueError("AstrBot agent runtime is closed")
+                    raise ValueError("HaulBot agent runtime is closed")
                 session_id = await manager.get_curr_conversation_id(umo)
                 conversation = (
                     await manager.db.conversation_store.get_metadata(session_id)
@@ -256,13 +256,13 @@ class AstrAgentRuntime(AgentRuntime):
         # lock. Their execution lock controls when fresh history is loaded.
         async with self._opening:
             if self._closed:
-                raise ValueError("AstrBot agent runtime closed during session creation")
+                raise ValueError("HaulBot agent runtime closed during session creation")
             session = self._sessions.get((profile, session_id))
             if session is None or session.closed:
                 if session is not None:
                     await session.close()
                 if self._closed:
-                    raise ValueError("AstrBot agent runtime is closed")
+                    raise ValueError("HaulBot agent runtime is closed")
                 session = MainAgentSession(self, session_id, umo)
                 self._sessions[(profile, session_id)] = session
             elif session.umo != umo:

@@ -73,7 +73,7 @@ class _KeyRotator:
         keys = provider_settings.get(self.setting_name, [])
         if not keys:
             raise ValueError(
-                f"Error: {self.provider_name} API key is not configured in AstrBot."
+                f"Error: {self.provider_name} API key is not configured in HaulBot."
             )
 
         async with self.lock:
@@ -197,7 +197,7 @@ async def _tavily_search(
     """
     keys = provider_settings.get("websearch_tavily_key", [])
     if not keys:
-        raise ValueError("Error: Tavily API key is not configured in AstrBot.")
+        raise ValueError("Error: Tavily API key is not configured in HaulBot.")
 
     # Retry key-specific failures with the next key, but fail fast for
     # non-retryable errors such as server-side 5xx responses.
@@ -260,7 +260,7 @@ async def _tavily_extract(provider_settings: dict, payload: dict) -> list[dict]:
     """
     keys = provider_settings.get("websearch_tavily_key", [])
     if not keys:
-        raise ValueError("Error: Tavily API key is not configured in AstrBot.")
+        raise ValueError("Error: Tavily API key is not configured in HaulBot.")
 
     last_error = None
     tried_keys: set[str] = set()
@@ -319,7 +319,7 @@ async def _bocha_search(
     """
     keys = provider_settings.get("websearch_bocha_key", [])
     if not keys:
-        raise ValueError("Error: BoCha API key is not configured in AstrBot.")
+        raise ValueError("Error: BoCha API key is not configured in HaulBot.")
 
     last_error = None
     for _ in range(len(keys)):
@@ -385,7 +385,7 @@ async def _brave_search(
     """
     keys = provider_settings.get("websearch_brave_key", [])
     if not keys:
-        raise ValueError("Error: Brave API key is not configured in AstrBot.")
+        raise ValueError("Error: Brave API key is not configured in HaulBot.")
 
     last_error = None
     tried_keys: set[str] = set()
@@ -461,7 +461,7 @@ async def _serpapi_request(
     """
     keys = provider_settings.get("websearch_serpapi_key", [])
     if not keys:
-        raise ValueError("Error: SerpApi API key is not configured in AstrBot.")
+        raise ValueError("Error: SerpApi API key is not configured in HaulBot.")
 
     last_error = None
     for _ in range(len(keys)):
@@ -580,7 +580,7 @@ class SerpApiWebSearchTool(FunctionTool[AstrAgentContext]):
         """
         _, provider_settings, _ = _get_runtime(context)
         if not provider_settings.get("websearch_serpapi_key", []):
-            return "Error: SerpApi API key is not configured in AstrBot."
+            return "Error: SerpApi API key is not configured in HaulBot."
 
         max_results = max(1, min(int(kwargs.get("max_results", 5)), 10))
         payload = {"q": kwargs["query"]}
@@ -642,7 +642,7 @@ class SerpApiNewsSearchTool(FunctionTool[AstrAgentContext]):
         """
         _, provider_settings, _ = _get_runtime(context)
         if not provider_settings.get("websearch_serpapi_key", []):
-            return "Error: SerpApi API key is not configured in AstrBot."
+            return "Error: SerpApi API key is not configured in HaulBot."
 
         query = kwargs["query"].strip()
         if not query:
@@ -744,7 +744,7 @@ class SerpApiImageSearchTool(FunctionTool[AstrAgentContext]):
         """
         _, provider_settings, _ = _get_runtime(context)
         if not provider_settings.get("websearch_serpapi_key", []):
-            return "Error: SerpApi API key is not configured in AstrBot."
+            return "Error: SerpApi API key is not configured in HaulBot."
 
         max_results = max(1, min(int(kwargs.get("max_results", 5)), 10))
         payload = {"q": kwargs["query"]}
@@ -834,7 +834,7 @@ class SerpApiFinanceSearchTool(FunctionTool[AstrAgentContext]):
         """
         _, provider_settings, _ = _get_runtime(context)
         if not provider_settings.get("websearch_serpapi_key", []):
-            return "Error: SerpApi API key is not configured in AstrBot."
+            return "Error: SerpApi API key is not configured in HaulBot."
 
         query = kwargs["query"].strip()
         if not query:
@@ -931,7 +931,7 @@ class SerpApiScholarSearchTool(FunctionTool[AstrAgentContext]):
         """
         _, provider_settings, _ = _get_runtime(context)
         if not provider_settings.get("websearch_serpapi_key", []):
-            return "Error: SerpApi API key is not configured in AstrBot."
+            return "Error: SerpApi API key is not configured in HaulBot."
 
         query = kwargs["query"].strip()
         if not query:
@@ -1001,7 +1001,7 @@ async def _firecrawl_search(
     """
     keys = provider_settings.get("websearch_firecrawl_key", [])
     if not keys:
-        raise ValueError("Error: Firecrawl API key is not configured in AstrBot.")
+        raise ValueError("Error: Firecrawl API key is not configured in HaulBot.")
 
     last_error = None
     tried_keys: set[str] = set()
@@ -1069,7 +1069,7 @@ async def _firecrawl_scrape(provider_settings: dict, payload: dict) -> dict:
     """
     keys = provider_settings.get("websearch_firecrawl_key", [])
     if not keys:
-        raise ValueError("Error: Firecrawl API key is not configured in AstrBot.")
+        raise ValueError("Error: Firecrawl API key is not configured in HaulBot.")
 
     last_error = None
     tried_keys: set[str] = set()
@@ -1114,7 +1114,7 @@ async def _baidu_search(
 ) -> list[SearchResult]:
     api_key = provider_settings.get("websearch_baidu_app_builder_key", "")
     if not api_key:
-        raise ValueError("Error: Baidu AI Search API key is not configured in AstrBot.")
+        raise ValueError("Error: Baidu AI Search API key is not configured in HaulBot.")
 
     headers = {
         "Authorization": f"Bearer {api_key}",
@@ -1194,7 +1194,7 @@ class TavilyWebSearchTool(FunctionTool[AstrAgentContext]):
     async def call(self, context, **kwargs) -> ToolExecResult:
         _, provider_settings, _ = _get_runtime(context)
         if not provider_settings.get("websearch_tavily_key", []):
-            return "Error: Tavily API key is not configured in AstrBot."
+            return "Error: Tavily API key is not configured in HaulBot."
 
         search_depth = kwargs.get("search_depth", "basic")
         if search_depth not in ["basic", "advanced"]:
@@ -1256,7 +1256,7 @@ class TavilyExtractWebPageTool(FunctionTool[AstrAgentContext]):
     async def call(self, context, **kwargs) -> ToolExecResult:
         _, provider_settings, _ = _get_runtime(context)
         if not provider_settings.get("websearch_tavily_key", []):
-            return "Error: Tavily API key is not configured in AstrBot."
+            return "Error: Tavily API key is not configured in HaulBot."
 
         url = str(kwargs.get("url", "")).strip()
         if not url:
@@ -1321,7 +1321,7 @@ class BochaWebSearchTool(FunctionTool[AstrAgentContext]):
     async def call(self, context, **kwargs) -> ToolExecResult:
         _, provider_settings, _ = _get_runtime(context)
         if not provider_settings.get("websearch_bocha_key", []):
-            return "Error: BoCha API key is not configured in AstrBot."
+            return "Error: BoCha API key is not configured in HaulBot."
 
         payload = {
             "query": kwargs["query"],
@@ -1374,7 +1374,7 @@ class BraveWebSearchTool(FunctionTool[AstrAgentContext]):
     async def call(self, context, **kwargs) -> ToolExecResult:
         _, provider_settings, _ = _get_runtime(context)
         if not provider_settings.get("websearch_brave_key", []):
-            return "Error: Brave API key is not configured in AstrBot."
+            return "Error: Brave API key is not configured in HaulBot."
 
         count = int(kwargs.get("count", 10))
         if count < 1:
@@ -1434,7 +1434,7 @@ class FirecrawlWebSearchTool(FunctionTool[AstrAgentContext]):
     async def call(self, context, **kwargs) -> ToolExecResult:
         _, provider_settings, _ = _get_runtime(context)
         if not provider_settings.get("websearch_firecrawl_key", []):
-            return "Error: Firecrawl API key is not configured in AstrBot."
+            return "Error: Firecrawl API key is not configured in HaulBot."
 
         payload = {
             "query": kwargs["query"],
@@ -1487,7 +1487,7 @@ class FirecrawlExtractWebPageTool(FunctionTool[AstrAgentContext]):
     async def call(self, context, **kwargs) -> ToolExecResult:
         _, provider_settings, _ = _get_runtime(context)
         if not provider_settings.get("websearch_firecrawl_key", []):
-            return "Error: Firecrawl API key is not configured in AstrBot."
+            return "Error: Firecrawl API key is not configured in HaulBot."
 
         url = str(kwargs.get("url", "")).strip()
         if not url:
@@ -1546,7 +1546,7 @@ class BaiduWebSearchTool(FunctionTool[AstrAgentContext]):
     async def call(self, context, **kwargs) -> ToolExecResult:
         _, provider_settings, _ = _get_runtime(context)
         if not provider_settings.get("websearch_baidu_app_builder_key", ""):
-            return "Error: Baidu AI Search API key is not configured in AstrBot."
+            return "Error: Baidu AI Search API key is not configured in HaulBot."
 
         top_k = int(kwargs.get("top_k", 10))
         if top_k < 1:
@@ -1595,7 +1595,7 @@ async def _exa_search(
     """
     keys = provider_settings.get("websearch_exa_key", [])
     if not keys:
-        raise ValueError("Error: Exa API key is not configured in AstrBot.")
+        raise ValueError("Error: Exa API key is not configured in HaulBot.")
 
     last_error = None
     tried_keys: set[str] = set()
@@ -1658,7 +1658,7 @@ async def _exa_get_contents(
     """
     keys = provider_settings.get("websearch_exa_key", [])
     if not keys:
-        raise ValueError("Error: Exa API key is not configured in AstrBot.")
+        raise ValueError("Error: Exa API key is not configured in HaulBot.")
 
     last_error = None
     tried_keys: set[str] = set()
@@ -1747,7 +1747,7 @@ class ExaWebSearchTool(FunctionTool[AstrAgentContext]):
     async def call(self, context, **kwargs) -> ToolExecResult:
         _, provider_settings, _ = _get_runtime(context)
         if not provider_settings.get("websearch_exa_key", []):
-            return "Error: Exa API key is not configured in AstrBot."
+            return "Error: Exa API key is not configured in HaulBot."
 
         try:
             num_results = int(kwargs.get("num_results", 10))
@@ -1820,7 +1820,7 @@ class ExaGetContentsTool(FunctionTool[AstrAgentContext]):
     async def call(self, context, **kwargs) -> ToolExecResult:
         _, provider_settings, _ = _get_runtime(context)
         if not provider_settings.get("websearch_exa_key", []):
-            return "Error: Exa API key is not configured in AstrBot."
+            return "Error: Exa API key is not configured in HaulBot."
 
         url = str(kwargs.get("url", "")).strip()
         if not url:
@@ -2105,7 +2105,7 @@ class DeepSeekWebSearchTool(FunctionTool[AstrAgentContext]):
         _, provider_settings, _ = _get_runtime(context)
         keys = provider_settings.get("websearch_deepseek_key", [])
         if not keys:
-            return "Error: DeepSeek API key is not configured in AstrBot."
+            return "Error: DeepSeek API key is not configured in HaulBot."
 
         query = kwargs.get("query")
         if (
@@ -2216,7 +2216,7 @@ class DeepSeekFetchWebPageTool(FunctionTool[AstrAgentContext]):
         _, provider_settings, _ = _get_runtime(context)
         keys = provider_settings.get("websearch_deepseek_key", [])
         if not keys:
-            return "Error: DeepSeek API key is not configured in AstrBot."
+            return "Error: DeepSeek API key is not configured in HaulBot."
 
         url = kwargs.get("url")
         if not isinstance(url, str) or not 1 <= len(url) <= 8192:

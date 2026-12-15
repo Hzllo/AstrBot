@@ -304,7 +304,7 @@ async def test_member_denial_offers_only_available_administrator_access(
     result = await tool().call(context, **kwargs)
 
     assert "disabled by the Local permission policy" in result
-    assert "Ask an AstrBot administrator" in result
+    assert "Ask an HaulBot administrator" in result
     assert "Execute code" in result
     assert "Local Permission Policies" in result
     assert ("Administrator IDs" in result) == admin_can_execute
@@ -410,7 +410,7 @@ def test_unavailable_isolation_preserves_disabled_local_access(monkeypatch, role
     ("status", "detail", "recovery"),
     [
         ({"status": "missing", "backend": "bubblewrap"}, "bubblewrap is not installed", "Install bubblewrap"),
-        ({"status": "unsupported", "backend": None}, "not supported on this platform", "Run AstrBot in an environment that supports Local process isolation"),
+        ({"status": "unsupported", "backend": None}, "not supported on this platform", "Run HaulBot in an environment that supports Local process isolation"),
         ({"status": "unavailable", "backend": "seatbelt", "error": "SandboxTimeoutError"}, "seatbelt failed its startup probe: SandboxTimeoutError", "Restore macOS Seatbelt (`sandbox-exec`) availability"),
         ({"status": "missing", "backend": "seatbelt"}, "seatbelt is not installed", "Restore macOS Seatbelt (`sandbox-exec`) availability"),
         ({"status": "unavailable", "backend": "appcontainer", "error": "initialization has not run"}, "appcontainer failed its startup probe: initialization has not run", "Fix the appcontainer startup failure"),

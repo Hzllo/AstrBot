@@ -161,18 +161,18 @@ def get_local_permission_policy(
             if sandbox.get("error"):
                 reason += f": {sandbox['error']}"
             if sandbox["status"] == "unsupported":
-                recovery = "Run AstrBot in an environment that supports Local process isolation."
+                recovery = "Run HaulBot in an environment that supports Local process isolation."
             elif sandbox["status"] == "missing" and backend == "bubblewrap":
                 recovery = (
-                    "Install bubblewrap on the AstrBot host, then restart AstrBot."
+                    "Install bubblewrap on the HaulBot host, then restart HaulBot."
                 )
             elif backend == "seatbelt":
                 recovery = (
                     "Restore macOS Seatbelt (`sandbox-exec`) availability, "
-                    "then restart AstrBot."
+                    "then restart HaulBot."
                 )
             else:
-                recovery = f"Fix the {backend} startup failure shown above, then restart AstrBot."
+                recovery = f"Fix the {backend} startup failure shown above, then restart HaulBot."
             permission_changes = []
             if policy.filesystem_scope != "host":
                 permission_changes.append(
@@ -195,10 +195,10 @@ def get_local_permission_policy(
                     f"file access scope `{policy.filesystem_scope}`. "
                     "These restrictions require Local process isolation, "
                     f"but {reason}. Code execution is blocked. "
-                    "Ask an AstrBot administrator to choose:\n"
+                    "Ask an HaulBot administrator to choose:\n"
                     f"1. Keep the configured restrictions: {recovery}\n"
                     "2. Allow execution without Local isolation: "
-                    f"{' and '.join(permission_changes)} for this role in AstrBot "
+                    f"{' and '.join(permission_changes)} for this role in HaulBot "
                     "WebUI -> Config -> AI -> Capabilities -> Agent Computer Use -> "
                     "Local Permission Policies. (Warning: this permits code execution "
                     "with access to the entire environment and network, without isolation)."
@@ -224,7 +224,7 @@ def check_local_file_permission(
     ):
         return (
             "error: Permission denied. Local computer tools are disabled for this "
-            "user role. Enable Local computer access for this role in AstrBot "
+            "user role. Enable Local computer access for this role in HaulBot "
             "WebUI -> Config -> AI -> Capabilities -> Agent Computer Use -> "
             "Local Permission Policies."
         )
@@ -242,7 +242,7 @@ def check_admin_permission(
     if require_admin and get_agent_permissions(context).role != "admin":
         return (
             f"error: Permission denied. {operation_name} is only allowed for admin users. "
-            "Tell user to add their user ID under `AstrBot WebUI -> Config -> "
+            "Tell user to add their user ID under `HaulBot WebUI -> Config -> "
             "Access Control -> Administrators -> Administrator IDs` in the "
             "profile used by this bot if they need this feature. "
             f"User's ID is: {context.context.event.get_sender_id()}. User's ID can be found by using /sid command."
@@ -277,11 +277,11 @@ def check_local_execution_permission(
             return policy, check_local_file_permission(context)
         role = "admin" if get_agent_permissions(context).role == "admin" else "member"
         policy_location = (
-            "AstrBot WebUI -> Config -> AI -> Capabilities -> "
+            "HaulBot WebUI -> Config -> AI -> Capabilities -> "
             "Agent Computer Use -> Local Permission Policies"
         )
         instructions = (
-            "Ask an AstrBot administrator to enable "
+            "Ask an HaulBot administrator to enable "
             f"`Execute code` for this role in {policy_location}."
         )
         if (
@@ -295,8 +295,8 @@ def check_local_execution_permission(
                 else " (obtain the ID with /sid)"
             )
             instructions = (
-                "Ask an AstrBot administrator to either:\n"
-                f"1. Add this user's ID{identity} under AstrBot WebUI -> Config -> "
+                "Ask an HaulBot administrator to either:\n"
+                f"1. Add this user's ID{identity} under HaulBot WebUI -> Config -> "
                 "Access Control -> Administrators -> Administrator IDs.\n"
                 f"2. Enable `Execute code` for members in {policy_location}."
             )

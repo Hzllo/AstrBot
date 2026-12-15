@@ -513,7 +513,7 @@ async def test_tavily_search_raises_value_error_when_no_key_configured():
     """Raise ValueError when no Tavily API key is configured."""
     with pytest.raises(
         ValueError,
-        match="Error: Tavily API key is not configured in AstrBot.",
+        match="Error: Tavily API key is not configured in HaulBot.",
     ):
         await tools._tavily_search({}, {"query": "test"})
 
@@ -1614,7 +1614,7 @@ async def test_deepseek_tools_require_api_key(deepseek_session, tool_class):
         context, query="AstrBot", url="https://example.com"
     )
 
-    assert result == "Error: DeepSeek API key is not configured in AstrBot."
+    assert result == "Error: DeepSeek API key is not configured in HaulBot."
     assert deepseek_session.calls == []
 
 

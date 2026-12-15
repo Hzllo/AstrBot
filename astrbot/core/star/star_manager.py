@@ -1020,13 +1020,13 @@ class PluginManager:
         except InvalidVersion:
             return (
                 False,
-                f"Invalid current AstrBot version: {VERSION}. Cannot check plugin version range.",
+                f"Invalid current HaulBot version: {VERSION}. Cannot check plugin version range.",
             )
 
         if not specifier.contains(current_version, prereleases=True):
             return (
                 False,
-                f"AstrBot {VERSION} does not satisfy plugin astrbot_version: {normalized_spec}",
+                f"HaulBot {VERSION} does not satisfy plugin astrbot_version: {normalized_spec}",
             )
         return True, None
 
@@ -1644,7 +1644,7 @@ class PluginManager:
                         if not is_valid:
                             raise PluginVersionUnsupportedError(
                                 error_message
-                                or "The plugin does not support the current AstrBot version."
+                                or "The plugin does not support the current HaulBot version."
                             )
 
                     plugin_logger.info(metadata)
@@ -1834,7 +1834,7 @@ class PluginManager:
                         if not is_valid:
                             raise PluginVersionUnsupportedError(
                                 error_message
-                                or "The plugin does not support the current AstrBot version."
+                                or "The plugin does not support the current HaulBot version."
                             )
 
                     metadata.star_cls = obj

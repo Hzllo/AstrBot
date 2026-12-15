@@ -2706,9 +2706,9 @@ async def test_step_notices_reach_model_once_per_threshold(
         assert not any(marker in str(m) for m in snapshots[step - 1])
         assert any(marker in str(m) for m in snapshots[step])
     assert "Remaining steps: 0." in str(tools[-1].content)
-    assert "tool-call round limit in AstrBot WebUI" in str(tools[-1].content)
+    assert "tool-call round limit in HaulBot WebUI" in str(tools[-1].content)
     assert any(
-        "tool-call round limit in AstrBot WebUI" in str(m) for m in snapshots[-1]
+        "tool-call round limit in HaulBot WebUI" in str(m) for m in snapshots[-1]
     )
     assert runner.request_context_manager.process.await_count == 129
 
@@ -2739,7 +2739,7 @@ async def test_small_step_budgets_and_reset(
             f"[SYSTEM NOTICE: Agent step budget {percent}%]" in str(m.content)
             for m in tools
         ) == (1 if max_steps >= 16 else 0)
-    assert "tool-call round limit in AstrBot WebUI" in str(tools[-1].content)
+    assert "tool-call round limit in HaulBot WebUI" in str(tools[-1].content)
     assert mock_provider.call_count == max_steps + 1
     assert runner._step_budget_notified
     await runner.reset(

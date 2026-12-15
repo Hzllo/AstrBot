@@ -242,7 +242,7 @@ def _appcontainer_access(roots: dict[Path, int], runtimes: tuple[Path, ...]):
     native_sid = wt.LPVOID()
     result = _userenv.CreateAppContainerProfile(
         profile,
-        "AstrBot sandbox",
+        "HaulBot sandbox",
         "Temporary restricted tool process",
         None,
         0,
@@ -260,7 +260,7 @@ def _appcontainer_access(roots: dict[Path, int], runtimes: tuple[Path, ...]):
             except win32api.error as exc:
                 raise RuntimeError(
                     f"Cannot authorize sandbox root {root}: {exc}. "
-                    "Choose a directory writable by the AstrBot account. "
+                    "Choose a directory writable by the HaulBot account. "
                     "Tool calls never request elevation."
                 ) from exc
             authorized.append(root)
