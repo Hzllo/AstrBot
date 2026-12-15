@@ -1,4 +1,4 @@
-"""Validate the structure and frontmatter of an AstrBot Skill."""
+"""Validate the structure and frontmatter of an HaulBot Skill."""
 
 from __future__ import annotations
 

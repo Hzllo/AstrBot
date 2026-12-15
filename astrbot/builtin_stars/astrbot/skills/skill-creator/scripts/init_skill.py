@@ -1,4 +1,4 @@
-"""Initialize a minimal AstrBot Skill directory."""
+"""Initialize a minimal HaulBot Skill directory."""
 
 from __future__ import annotations
 

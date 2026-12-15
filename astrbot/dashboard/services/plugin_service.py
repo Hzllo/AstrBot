@@ -1513,7 +1513,7 @@ class PluginService:
         if not plugin:
             raise PluginServiceError("插件不存在")
         if failed_dir_name is not None and plugin.reserved:
-            raise PluginServiceError("该插件是 AstrBot 保留插件，无法更新。")
+            raise PluginServiceError("该插件是 HaulBot 保留插件，无法更新。")
         records = await self.get_plugin_install_sources()
         record = self.resolve_plugin_install_source(plugin, records)
         if not isinstance(record, dict) or record.get("implicit"):
@@ -1593,7 +1593,7 @@ class PluginService:
             )
 
         if failed_dir_name is not None and plugin.reserved:
-            raise PluginServiceError("该插件是 AstrBot 保留插件，无法更换插件源。")
+            raise PluginServiceError("该插件是 HaulBot 保留插件，无法更换插件源。")
         plugin_repo = str(plugin.repo or "").strip()
         if not plugin_repo and failed_dir_name is not None:
             records = await self.get_plugin_install_sources()

@@ -2177,7 +2177,7 @@ class PluginManager:
                 if failed_record is None:
                     raise Exception("插件不存在于失败列表中。")
                 if isinstance(failed_record, dict) and failed_record.get("reserved"):
-                    raise Exception("该插件是 AstrBot 保留插件，无法更新。")
+                    raise Exception("该插件是 HaulBot 保留插件，无法更新。")
 
             temp_root = Path(get_astrbot_system_tmp_path())
             temp_root.mkdir(parents=True, exist_ok=True)
@@ -2243,7 +2243,7 @@ class PluginManager:
             if not plugin:
                 raise Exception("插件不存在。")
             if plugin.reserved:
-                raise Exception("该插件是 AstrBot 保留插件，无法卸载。")
+                raise Exception("该插件是 HaulBot 保留插件，无法卸载。")
             self._check_plugin_dependents(plugin)
             root_dir_name = plugin.root_dir_name
             ppath = self.plugin_store_path
@@ -2445,7 +2445,7 @@ class PluginManager:
         if not plugin:
             raise Exception("插件不存在。")
         if plugin.reserved:
-            raise Exception("该插件是 AstrBot 保留插件，无法更新。")
+            raise Exception("该插件是 HaulBot 保留插件，无法更新。")
 
         repo_url = repo_url or plugin.repo or ""
         if not repo_url and not download_url:
@@ -2645,7 +2645,7 @@ class PluginManager:
                 else metadata_dir_name
             )
             if plugin and plugin.reserved:
-                raise Exception("该插件是 AstrBot 保留插件，无法更新。")
+                raise Exception("该插件是 HaulBot 保留插件，无法更新。")
             if failed_dir_name is not None:
                 # The recorded directory can differ from the package metadata name.
                 if plugin or any(
