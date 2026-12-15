@@ -265,24 +265,6 @@ function toggleSidebar() {
       </div>
 
       <v-list :class="['dashboard-sidebar-list', 'listitem', 'flex-grow-1', { 'hidden-scrollbar': isRailSidebar }]" v-model:opened="openedItems" :open-strategy="'multiple'">
-        <v-list-item
-          v-if="customizer.chatNavigationInSidebar"
-          class="dashboard-nav-item sidebar-chat-entry"
-          style="--indent-padding: 0px"
-          :aria-label="t(isChatNavigation ? 'core.navigation.backToNavigation' : 'core.navigation.chat')"
-          @click="openChat"
-        >
-          <template #prepend>
-            <span class="sidebar-chat-icon" :class="{ 'is-back': isChatNavigation }">
-              <MessageCircle :size="20" class="sidebar-chat-symbol" />
-              <ArrowLeft :size="20" class="sidebar-back-symbol" />
-            </span>
-          </template>
-          <v-list-item-title>{{ t('core.navigation.chat') }}</v-list-item-title>
-          <template #append><ChevronRight :size="16" /></template>
-          <v-tooltip v-if="isRailSidebar" activator="parent" location="right"
-            :text="t(isChatNavigation ? 'core.navigation.backToNavigation' : 'core.navigation.chat')" :open-delay="0" content-class="sidebar-rail-tooltip" />
-        </v-list-item>
         <template
           v-for="(item, i) in visibleMenu"
           :key="item.to || item.value || item.header || item.title || `sidebar-item-${i}`"
@@ -329,9 +311,27 @@ function toggleSidebar() {
               />
             </span>
           </div>
+          <v-list-item
+            v-else-if="item.to === '/chat' && customizer.chatNavigationInSidebar"
+            class="dashboard-nav-item sidebar-chat-entry"
+            style="--indent-padding: 0px"
+            :aria-label="t(isChatNavigation ? 'core.navigation.backToNavigation' : 'core.navigation.chat')"
+            @click="openChat"
+          >
+            <template #prepend>
+              <span class="sidebar-chat-icon" :class="{ 'is-back': isChatNavigation }">
+                <MessageCircle :size="20" class="sidebar-chat-symbol" />
+                <ArrowLeft :size="20" class="sidebar-back-symbol" />
+              </span>
+            </template>
+            <v-list-item-title>{{ t('core.navigation.chat') }}</v-list-item-title>
+            <template #append><ChevronRight :size="16" /></template>
+            <v-tooltip v-if="isRailSidebar" activator="parent" location="right"
+              :text="t(isChatNavigation ? 'core.navigation.backToNavigation' : 'core.navigation.chat')" :open-delay="0" content-class="sidebar-rail-tooltip" />
+          </v-list-item>
           <NavItem
             v-else
-            :item="item"
+            :item="item.to === '/chat' ? { ...item, to: resolveModeRoute(router, 'chat') } : item"
             class="leftPadding"
             :rail="isRailSidebar"
             :pinnable="extensionTos.has(item.to) || Boolean(item.children?.some((c) => extensionTos.has(c.to)))"

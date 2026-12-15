@@ -315,12 +315,9 @@ watch(
 );
 
 const mainMenuOpen = ref(false);
-const nextMode = computed<"chat" | "bot">(() =>
-  isChatPath.value ? "bot" : "chat",
-);
 
 function switchMode() {
-  void router.push(resolveModeRoute(router, nextMode.value));
+  void router.push(resolveModeRoute(router, "bot"));
   mainMenuOpen.value = false;
 }
 
@@ -414,21 +411,18 @@ onMounted(async () => {
         </v-icon>
       </v-btn>
 
-      <!-- Bot/Chat mode switch - single button, hidden in chat mobile menu and onboarding -->
+      <!-- Return from chat to the previous admin page. -->
       <v-btn
-        v-if="!isOnboardingPath && !customizer.chatNavigationInSidebar && (!isChatPath || !$vuetify.display.smAndDown)"
+        v-if="isChatPath && !isOnboardingPath && !customizer.chatNavigationInSidebar && !$vuetify.display.smAndDown"
         class="mode-switch-btn"
-        :class="{ 'mr-4 hidden-xs': !isChatPath }"
         variant="text"
         size="small"
         rounded="sm"
         :ripple="false"
         @click="switchMode"
       >
-        <v-icon start>{{ nextMode === "bot" ? "mdi-robot" : "mdi-chat" }}</v-icon>
-        <span class="mode-switch-label">{{
-          nextMode === "bot" ? t("core.navigation.botMode") : t("core.navigation.chat")
-        }}</span>
+        <v-icon start>mdi-robot</v-icon>
+        <span class="mode-switch-label">{{ t("core.navigation.botMode") }}</span>
       </v-btn>
 
       <!-- 功能菜单 -->
@@ -452,14 +446,13 @@ onMounted(async () => {
           </v-btn>
         </template>
 
-        <!-- Bot/Chat 模式切换 - 仅在手机端显示 -->
+        <!-- Return to the admin page from the chat mobile menu. -->
         <template
           v-if="
+            isChatPath &&
             !isOnboardingPath &&
-            !customizer.chatNavigationInSidebar && (
-              (isChatPath && $vuetify.display.smAndDown) ||
-              (!isChatPath && $vuetify.display.xs)
-            )
+            !customizer.chatNavigationInSidebar &&
+            $vuetify.display.smAndDown
           "
         >
           <div class="mobile-mode-switch-wrapper">
@@ -469,14 +462,8 @@ onMounted(async () => {
               block
               @click="switchMode"
             >
-              <v-icon start>{{
-                nextMode === "bot" ? "mdi-robot" : "mdi-chat"
-              }}</v-icon>
-              {{
-                nextMode === "bot"
-                  ? t("core.navigation.botMode")
-                  : t("core.navigation.chat")
-              }}
+              <v-icon start>mdi-robot</v-icon>
+              {{ t("core.navigation.botMode") }}
             </v-btn>
           </div>
           <v-divider class="my-1" />

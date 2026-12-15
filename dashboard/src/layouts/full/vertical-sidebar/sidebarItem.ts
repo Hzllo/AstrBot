@@ -56,6 +56,11 @@ const sidebarItem: menu[] = [
     to: '/welcome',
   },
   {
+    title: 'core.navigation.chat',
+    icon: 'mdi-chat',
+    to: '/chat',
+  },
+  {
     title: 'core.navigation.platforms',
     icon: markRaw(Bot),
     to: '/platforms',
