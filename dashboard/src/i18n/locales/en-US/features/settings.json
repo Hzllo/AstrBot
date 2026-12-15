@@ -4,7 +4,7 @@
   },
   "chatNavigation": {
     "title": "Show Chat in the sidebar",
-    "subtitle": "Move the top Chat entry above System in the sidebar. On desktop, opening Chat narrows navigation to an icon rail alongside chat sessions. Use the left arrow to return. Saved only in this browser."
+    "subtitle": "When enabled, opening Chat on desktop uses dual sidebars: the main navigation narrows to an icon rail alongside the chat session list. Use the left arrow to return to the previous admin page and restore the navigation width. Saved only in this browser."
   },
   "sections": {
     "general": {
