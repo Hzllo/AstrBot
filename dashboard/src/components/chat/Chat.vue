@@ -5,6 +5,7 @@
     :style="{
       '--astrbot-chat-sidebar-width': `${isMobile || isOnboardingWorkspace ? 0 : (isSidebarCollapsed ? 56 : sidebarWidth) + (pairedNavigation ? 56 : 0)}px`,
       '--astrbot-workbench-preferred-width': chatHeader.workbenchWidth ? `${chatHeader.workbenchWidth}px` : undefined,
+      paddingInlineStart: props.chatboxMode ? 'var(--astrbot-chat-sidebar-width)' : undefined,
     }"
     :class="{ 'is-dark': isDark, 'sidebar-collapsed': isSidebarCollapsed }"
   >
@@ -390,7 +391,10 @@
         class="conversation-stack"
         :class="{ 'is-empty': isEmptyChat }"
       >
-        <Teleport to="#chat-workbench-header">
+        <Teleport
+          :to="props.chatboxMode ? 'body' : '#chat-workbench-header'"
+          :disabled="props.chatboxMode"
+        >
           <button
             v-if="!workbenchVisible"
             type="button"
@@ -640,7 +644,7 @@
       v-if="workbench?.tabs.length"
       :open="workbenchVisible"
       :session-id="currSessionId"
-      header-target="#chat-workbench-header"
+      :header-target="props.chatboxMode ? undefined : '#chat-workbench-header'"
       :tabs="workbench.tabs"
       :active-id="workbench.activeId"
       :is-dark="isDark"
