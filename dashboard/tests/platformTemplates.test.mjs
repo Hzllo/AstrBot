@@ -9,6 +9,7 @@ import {
   parseHiddenPlatformTypes,
   platformTypeOptions,
   safeAuthorizationUrl,
+  typeAndStatus,
 } from "../src/utils/platformTemplates.mjs";
 
 test("dynamic display names do not become persisted bot settings", () => {
@@ -108,4 +109,10 @@ test("bot lists show the platform name used when creating bots", () => {
   assert.equal(platformTypeName("feishu_employee", templates, names), "飞书数字员工");
   assert.equal(platformTypeName("matrix", templates, names), "matrix");
   assert.equal(platformTypeName("", templates, names), "");
+});
+
+test("type and status read the same everywhere, with one space around the dot", () => {
+  assert.equal(typeAndStatus("飞书（Lark）", "运行中"), "飞书（Lark） · 运行中");
+  assert.equal(typeAndStatus("飞书数字员工", ""), "飞书数字员工");
+  assert.equal(typeAndStatus("", "运行中"), "运行中");
 });

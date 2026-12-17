@@ -59,6 +59,11 @@ export function platformTypeName(type, templates = {}, displayNames = {}) {
   );
 }
 
+/** "Type · status" with one space around the dot; missing parts are left out. */
+export function typeAndStatus(type, status) {
+  return [type, status].filter(Boolean).join(" · ");
+}
+
 export function hasPlatformTemplate(platform, templates) {
   return Boolean(
     templates?.[platform?.type] ||

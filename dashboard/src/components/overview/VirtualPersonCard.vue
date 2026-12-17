@@ -333,7 +333,9 @@ onUnmounted(model.dispose);
 <style scoped>
 .virtual-person-card { container: virtual-person / inline-size; --virtual-person-warning-color: rgb(var(--v-theme-warning)); margin-block-start: 24px; padding: 24px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 16px; background: rgb(var(--v-theme-surface)); }
 /* Light theme status colors one step darker: the theme's #00c853 is under 3:1 on white. */
-.virtual-person-card--light { --virtual-person-warning-color: #8a5a00; --v-theme-success: 27, 127, 59; }
+.virtual-person-card--light { --virtual-person-warning-color: #8a5a00; }
+/* Icons redeclare theme variables on themselves, so override the class directly. */
+.virtual-person-card--light :deep(.text-success) { color: rgb(27, 127, 59) !important; }
 .virtual-person-warning-text, .virtual-person-warning { color: var(--virtual-person-warning-color); }
 .virtual-person-warning { background: rgba(var(--v-theme-warning), .14); }
 .virtual-person-header, .virtual-person-heading, .virtual-person-title-row { display: flex; align-items: center; gap: 12px; }

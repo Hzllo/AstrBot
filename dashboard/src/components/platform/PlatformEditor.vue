@@ -9,15 +9,15 @@
           </div>
           <div class="bot-editor__subtitle">
             {{
-              platformTypeName(
-                draft.type || platform.type,
-                platformTemplates,
-                platformMetadata?.platform?.display_names,
+              typeAndStatus(
+                platformTypeName(
+                  draft.type || platform.type,
+                  platformTemplates,
+                  platformMetadata?.platform?.display_names,
+                ),
+                runtimeStat?.status ? tm(`runtimeStatus.${runtimeStat.status}`) : "",
               )
             }}
-            <template v-if="runtimeStat?.status">
-              · {{ tm(`runtimeStatus.${runtimeStat.status}`) }}
-            </template>
           </div>
         </div>
       </div>
@@ -443,6 +443,7 @@ import {
   platformLabel,
   editorPlatformMetadata,
   platformTypeName,
+  typeAndStatus,
 } from "@/utils/platformTemplates.mjs";
 import FeishuEmployeeSettings from "./FeishuEmployeeSettings.vue";
 

@@ -103,12 +103,11 @@
                         {{ platformLabel(platform, tm('identity.employeeDefaultName')) }}
                       </div>
                       <div class="bot-list-item__subtitle">
-                        <span v-if="platform.type">{{ typeName(platform.type) }} ·</span>
                         <span
                           class="bot-list-item__status-dot"
                           :class="getPlatformStatusClass(platform)"
                         ></span>
-                        <span>{{ getPlatformStatusLabel(platform) }}</span>
+                        <span>{{ typeAndStatus(typeName(platform.type), getPlatformStatusLabel(platform)) }}</span>
                       </div>
                     </div>
                   </button>
@@ -337,7 +336,7 @@ import {
   getPlatformIcon,
   setPlatformLogoTokens,
 } from "@/utils/platformUtils";
-import { platformLabel, platformTypeName } from "@/utils/platformTemplates.mjs";
+import { platformLabel, platformTypeName, typeAndStatus } from "@/utils/platformTemplates.mjs";
 
 const { tm } = useModuleI18n("features/platform");
 const route = useRoute();
@@ -382,7 +381,7 @@ const selectedPlatform = computed(
 const platformOptions = computed(() =>
   platforms.value.map((platform) => ({
     title: platformLabel(platform, tm("identity.employeeDefaultName")),
-    subtitle: `${typeName(platform.type)} · ${getPlatformStatusLabel(platform)}`,
+    subtitle: typeAndStatus(typeName(platform.type), getPlatformStatusLabel(platform)),
     value: platform.id,
     platform,
   })),

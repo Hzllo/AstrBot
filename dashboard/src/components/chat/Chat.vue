@@ -596,7 +596,7 @@
               aria-hidden="true"
             />
           </button>
-          <div v-if="currentBotSession" class="bot-session-notice-row">
+          <div v-if="currentBotSession">
             <v-alert
               class="bot-session-notice"
               :class="{ 'bot-session-notice--relay': currentBotSession.relay }"
@@ -3137,12 +3137,8 @@ async function stopCurrentSession() {
   color: var(--chat-section-label);
 }
 
-/* Same box as the chat input below it: the row mirrors ChatInput's .input-area padding. */
-.bot-session-notice-row {
-  padding: 0 16px;
-}
-
-/* Opaque so scrolled messages never show through; neutral text for contrast. */
+/* Same box as the chat input's .input-container; opaque so scrolled
+   messages never show through; neutral text for contrast. */
 .bot-session-notice {
   position: relative;
   z-index: 1;
@@ -3166,14 +3162,12 @@ async function stopCurrentSession() {
   color: rgba(var(--v-theme-on-surface), 0.7);
 }
 
+/* Same breakpoint as ChatInput, whose narrow .input-area adds the 8px gap. */
 @media (max-width: 768px) {
-  .bot-session-notice-row {
-    padding: 0;
-  }
-
   .bot-session-notice {
     width: calc(100% - 20px);
     max-width: 100%;
+    margin-bottom: 0;
   }
 }
 
