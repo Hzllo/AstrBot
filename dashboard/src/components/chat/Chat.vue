@@ -3132,15 +3132,32 @@ async function stopCurrentSession() {
   color: var(--chat-muted);
 }
 
-/* Level 3: a bot's sessions, text aligned under the bot name. */
+/* Level 3: a bot's sessions, 12px further in than the bot name. */
 .bot-session-item {
-  padding-left: 34px;
+  padding-left: 46px;
 }
 
 .bot-session-item .session-title {
   font-size: 13px;
   font-weight: 400;
-  color: rgba(var(--v-theme-on-surface), 0.8);
+  color: rgba(var(--v-theme-on-surface), 0.7);
+}
+
+/* Guide line under the bot icon ties a bot's sessions to it. */
+.bot-session-item::before {
+  content: "";
+  position: absolute;
+  left: 17.5px;
+  top: -1px;
+  bottom: -1px;
+  width: 1px;
+  background: rgba(var(--v-theme-on-surface), 0.16);
+}
+
+.bot-session-item.active::before {
+  width: 2px;
+  left: 17px;
+  background: rgb(var(--v-theme-primary));
 }
 
 .bot-session-item.active .session-title {

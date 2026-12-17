@@ -226,7 +226,7 @@ const markIconFailed = (event) => {
 }
 
 .dashboard-nav-item--child:not(.v-list-item--active) .dashboard-nav-item__title {
-  color: rgba(var(--v-theme-on-surface), 0.8);
+  color: rgba(var(--v-theme-on-surface), 0.7);
 }
 
 .sidebar-lucide-icon {

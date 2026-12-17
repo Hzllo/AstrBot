@@ -24,8 +24,12 @@ test("a bot's sessions sit one step below the bot name and win over the base tit
   const session = rule(".bot-session-item .session-title");
   assert.match(session, /font-size:\s*13px;/);
   assert.match(session, /font-weight:\s*400;/);
-  assert.match(session, /color:\s*rgba\(var\(--v-theme-on-surface\),\s*0\.8\);/);
+  assert.match(session, /color:\s*rgba\(var\(--v-theme-on-surface\),\s*0\.7\);/);
   assert.match(rule(".bot-session-item.active .session-title"), /font-weight:\s*500;/);
+  // Sessions sit 12px further in than the bot name, joined by a guide line.
+  assert.match(rule(".bot-session-item"), /padding-left:\s*46px;/);
+  assert.match(rule(".bot-session-item::before"), /background:\s*rgba\(var\(--v-theme-on-surface\),\s*0\.16\);/);
+  assert.match(rule(".bot-session-item.active::before"), /width:\s*2px;[\s\S]*background:\s*rgb\(var\(--v-theme-primary\)\);/);
   // The generic title rule has lower specificity, so it cannot undo the step down;
   // no other rule may target session titles more specifically.
   assert.match(rule(".session-title"), /font-size:\s*14px;/);
