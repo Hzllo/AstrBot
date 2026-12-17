@@ -89,6 +89,23 @@ test("Feishu bots from the connection hide their empty App Secret field", () => 
   assert.equal(editorPlatformMetadata(metadata, { type: "lark" }), metadata);
 });
 
+test("Connect Feishu bots hide every connection setting, manual Feishu bots show them", () => {
+  const keys = ["enable", "app_id", "app_secret", "domain", "lark_connection_mode", "webhook_uuid",
+    "lark_encrypt_key", "lark_verification_token"];
+  const metadata = { platform: { items: Object.fromEntries(keys.map((key) => [key, { type: "string" }])) } };
+  const config = { id: "飞书机器人", type: "lark", enable: true, feishu_connection: true,
+    app_id: "cli_x", domain: "https://open.feishu.cn", lark_connection_mode: "socket" };
+  const before = JSON.stringify(config);
+  const items = editorPlatformMetadata(metadata, config).platform.items;
+  const visible = keys.filter((key) => !items[key].invisible);
+  assert.deepEqual(visible, ["enable"]);
+  // Only the display changes: the bot keeps its values, so saving it keeps them.
+  assert.equal(JSON.stringify(config), before);
+  assert.ok(keys.every((key) => !metadata.platform.items[key].invisible));
+  const manual = { ...config, feishu_connection: undefined };
+  assert.equal(editorPlatformMetadata(metadata, manual), metadata);
+});
+
 test("settings of hidden platforms are not shown, others stay", () => {
   const hidden = parseHiddenPlatformTypes(undefined);
   assert.equal(isHiddenPlatformSetting("platform_specific.discord.pre_ack_emoji.enable", hidden), true);

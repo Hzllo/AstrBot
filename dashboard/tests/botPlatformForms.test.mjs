@@ -320,6 +320,34 @@ test("a successful editor rename saves canonical configuration under the origina
   assert.equal(context.initialRouteSnapshot.value, snapshot);
 });
 
+test("saving a Connect Feishu bot keeps its hidden connection settings", async () => {
+  const program = componentScript("../src/components/platform/PlatformEditor.vue");
+  const save = program.statements.find((node) =>
+    ts.isFunctionDeclaration(node) && node.name?.text === "save").getText(program);
+  const bot = { id: "飞书机器人", type: "lark", name: "飞书机器人", enable: false, feishu_connection: true,
+    app_id: "cli_x", app_secret: "", domain: "https://open.feishu.cn", lark_connection_mode: "socket" };
+  const snapshot = JSON.stringify({ simpleBindings: [] });
+  const calls = [];
+  const context = withValidation({
+    canSave: { value: true }, saving: { value: false }, draft: { value: { ...bot } },
+    originalPlatformId: { value: bot.id },
+    initialRouteSnapshot: { value: snapshot }, currentRouteSnapshot: { value: snapshot },
+    initialConfigSnapshot: { value: "" }, boundSessionSet: { value: new Set() },
+    routesReady: { value: false },
+    pluginExtensionApi: { post: async () => assert.fail("only employees are validated by the plugin") },
+    botApi: { update: async (id, config) => {
+      calls.push([id, config]);
+      return { data: { status: "ok" } };
+    } },
+    showError: (error) => assert.fail(error.message), showSuccess: () => {}, emit: () => {},
+    tm: (key) => key,
+  });
+  vm.runInContext(`${save}\nglobalThis.save = save;`, context);
+  await context.save();
+  for (const key of ["app_id", "domain", "lark_connection_mode", "feishu_connection"])
+    assert.equal(calls[0][1][key], bot[key], key);
+});
+
 test("onboarding validates its independent existing-bot save and uses the canonical response", async () => {
   const program = componentScript("../src/components/onboarding/OnboardingPlatform.vue");
   const save = program.statements.find((node) =>

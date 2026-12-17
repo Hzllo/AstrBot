@@ -107,9 +107,22 @@ export function safeAuthorizationUrl(value) {
   }
 }
 
+// Settings a "Connect Feishu" bot takes from the connection: the app, its API
+// address and subscription mode belong to whoever connected Feishu.
+const CONNECTION_FIELDS = [
+  "app_id",
+  "app_secret",
+  "domain",
+  "lark_connection_mode",
+  "webhook_uuid",
+  "lark_encrypt_key",
+  "lark_verification_token",
+];
+
 /**
- * Hide the App Secret field for Feishu bots using the "连接飞书" app, whose secret
- * stays in the backend; other bots keep their metadata unchanged.
+ * Hide the settings a "连接飞书" bot takes from the connection; only the name and
+ * the enable switch stay editable. Values stay in the bot, so saving keeps them.
+ * Other bots keep their metadata unchanged.
  * @param {object | undefined} metadata Platform group metadata.
  * @param {object | undefined} config Bot settings being edited.
  * @returns {object | undefined} Metadata for the editor.
@@ -117,13 +130,16 @@ export function safeAuthorizationUrl(value) {
 export function editorPlatformMetadata(metadata, config) {
   const items = metadata?.platform?.items;
   if (!config?.feishu_connection || !items) return metadata;
+  const hidden = Object.fromEntries(
+    CONNECTION_FIELDS.filter((key) => items[key]).map((key) => [key, { ...items[key], invisible: true }]),
+  );
   return {
     ...metadata,
     platform: {
       ...metadata.platform,
       items: {
         ...items,
-        ...(items.app_secret ? { app_secret: { ...items.app_secret, invisible: true } } : {}),
+        ...hidden,
         // An internal marker, not a choice: turning it off would leave the bot
         // without credentials, so the editor does not show it.
         feishu_connection: { type: "bool", invisible: true },
