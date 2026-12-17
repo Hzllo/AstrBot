@@ -307,9 +307,8 @@ watch(dialog, async (opened, _previous, onCleanup) => {
       const bots = response.data.data?.bots || [];
       botTypes.value = Object.fromEntries(bots.map((bot) => [bot.id, bot.type]));
       // Named bots are shown by name, as on the bot management page.
-      botNames.value = Object.fromEntries(
-        bots.filter((bot) => bot.name).map((bot) => [bot.id, bot.name]),
-      );
+      // Names cover every configured bot, also ones without conversations.
+      botNames.value = response.data.data?.bot_names || {};
     }
   } catch {
     // Platform logos are optional; selection remains available without metadata.

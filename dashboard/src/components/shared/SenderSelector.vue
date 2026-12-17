@@ -298,9 +298,8 @@ watch(dialog, async (opened, _previous, onCleanup) => {
     if (active && response.data.status === "ok") {
       const bots = response.data.data?.bots || [];
       botTypes.value = Object.fromEntries(bots.map((bot) => [bot.id, bot.type]));
-      botNames.value = Object.fromEntries(
-        bots.filter((bot) => bot.name).map((bot) => [bot.id, bot.name]),
-      );
+      // Names cover every configured bot, also ones without conversations.
+      botNames.value = response.data.data?.bot_names || {};
     }
   } catch {
     // Platform logos are optional; selection remains available without metadata.

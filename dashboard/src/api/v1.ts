@@ -1853,7 +1853,10 @@ export const personaApi = {
 
 export const conversationApi = {
   filterOptions() {
-    return typed<{ bots: Array<{ id: string; type: string }> }>(
+    return typed<{
+      bots: Array<{ id: string; type: string; name?: string }>;
+      bot_names?: Record<string, string>;
+    }>(
       openApiV1.getConversationFilterOptions(),
     );
   },

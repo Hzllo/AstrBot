@@ -86,7 +86,7 @@ type ConversationListEntry =
       grouped: boolean;
     };
 
-const { locale } = useI18n();
+const { locale, t } = useI18n();
 const { tm } = useModuleI18n("features/conversation");
 const { tm: platformTm } = useModuleI18n("features/platform");
 const route = useRoute();
@@ -324,11 +324,15 @@ function platformIcon(item: Conversation | BotOption) {
   return getPlatformIcon(platformType);
 }
 
+// The local ChatUI is shown as 用户聊天, like elsewhere, not by its platform ID.
+function botOptionLabel(bot: { id: string; type?: string; name?: string }) {
+  return bot.type === "webchat" || bot.id === "webchat"
+    ? t("core.common.umoSelector.localChat")
+    : platformLabel(bot, platformTm("identity.employeeDefaultName"));
+}
+
 function botLabelForId(id: string) {
-  return platformLabel(
-    availableBots.value.find((bot) => bot.id === id) || { id },
-    platformTm("identity.employeeDefaultName"),
-  );
+  return botOptionLabel(availableBots.value.find((bot) => bot.id === id) || { id });
 }
 
 function formatTimestamp(timestamp?: number) {
@@ -841,7 +845,7 @@ function changePage(nextPage: number) {
               <span v-else class="platform-icon platform-icon--fallback">
                 <Bot :size="15" aria-hidden="true" />
               </span>
-              <span class="robot-id" :title="botOption.id">{{ platformLabel(botOption, platformTm('identity.employeeDefaultName')) }}</span>
+              <span class="robot-id" :title="botOption.id">{{ botOptionLabel(botOption) }}</span>
             </label>
           </div>
           <div v-else class="filter-empty">

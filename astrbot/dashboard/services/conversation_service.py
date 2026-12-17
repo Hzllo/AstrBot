@@ -119,7 +119,7 @@ class ConversationService:
 
         Returns:
             Robot IDs and adapter types that exist in both configuration and
-            conversation history.
+            conversation history, and the names of all configured bots.
         """
         history_platform_ids = set(await self.db_helper.get_conversation_platform_ids())
         configured_platforms = self.core_lifecycle.astrbot_config.get("platform", [])
@@ -143,7 +143,14 @@ class ConversationService:
         ):
             bots.append({"id": "webchat", "type": "webchat"})
 
-        return {"bots": bots}
+        # Pickers name any configured bot, also one without conversation history.
+        bot_names = {
+            str(platform.get("id", "")): str(platform.get("name") or "").strip()
+            or str(platform.get("id", ""))
+            for platform in configured_platforms
+            if platform.get("id")
+        }
+        return {"bots": bots, "bot_names": bot_names}
 
     async def get_conversation_detail(self, data: object) -> dict:
         payload = self._payload(data)

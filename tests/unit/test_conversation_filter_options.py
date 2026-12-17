@@ -35,3 +35,11 @@ async def test_filter_options_name_every_bot_type():
         ("tg-1", "tg-1"),
         ("webchat", None),
     ]
+    # Pickers can name every configured bot, also ones without conversations.
+    assert (await service.get_filter_options())["bot_names"] == {
+        "lark-1": "研发群飞书",
+        "ding-1": "钉钉客服",
+        "emp-1": "QA测试员工",
+        "tg-1": "tg-1",
+        "unused": "no history",
+    }

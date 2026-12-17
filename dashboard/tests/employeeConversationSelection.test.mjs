@@ -100,7 +100,8 @@ async function selector(extra = {}) {
     computed, ref, defineProps: () => props, defineEmits: () => (...event) => events.push(event),
     defineExpose() {}, useI18n: () => ({ t: translate }), onBeforeUnmount() {},
     watch: (...args) => { const stop = watch(...args); stops.push(stop); return stop; },
-    conversationApi: { filterOptions: async () => response({ bots: [{ id: employeeId, type: "feishu_employee" }] }) },
+    // A bot without conversation history is still named from bot_names.
+    conversationApi: { filterOptions: async () => response({ bots: [], bot_names: { [employeeId]: "QA测试员工" } }) },
     sessionApi: { activeUmos: async (params) => {
       requests.push(params);
       return response({ umos: [...infos.map((info) => info.umo), unknown], umo_infos: infos });
@@ -128,6 +129,7 @@ test("employee conversation picker renders human names and types without IDs, wh
   for (const raw of [employeeId, "ou_contact", "oc_group", "ou_unknown", "UMO", "/sid", 'class="copy"'])
     assert.ok(!html.includes(raw), raw);
   assert.equal(app.selectionText.value, "林小舟（华南）");
+  assert.equal(app.botNames.value[employeeId], "QA测试员工");
   app.search.value = "oc_group";
   assert.deepEqual(plain(app.filteredUmos.value), [group]);
   app.toggleUmo(group);
