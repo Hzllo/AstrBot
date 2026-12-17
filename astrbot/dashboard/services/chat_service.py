@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import unquote
 
 from astrbot.core import logger, sp
 from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
@@ -466,6 +467,49 @@ def decode_bot_session_id(session_id: str) -> str | None:
     except (binascii.Error, ValueError):
         return None
     return umo if umo.count(":") >= 2 else None
+
+
+ID_LIKE_NAME = re.compile(r"^(ou|oc|on|om|cli)_[A-Za-z0-9_-]+$")
+
+
+def _readable(name: object) -> str:
+    text = str(name or "").strip()
+    return "" if not text or ID_LIKE_NAME.match(text) else text
+
+
+def bot_session_name(info: dict, bot: dict, senders: list[tuple[str, str]]) -> str:
+    """Name a bot's session by person or group, from data already recorded.
+
+    Uses the alias, the bot's configured reply targets, the automatic name and
+    the senders seen in the session, skipping values that are only Feishu IDs;
+    no platform request is made. Falls back to the recorded name as before.
+    """
+    targets = {
+        str(item.get("id")): item.get("name")
+        for key in ("group_targets", "private_targets")
+        for item in bot.get(key) or []
+        if isinstance(item, dict)
+    }
+    # Employee session IDs are tenant/self/chat/thread, each URL-quoted.
+    parts = [unquote(part) for part in info["umo"].split(":", 2)[-1].split("/")]
+    own_id = parts[1] if len(parts) == 4 else ""
+    # A group is named by its group name, never after one of its members.
+    others = (
+        []
+        if ":GroupMessage:" in info["umo"]
+        else [(sid, name) for sid, name in senders if sid != own_id]
+    )
+    candidates = [
+        info.get("user_alias"),
+        targets.get(parts[2]) if len(parts) == 4 else None,
+        *(targets.get(sid) for sid, _ in others),
+        info.get("auto_name"),
+        *(name for _, name in others),
+    ]
+    return next(
+        (name for name in map(_readable, candidates) if name),
+        str(info.get("user_alias") or info.get("auto_name") or ""),
+    )
 
 
 def conversation_text(content: object) -> str:
@@ -1806,6 +1850,7 @@ class ChatService:
         """
         bots = []
         known = (await sessions.list_active_umos())["umo_infos"]
+        senders = await self._umo_senders([info["umo"] for info in known])
         for bot in self._bot_configs():
             bot_id = str(bot["id"])
             main, _ = await self.db.get_platform_sessions_by_creator_paginated(
@@ -1834,9 +1879,9 @@ class ChatService:
                         {
                             "session_id": encode_bot_session_id(info["umo"]),
                             "umo": info["umo"],
-                            "name": info.get("user_alias")
-                            or info.get("auto_name")
-                            or "",
+                            "name": bot_session_name(
+                                info, bot, senders.get(info["umo"], [])
+                            ),
                             "is_group": ":GroupMessage:" in info["umo"],
                         }
                         for info in known
@@ -1848,6 +1893,24 @@ class ChatService:
                 }
             )
         return bots
+
+    async def _umo_senders(self, umos: list[str]) -> dict[str, list[tuple[str, str]]]:
+        """Return recorded ``(sender_id, sender_name)`` pairs per UMO."""
+        from sqlmodel import select
+
+        from astrbot.core.db.po import UmoSender
+
+        result: dict[str, list[tuple[str, str]]] = {}
+        async with self.db.get_db() as db_session:
+            for start in range(0, len(umos), 400):
+                rows = await db_session.execute(
+                    select(
+                        UmoSender.umo, UmoSender.sender_id, UmoSender.sender_name
+                    ).where(UmoSender.umo.in_(umos[start : start + 400]))
+                )
+                for umo, sender_id, sender_name in rows:
+                    result.setdefault(umo, []).append((sender_id, sender_name))
+        return result
 
     async def stop_session(self, username: str, session_id: str) -> dict:
         if bot_umo := await self.resolve_bot_session_umo(session_id):

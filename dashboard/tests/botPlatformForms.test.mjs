@@ -210,6 +210,7 @@ test("Lark creation uses the connected Feishu app and ignores employee names", a
     // No credentials are entered; the backend takes them from the connection.
     assert.deepEqual(creation[1], {
       id: "custom-lark", type: "lark", enable: false, feishu_connection: true,
+      name: "identity.feishuBotDefaultName",
     });
     assert.equal(form.app.platformMetadata, form.app.metadata.platform_group.metadata);
     assert.equal(form.calls.some(([method]) => method === "validate"), false);

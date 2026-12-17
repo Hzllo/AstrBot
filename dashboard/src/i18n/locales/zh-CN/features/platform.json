@@ -7,7 +7,8 @@
   "identity": {
     "nameLabel": "机器人名称",
     "nameHint": "起一个便于区分的名称，以后可以修改。",
-    "employeeDefaultName": "飞书数字员工"
+    "employeeDefaultName": "飞书数字员工",
+    "feishuBotDefaultName": "飞书机器人"
   },
   "workspace": {
     "listTitle": "机器人",

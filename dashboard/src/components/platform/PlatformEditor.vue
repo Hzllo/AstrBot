@@ -85,7 +85,7 @@
         </div>
 
         <v-text-field
-          v-if="draft.type === 'feishu_employee'"
+          v-if="draft.type === 'feishu_employee' || draft.feishu_connection"
           v-model="draft.name"
           name="bot_name"
           :label="tm('identity.nameLabel')"

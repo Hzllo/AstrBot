@@ -7,7 +7,8 @@
   "identity": {
     "nameLabel": "Имя бота",
     "nameHint": "Выберите имя, чтобы различать ботов. Его можно изменить позже.",
-    "employeeDefaultName": "Цифровой сотрудник Feishu"
+    "employeeDefaultName": "Цифровой сотрудник Feishu",
+    "feishuBotDefaultName": "Бот Feishu"
   },
   "workspace": {
     "listTitle": "Боты",

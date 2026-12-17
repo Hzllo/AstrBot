@@ -1377,7 +1377,13 @@ export default {
         const connectEmployee = this.isFeishuEmployeePlatform;
         const config = await validateBotConfig(
           this.isLarkPlatform
-            ? { ...this.selectedPlatformConfig, feishu_connection: true }
+            ? {
+                ...this.selectedPlatformConfig,
+                feishu_connection: true,
+                name:
+                  String(this.selectedPlatformConfig.name || "").trim() ||
+                  this.tm("identity.feishuBotDefaultName"),
+              }
             : this.selectedPlatformConfig,
           this.tm("messages.platformUpdateFailed"),
         );

@@ -110,13 +110,21 @@ export function safeAuthorizationUrl(value) {
  * @returns {object | undefined} Metadata for the editor.
  */
 export function editorPlatformMetadata(metadata, config) {
-  const secret = metadata?.platform?.items?.app_secret;
-  if (!config?.feishu_connection || !secret) return metadata;
+  const items = metadata?.platform?.items;
+  if (!config?.feishu_connection || !items) return metadata;
   return {
     ...metadata,
     platform: {
       ...metadata.platform,
-      items: { ...metadata.platform.items, app_secret: { ...secret, invisible: true } },
+      items: {
+        ...items,
+        ...(items.app_secret ? { app_secret: { ...items.app_secret, invisible: true } } : {}),
+        // An internal marker, not a choice: turning it off would leave the bot
+        // without credentials, so the editor does not show it.
+        feishu_connection: { type: "bool", invisible: true },
+        // The name has its own field above the settings.
+        name: { type: "string", invisible: true },
+      },
     },
   };
 }

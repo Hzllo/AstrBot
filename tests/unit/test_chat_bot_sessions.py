@@ -243,3 +243,42 @@ async def test_existing_session_reply_is_relayed_and_failure_is_shown(database):
     await run_reply()
     (error,) = [frame["data"] for frame in frames if frame["type"] == "error"]
     assert "回复未能发到外部平台" in error["message"]
+
+
+def test_bot_sessions_are_named_by_person_or_group_not_feishu_ids():
+    from astrbot.dashboard.services.chat_service import bot_session_name
+
+    bot = {
+        "group_targets": [{"id": "oc_group", "name": "城配研发小组"}],
+        "private_targets": [{"id": "ou_peer", "name": "胡泽林"}],
+    }
+    private = "研发群:FriendMessage:tenant/ou_self/oc_p2p/"
+    group = "研发群:GroupMessage:tenant/ou_self/oc_group/"
+    # A recorded name that is only an open_id is replaced by the reply target name.
+    assert (
+        bot_session_name(
+            {"umo": private, "auto_name": "ou_8aba44ff"},
+            bot,
+            [("ou_self", "自己"), ("ou_peer", "")],
+        )
+        == "胡泽林"
+    )
+    # Without a configured target, the other person's recorded name is used.
+    assert (
+        bot_session_name(
+            {"umo": private, "auto_name": "ou_x"}, {}, [("ou_peer", "张三")]
+        )
+        == "张三"
+    )
+    # Groups use the group target name, never a member's name.
+    assert (
+        bot_session_name({"umo": group, "auto_name": ""}, bot, [("ou_peer", "张三")])
+        == "城配研发小组"
+    )
+    assert (
+        bot_session_name({"umo": group, "auto_name": ""}, {}, [("ou_peer", "张三")])
+        == ""
+    )
+    # Aliases win, and with nothing readable the recorded name stays as it was.
+    assert bot_session_name({"umo": private, "user_alias": "老板"}, bot, []) == "老板"
+    assert bot_session_name({"umo": private, "auto_name": "ou_x"}, {}, []) == "ou_x"
