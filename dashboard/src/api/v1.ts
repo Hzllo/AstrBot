@@ -227,6 +227,7 @@ export interface ChatBotSession {
 
 export interface ChatBot {
   bot_id: string;
+  name: string;
   type: string;
   enable: boolean;
   main_session_id: string;

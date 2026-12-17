@@ -107,7 +107,7 @@ async function selector(extra = {}) {
     } },
   });
   const binding = vm.runInContext(`${selectorSource.script}\n;({ t, dialog, draft, infos, search, mode, manual, manualError, loading, failed,
-    visibleLimit, botTypes, selectedValues, selectionText, filteredUmos, sessionName, loadUmos, openDialog, toggleUmo, addManual, confirmSelection, emit })`, context);
+    visibleLimit, botTypes, botNames, selectedValues, selectionText, filteredUmos, sessionName, loadUmos, openDialog, toggleUmo, addManual, confirmSelection, emit })`, context);
   binding.openDialog();
   await settle();
   return { ...binding, props, events, requests,

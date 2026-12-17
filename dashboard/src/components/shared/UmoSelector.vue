@@ -64,7 +64,7 @@
                 <v-list-item v-for="umo in draft" :key="umo" class="py-2">
                   <UmoDisplay
                     :umo="umo"
-                    :platform="employeeBotName"
+                    :platform="employeeBotName || botNames[umo.split(':')[0]] || ''"
                     :platform-type="botTypes[umo.split(':')[0]] || ''"
                     :auto-name="employeeBotName ? '' : infos[umo]?.auto_name || ''"
                     :user-alias="employeeBotName ? '' : infos[umo]?.user_alias || ''"
@@ -186,7 +186,7 @@
                     </template>
                     <UmoDisplay
                       :umo="umo"
-                      :platform="employeeBotName"
+                      :platform="employeeBotName || botNames[umo.split(':')[0]] || ''"
                       :platform-type="botTypes[umo.split(':')[0]] || ''"
                       :auto-name="employeeBotName ? '' : infos[umo]?.auto_name || ''"
                       :user-alias="employeeBotName ? '' : infos[umo]?.user_alias || ''"
@@ -291,6 +291,7 @@ const manualError = ref("");
 const loading = ref(false);
 const failed = ref(false);
 const visibleLimit = ref(50);
+const botNames = ref({});
 const botTypes = ref({});
 let loadVersion = 0;
 
@@ -303,8 +304,11 @@ watch(dialog, async (opened, _previous, onCleanup) => {
   try {
     const response = await conversationApi.filterOptions();
     if (active && response.data.status === "ok") {
-      botTypes.value = Object.fromEntries(
-        (response.data.data?.bots || []).map((bot) => [bot.id, bot.type]),
+      const bots = response.data.data?.bots || [];
+      botTypes.value = Object.fromEntries(bots.map((bot) => [bot.id, bot.type]));
+      // Named bots are shown by name, as on the bot management page.
+      botNames.value = Object.fromEntries(
+        bots.filter((bot) => bot.name).map((bot) => [bot.id, bot.name]),
       );
     }
   } catch {

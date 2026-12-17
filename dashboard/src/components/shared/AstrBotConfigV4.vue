@@ -7,6 +7,7 @@ import TemplateListEditor from './TemplateListEditor.vue'
 import PersonaQuickPreview from './PersonaQuickPreview.vue'
 import { useI18n, useModuleI18n } from '@/i18n/composables'
 import { useConfigTextResolver } from '@/composables/useConfigTextResolver'
+import { isHiddenPlatformSetting } from '@/utils/platformTemplates.mjs'
 
 
 const props = defineProps({
@@ -157,6 +158,7 @@ function saveEditedContent() {
 }
 
 function shouldShowItem(itemMeta, itemKey) {
+  if (isHiddenPlatformSetting(itemKey)) return false
   if (itemMeta?.condition) {
     for (const [conditionKey, expectedValue] of Object.entries(itemMeta.condition)) {
       const actualValue = getValueBySelector(props.iterable, conditionKey)

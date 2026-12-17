@@ -94,7 +94,7 @@
   },
   "createDialog": {
     "step1Title": "Choose Platform Category",
-    "step1Hint": "Where do you want to connect the bot? e.g. QQ, WeCom, Feishu, Discord, Telegram.",
+    "step1Hint": "Where do you want to connect the bot? e.g. Feishu, WeCom, DingTalk, Telegram.",
     "platformTypeLabel": "Platform Category",
     "platformTooltips": {
       "qq_official": "QQ's official bot platform. Supports private chats, joining QQ group chats (you only need to be the group owner), Markdown rendering in QQ, and one-click QR setup.",

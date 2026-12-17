@@ -21,6 +21,18 @@ export const HIDDEN_PLATFORM_TYPES = parseHiddenPlatformTypes(
   import.meta.env?.VITE_HAULBOT_HIDDEN_PLATFORM_TYPES,
 );
 
+/**
+ * Whether a config item only applies to a platform hidden in this build, such as
+ * `platform_specific.discord.pre_ack_emoji.enable`. The setting itself stays.
+ * @param {string} key Config item key.
+ * @param {Set<string>} hidden Hidden platform types.
+ * @returns {boolean} True when the item should not be shown.
+ */
+export function isHiddenPlatformSetting(key, hidden = HIDDEN_PLATFORM_TYPES) {
+  const match = /^platform_specific\.([^.]+)\./.exec(String(key || ""));
+  return Boolean(match && hidden.has(match[1]));
+}
+
 export function platformTypeOptions(templates, displayNames = {}, hidden = new Set()) {
   return Object.entries(templates || {})
     .filter(([value, template]) => !hidden.has(template?.type || value))

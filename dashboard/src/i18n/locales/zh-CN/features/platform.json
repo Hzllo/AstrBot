@@ -94,7 +94,7 @@
   },
   "createDialog": {
     "step1Title": "选择消息平台类别",
-    "step1Hint": "想把机器人接入到哪里？如 QQ、企业微信、飞书、Discord、Telegram 等。",
+    "step1Hint": "想把机器人接入到哪里？如飞书、企业微信、钉钉、Telegram 等。",
     "platformTypeLabel": "消息平台类别",
     "platformTooltips": {
       "qq_official": "QQ 官方机器人平台，支持私聊、拉入 QQ 群聊（只需要群主身份），支持 QQ 内 Markdown 渲染。一键扫码创建。",

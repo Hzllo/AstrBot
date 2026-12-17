@@ -94,7 +94,7 @@
   },
   "createDialog": {
     "step1Title": "Выберите мессенджер",
-    "step1Hint": "Куда вы хотите подключить бота? (QQ, Telegram, Discord, WeChat и др.)",
+    "step1Hint": "Куда вы хотите подключить бота? (Feishu, WeCom, DingTalk, Telegram и др.)",
     "platformTypeLabel": "Платформа",
     "platformTooltips": {
       "qq_official": "Официальная платформа ботов QQ. Поддерживает личные сообщения, добавление в группы QQ (достаточно быть владельцем группы), Markdown в QQ и создание одним сканированием QR-кода.",

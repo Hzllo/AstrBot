@@ -94,7 +94,7 @@
   },
   "createDialog": {
     "step1Title": "メッセージプラットフォームのカテゴリを選択",
-    "step1Hint": "ボットをどこに接続しますか？例：QQ、WeCom、Feishu、Discord、Telegram など。",
+    "step1Hint": "ボットをどこに接続しますか？例：Feishu、WeCom、DingTalk、Telegram など。",
     "platformTypeLabel": "メッセージプラットフォームのカテゴリ",
     "platformTooltips": {
       "qq_official": "QQ 公式ボットプラットフォームです。プライベートチャットと QQ グループへの追加（グループオーナー権限のみ必要）に対応し、QQ 内で Markdown をレンダリングできます。QR コードをスキャンして簡単に作成できます。",

@@ -1824,6 +1824,9 @@ class ChatService:
             bots.append(
                 {
                     "bot_id": bot_id,
+                    # The name shown on the bot management page; empty for bots
+                    # that are shown by their ID there.
+                    "name": str(bot.get("name") or "").strip(),
                     "type": bot.get("type", ""),
                     "enable": bool(bot.get("enable", False)),
                     "main_session_id": main_session_id,

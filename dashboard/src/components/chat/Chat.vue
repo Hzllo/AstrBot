@@ -268,7 +268,7 @@
                   :aria-expanded="!collapsedBots[bot.bot_id]"
                   @click="collapsedBots[bot.bot_id] = !collapsedBots[bot.bot_id]"
                 >
-                  <span>{{ bot.bot_id }}</span>
+                  <span>{{ botLabel(bot) }}</span>
                   <ChevronRight
                     v-if="collapsedBots[bot.bot_id]"
                     :size="16"
@@ -1208,20 +1208,98 @@ const currentSession = computed(
 const sessionProject = computed(() =>
   currSessionId.value ? sessionProjects[currSessionId.value] : null,
 );
+const bots = ref<ChatBot[]>([]);
+const botsExpanded = ref(true);
+const botsLoaded = ref(false);
+const botsError = ref(false);
+const collapsedBots = reactive<Record<string, boolean>>({});
+
+interface BotSidebarItem {
+  sessionId: string;
+  name: string;
+  botName: string;
+  relay: boolean;
+  platform: string;
+}
+
+const KNOWN_BOT_PLATFORMS = new Set([
+  "lark",
+  "feishu_employee",
+  "dingtalk",
+  "wecom",
+  "wecom_ai_bot",
+  "weixin_oc",
+  "weixin_official_account",
+  "telegram",
+]);
+
+// Same label as the bot management page: its name, or its ID when it has none.
+function botLabel(bot: ChatBot) {
+  return bot.name || bot.bot_id;
+}
+
+function botSidebarItems(bot: ChatBot): BotSidebarItem[] {
+  const botName = botLabel(bot);
+  const platform = tm(
+    `bots.platforms.${KNOWN_BOT_PLATFORMS.has(bot.type) ? bot.type : "other"}`,
+  );
+  return [
+    {
+      sessionId: bot.main_session_id,
+      name: tm("bots.mainSession"),
+      botName,
+      relay: false,
+      platform,
+    },
+    ...bot.sessions.map((session) => ({
+      sessionId: session.session_id,
+      name: session.name || tm("bots.unnamedSession"),
+      botName,
+      relay: true,
+      platform,
+    })),
+  ];
+}
+
+
+const currentBotSession = computed(() => {
+  for (const bot of bots.value) {
+    const item = botSidebarItems(bot).find(
+      (entry) => entry.sessionId === currSessionId.value,
+    );
+    if (item) return item;
+  }
+  return null;
+});
+
+// Bot sessions answer with the bot's own model; the header hides the picker.
+watch(
+  () => Boolean(currentBotSession.value),
+  (botSession) => {
+    chatHeader.botSession = botSession;
+  },
+  { immediate: true },
+);
+
 const sidebarSessions = computed(() => {
   const current = currentSession.value;
+  // Bot sessions are listed only in the Bots group.
   if (
     current &&
     !sessionProject.value &&
+    current.platform_id === "webchat" &&
     !sessions.value.some((session) => session.session_id === current.session_id)
   ) {
     return [current, ...sessions.value];
   }
   return sessions.value;
 });
-const currentSessionTitle = computed(() =>
-  currentSession.value ? sessionTitle(currentSession.value) : "",
-);
+const currentSessionTitle = computed(() => {
+  if (currentBotSession.value) {
+    return `${currentBotSession.value.botName} · ${currentBotSession.value.name}`;
+  }
+  return currentSession.value ? sessionTitle(currentSession.value) : "";
+});
 const selectedProject = computed(
   () =>
     projects.value.find(
@@ -1845,70 +1923,6 @@ watch(projectDialogOpen, (open) => {
     savingProject.value = false;
   }
 });
-
-const bots = ref<ChatBot[]>([]);
-const botsExpanded = ref(true);
-const botsLoaded = ref(false);
-const botsError = ref(false);
-const collapsedBots = reactive<Record<string, boolean>>({});
-
-interface BotSidebarItem {
-  sessionId: string;
-  name: string;
-  relay: boolean;
-  platform: string;
-}
-
-const KNOWN_BOT_PLATFORMS = new Set([
-  "lark",
-  "feishu_employee",
-  "dingtalk",
-  "wecom",
-  "wecom_ai_bot",
-  "weixin_oc",
-  "weixin_official_account",
-  "telegram",
-]);
-
-function botSidebarItems(bot: ChatBot): BotSidebarItem[] {
-  const platform = tm(
-    `bots.platforms.${KNOWN_BOT_PLATFORMS.has(bot.type) ? bot.type : "other"}`,
-  );
-  return [
-    {
-      sessionId: bot.main_session_id,
-      name: tm("bots.mainSession"),
-      relay: false,
-      platform,
-    },
-    ...bot.sessions.map((session) => ({
-      sessionId: session.session_id,
-      name: session.name || tm("bots.unnamedSession"),
-      relay: true,
-      platform,
-    })),
-  ];
-}
-
-
-const currentBotSession = computed(() => {
-  for (const bot of bots.value) {
-    const item = botSidebarItems(bot).find(
-      (entry) => entry.sessionId === currSessionId.value,
-    );
-    if (item) return item;
-  }
-  return null;
-});
-
-// Bot sessions answer with the bot's own model; the header hides the picker.
-watch(
-  () => Boolean(currentBotSession.value),
-  (botSession) => {
-    chatHeader.botSession = botSession;
-  },
-  { immediate: true },
-);
 
 async function loadBots() {
   botsError.value = false;

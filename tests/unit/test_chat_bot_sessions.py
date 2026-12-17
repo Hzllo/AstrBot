@@ -32,7 +32,12 @@ def make_service(database, platform=None):
         astrbot_config={
             "platform": [
                 {"id": "webchat", "type": "webchat"},
-                {"id": "研发群", "type": "feishu_employee", "enable": True},
+                {
+                    "id": "研发群",
+                    "name": "QA测试员工",
+                    "type": "feishu_employee",
+                    "enable": True,
+                },
             ]
         },
         platform_manager=SimpleNamespace(
@@ -66,7 +71,8 @@ async def test_bot_sessions_run_as_the_bot_and_keep_main_history_local(
         )
     )
     (bot,) = await service.list_bot_sessions("owner", sessions)
-    assert bot["bot_id"] == "研发群"
+    # The sidebar shows the name from the bot management page, not the ID.
+    assert bot["bot_id"] == "研发群" and bot["name"] == "QA测试员工"
     assert bot["sessions"] == [
         {
             "session_id": encode_bot_session_id(GROUP),

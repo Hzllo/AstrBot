@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   DEFAULT_HIDDEN_PLATFORM_TYPES,
   editorPlatformMetadata,
+  isHiddenPlatformSetting,
   hasPlatformTemplate,
   parseHiddenPlatformTypes,
   platformTypeOptions,
@@ -80,4 +81,12 @@ test("Feishu bots from the connection hide their empty App Secret field", () => 
   assert.equal(hidden.platform.items.app_secret.invisible, true);
   assert.equal(metadata.platform.items.app_secret.invisible, undefined);
   assert.equal(editorPlatformMetadata(metadata, { type: "lark" }), metadata);
+});
+
+test("settings of hidden platforms are not shown, others stay", () => {
+  const hidden = parseHiddenPlatformTypes(undefined);
+  assert.equal(isHiddenPlatformSetting("platform_specific.discord.pre_ack_emoji.enable", hidden), true);
+  assert.equal(isHiddenPlatformSetting("platform_specific.lark.pre_ack_emoji.enable", hidden), false);
+  assert.equal(isHiddenPlatformSetting("platform_specific.discord.pre_ack_emoji.enable", new Set()), false);
+  assert.equal(isHiddenPlatformSetting("provider_settings.enable", hidden), false);
 });
