@@ -63,7 +63,6 @@
       </section>
     </div>
 
-    <VirtualPersonCard />
 
     <v-dialog v-model="showComputerAccessDialog" max-width="540">
       <v-card>
@@ -111,7 +110,6 @@
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import OverviewStatus from '@/components/overview/OverviewStatus.vue';
 import OverviewSystemStats from '@/components/overview/OverviewSystemStats.vue';
-import VirtualPersonCard from '@/components/overview/VirtualPersonCard.vue';
 import TmsAccountCard from '@/components/overview/TmsAccountCard.vue';
 import TmsProviderNotice from '@/components/overview/TmsProviderNotice.vue';
 import MemoryNotice from '@/components/overview/MemoryNotice.vue';

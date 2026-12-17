@@ -13,6 +13,7 @@
         {{ tm('employee.sharedReauthorizationHint') }}
       </v-alert>
     </section>
+    <VirtualPersonCard />
     <p class="text-body-2 text-medium-emphasis mt-4">{{ tm('employee.botSettingsHint') }}</p>
     <p class="text-body-2 text-medium-emphasis mt-2">{{ tm('employee.leaveHint') }}</p>
   </div>
@@ -20,6 +21,7 @@
 
 <script setup lang="ts">
 import FeishuEmployeeAuthorization from '@/components/platform/FeishuEmployeeAuthorization.vue';
+import VirtualPersonCard from '@/components/overview/VirtualPersonCard.vue';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 
 const { t } = useI18n();
