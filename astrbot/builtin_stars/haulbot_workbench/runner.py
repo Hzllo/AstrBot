@@ -12,6 +12,7 @@ import inspect
 import json
 import os
 import secrets
+import subprocess
 import sys
 from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
@@ -331,6 +332,8 @@ class AppRunner:
             "HAULBOT_APP_ARGS": json.dumps(args or {}, ensure_ascii=False),
             "PYTHONPATH": str(app_dir),
             "PYTHONIOENCODING": "utf-8",
+            "PYTHONUTF8": "1",
+            "PYTHONNOUSERSITE": "1",
         }
         try:
             process = await asyncio.create_subprocess_exec(
@@ -340,6 +343,8 @@ class AppRunner:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                # No console window per run on Windows; 0 elsewhere.
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             try:
                 stdout, stderr, _ = await asyncio.wait_for(

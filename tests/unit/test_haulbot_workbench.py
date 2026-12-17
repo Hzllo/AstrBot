@@ -335,9 +335,14 @@ async def test_scripts_get_only_runtime_environment(plugin, monkeypatch):
     )["app_id"]
     result = await plugin.runner.run_script(app_id, "env.py")
     assert "HAULBOT_SECRET_SETTING" not in result["output"]
-    assert {"LANG", "PATH", "HAULBOT_APP_TOKEN", "HAULBOT_APP_ENDPOINT"} <= set(
-        result["output"]
-    )
+    assert {
+        "LANG",
+        "PATH",
+        "HAULBOT_APP_TOKEN",
+        "HAULBOT_APP_ENDPOINT",
+        "PYTHONUTF8",
+        "PYTHONNOUSERSITE",
+    } <= set(result["output"])
 
 
 @pytest.mark.asyncio
