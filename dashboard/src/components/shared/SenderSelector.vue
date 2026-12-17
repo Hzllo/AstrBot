@@ -70,7 +70,8 @@
                   />
                   <span>
                     {{
-                      known[id]?.platform || t("core.common.list.senderUnknown")
+                      platformLabel(known[id]?.platform) ||
+                      t("core.common.list.senderUnknown")
                     }}
                   </span>
                 </div>
@@ -177,7 +178,7 @@
                         botTypes[sender.platform] || sender.platform
                       "
                     />
-                    <span>{{ sender.platform }}</span>
+                    <span>{{ platformLabel(sender.platform) }}</span>
                   </div>
                   <template #append>
                     <HoverCopyButton :text="sender.sender_id" />
@@ -262,6 +263,13 @@ const { t } = useI18n();
 const dialog = ref(false);
 const draft = ref([]);
 const search = ref("");
+// The local ChatUI platform is shown by what people call it, not its technical ID.
+function platformLabel(platform) {
+  return platform === "webchat"
+    ? t("core.common.umoSelector.localChat")
+    : platform;
+}
+
 const known = ref({});
 const suggestions = ref([]);
 const loading = ref(false);

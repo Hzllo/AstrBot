@@ -114,7 +114,7 @@
     "title": "ボット",
     "loadFailed": "ボット一覧の読み込みに失敗しました",
     "empty": "ボットはまだありません",
-    "mainSession": "メインセッション",
+    "mainSession": "ユーザーチャット",
     "localOnly": "ローカルのみ",
     "unnamedSession": "名前のないセッション",
     "localNotice": "ローカルのみ：ここでの返信は ChatUI にのみ残り、Feishu には送信されません。",

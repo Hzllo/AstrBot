@@ -17,6 +17,7 @@ from astrbot.core.db import BaseDatabase
 from astrbot.core.memory.identity import MemoryIdentityStore, parse_memory_identity
 from astrbot.core.provider.tms_managed import TmsProviderStore, parse_model_provider
 from astrbot.core.utils.auth_password import (
+    DEFAULT_DASHBOARD_PASSWORD,
     is_default_dashboard_password,
     is_md5_dashboard_password,
     validate_dashboard_password,
@@ -367,7 +368,7 @@ class AuthService:
 
         if not login_verified:
             await asyncio.sleep(3)
-            if req_password == "astrbot":
+            if req_password == DEFAULT_DASHBOARD_PASSWORD:
                 return self.error(DEFAULT_PASSWORD_LOGIN_FAILURE_MESSAGE)
             if is_md5_dashboard_password(password):
                 return self.error(MD5_PASSWORD_LOGIN_FAILURE_MESSAGE)
@@ -415,7 +416,6 @@ class AuthService:
         )
         if (
             storage_upgraded
-            and username == "astrbot"
             and is_default_dashboard_password(password)
             and not self.demo_mode
         ):
@@ -781,9 +781,7 @@ class AuthService:
         if not storage_upgraded:
             return False
 
-        return dashboard_config.get(
-            "username"
-        ) == "astrbot" and is_default_dashboard_password(
+        return is_default_dashboard_password(
             dashboard_config.get("pbkdf2_password", "")
         )
 

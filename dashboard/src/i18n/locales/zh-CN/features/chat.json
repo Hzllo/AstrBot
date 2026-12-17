@@ -114,7 +114,7 @@
     "title": "机器人",
     "loadFailed": "机器人列表加载失败",
     "empty": "暂无机器人",
-    "mainSession": "主会话",
+    "mainSession": "用户聊天",
     "localOnly": "仅本机",
     "unnamedSession": "未命名会话",
     "localNotice": "仅本机：这里的回复只留在 ChatUI，不会发到飞书。",

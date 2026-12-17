@@ -23,6 +23,7 @@ from astrbot.core.platform.astr_message_event import (
     MessageSesion,
 )
 from astrbot.core.platform.message_session import MessageSession
+from astrbot.core.umo_alias import LOCAL_CHAT_NAME
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 from ...register import register_platform_adapter
@@ -258,7 +259,8 @@ class WebChatAdapter(Platform):
 
         abm = AstrBotMessage()
         abm.self_id = "webchat"
-        abm.sender = MessageMember(username, username)
+        # The account name is technical; people see the chat as "用户聊天".
+        abm.sender = MessageMember(username, LOCAL_CHAT_NAME)
 
         abm.type = MessageType.FRIEND_MESSAGE
 

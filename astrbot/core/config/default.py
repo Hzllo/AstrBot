@@ -244,7 +244,7 @@ DEFAULT_CONFIG = {
         "internal_keywords": {"enable": True, "extra_keywords": []},
         "baidu_aip": {"enable": False, "app_id": "", "api_key": "", "secret_key": ""},
     },
-    "admins_id": ["astrbot"],
+    "admins_id": ["haulbot"],
     "t2i": False,
     "t2i_word_threshold": 150,
     "t2i_strategy": "remote",
@@ -255,7 +255,7 @@ DEFAULT_CONFIG = {
     "no_proxy": ["localhost", "127.0.0.1", "::1", "10.*", "192.168.*"],
     "dashboard": {
         "enable": True,
-        "username": "astrbot",
+        "username": "haulbot",
         "password": "",
         "pbkdf2_password": "",
         "password_storage_upgraded": False,

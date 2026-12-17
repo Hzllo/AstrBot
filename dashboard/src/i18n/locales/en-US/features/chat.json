@@ -114,7 +114,7 @@
     "title": "Bots",
     "loadFailed": "Failed to load bots",
     "empty": "No bots yet",
-    "mainSession": "Main session",
+    "mainSession": "User chat",
     "localOnly": "Local only",
     "unnamedSession": "Unnamed session",
     "localNotice": "Local only: replies here stay in ChatUI and are not sent to Feishu.",

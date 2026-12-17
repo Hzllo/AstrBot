@@ -126,11 +126,8 @@ class StatService:
         if not storage_upgraded:
             return False
 
-        username = self.config["dashboard"]["username"]
         password = get_dashboard_password_hash(self.config, upgraded=True)
-        return (
-            username == "astrbot" and is_default_dashboard_password(password)
-        ) and not DEMO_MODE
+        return is_default_dashboard_password(password) and not DEMO_MODE
 
     async def get_version(self) -> dict:
         # Local password hints only matter while the local emergency login is open.

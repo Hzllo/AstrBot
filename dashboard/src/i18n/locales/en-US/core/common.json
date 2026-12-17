@@ -96,6 +96,7 @@
     "unknownTemplate": "Template not specified"
   },
   "umoSelector": {
+    "localChat": "User chat",
     "group": "Group chat",
     "private": "Private chat",
     "employee": {

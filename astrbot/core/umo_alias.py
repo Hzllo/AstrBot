@@ -3,6 +3,8 @@ from typing import Any
 from astrbot.core.db.po import UmoAlias
 
 MAX_UMO_NAME_LENGTH = 255
+LOCAL_CHAT_NAME = "用户聊天"
+"""Display name of the local user's own ChatUI chats, instead of the account name."""
 
 
 def normalize_umo_name(name: Any) -> str:
@@ -21,6 +23,15 @@ def parse_umo(umo: Any) -> dict[str, str]:
     }
 
 
+def is_local_chat_umo(umo: Any) -> bool:
+    """Whether a UMO is a ChatUI chat of the local user (plain or a bot's main session).
+
+    ChatUI session IDs start with the platform ID, as in ``webchat!user!id``.
+    """
+    parts = str(umo or "").split(":", 2)
+    return len(parts) == 3 and parts[2].startswith(f"{parts[0]}!")
+
+
 def get_event_auto_name(event: Any, *, fallback_to_id: bool = True) -> str:
     """Resolve an automatic display name from inbound event metadata.
 
@@ -31,6 +42,11 @@ def get_event_auto_name(event: Any, *, fallback_to_id: bool = True) -> str:
     Returns:
         Normalized group or sender name, an optional ID fallback, or an empty string.
     """
+    if is_local_chat_umo(getattr(event, "unified_msg_origin", "")):
+        return LOCAL_CHAT_NAME
+    if getattr(event, "get_platform_name", lambda: "")() == "webchat":
+        # A bot's existing session typed in ChatUI keeps the name recorded from the platform.
+        return ""
     group_id = event.get_group_id() if hasattr(event, "get_group_id") else ""
     message_obj = getattr(event, "message_obj", None)
     group = getattr(message_obj, "group", None)
@@ -61,7 +77,11 @@ def get_umo_display_name(
 
 
 def serialize_umo_alias(alias: UmoAlias | None, umo: str) -> dict[str, str]:
-    auto_name = normalize_umo_name(alias.auto_name if alias else "")
+    auto_name = (
+        LOCAL_CHAT_NAME
+        if is_local_chat_umo(umo)
+        else normalize_umo_name(alias.auto_name if alias else "")
+    )
     user_alias = normalize_umo_name(alias.user_alias if alias else "")
     return {
         "auto_name": auto_name,
