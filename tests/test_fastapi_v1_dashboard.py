@@ -2107,10 +2107,11 @@ async def test_v1_provider_update_keeps_dashboard_id_rename_behavior(
 
 
 @pytest.mark.asyncio
-async def test_v1_create_source_provider_strips_reasoning_metadata(
+async def test_v1_create_chat_model_is_rejected_for_tms_managed_models(
     asgi_client: httpx.AsyncClient,
     fake_core_lifecycle,
 ):
+    providers_before = list(fake_core_lifecycle.astrbot_config["provider"])
     response = await asgi_client.post(
         "/api/v1/providers",
         json={
@@ -2119,17 +2120,14 @@ async def test_v1_create_source_provider_strips_reasoning_metadata(
                 "provider_source_id": "openai-source",
                 "model": "gpt-4o-mini",
                 "enable": True,
-                "reasoning": True,
             }
         },
         headers=_jwt_headers(),
     )
 
-    assert response.status_code == 200
-    assert response.json()["status"] == "ok"
-    provider = fake_core_lifecycle.astrbot_config["provider"][-1]
-    assert provider["id"] == "gpt-source-model"
-    assert "reasoning" not in provider
+    assert response.json()["status"] == "error"
+    assert "TMS" in response.json()["message"]
+    assert fake_core_lifecycle.astrbot_config["provider"] == providers_before
 
 
 @pytest.mark.asyncio

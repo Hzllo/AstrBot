@@ -12,26 +12,6 @@
       {{ t('guide.editProviderStep') }}
       <small>{{ selectedProviderSource.id }}</small>
     </v-btn>
-    <ProviderSourceDialog
-      v-else
-      :source-types="availableSourceTypes"
-      :tm="tm"
-      @select="configureSource"
-    >
-      <template #activator="{ props: activatorProps }">
-        <v-btn
-          v-bind="activatorProps"
-          class="model-step onboarding-action-card"
-          prepend-icon="mdi-plus"
-          variant="text"
-          rounded="lg"
-          :loading="initializing"
-          :disabled="disabled || loadingModels || !availableSourceTypes.length"
-        >
-          {{ t('guide.addProviderStep') }}
-        </v-btn>
-      </template>
-    </ProviderSourceDialog>
 
     <v-dialog
       v-model="modelOpen"
@@ -179,23 +159,6 @@
           </div>
         </v-card-text>
         <v-card-actions class="source-dialog-actions">
-          <ProviderSourceDialog
-            v-if="selectedProviderSource"
-            :source-types="availableSourceTypes"
-            :tm="tm"
-            @select="configureSource"
-          >
-            <template #activator="{ props: activatorProps }">
-              <v-btn
-                v-bind="activatorProps"
-                prepend-icon="mdi-swap-horizontal"
-                variant="text"
-                :disabled="savingSource || !availableSourceTypes.length"
-              >
-                {{ t('guide.switchProvider') }}
-              </v-btn>
-            </template>
-          </ProviderSourceDialog>
           <v-spacer />
           <v-btn variant="text" :disabled="savingSource" @click="sourceOpen = false">
             {{ common('cancel') }}
@@ -215,7 +178,6 @@ import { configProfileApi, providerApi } from '@/api/v1';
 import { useModuleI18n } from '@/i18n/composables';
 import { useProviderSources } from '@/composables/useProviderSources';
 import ProviderModelsPanel from '@/components/provider/ProviderModelsPanel.vue';
-import ProviderSourceDialog from '@/components/provider/ProviderSourceDialog.vue';
 import AstrBotConfig from '@/components/shared/AstrBotConfig.vue';
 
 defineProps<{ disabled?: boolean }>();

@@ -355,16 +355,6 @@
             {{ sharedTm("providerSelector.noProviders") }}
           </div>
 
-          <v-divider class="provider-menu-divider" />
-          <v-btn
-            block
-            prepend-icon="mdi-plus"
-            variant="text"
-            class="provider-create-button"
-            @click="openProviderDrawer"
-          >
-            {{ sharedTm("providerSelector.createProvider") }}
-          </v-btn>
         </div>
       </v-card>
     </v-menu>
@@ -394,29 +384,6 @@
       <span>{{ providerTm("dialogs.config.editTitle") }}</span>
     </v-tooltip>
   </div>
-
-  <v-overlay
-    v-model="providerDrawer"
-    class="provider-drawer-overlay"
-    location="right"
-    transition="slide-x-reverse-transition"
-    :scrim="true"
-    @click:outside="closeProviderDrawer"
-  >
-    <v-card class="provider-drawer-card" elevation="12">
-      <div class="provider-drawer-header">
-        <v-btn icon variant="text" @click="closeProviderDrawer">
-          <v-icon>mdi-close</v-icon>
-        </v-btn>
-      </div>
-      <div class="provider-drawer-content">
-        <ProviderChatCompletionPanel
-          v-if="providerType === 'chat_completion'"
-        />
-        <ProviderPage v-else :default-tab="providerType" />
-      </div>
-    </v-card>
-  </v-overlay>
 
   <v-dialog v-model="showProviderEditDialog" width="700">
     <v-card>
@@ -462,8 +429,6 @@ import { useDisplay } from "vuetify";
 import { providerApi } from "@/api/v1";
 import AstrBotConfig from "@/components/shared/AstrBotConfig.vue";
 import { useProviderModelConfigDialog } from "@/composables/useProviderModelConfigDialog";
-import ProviderChatCompletionPanel from "@/components/provider/ProviderChatCompletionPanel.vue";
-import ProviderPage from "@/views/ProviderPage.vue";
 import { useModuleI18n } from "@/i18n/composables";
 import { useToast } from "@/utils/toast";
 import {
@@ -533,7 +498,6 @@ const PROVIDER_ROW_HEIGHT = 56;
 const SOURCE_HEADER_HEIGHT = 32;
 let scrollToSelectionPending = false;
 const providerListRef = ref<{ $el: HTMLElement } | null>(null);
-const providerDrawer = ref(false);
 const loadingProviders = ref(false);
 const providersLoaded = ref(false);
 const editingProviderId = ref("");
@@ -899,25 +863,12 @@ watch(
   },
 );
 
-function openProviderDrawer() {
-  menuOpen.value = false;
-  providerDrawer.value = true;
-}
-
-function closeProviderDrawer() {
-  providerDrawer.value = false;
-}
-
 function getCurrentSelection() {
   return {
     providerId: Array.isArray(props.modelValue) ? "" : props.modelValue,
     modelName: selectedProvider.value?.model || props.fallbackModel || "",
   };
 }
-
-watch(providerDrawer, (isOpen, wasOpen) => {
-  if (!isOpen && wasOpen) loadProviderConfigs(true);
-});
 
 defineExpose({ getCurrentSelection });
 </script>
@@ -1239,51 +1190,6 @@ defineExpose({ getCurrentSelection });
   margin: 6px 0;
 }
 
-.provider-create-button {
-  justify-content: flex-start;
-  border-radius: 9px;
-  text-transform: none;
-}
-
-.provider-drawer-overlay {
-  align-items: stretch;
-  justify-content: flex-end;
-}
-
-.provider-drawer-card {
-  display: flex;
-  width: clamp(360px, 70vw, 1200px);
-  height: calc(100vh - 32px);
-  flex-direction: column;
-  margin: 16px;
-  overflow: hidden;
-}
-
-.provider-drawer-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px 20px 12px;
-}
-
-.provider-drawer-content {
-  flex: 1;
-  overflow: hidden;
-}
-
-.provider-drawer-content > * {
-  height: 100%;
-  overflow: auto;
-}
-
-@media (max-width: 960px) {
-  .provider-drawer-card {
-    width: calc(100dvw - 24px);
-    height: calc(100dvh - 24px);
-    margin: 12px;
-  }
-}
-
 @media (max-width: 768px) {
   .provider-trigger--input {
     height: 38px;
@@ -1291,33 +1197,6 @@ defineExpose({ getCurrentSelection });
   }
 }
 
-@media (max-width: 600px) {
-  .provider-drawer-overlay {
-    align-items: stretch;
-    justify-content: stretch;
-  }
-
-  .provider-drawer-card {
-    width: 100dvw;
-    height: 100dvh;
-    margin: 0;
-    border-radius: 0;
-  }
-
-  .provider-drawer-header {
-    padding: 8px 12px;
-  }
-
-  .provider-drawer-content {
-    overflow: auto;
-  }
-
-  :deep(.v-overlay__content) {
-    width: 100dvw;
-    max-width: 100dvw;
-    margin: 0;
-  }
-}
 </style>
 
 <style scoped src="@/styles/config-form.css"></style>

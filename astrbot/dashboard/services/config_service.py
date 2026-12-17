@@ -1593,6 +1593,9 @@ class BotConfigService:
         return None
 
 
+TMS_ONLY_CHAT_MODELS = "对话模型由 TMS 统一下发，不能在 HaulBot 中新建提供商或模型。"
+
+
 class ProviderConfigService:
     CAPABILITY_TO_PROVIDER_TYPE = {
         "chat": "chat_completion",
@@ -1680,6 +1683,15 @@ class ProviderConfigService:
             raise ValueError(f"Provider source {source_id} not found")
         return {"provider_source": mask_provider_config(source)}
 
+    def _reject_new_chat_model(self, config: dict) -> None:
+        """Reject a user-created chat model; TMS installs its models internally."""
+        source = self._find_provider_source(str(config.get("provider_source_id") or ""))
+        provider_type = config.get("provider_type") or (source or {}).get(
+            "provider_type", "chat_completion"
+        )
+        if provider_type == "chat_completion":
+            raise ValueError(TMS_ONLY_CHAT_MODELS)
+
     def _reject_builtin_source(self, *source_ids: object) -> None:
         if any(
             self.provider_manager.is_builtin_provider_source_id(i) for i in source_ids
@@ -1714,6 +1726,7 @@ class ProviderConfigService:
                 await self._reload_providers(affected_providers)
                 return
 
+        self._reject_new_chat_model(config)
         sources.append(config)
         save_config(self.config, self.config, is_core=True)
         self.provider_manager.provider_sources_config = sources
@@ -2008,6 +2021,7 @@ class ProviderConfigService:
         config = copy.deepcopy(config)
         if source_id:
             config["provider_source_id"] = source_id
+        self._reject_new_chat_model(config)
         self._strip_legacy_reasoning_metadata(config)
         await self.provider_manager.create_provider(config)
 

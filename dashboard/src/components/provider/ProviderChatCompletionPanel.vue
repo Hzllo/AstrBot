@@ -13,7 +13,7 @@
           :resolve-source-icon="resolveSourceIcon"
           :is-monochrome-source-icon="isMonochromeSourceIcon"
           :get-source-display-name="getSourceDisplayName"
-          @add-provider-source="addProviderSource"
+          :allow-add="false"
           @select-provider-source="selectProviderSource"
           @delete-provider-source="deleteProviderSource"
         />
@@ -50,6 +50,7 @@
 
             <div class="provider-config-actions">
               <v-btn
+                v-if="!selectedProviderSource.builtin"
                 color="primary"
                 prepend-icon="mdi-content-save-outline"
                 :loading="savingSource"
@@ -72,8 +73,19 @@
               <div class="provider-section-head">
                 <div class="provider-section-title">{{ tm('providers.settings') }}</div>
               </div>
+              <!-- TMS-issued credentials are read-only and arrive masked. -->
+              <dl v-if="selectedProviderSource.builtin" class="tms-provider-fields text-body-2">
+                <dt>{{ tm('providers.tmsManaged.title') }}</dt>
+                <dd>{{ tm('providers.tmsManaged.hint') }}</dd>
+                <dt>ID</dt>
+                <dd>{{ selectedProviderSource.id }}</dd>
+                <dt>API Key</dt>
+                <dd><code>{{ (selectedProviderSource.key || []).join(', ') }}</code></dd>
+                <dt>API Base URL</dt>
+                <dd>{{ selectedProviderSource.api_base }}</dd>
+              </dl>
               <AstrBotConfig
-                v-if="basicSourceConfig"
+                v-else-if="basicSourceConfig"
                 :iterable="basicSourceConfig"
                 :metadata="providerSourceSchema"
                 :field-links="providerSourceFieldLinks"
@@ -82,10 +94,10 @@
               />
             </section>
 
-            <v-divider v-if="advancedSourceConfig"></v-divider>
+            <v-divider v-if="advancedSourceConfig && !selectedProviderSource.builtin"></v-divider>
 
             <details
-              v-if="advancedSourceConfig"
+              v-if="advancedSourceConfig && !selectedProviderSource.builtin"
               :key="selectedProviderSource.id"
               class="provider-section provider-section--advanced config-form"
             >
@@ -126,7 +138,7 @@
                 @toggle-provider-enable="toggleProviderEnable"
                 @test-provider="testProvider"
                 @delete-provider="deleteProvider"
-                @add-model-provider="openModelAddDialog"
+                :allow-add="false"
               />
             </section>
           </v-form>
@@ -652,6 +664,17 @@ async function confirmManualModel() {
     min-height: 260px;
     padding: 24px;
   }
+}
+
+.tms-provider-fields {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 16px;
+}
+
+.tms-provider-fields dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 </style>
 

@@ -70,6 +70,7 @@
         ></v-btn>
 
         <ProviderSourceDialog
+          v-if="allowAdd"
           :source-types="availableSourceTypes"
           :tm="tm"
           @select="emitAddSource"
@@ -146,6 +147,11 @@ import { computed } from 'vue'
 import ProviderSourceDialog from '@/components/provider/ProviderSourceDialog.vue'
 
 const props = defineProps({
+  // Chat model sources are issued by TMS; false hides creating a source.
+  allowAdd: {
+    type: Boolean,
+    default: true
+  },
   displayedProviderSources: {
     type: Array,
     default: () => []
