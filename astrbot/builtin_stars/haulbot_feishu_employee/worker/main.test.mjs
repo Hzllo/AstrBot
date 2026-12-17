@@ -4044,6 +4044,85 @@ test("initialization exposes a timed-out CLI page as an explicit retry without a
   );
 });
 
+test("session names come from granted reads and a failed lookup never stops the worker", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "haulbot-target-name-"));
+  const cli = join(dir, "fake-cli");
+  await writeFile(cli, "fake CLI is implemented by the injected runner");
+  await mkdir(join(dir, "cli"));
+  await writeFile(
+    join(dir, "cli", "config.json"),
+    JSON.stringify({
+      apps: [
+        { name: "employee-test", appId: "cli_1234567890abcdef", appSecret: "x" },
+      ],
+    }),
+  );
+  const calls = [];
+  const worker = new FeishuWorker(
+    () => {},
+    async (_command, args) => {
+      calls.push(args);
+      const ok = (data) => ({ ok: true, identity: "user", data });
+      let result;
+      if (args.includes("status"))
+        result = {
+          appId: "cli_1234567890abcdef",
+          identities: {
+            user: {
+              available: true,
+              openId: "ou_owner",
+              scope: REQUIRED_SCOPES.join(" "),
+            },
+          },
+        };
+      else if (args.includes("/open-apis/authen/v1/user_info"))
+        result = ok({ open_id: "ou_owner", tenant_key: "tenant", name: "Me" });
+      else if (args.includes("+chat-messages-list"))
+        result = ok({
+          messages: [
+            { message_id: "om_1", sender: { id: "ou_owner", name: "Me" } },
+            { message_id: "om_2", sender: { id: "ou_a", name: "Alex" } },
+          ],
+        });
+      else if (args.includes("/open-apis/im/v1/chats/oc_denied"))
+        throw Object.assign(new Error("failed"), {
+          code: "EXIT_1",
+          stderr: "Unauthorized: permission denied for this resource",
+        });
+      else assert.fail(`Unexpected CLI arguments: ${JSON.stringify(args)}`);
+      return { stdout: JSON.stringify(result), stderr: "" };
+    },
+  );
+  t.after(async () => {
+    worker.state?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await worker.configure({ cli_path: cli, data_dir: dir, profile: "employee-test" });
+  await worker.dispatch("auth.status", {});
+  assert.ok(worker.account);
+  worker.running = true;
+  const before = calls.length;
+  const status = worker.currentStatus;
+
+  assert.deepEqual(
+    await worker.dispatch("targets.name", { kind: "user", id: "ou_a" }),
+    { name: "Alex" },
+  );
+  assert.deepEqual(calls.at(-1).slice(0, 6), [
+    "im", "+chat-messages-list", "--as", "user", "--user-id", "ou_a",
+  ]);
+  assert.deepEqual(
+    await worker.dispatch("targets.name", { kind: "group", id: "oc_denied" }),
+    { name: "" },
+  );
+  assert.equal(worker.running, true);
+  assert.equal(worker.currentStatus, status);
+  assert.ok(worker.account);
+  // No contact API and no account re-check per name.
+  assert.equal(calls.length - before, 2);
+  assert.ok(!calls.flat().some((arg) => String(arg).includes("contact/v3")));
+});
+
 test("chat tools read any visible chat and send once per idempotency key", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "haulbot-chat-tools-"));
   const cli = join(dir, "fake-cli");

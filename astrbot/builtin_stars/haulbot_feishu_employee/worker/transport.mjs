@@ -199,7 +199,14 @@ export class FeishuWorker {
 
   async cli(
     args,
-    { input, user = false, timeoutMs = 45000, initialization = false } = {},
+    {
+      input,
+      user = false,
+      timeoutMs = 45000,
+      initialization = false,
+      // Best-effort reads: a failure must not mark the employee unauthorized.
+      keepStatus = false,
+    } = {},
   ) {
     if (!this.config)
       throw fail("NOT_CONFIGURED", "Configure the employee instance first");
@@ -240,6 +247,7 @@ export class FeishuWorker {
         );
       }
       if (
+        !keepStatus &&
         /unauthori[sz]ed|token.*expir|not.*logged|invalid.*token|missing.*scope|permission.*denied|230027|9999166\d|access_denied/i.test(
           detail,
         )
@@ -266,7 +274,7 @@ export class FeishuWorker {
       const code = initialization
         ? initializationFailure(JSON.stringify(result.error || {}))
         : "CLI_FAILED";
-      if (code === "AUTH_REQUIRED") {
+      if (code === "AUTH_REQUIRED" && !keepStatus) {
         this.currentStatus = "unauthorized";
         this.running = false;
       }
@@ -559,33 +567,38 @@ export class FeishuWorker {
   }
 
   // One person's or group's display name by ID, for naming recorded sessions.
+  // Uses the already checked account (no CLI call per name) and only granted
+  // scopes; any failure reads as "no name" and never changes worker state.
   async targetName(params) {
-    await this.checkAccount({ requireScopes: false });
     if (!this.account)
       throw fail("AUTH_REQUIRED", "Authorize the employee before reading names");
     const id = String(params?.id || "");
-    let path;
-    if (params?.kind === "user" && /^ou_[\w-]+$/.test(id))
-      path = `/open-apis/contact/v3/users/${encodeURIComponent(id)}`;
-    else if (params?.kind === "group" && /^oc_[\w-]+$/.test(id))
-      path = `/open-apis/im/v1/chats/${encodeURIComponent(id)}`;
-    else throw fail("INVALID_TARGET", "Choose exactly one group or contact");
-    const result = await this.cli(
-      [
-        "api",
-        "GET",
-        path,
-        "--params",
-        '{"user_id_type":"open_id"}',
-        "--as",
-        "user",
-        "--format",
-        "json",
-      ],
-      { user: true },
-    );
-    const name =
-      params.kind === "user" ? result.data?.user?.name : result.data?.name;
+    const user = params?.kind === "user" && /^ou_[\w-]+$/.test(id);
+    if (!user && !(params?.kind === "group" && /^oc_[\w-]+$/.test(id)))
+      throw fail("INVALID_TARGET", "Choose exactly one group or contact");
+    let name = "";
+    try {
+      if (user) {
+        // The person's own messages in the private chat carry their name.
+        const { data } = await this.cli(
+          ["im", "+chat-messages-list", "--as", "user", "--user-id", id,
+            "--page-size", "50", "--no-reactions", "--format", "json"],
+          { user: true, keepStatus: true },
+        );
+        name = (data?.messages || []).find(
+          (message) => message?.sender?.id === id && message.sender.name,
+        )?.sender.name;
+      } else {
+        const { data } = await this.cli(
+          ["api", "GET", `/open-apis/im/v1/chats/${encodeURIComponent(id)}`,
+            "--as", "user", "--format", "json"],
+          { user: true, keepStatus: true },
+        );
+        name = data?.name;
+      }
+    } catch {
+      name = "";
+    }
     return { name: String(name || "").slice(0, 200) };
   }
 
