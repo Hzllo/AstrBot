@@ -5,7 +5,7 @@ export type ConfirmDialogOptions = {
   message?: string
   cancelText?: string
   confirmText?: string
-  /** Vuetify theme color of the confirm button; defaults to "error". */
+  /** Vuetify theme color of the confirm button; defaults to "primary". */
   color?: string
 }
 

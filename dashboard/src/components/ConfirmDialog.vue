@@ -23,7 +23,7 @@ const title = ref("");
 const message = ref("");
 const cancelText = ref("");
 const confirmText = ref("");
-const confirmColor = ref("error");
+const confirmColor = ref("primary");
 const cancelButton = ref(null);
 let resolvePromise = null; // ✅ 确保 Promise 句柄可用
 
@@ -33,7 +33,7 @@ const open = (options) => {
   cancelText.value = options.cancelText || "";
   confirmText.value = options.confirmText || "";
   // A theme token, so the generated color classes exist in every theme.
-  confirmColor.value = options.color || "error";
+  confirmColor.value = options.color || "primary";
   isOpen.value = true;
 
   return new Promise((resolve) => {
