@@ -1,8 +1,28 @@
-export function platformTypeOptions(templates, displayNames = {}) {
-  return Object.keys(templates || {}).map((value) => ({
-    value,
-    title: value === "feishu_employee" ? displayNames[value] || value : value,
-  }));
+// Platform types offered when creating a bot unless the build overrides the list.
+export const DEFAULT_HIDDEN_PLATFORM_TYPES =
+  "qq_official,qq_official_webhook,aiocqhttp,discord,misskey,slack,line,satori,kook,mattermost";
+
+/**
+ * Read the build-time hidden platform list; an empty string hides nothing.
+ * @param {string | undefined} value Comma-separated platform types.
+ * @returns {Set<string>} Hidden platform types.
+ */
+export function parseHiddenPlatformTypes(value) {
+  return new Set(
+    String(value ?? DEFAULT_HIDDEN_PLATFORM_TYPES)
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean),
+  );
+}
+
+export function platformTypeOptions(templates, displayNames = {}, hidden = new Set()) {
+  return Object.entries(templates || {})
+    .filter(([value, template]) => !hidden.has(template?.type || value))
+    .map(([value]) => ({
+      value,
+      title: value === "feishu_employee" ? displayNames[value] || value : value,
+    }));
 }
 
 export function hasPlatformTemplate(platform, templates) {

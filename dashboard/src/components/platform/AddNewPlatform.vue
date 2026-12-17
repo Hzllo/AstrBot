@@ -829,6 +829,7 @@ import isEqual from "lodash/isEqual.js";
 import {
   createPlatformConfig,
   hasPlatformTemplate,
+  parseHiddenPlatformTypes,
   platformLabel,
   platformTypeOptions,
 } from "@/utils/platformTemplates.mjs";
@@ -991,9 +992,13 @@ export default {
       );
     },
     platformTypeItems() {
+      // Only new bots are limited; existing bots of hidden types still load and save.
       return platformTypeOptions(
         this.platformTemplates,
         this.metadata["platform_group"]?.metadata?.platform?.display_names,
+        parseHiddenPlatformTypes(
+          import.meta.env.VITE_HAULBOT_HIDDEN_PLATFORM_TYPES,
+        ),
       );
     },
     showDialog: {

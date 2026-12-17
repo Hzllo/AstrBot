@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  DEFAULT_HIDDEN_PLATFORM_TYPES,
   hasPlatformTemplate,
+  parseHiddenPlatformTypes,
   platformTypeOptions,
   safeAuthorizationUrl,
 } from "../src/utils/platformTemplates.mjs";
@@ -44,4 +46,29 @@ test("authorization links accept only official Feishu HTTPS endpoints", () => {
     safeAuthorizationUrl("https://open.feishu.cn/page/cli?user_code=test"),
     "https://open.feishu.cn/page/cli?user_code=test",
   );
+});
+
+test("new bots hide the build-time platform list, matched by platform type", () => {
+  const hidden = parseHiddenPlatformTypes(undefined);
+  assert.deepEqual(
+    [...hidden],
+    DEFAULT_HIDDEN_PLATFORM_TYPES.split(","),
+  );
+  assert.equal(hidden.size, 10);
+  const templates = {
+    "飞书（Lark）": { type: "lark" },
+    "OneBot v11": { type: "aiocqhttp" },
+    Telegram: { type: "telegram" },
+    feishu_employee: { type: "feishu_employee" },
+  };
+  assert.deepEqual(
+    platformTypeOptions(templates, {}, hidden).map((item) => item.value),
+    ["飞书（Lark）", "Telegram", "feishu_employee"],
+  );
+  assert.deepEqual(
+    [...parseHiddenPlatformTypes(" telegram, ,lark ")],
+    ["telegram", "lark"],
+  );
+  assert.equal(parseHiddenPlatformTypes("").size, 0);
+  assert.equal(platformTypeOptions(templates, {}, parseHiddenPlatformTypes("")).length, 4);
 });
