@@ -3535,7 +3535,7 @@ export const readMemoryExperience = <ThrowOnError extends boolean = false>(optio
 
 /**
  * Team Entries
- * Lists published team memory entries from the data service with the signed-in TMS account's own credential. Requires a TMS Dashboard session; an expired or missing TMS sign-in returns 401. Data errors are mapped to employee messages (400, 403, 404, 503) and an unreachable service returns 502.
+ * Lists published team memory entries from the data service with the signed-in TMS account's own credential. A missing or expired TMS sign-in returns 409 with data.code TEAM_MEMORY_TMS_RELOGIN, and a local Dashboard session returns 409 with TEAM_MEMORY_TMS_REQUIRED; neither ends the Dashboard session. Data errors are mapped to employee messages (400, 403, 404, 503) and an unreachable service returns 502.
  */
 export const listTeamMemoryEntries = <ThrowOnError extends boolean = false>(options?: OptionsLegacyParser<ListTeamMemoryEntriesData, ThrowOnError>) => {
     return (options?.client ?? client).get<ListTeamMemoryEntriesResponse, ListTeamMemoryEntriesError, ThrowOnError>({

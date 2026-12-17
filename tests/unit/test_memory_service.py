@@ -31,6 +31,8 @@ def service_with(api=None):
         f"{ROOT}/memories/../privacy/key",
         f"{ROOT}/memories/%2e%2e/privacy/key",
         f"{ROOT}/memories/.hidden",
+        "viking://resources//team/cases/id/entry.md",
+        f"{ROOT}/memories//a.md",
         f"{ROOT}/sessions/hb-1/messages.jsonl",
         "file:///etc/passwd",
     ],
@@ -196,7 +198,10 @@ async def test_write_checks_the_revision_and_delete_never_removes_a_root():
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "uri",
-    ["viking://resources/team", "viking://resources/team/cases/id/entry.md"],
+    [
+        "viking://resources/team",
+        "viking://resources/team/cases/id/entry.md",
+    ],
 )
 async def test_team_entries_are_read_only_outside_the_data_service(uri):
     service, api = service_with(AsyncMock(return_value="body"))
@@ -204,6 +209,18 @@ async def test_team_entries_are_read_only_outside_the_data_service(uri):
         with pytest.raises(ApiError) as denied:
             await call
         assert denied.value.status_code == 403
+    api.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_empty_path_segments_cannot_bypass_the_team_root():
+    service, api = service_with()
+    for call in (
+        service.write("viking://resources//team/cases/id/entry.md", "new"),
+        service.delete("viking://resources//team"),
+    ):
+        with pytest.raises(ApiError):
+            await call
     api.assert_not_awaited()
 
 

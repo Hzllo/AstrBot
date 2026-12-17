@@ -4507,6 +4507,13 @@ async def _team_entries(app: FastAPIAppAdapter, jwt_token: str):
     return response, await response.get_json()
 
 
+def _assert_tms_relogin(response, data) -> None:
+    # Never 401: the WebUI would sign the whole Dashboard session out.
+    assert response.status_code == 409
+    assert data["message"] == "需要重新登录 TMS 后查看团队资料"
+    assert data["data"] == {"code": "TEAM_MEMORY_TMS_RELOGIN"}
+
+
 @pytest.mark.asyncio
 async def test_team_memory_forwards_only_the_current_accounts_tms_bearer(
     app: FastAPIAppAdapter,
@@ -4549,8 +4556,8 @@ async def test_team_memory_forwards_only_the_current_accounts_tms_bearer(
     team_tms.user_response = lambda: _tms_ok_user(other)
     _, second = await _tms_login(app)
     sent = len(team_tms.requests)
-    response, _ = await _team_entries(app, first["data"]["token"])
-    assert response.status_code == 401
+    response, data = await _team_entries(app, first["data"]["token"])
+    _assert_tms_relogin(response, data)
     assert len(team_tms.requests) == sent
 
     response, _ = await _team_entries(app, second["data"]["token"])
@@ -4561,9 +4568,24 @@ async def test_team_memory_forwards_only_the_current_accounts_tms_bearer(
         "/api/v1/auth/logout",
         headers={"Authorization": f"Bearer {second['data']['token']}"},
     )
-    response, _ = await _team_entries(app, second["data"]["token"])
-    assert response.status_code == 401
+    response, data = await _team_entries(app, second["data"]["token"])
+    _assert_tms_relogin(response, data)
     assert len(team_tms.requests) == sent + 1
+
+
+@pytest.mark.asyncio
+async def test_team_memory_without_a_held_bearer_keeps_the_dashboard_session(
+    app: FastAPIAppAdapter,
+    core_lifecycle_td: AstrBotCoreLifecycle,
+    team_tms,
+):
+    # A valid TMS Dashboard session after a restart: the in-memory Bearer is gone.
+    token = _dashboard_jwt(
+        core_lifecycle_td, auth_source="tms", tms_user_id="100000000000000009"
+    )
+    response, data = await _team_entries(app, token)
+    _assert_tms_relogin(response, data)
+    assert not team_tms.requests
 
 
 @pytest.mark.asyncio
@@ -4574,8 +4596,10 @@ async def test_team_memory_rejects_local_sessions_without_calling_data(
 ):
     await _tms_login(app)
     sent = len(team_tms.requests)
-    response, _ = await _team_entries(app, _dashboard_jwt(core_lifecycle_td))
-    assert response.status_code == 401
+    response, data = await _team_entries(app, _dashboard_jwt(core_lifecycle_td))
+    assert response.status_code == 409
+    assert data["message"] == "团队资料需要使用 TMS 账号登录"
+    assert data["data"] == {"code": "TEAM_MEMORY_TMS_REQUIRED"}
     assert len(team_tms.requests) == sent
 
 
@@ -4589,7 +4613,7 @@ async def test_team_memory_rejects_local_sessions_without_calling_data(
             400,
             "团队资料请求参数不正确，请刷新后重试",
         ),
-        (401, None, 401, "TMS 登录已过期，请重新登录后查看团队资料"),
+        (401, None, 409, "需要重新登录 TMS 后查看团队资料"),
         (403, None, 403, "当前账号没有查看团队资料的权限，请联系管理员"),
         (404, "HAULBOT_TEAM_MEMORY_NOT_FOUND", 404, "这条团队资料不存在或已被撤回"),
         (
@@ -4625,9 +4649,10 @@ async def test_team_memory_maps_data_errors_for_employees(
     if status == 401:
         # An expired TMS Bearer is dropped; the next call asks to sign in again
         # without contacting data.
+        assert data["data"] == {"code": "TEAM_MEMORY_TMS_RELOGIN"}
         sent = len(team_tms.requests)
-        response, _ = await _team_entries(app, login["data"]["token"])
-        assert response.status_code == 401
+        response, data = await _team_entries(app, login["data"]["token"])
+        _assert_tms_relogin(response, data)
         assert len(team_tms.requests) == sent
 
 

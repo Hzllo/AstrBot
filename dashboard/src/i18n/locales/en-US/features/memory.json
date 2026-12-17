@@ -41,7 +41,10 @@
     "discard": "Discard unsaved changes?",
     "readOnly": "This content has a privacy projection and is read-only here.",
     "teamMeta": "Mentioned by {count} people · Last updated {date}",
-    "teamReadOnly": "Team knowledge is compiled automatically from several colleagues' memories and is read-only."
+    "teamReadOnly": "Team knowledge is compiled automatically from several colleagues' memories and is read-only.",
+    "teamRelogin": "Sign in to TMS again to view team knowledge.",
+    "teamReloginAction": "Sign in again",
+    "teamTmsRequired": "Team knowledge requires signing in with a TMS account."
   },
   "experiences": {
     "description": "Reusable experience extracted from completed tasks. Reading records are linked to actual execution trajectories.",

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
 import { memoryApi, type MemoryFile, type MemoryTeamEntry } from "@/api/v1";
 import { useI18n, useModuleI18n } from "@/i18n/composables";
+import { useAuthStore } from "@/stores/auth";
 import { askForConfirmation, useConfirmDialog } from "@/utils/confirmDialog";
 import {
   appendMemoryPage,
@@ -14,6 +15,7 @@ import {
   memoryData,
   memoryError,
   TEAM_MEMORY_ROOT,
+  teamMemorySignIn,
 } from "./memoryState";
 
 const { tm: t } = useModuleI18n("features/memory");
@@ -32,6 +34,7 @@ const items = ref<MemoryFile[]>([]);
 const loading = ref(false);
 const error = ref("");
 const notice = ref("");
+const teamSignIn = ref<"relogin" | "required">();
 const busy = ref(false);
 const dialog = ref(false);
 const fileUri = ref("");
@@ -54,6 +57,7 @@ async function load(target = uri.value, search = false, append = false) {
   loading.value = true;
   error.value = "";
   notice.value = "";
+  teamSignIn.value = undefined;
   try {
     // The team root lists only compiler-published entries, read through data.
     const data =
@@ -80,7 +84,12 @@ async function load(target = uri.value, search = false, append = false) {
   } catch (err) {
     if (listRequest.current(signal)) {
       if (!append) items.value = [];
-      error.value = memoryError(err, t("requestFailed"));
+      teamSignIn.value = teamMemorySignIn(err);
+      if (teamSignIn.value) {
+        // Stay on the team root so the sign-in prompt shows where it applies.
+        uri.value = target;
+        path.value = show(target);
+      } else error.value = memoryError(err, t("requestFailed"));
     }
   } finally {
     if (listRequest.current(signal)) loading.value = false;
@@ -299,6 +308,29 @@ onBeforeUnmount(() => {
       >{{ error }}</v-alert
     >
     <v-alert
+      v-if="teamSignIn"
+      type="info"
+      variant="tonal"
+      class="mb-4"
+      role="status"
+    >
+      <div class="d-flex flex-wrap align-center ga-3">
+        <span>{{
+          teamSignIn === "relogin"
+            ? t("files.teamRelogin")
+            : t("files.teamTmsRequired")
+        }}</span>
+        <v-spacer />
+        <v-btn
+          v-if="teamSignIn === 'relogin'"
+          variant="tonal"
+          color="primary"
+          @click="useAuthStore().logout()"
+          >{{ t("files.teamReloginAction") }}</v-btn
+        >
+      </div>
+    </v-alert>
+    <v-alert
       v-if="notice"
       type="success"
       variant="tonal"
@@ -313,7 +345,7 @@ onBeforeUnmount(() => {
       :aria-label="t('loading')"
     />
     <v-card
-      v-if="!loading && !items.length && !error"
+      v-if="!loading && !items.length && !error && !teamSignIn"
       variant="outlined"
       class="pa-8 text-center text-medium-emphasis"
     >

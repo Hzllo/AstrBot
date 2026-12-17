@@ -27,6 +27,7 @@ const {
   memoryData,
   memoryError,
   isTeamMemory,
+  teamMemorySignIn,
   memoryPathUri,
   memoryRoots,
 } = context.exports;
@@ -260,4 +261,20 @@ test("the team root lists data entries read-only without delete or new-file acti
   assert.equal(isTeamMemory("viking://resources/team/cases/id/entry.md"), true);
   assert.equal(isTeamMemory("viking://resources/teamwork/a.md"), false);
   assert.equal(isTeamMemory("viking://resources"), false);
+});
+
+test("a missing TMS sign-in is shown in the team list instead of ending the session", () => {
+  const failure = (code, status = 409) => ({
+    isAxiosError: true,
+    response: { status, data: { data: { code } } },
+  });
+  assert.equal(teamMemorySignIn(failure("TEAM_MEMORY_TMS_RELOGIN")), "relogin");
+  assert.equal(teamMemorySignIn(failure("TEAM_MEMORY_TMS_REQUIRED")), "required");
+  assert.equal(teamMemorySignIn(failure(undefined, 502)), undefined);
+  assert.equal(teamMemorySignIn(new Error("x")), undefined);
+  const page = fs.readFileSync(
+    new URL("../src/views/memory/MemoryFiles.vue", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /teamSignIn === 'relogin'[\s\S]*useAuthStore\(\)\.logout\(\)/);
 });

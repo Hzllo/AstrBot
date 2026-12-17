@@ -45,6 +45,18 @@ export function isTeamMemory(uri: string) {
   return uri === TEAM_MEMORY_ROOT || uri.startsWith(`${TEAM_MEMORY_ROOT}/`);
 }
 
+/**
+ * Team-list failures that need a TMS sign-in rather than a new Dashboard session:
+ * "relogin" when the TMS sign-in is missing or expired, "required" for a local session.
+ */
+export function teamMemorySignIn(error: unknown): "relogin" | "required" | undefined {
+  if (!isAxiosError(error)) return undefined;
+  const code = error.response?.data?.data?.code;
+  if (code === "TEAM_MEMORY_TMS_RELOGIN") return "relogin";
+  if (code === "TEAM_MEMORY_TMS_REQUIRED") return "required";
+  return undefined;
+}
+
 /** Display prefixes for the visible roots and the top level, as [original URI, label]. */
 export function memoryRoots(
   userRoot: string | null | undefined,

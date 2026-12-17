@@ -22,12 +22,15 @@ TEAM_ROOT = "viking://resources/team"
 _TEAM_ENTRY_URI = re.compile(
     r"viking://resources/team/[A-Za-z0-9-]{1,64}/[A-Za-z0-9-]{1,64}/entry\.md"
 )
-TEAM_RELOGIN_MESSAGE = "TMS 登录已过期，请重新登录后查看团队资料"
+TEAM_RELOGIN_MESSAGE = "需要重新登录 TMS 后查看团队资料"
+TEAM_TMS_REQUIRED_MESSAGE = "团队资料需要使用 TMS 账号登录"
+# A missing or expired TMS sign-in is not a Dashboard session failure, so it never
+# uses 401, which the WebUI treats as signing the whole Dashboard out.
+TEAM_TMS_STATUS = 409
 TEAM_UNREACHABLE_MESSAGE = "暂时无法连接团队资料服务，请稍后重试"
 # data HTTP status -> (HaulBot HTTP status, employee-facing message)
 TEAM_MEMORY_ERRORS = {
     400: (400, "团队资料请求参数不正确，请刷新后重试"),
-    401: (401, TEAM_RELOGIN_MESSAGE),
     403: (403, "当前账号没有查看团队资料的权限，请联系管理员"),
     404: (404, "这条团队资料不存在或已被撤回"),
     503: (503, "团队资料功能尚未开通，请联系管理员"),
@@ -59,6 +62,8 @@ class MemoryService:
             len(uri) > 2048
             or any(c in uri for c in ("?", "#", "\\", "\x00", "%"))
             or any(p in {".", ".."} for p in unquote(uri).split("/"))
+            # An empty segment would slip past prefix checks such as the team root.
+            or "" in uri.split("/")[3:]
         ):
             raise ApiError("Invalid memory URI.")
         roots = self._roots()
@@ -364,7 +369,17 @@ class MemoryService:
         """
         token = self.auth.tms_bearer(tms_user_id) if self.auth is not None else None
         if token is None:
-            raise ApiError(TEAM_RELOGIN_MESSAGE, status_code=401)
+            if not tms_user_id:
+                raise ApiError(
+                    TEAM_TMS_REQUIRED_MESSAGE,
+                    TEAM_TMS_STATUS,
+                    {"code": "TEAM_MEMORY_TMS_REQUIRED"},
+                )
+            raise ApiError(
+                TEAM_RELOGIN_MESSAGE,
+                TEAM_TMS_STATUS,
+                {"code": "TEAM_MEMORY_TMS_RELOGIN"},
+            )
         params: dict[str, Any] = {"offset": offset, "limit": limit}
         if category:
             params["category"] = category
@@ -399,6 +414,11 @@ class MemoryService:
             )
             if response.status_code == 401:
                 self.auth.forget_tms_bearer(token)
+                raise ApiError(
+                    TEAM_RELOGIN_MESSAGE,
+                    TEAM_TMS_STATUS,
+                    {"code": "TEAM_MEMORY_TMS_RELOGIN"},
+                )
             status_code, message = TEAM_MEMORY_ERRORS.get(
                 response.status_code, (502, TEAM_UNREACHABLE_MESSAGE)
             )
