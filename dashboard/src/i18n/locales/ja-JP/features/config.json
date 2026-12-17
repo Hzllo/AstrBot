@@ -17,14 +17,6 @@
     "import": "設定をインポート",
     "validate": "設定を検証"
   },
-  "help": {
-    "documentation": "公式ドキュメント",
-    "support": "サポートコミュニティ",
-    "helpText": "設定について不明な点がある場合は、{documentation} または {support} をご覧ください。",
-    "helpPrefix": "設定について不明な点がある場合は、",
-    "helpMiddle": "または",
-    "helpSuffix": "をご覧ください。"
-  },
   "messages": {
     "configApplied": "設定を適用しました。保存するには、右下の保存ボタンをクリックしてください。",
     "configApplyError": "設定を適用できませんでした。JSON の形式が正しくありません。",

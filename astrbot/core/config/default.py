@@ -4258,7 +4258,7 @@ CONFIG_METADATA_3 = {
             },
             "proactive_capability": {
                 "description": "主动型 Agent",
-                "hint": "https://docs.astrbot.app/use/proactive-agent.html",
+                "hint": "让 HaulBot 能够在某一时刻自动唤醒，帮你完成任务。",
                 "type": "object",
                 "items": {
                     "provider_settings.proactive_capability.add_cron_tools": {
@@ -4704,7 +4704,7 @@ CONFIG_METADATA_3 = {
                         "description": "表情列表（Unicode）",
                         "type": "list",
                         "items": {"type": "string"},
-                        "hint": "Telegram 仅支持固定反应集合，参考：https://gist.github.com/Soulter/3f22c8e5f9c7e152e967e8bc28c97fc9",
+                        "hint": "Telegram 仅支持固定反应集合。",
                         "condition": {
                             "platform_specific.telegram.pre_ack_emoji.enable": True,
                         },

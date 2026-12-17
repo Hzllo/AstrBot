@@ -76,14 +76,6 @@
               {{ tm("workspace.configDescription") }}
             </p>
           </div>
-          <v-btn
-            size="small"
-            prepend-icon="mdi-book-open-variant"
-            variant="text"
-            @click="openTutorial"
-          >
-            {{ tm("dialog.viewTutorial") }}
-          </v-btn>
         </div>
 
         <v-text-field
@@ -439,7 +431,7 @@ import UmoSelector from "@/components/shared/UmoSelector.vue";
 import UmoDisplay from "@/components/shared/UmoDisplay.vue";
 import { ArrowUpRight } from "@lucide/vue";
 import { useModuleI18n } from "@/i18n/composables";
-import { getPlatformIcon, getTutorialLink } from "@/utils/platformUtils";
+import { getPlatformIcon } from "@/utils/platformUtils";
 import {
   hasPlatformTemplate,
   platformLabel,
@@ -1083,10 +1075,6 @@ async function save() {
   } finally {
     saving.value = false;
   }
-}
-
-function openTutorial() {
-  window.open(getTutorialLink(draft.value.type), "_blank");
 }
 
 function showSuccess(message) {

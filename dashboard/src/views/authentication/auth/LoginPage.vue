@@ -267,15 +267,6 @@ onMounted(async () => {
           </div>
         </v-card-text>
         <v-card-actions class="version-dialog-actions">
-          <v-btn
-            href="https://docs.astrbot.app/faq.html"
-            target="_blank"
-            rel="noopener noreferrer"
-            variant="text"
-            prepend-icon="mdi-help-circle-outline"
-          >
-            {{ t('versions.faq') }}
-          </v-btn>
           <v-spacer />
           <v-btn color="primary" variant="text" @click="versionDialogVisible = false">
             {{ t('versions.close') }}

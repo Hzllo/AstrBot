@@ -80,7 +80,6 @@
     "save": "保存",
     "addPlatform": "创建机器人",
     "connectTitle": "接入 {name}",
-    "viewTutorial": "查看接入教程",
     "noTemplates": "暂无平台模板",
     "idConflict": {
       "title": "ID 冲突警告",
@@ -89,8 +88,7 @@
     },
     "securityWarning": {
       "title": "安全提醒",
-      "aiocqhttpTokenMissing": "为了增强连接安全性，强烈建议您设置 ws_reverse_token。未设置 Token 可能导致安全风险。",
-      "learnMore": "了解更多"
+      "aiocqhttpTokenMissing": "为了增强连接安全性，强烈建议您设置 ws_reverse_token。未设置 Token 可能导致安全风险。"
     },
     "invalidPlatformId": "平台 ID 不能包含 ':' 或 '!'。"
   },
@@ -242,8 +240,7 @@
     "mode": {
       "title": "选择创建方式",
       "scan": "扫码一键创建",
-      "manual": "手动创建",
-      "larkManual": "手动创建（支持企业自部署飞书平台）"
+      "manual": "手动创建"
     },
     "scanTitle": "请使用手机飞书扫码",
     "status": {

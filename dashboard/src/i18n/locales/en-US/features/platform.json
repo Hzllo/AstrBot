@@ -80,7 +80,6 @@
     "save": "Save",
     "addPlatform": "Add Platform Adapter",
     "connectTitle": "Connect {name}",
-    "viewTutorial": "View Tutorial",
     "noTemplates": "No platform templates available",
     "idConflict": {
       "title": "ID Conflict Warning",
@@ -89,8 +88,7 @@
     },
     "securityWarning": {
       "title": "Security Warning",
-      "aiocqhttpTokenMissing": "To enhance connection security, it is strongly recommended to set ws_reverse_token. Not setting a token may lead to security risks.",
-      "learnMore": "Learn More"
+      "aiocqhttpTokenMissing": "To enhance connection security, it is strongly recommended to set ws_reverse_token. Not setting a token may lead to security risks."
     },
     "invalidPlatformId": "Platform ID cannot contain ':' or '!'."
   },
@@ -242,8 +240,7 @@
     "mode": {
       "title": "Choose setup method",
       "scan": "One-click QR setup",
-      "manual": "Manual setup",
-      "larkManual": "Manual setup (supports self-hosted Feishu)"
+      "manual": "Manual setup"
     },
     "scanTitle": "Scan with Feishu on your phone",
     "status": {

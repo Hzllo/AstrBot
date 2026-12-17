@@ -80,7 +80,6 @@
     "save": "保存",
     "addPlatform": "ボットを作成",
     "connectTitle": "{name} に接続",
-    "viewTutorial": "接続チュートリアルを表示",
     "noTemplates": "プラットフォームテンプレートがありません",
     "idConflict": {
       "title": "ID 競合の警告",
@@ -89,8 +88,7 @@
     },
     "securityWarning": {
       "title": "セキュリティに関する注意",
-      "aiocqhttpTokenMissing": "接続のセキュリティを強化するため、ws_reverse_token の設定を強く推奨します。トークンを設定しない場合、セキュリティ上のリスクが生じる可能性があります。",
-      "learnMore": "詳細を見る"
+      "aiocqhttpTokenMissing": "接続のセキュリティを強化するため、ws_reverse_token の設定を強く推奨します。トークンを設定しない場合、セキュリティ上のリスクが生じる可能性があります。"
     },
     "invalidPlatformId": "プラットフォーム ID に ':' または '!' を含めることはできません。"
   },
@@ -242,8 +240,7 @@
     "mode": {
       "title": "作成方法を選択",
       "scan": "QR コードで簡単に作成",
-      "manual": "手動で作成",
-      "larkManual": "手動で作成（企業のセルフホスト型 Feishu プラットフォームに対応）"
+      "manual": "手動で作成"
     },
     "scanTitle": "スマートフォン版 Feishu で QR コードをスキャンしてください",
     "status": {

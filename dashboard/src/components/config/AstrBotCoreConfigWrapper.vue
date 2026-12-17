@@ -80,20 +80,6 @@
         <span>{{ tm('search.noResult') }}</span>
       </div>
 
-      <footer v-if="visibleSections.length > 0" class="config-workspace__help">
-        {{ tm('help.helpPrefix') }}
-        <a href="https://docs.astrbot.app/" target="_blank" rel="noopener noreferrer">
-          {{ tm('help.documentation') }}
-        </a>
-        {{ tm('help.helpMiddle') }}
-        <a
-          href="https://qm.qq.com/cgi-bin/qm/qr?k=EYGsuUTfe00_iOu9JTXS7_TEpMkXOvwv&jump_from=webapi&authKey=uUEMKCROfsseS+8IzqPjzV3y1tzy4AkykwTib2jNkOFdzezF9s9XknqnIaf3CDft"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          {{ tm('help.support') }}
-        </a>{{ tm('help.helpSuffix') }}
-      </footer>
     </main>
   </div>
 </template>
@@ -379,18 +365,6 @@ export default {
   padding: 64px 24px;
   color: rgba(var(--v-theme-on-surface), 0.54);
   font-size: 0.84rem;
-}
-
-.config-workspace__help {
-  margin-top: 8px;
-  color: rgba(var(--v-theme-on-surface), 0.56);
-  font-size: 0.76rem;
-  line-height: 1.5;
-}
-
-.config-workspace__help a {
-  color: rgb(var(--v-theme-primary));
-  text-decoration: none;
 }
 
 @media (max-width: 720px) {

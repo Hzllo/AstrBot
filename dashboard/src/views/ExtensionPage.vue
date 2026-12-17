@@ -383,38 +383,6 @@ const updateDialogPluginLogo = computed(() => {
       </v-card>
     </v-col>
 
-    <v-col v-if="activeTab === 'market'" cols="12" md="12">
-      <div class="d-flex align-center justify-center mt-4 mb-4 gap-4">
-        <v-btn
-          variant="text"
-          prepend-icon="mdi-book-open-variant"
-          href="https://docs.astrbot.app/dev/star/plugin-new.html"
-          rel="noopener noreferrer"
-          target="_blank"
-          color="primary"
-          class="text-none"
-        >
-          {{ tm("market.devDocs") }}
-        </v-btn>
-        <div
-          style="
-            height: 24px;
-            width: 1px;
-            background-color: rgba(var(--v-theme-on-surface), 0.12);
-          "
-        ></div>
-        <v-btn
-          variant="text"
-          prepend-icon="mdi-upload"
-          href="https://cloud.astrbot.app/publish"
-          target="_blank"
-          color="primary"
-          class="text-none"
-        >
-          {{ tm("market.submitRepo") }}
-        </v-btn>
-      </div>
-    </v-col>
   </v-row>
 
   <!-- 配置对话框 -->

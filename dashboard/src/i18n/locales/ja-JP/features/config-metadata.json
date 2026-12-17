@@ -371,7 +371,7 @@
     },
     "agent_computer_use": {
       "description": "コンピューター操作機能",
-      "hint": "HaulBot がローカル環境または隔離されたサンドボックス環境へアクセスし、より複雑なタスクを実行できるようにします。詳細：[Agent サンドボックス環境](https://docs.astrbot.app/en/use/astrbot-agent-sandbox.html)。",
+      "hint": "HaulBot がローカル環境または隔離されたサンドボックス環境へアクセスし、より複雑なタスクを実行できるようにします。",
       "provider_settings": {
         "computer_use_runtime": {
           "description": "実行環境",
@@ -527,7 +527,7 @@
     },
     "proactive_capability": {
       "description": "プロアクティブ機能",
-      "hint": "HaulBot が指定時刻にタスクを自動実行し、結果を届けられるようにします。詳細：[プロアクティブエージェント](https://docs.astrbot.app/en/use/proactive-agent.html)。",
+      "hint": "HaulBot が指定時刻にタスクを自動実行し、結果を届けられるようにします。",
       "provider_settings": {
         "proactive_capability": {
           "add_cron_tools": {
@@ -538,7 +538,7 @@
       }
     },
     "truncate_and_compress": {
-      "hint": "HaulBot が作業メモリを管理する方法を設定します。詳細：[コンテキスト管理方式](https://docs.astrbot.app/en/use/context-compress.html)。",
+      "hint": "HaulBot が作業メモリを管理する方法を設定します。",
       "description": "コンテキスト管理方式",
       "agent": {
         "config": {
@@ -1241,7 +1241,7 @@
             },
             "emojis": {
               "description": "リアクション一覧（Unicode）",
-              "hint": "Telegram は固定のリアクションセットのみ対応しています。参照: [https://gist.github.com/Soulter/3f22c8e5f9c7e152e967e8bc28c97fc9](https://gist.github.com/Soulter/3f22c8e5f9c7e152e967e8bc28c97fc9)"
+              "hint": "Telegram は固定のリアクションセットのみ対応しています。"
             }
           }
         },
@@ -2209,13 +2209,5 @@
         "hint": "有効にすると、Coze が会話履歴を管理します。この場合、HaulBot にローカル保存されたコンテキストは参照専用となり、HaulBot のコンテキストに対する操作も反映されません。無効の場合は HaulBot がコンテキストを管理します。"
       }
     }
-  },
-  "help": {
-    "documentation": "公式ドキュメント",
-    "support": "サポートコミュニティ",
-    "helpText": "設定について不明な点がある場合は、{{documentation}} または {{support}} をご覧ください。",
-    "helpPrefix": "設定について不明な点がある場合は、",
-    "helpMiddle": "または",
-    "helpSuffix": "をご覧ください。"
   }
 }

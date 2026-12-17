@@ -80,7 +80,6 @@
     "save": "Сохранить",
     "addPlatform": "Создать бота",
     "connectTitle": "Подключение к {name}",
-    "viewTutorial": "Открыть руководство",
     "noTemplates": "Шаблоны не найдены",
     "idConflict": {
       "title": "Конфликт ID",
@@ -89,8 +88,7 @@
     },
     "securityWarning": {
       "title": "Безопасность",
-      "aiocqhttpTokenMissing": "Для защиты соединения крайне рекомендуется установить ws_reverse_token. Работа без токена небезопасна.",
-      "learnMore": "Подробнее"
+      "aiocqhttpTokenMissing": "Для защиты соединения крайне рекомендуется установить ws_reverse_token. Работа без токена небезопасна."
     },
     "invalidPlatformId": "ID платформы не может содержать символы ':' или '!'."
   },
@@ -242,8 +240,7 @@
     "mode": {
       "title": "Выберите способ создания",
       "scan": "Создать через QR",
-      "manual": "Создать вручную",
-      "larkManual": "Создать вручную (поддерживает self-hosted Feishu)"
+      "manual": "Создать вручную"
     },
     "scanTitle": "Отсканируйте в мобильном Feishu",
     "status": {
