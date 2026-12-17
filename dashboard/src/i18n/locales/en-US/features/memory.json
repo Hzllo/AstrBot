@@ -44,7 +44,10 @@
     "teamReadOnly": "Team knowledge is compiled automatically from several colleagues' memories and is read-only.",
     "teamRelogin": "Sign in to TMS again to view team knowledge.",
     "teamReloginAction": "Sign in again",
-    "teamTmsRequired": "Team knowledge requires signing in with a TMS account."
+    "teamTmsRequired": "Team knowledge requires signing in with a TMS account.",
+    "teamDeleteConfirm": "Delete the team knowledge entry “{name}”? It disappears for everyone, later compilations will never add it back, and this cannot be undone.",
+    "teamDeleted": "Deleted. Later compilations will not add it back.",
+    "teamConflict": "This team knowledge entry was just updated. The list has been refreshed; check it and try again."
   },
   "experiences": {
     "description": "Reusable experience extracted from completed tasks. Reading records are linked to actual execution trajectories.",

@@ -28,12 +28,24 @@ TEAM_TMS_REQUIRED_MESSAGE = "团队资料需要使用 TMS 账号登录"
 # uses 401, which the WebUI treats as signing the whole Dashboard out.
 TEAM_TMS_STATUS = 409
 TEAM_UNREACHABLE_MESSAGE = "暂时无法连接团队资料服务，请稍后重试"
-# data HTTP status -> (HaulBot HTTP status, employee-facing message)
+# data HTTP status -> (HaulBot HTTP status, employee-facing message, client code)
 TEAM_MEMORY_ERRORS = {
-    400: (400, "团队资料请求参数不正确，请刷新后重试"),
-    403: (403, "当前账号没有查看团队资料的权限，请联系管理员"),
-    404: (404, "这条团队资料不存在或已被撤回"),
-    503: (503, "团队资料功能尚未开通，请联系管理员"),
+    400: (400, "团队资料请求参数不正确，请刷新后重试", None),
+    403: (403, "当前账号没有查看团队资料的权限，请联系管理员", None),
+    404: (404, "这条团队资料不存在或已被撤回", None),
+    503: (503, "团队资料功能尚未开通，请联系管理员", None),
+}
+_TEAM_VERSION_CONFLICT = (
+    412,
+    "这条团队资料已更新，请刷新后重试",
+    "TEAM_MEMORY_VERSION_CONFLICT",
+)
+TEAM_WITHDRAW_ERRORS = {
+    **TEAM_MEMORY_ERRORS,
+    403: (403, "当前账号没有删除团队资料的权限，请联系管理员", None),
+    404: (404, "这条团队资料不存在或已被删除", "TEAM_MEMORY_NOT_FOUND"),
+    412: _TEAM_VERSION_CONFLICT,
+    428: _TEAM_VERSION_CONFLICT,
 }
 
 
@@ -342,6 +354,107 @@ class MemoryService:
         )
         return result
 
+    def _team_token(self, tms_user_id: object) -> str:
+        token = self.auth.tms_bearer(tms_user_id) if self.auth is not None else None
+        if token is not None:
+            return token
+        if not tms_user_id:
+            raise ApiError(
+                TEAM_TMS_REQUIRED_MESSAGE,
+                TEAM_TMS_STATUS,
+                {"code": "TEAM_MEMORY_TMS_REQUIRED"},
+            )
+        raise ApiError(
+            TEAM_RELOGIN_MESSAGE, TEAM_TMS_STATUS, {"code": "TEAM_MEMORY_TMS_RELOGIN"}
+        )
+
+    async def _team_call(
+        self,
+        method: str,
+        path: str,
+        tms_user_id: object,
+        errors: dict[int, tuple[int, str, str | None]],
+        *,
+        params: dict | None = None,
+        headers: dict | None = None,
+    ) -> tuple[int, dict]:
+        """Call data's team-memory API with the session account's TMS Bearer.
+
+        Data applies that account's current permissions; nothing is cached across
+        accounts and the token never appears in responses or logs.
+
+        Args:
+            method: HTTP method.
+            path: Path below ``/haulbot/team-memory``.
+            tms_user_id: ``tms_user_id`` claim of the Dashboard session.
+            errors: data status -> (HaulBot status, message, optional client code).
+            params: Query parameters.
+            headers: Extra request headers.
+
+        Returns:
+            The success status and JSON body.
+
+        Raises:
+            ApiError: Re-login is required or data rejected or failed the call.
+        """
+        token = self._team_token(tms_user_id)
+        started_at = time.monotonic()
+        try:
+            async with httpx.AsyncClient(
+                timeout=TMS_REQUEST_TIMEOUT_SECONDS, follow_redirects=False
+            ) as client:
+                response = await client.request(
+                    method,
+                    f"{data_base_url()}/haulbot/team-memory{path}",
+                    params=params,
+                    headers={**(headers or {}), "Authorization": f"Bearer {token}"},
+                )
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "Team memory request failed method=%s error=%s elapsed_ms=%d",
+                method,
+                type(exc).__name__,
+                int((time.monotonic() - started_at) * 1000),
+            )
+            raise ApiError(TEAM_UNREACHABLE_MESSAGE, status_code=502) from exc
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if response.status_code in (200, 202) and isinstance(body, dict):
+            return response.status_code, body
+        detail = body.get("detail") if isinstance(body, dict) else None
+        logger.warning(
+            "Team memory request rejected method=%s http_status=%s detail=%s "
+            "elapsed_ms=%d",
+            method,
+            response.status_code,
+            detail if isinstance(detail, str) and len(detail) <= 64 else None,
+            int((time.monotonic() - started_at) * 1000),
+        )
+        if response.status_code == 401:
+            self.auth.forget_tms_bearer(token)
+            raise ApiError(
+                TEAM_RELOGIN_MESSAGE,
+                TEAM_TMS_STATUS,
+                {"code": "TEAM_MEMORY_TMS_RELOGIN"},
+            )
+        status_code, message, code = errors.get(
+            response.status_code, (502, TEAM_UNREACHABLE_MESSAGE, None)
+        )
+        raise ApiError(message, status_code, {"code": code} if code else None)
+
+    async def _can_withdraw_team(self, tms_user_id: object) -> bool:
+        """Display-only: data still checks ``ai-config:manage`` on every withdrawal."""
+        manager = getattr(self.core, "memory_manager", None)
+        identity = await manager.identity.saved() if manager is not None else None
+        return bool(
+            identity
+            and tms_user_id
+            and identity.get("userId") == tms_user_id
+            and identity.get("canWithdrawTeam") is True
+        )
+
     async def team_entries(
         self,
         tms_user_id: object,
@@ -352,9 +465,6 @@ class MemoryService:
     ) -> dict:
         """List published team entries through the data service.
 
-        The call carries the signed-in employee's own TMS Bearer, so data applies
-        that account's current permissions; nothing is cached across accounts.
-
         Args:
             tms_user_id: ``tms_user_id`` claim of the Dashboard session.
             category: Optional data category filter.
@@ -362,70 +472,18 @@ class MemoryService:
             limit: Page size, 1-100.
 
         Returns:
-            ``items`` with display fields and ``has_more``.
-
-        Raises:
-            ApiError: Re-login is required or data rejected or failed the call.
+            ``items`` with display fields, ``has_more`` and ``can_withdraw``.
         """
-        token = self.auth.tms_bearer(tms_user_id) if self.auth is not None else None
-        if token is None:
-            if not tms_user_id:
-                raise ApiError(
-                    TEAM_TMS_REQUIRED_MESSAGE,
-                    TEAM_TMS_STATUS,
-                    {"code": "TEAM_MEMORY_TMS_REQUIRED"},
-                )
-            raise ApiError(
-                TEAM_RELOGIN_MESSAGE,
-                TEAM_TMS_STATUS,
-                {"code": "TEAM_MEMORY_TMS_RELOGIN"},
-            )
         params: dict[str, Any] = {"offset": offset, "limit": limit}
         if category:
             params["category"] = category
-        started_at = time.monotonic()
-        try:
-            async with httpx.AsyncClient(
-                timeout=TMS_REQUEST_TIMEOUT_SECONDS, follow_redirects=False
-            ) as client:
-                response = await client.get(
-                    f"{data_base_url()}/haulbot/team-memory/entries",
-                    params=params,
-                    headers={"Authorization": f"Bearer {token}"},
-                )
-        except httpx.HTTPError as exc:
-            logger.warning(
-                "Team memory list failed error=%s elapsed_ms=%d",
-                type(exc).__name__,
-                int((time.monotonic() - started_at) * 1000),
-            )
-            raise ApiError(TEAM_UNREACHABLE_MESSAGE, status_code=502) from exc
-        try:
-            body = response.json()
-        except ValueError:
-            body = None
-        if response.status_code != 200 or not isinstance(body, dict):
-            detail = body.get("detail") if isinstance(body, dict) else None
-            logger.warning(
-                "Team memory list rejected http_status=%s detail=%s elapsed_ms=%d",
-                response.status_code,
-                detail if isinstance(detail, str) and len(detail) <= 64 else None,
-                int((time.monotonic() - started_at) * 1000),
-            )
-            if response.status_code == 401:
-                self.auth.forget_tms_bearer(token)
-                raise ApiError(
-                    TEAM_RELOGIN_MESSAGE,
-                    TEAM_TMS_STATUS,
-                    {"code": "TEAM_MEMORY_TMS_RELOGIN"},
-                )
-            status_code, message = TEAM_MEMORY_ERRORS.get(
-                response.status_code, (502, TEAM_UNREACHABLE_MESSAGE)
-            )
-            raise ApiError(message, status_code=status_code)
+        _, body = await self._team_call(
+            "GET", "/entries", tms_user_id, TEAM_MEMORY_ERRORS, params=params
+        )
         items = []
         for entry in self._items(body.get("items")):
             uri, count = entry.get("uri"), entry.get("sourcePersonCount")
+            revision = entry.get("revision")
             if (
                 not isinstance(uri, str)
                 or not _TEAM_ENTRY_URI.fullmatch(uri)
@@ -444,6 +502,47 @@ class MemoryService:
                     "updated_at": entry.get("updatedAt")
                     if isinstance(entry.get("updatedAt"), str)
                     else None,
+                    "revision": revision
+                    if isinstance(revision, int) and not isinstance(revision, bool)
+                    else None,
+                    "state": str(entry.get("state") or ""),
                 }
             )
-        return {"items": items, "has_more": body.get("hasMore") is True}
+        return {
+            "items": items,
+            "has_more": body.get("hasMore") is True,
+            "can_withdraw": await self._can_withdraw_team(tms_user_id),
+        }
+
+    async def withdraw_team_entry(
+        self, tms_user_id: object, entry_id: str, revision: int
+    ) -> dict:
+        """Permanently withdraw one entry through data, guarded by its revision.
+
+        Args:
+            tms_user_id: ``tms_user_id`` claim of the Dashboard session.
+            entry_id: data entry UUID.
+            revision: Revision the administrator saw, sent as ``If-Match``.
+
+        Returns:
+            The withdrawal state, time and revision; ``created`` is false when the
+            entry had already been withdrawn.
+        """
+        status, body = await self._team_call(
+            "DELETE",
+            f"/entries/{entry_id}",
+            tms_user_id,
+            TEAM_WITHDRAW_ERRORS,
+            headers={"If-Match": f'"{revision}"'},
+        )
+        return {
+            "entry_id": str(body.get("entryId") or entry_id),
+            "state": str(body.get("state") or ""),
+            "withdrawn_at": body.get("withdrawnAt")
+            if isinstance(body.get("withdrawnAt"), str)
+            else None,
+            "revision": body.get("revision")
+            if isinstance(body.get("revision"), int)
+            else None,
+            "created": status == 202,
+        }

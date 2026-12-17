@@ -57,6 +57,30 @@ export function teamMemorySignIn(error: unknown): "relogin" | "required" | undef
   return undefined;
 }
 
+/** Display-only: data still checks the AI-config permission on every withdrawal. */
+export function canWithdrawTeamEntry(
+  item: { entry_id?: string; revision?: number | null; state?: string },
+  canWithdraw: boolean,
+): boolean {
+  return (
+    canWithdraw &&
+    item.state === "PUBLISHED" &&
+    Boolean(item.entry_id) &&
+    Number.isInteger(item.revision)
+  );
+}
+
+/** Withdrawal failures the team list handles in place beyond showing the message. */
+export function teamWithdrawFailure(
+  error: unknown,
+): "conflict" | "gone" | undefined {
+  if (!isAxiosError(error)) return undefined;
+  const code = error.response?.data?.data?.code;
+  if (code === "TEAM_MEMORY_VERSION_CONFLICT") return "conflict";
+  if (code === "TEAM_MEMORY_NOT_FOUND") return "gone";
+  return undefined;
+}
+
 /** Display prefixes for the visible roots and the top level, as [original URI, label]. */
 export function memoryRoots(
   userRoot: string | null | undefined,

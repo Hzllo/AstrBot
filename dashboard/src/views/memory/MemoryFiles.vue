@@ -7,6 +7,7 @@ import { useAuthStore } from "@/stores/auth";
 import { askForConfirmation, useConfirmDialog } from "@/utils/confirmDialog";
 import {
   appendMemoryPage,
+  canWithdrawTeamEntry,
   displayMemoryPath,
   memoryPathUri,
   memoryRoots,
@@ -16,6 +17,7 @@ import {
   memoryError,
   TEAM_MEMORY_ROOT,
   teamMemorySignIn,
+  teamWithdrawFailure,
 } from "./memoryState";
 
 const { tm: t } = useModuleI18n("features/memory");
@@ -35,6 +37,7 @@ const loading = ref(false);
 const error = ref("");
 const notice = ref("");
 const teamSignIn = ref<"relogin" | "required">();
+const canWithdraw = ref(false);
 const busy = ref(false);
 const dialog = ref(false);
 const fileUri = ref("");
@@ -74,6 +77,7 @@ async function load(target = uri.value, search = false, append = false) {
     items.value = append
       ? appendMemoryPage(items.value, data.items)
       : data.items;
+    canWithdraw.value = "can_withdraw" in data && data.can_withdraw === true;
     hasMore.value = !search && "has_more" in data && Boolean(data.has_more);
     offset = nextOffset;
     searching.value = search;
@@ -98,15 +102,20 @@ async function load(target = uri.value, search = false, append = false) {
 function teamPage(page: {
   items: MemoryTeamEntry[];
   has_more: boolean;
-}): { items: MemoryFile[]; has_more: boolean } {
+  can_withdraw: boolean;
+}): { items: MemoryFile[]; has_more: boolean; can_withdraw: boolean } {
   return {
     has_more: page.has_more,
+    can_withdraw: page.can_withdraw === true,
     items: page.items.map((entry) => ({
       uri: entry.uri,
       name: entry.title,
       is_dir: false,
       source_person_count: entry.source_person_count,
       updated_at: entry.updated_at,
+      entry_id: entry.entry_id,
+      revision: entry.revision,
+      state: entry.state,
     })),
   };
 }
@@ -227,6 +236,44 @@ async function remove(item: MemoryFile) {
     if (active) await load();
   } catch (err) {
     if (active) error.value = memoryError(err, t("requestFailed"));
+  } finally {
+    if (active) busy.value = false;
+  }
+}
+async function withdraw(item: MemoryFile) {
+  if (
+    !canWithdrawTeamEntry(item, canWithdraw.value) ||
+    !(await askForConfirmation(
+      t("files.teamDeleteConfirm", { name: item.name }),
+      confirm,
+    )) ||
+    !active
+  )
+    return;
+  busy.value = true;
+  error.value = "";
+  notice.value = "";
+  try {
+    memoryData(
+      await memoryApi.withdrawTeamEntry(item.entry_id!, item.revision!),
+    );
+    if (!active) return;
+    items.value = items.value.filter((entry) => entry.uri !== item.uri);
+    notice.value = t("files.teamDeleted");
+  } catch (err) {
+    if (!active) return;
+    const signIn = teamMemorySignIn(err);
+    const failure = teamWithdrawFailure(err);
+    if (signIn) teamSignIn.value = signIn;
+    else if (failure === "conflict") {
+      // Reload so the administrator confirms against the current revision.
+      await load();
+      if (active) error.value = t("files.teamConflict");
+    } else {
+      if (failure === "gone")
+        items.value = items.value.filter((entry) => entry.uri !== item.uri);
+      error.value = memoryError(err, t("requestFailed"));
+    }
   } finally {
     if (active) busy.value = false;
   }
@@ -365,13 +412,18 @@ onBeforeUnmount(() => {
         :disabled="busy"
         @click="openFile(item)"
       >
-        <template v-if="!isTeamMemory(item.uri)" #append>
+        <template
+          v-if="
+            !isTeamMemory(item.uri) || canWithdrawTeamEntry(item, canWithdraw)
+          "
+          #append
+        >
           <v-btn
             :aria-label="t('files.delete', { name: item.name })"
             icon="mdi-delete-outline"
             variant="text"
             :disabled="busy"
-            @click.stop="remove(item)"
+            @click.stop="isTeamMemory(item.uri) ? withdraw(item) : remove(item)"
           />
         </template>
       </v-list-item>
