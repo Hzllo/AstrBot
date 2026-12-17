@@ -52,10 +52,12 @@ export function hasPlatformTemplate(platform, templates) {
   );
 }
 
+// Any bot shows its name when it has one; an unnamed employee bot (which should
+// not exist, since employees must be named) falls back to a generic label.
 export function platformLabel(platform, employeeLabel = "Feishu employee") {
-  if (platform?.type !== "feishu_employee") return platform?.id || "";
   const name = typeof platform?.name === "string" ? platform.name.trim() : "";
-  return name || employeeLabel;
+  if (name) return name;
+  return platform?.type === "feishu_employee" ? employeeLabel : platform?.id || "";
 }
 
 export function createPlatformConfig(template, name = "") {
