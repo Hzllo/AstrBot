@@ -7,15 +7,16 @@
       html, body { height: 100%; margin: 0; }
       body { display: flex; flex-direction: column; font: 13px system-ui, sans-serif; color: var(--astrbot-color-on-surface, inherit); }
       #notice { display: none; padding: 8px 12px; }
-      #notice.error { display: block; background: rgba(220, 38, 38, 0.12); color: rgb(185, 28, 28); }
-      #notice.info { display: block; background: rgba(37, 99, 235, 0.1); }
+      #notice.error { display: block; background: color-mix(in srgb, var(--astrbot-color-error, #f44336) 14%, transparent); color: var(--astrbot-color-text, inherit); border-left: 3px solid var(--astrbot-color-error, #f44336); }
+      #notice.info { display: block; background: color-mix(in srgb, var(--astrbot-color-primary, #3c96ca) 12%, transparent); color: var(--astrbot-color-text, inherit); }
       #page { flex: 1; width: 100%; border: 0; background: #fff; }
       #confirm { display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); align-items: center; justify-content: center; }
       #confirm.open { display: flex; }
-      #confirm div { background: var(--astrbot-color-surface, #fff); color: inherit; padding: 20px; border-radius: 12px; max-width: 360px; }
-      #confirm p { margin: 0 0 16px; line-height: 1.5; }
-      #confirm button { margin-left: 8px; padding: 6px 14px; border-radius: 8px; border: 1px solid #999; background: transparent; color: inherit; cursor: pointer; }
-      #confirm button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+      #confirm > div { background: var(--astrbot-color-surface, #fff); color: var(--astrbot-color-text, inherit); padding: 20px 24px; border-radius: 12px; max-width: 400px; border: 1px solid var(--astrbot-color-border, #d0d0d0); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24); }
+      #confirm h2 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
+      #confirm p { margin: 0 0 20px; font-size: 14px; line-height: 1.6; }
+      #confirm button { margin-left: 8px; padding: 6px 14px; border-radius: 8px; border: 1px solid var(--astrbot-color-border, #d0d0d0); background: transparent; color: inherit; cursor: pointer; }
+      #confirm button.primary { background: var(--astrbot-color-primary, #3c96ca); border-color: var(--astrbot-color-primary, #3c96ca); color: var(--astrbot-color-on-primary, #fff); }
     </style>
   </head>
   <body>
@@ -23,6 +24,7 @@
     <iframe id="page" title="页面" sandbox="allow-scripts"></iframe>
     <div id="confirm" role="dialog" aria-modal="true">
       <div>
+        <h2>确认执行写操作</h2>
         <p id="confirm-text"></p>
         <div style="text-align: right; padding: 0; background: none">
           <button type="button" id="confirm-cancel">取消</button>

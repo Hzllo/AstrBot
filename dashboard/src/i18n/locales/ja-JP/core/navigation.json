@@ -5,6 +5,7 @@
   "platforms": "ボット",
   "feishuEmployee": "Feishu に接続",
   "customWorkbench": "カスタムワークベンチ",
+  "customWorkbenchAll": "すべてのアプリ",
   "providers": "モデルプロバイダー",
   "commands": "コマンド管理",
   "persona": "ペルソナ設定",

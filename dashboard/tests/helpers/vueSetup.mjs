@@ -52,7 +52,7 @@ export function renderUi(component) {
       ...attrs, href: props.to, disabled: Boolean(props.disabled || props.loading),
     }, slots.default?.()) },
     VSelect: { props: ['label', 'items', 'modelValue', 'disabled'], setup: (props, { attrs }) => () => h('select', {
-      ...attrs, 'aria-label': props.label, disabled: props.disabled,
+      ...attrs, 'aria-label': props.label ?? attrs['aria-label'], disabled: props.disabled,
     }, props.items.map(item => h('option', { value: item.value, selected: item.value === props.modelValue }, item.title))) },
     RouterLink: { props: ['to'], setup: (props, { slots }) => () => h('a', { href: props.to }, slots.default?.()) },
   });

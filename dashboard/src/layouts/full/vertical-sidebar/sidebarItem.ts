@@ -40,6 +40,8 @@ export interface menu {
     version?: string;
   };
   groupToggle?: boolean;
+  /** Active only on this exact path, not on its child paths. */
+  exact?: boolean;
 }
 
 export const CUSTOM_WORKBENCH_TITLE = 'core.navigation.customWorkbench';
@@ -51,11 +53,14 @@ export function customWorkbenchItem(apps: Array<{ id: string; name: string }>): 
   return {
     ...base,
     value: 'custom-workbench',
-    children: apps.map((app) => ({
-      title: app.name,
-      isRawTitle: true,
-      to: `/custom-workbench/${app.id}`,
-    })),
+    children: [
+      { title: 'core.navigation.customWorkbenchAll', to: '/custom-workbench', exact: true },
+      ...apps.map((app) => ({
+        title: app.name,
+        isRawTitle: true,
+        to: `/custom-workbench/${app.id}`,
+      })),
+    ],
   };
 }
 

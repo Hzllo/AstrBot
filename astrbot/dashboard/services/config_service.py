@@ -963,10 +963,16 @@ class ConfigDisplayService:
             "config_template"
         ]
         platform_i18n_translations = {}
+        # Both Feishu bot types get a readable type name; lark's template key is
+        # an internal identifier.
         metadata["platform_group"]["metadata"]["platform"]["display_names"] = {
-            platform.name: platform.adapter_display_name or platform.name
+            platform.name: (
+                "飞书（Lark）"
+                if platform.name == "lark"
+                else platform.adapter_display_name or platform.name
+            )
             for platform in platform_registry
-            if platform.name == "feishu_employee"
+            if platform.name in {"feishu_employee", "lark"}
         }
 
         for platform in platform_registry:

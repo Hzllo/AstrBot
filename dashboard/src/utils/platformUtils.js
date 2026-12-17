@@ -121,8 +121,10 @@ export function getPlatformIcon(name) {
     return new URL('@/assets/images/platform_logos/wecom.png', import.meta.url).href
   } else if (name === 'weixin_official_account') {
     return new URL('@/assets/images/platform_logos/wechat.png', import.meta.url).href
-  } else if (name === 'lark' || name === 'feishu_employee') {
+  } else if (name === 'lark') {
     return new URL('@/assets/images/platform_logos/lark.png', import.meta.url).href
+  } else if (name === 'feishu_employee') {
+    return new URL('@/assets/images/platform_logos/lark-employee.svg', import.meta.url).href
   } else if (name === 'dingtalk') {
     return new URL('@/assets/images/platform_logos/dingtalk.svg', import.meta.url).href
   } else if (name === 'telegram') {

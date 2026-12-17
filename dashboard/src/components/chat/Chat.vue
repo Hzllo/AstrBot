@@ -261,13 +261,14 @@
           </div>
           <template v-if="botsExpanded">
             <template v-for="bot in bots" :key="bot.bot_id">
-              <div class="sidebar-section-header bot-header">
+              <div class="bot-header">
                 <button
                   type="button"
                   class="session-section-toggle"
                   :aria-expanded="!collapsedBots[bot.bot_id]"
                   @click="collapsedBots[bot.bot_id] = !collapsedBots[bot.bot_id]"
                 >
+                  <Bot :size="16" class="bot-header-icon" aria-hidden="true" />
                   <span>{{ botLabel(bot) }}</span>
                   <ChevronRight
                     v-if="collapsedBots[bot.bot_id]"
@@ -598,6 +599,7 @@
           <div v-if="currentBotSession" class="bot-session-notice-row">
             <v-alert
               class="bot-session-notice"
+              :class="{ 'bot-session-notice--relay': currentBotSession.relay }"
               density="compact"
               variant="tonal"
               :type="currentBotSession.relay ? 'warning' : 'info'"
@@ -793,6 +795,7 @@ import { useDisplay } from "vuetify";
 import { isAxiosError } from "axios";
 import {
   ArrowDown,
+  Bot,
   ChevronLeft,
   ChevronDown,
   ChevronRight,
@@ -2578,6 +2581,9 @@ async function stopCurrentSession() {
   --chat-border: #f2f2f2;
   --chat-muted: rgba(var(--v-theme-on-surface), 0.62);
   --chat-section-label: rgba(var(--v-theme-on-surface), 0.48);
+  /* Level-1 sidebar group band (项目 / 对话 / 机器人). */
+  --chat-group-bg: rgba(var(--v-theme-on-surface), 0.06);
+  --chat-group-text: rgba(var(--v-theme-on-surface), 0.87);
   --chat-content-width: 76%;
   --chat-content-max-width: 760px;
   /* Containing block for right panels positioned inside the chat area. */
@@ -2607,6 +2613,8 @@ async function stopCurrentSession() {
   --chat-page-bg: rgb(var(--v-theme-background));
   --chat-border: rgba(255, 255, 255, 0.1);
   --chat-section-label: rgba(255, 255, 255, 0.5);
+  --chat-group-bg: rgba(255, 255, 255, 0.07);
+  --chat-group-text: rgba(255, 255, 255, 0.9);
 }
 
 .chat-ui.is-dark .chat-sidebar {
@@ -2988,28 +2996,33 @@ async function stopCurrentSession() {
   padding: 2px 16px 12px;
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: 12px;
 }
 
 .sidebar-section {
   flex: 0 0 auto;
 }
 
+/* Level 1: group band. */
 .sidebar-section-header {
-  min-height: 24px;
+  min-height: 32px;
   display: flex;
   align-items: center;
+  margin-bottom: 2px;
   padding: 0 10px;
-  color: var(--chat-section-label);
-  font-size: 12px;
-  font-weight: 500;
+  border-radius: var(--astrbot-radius-navigation);
+  background: var(--chat-group-bg);
+  color: var(--chat-group-text);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .session-section-toggle {
+  flex: 1;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 36px;
+  min-height: 32px;
   color: inherit;
   font: inherit;
   cursor: pointer;
@@ -3070,18 +3083,52 @@ async function stopCurrentSession() {
   padding-right: 56px;
 }
 
+/* Level 2: a bot. No band; full-strength text with an icon. */
 .bot-header {
-  padding-left: 14px;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  margin-top: 2px;
+  color: rgb(var(--v-theme-on-surface));
+  font-size: 14px;
+  font-weight: 600;
 }
 
+.bot-header .session-section-toggle {
+  gap: 8px;
+  padding: 0 10px;
+  border-radius: var(--astrbot-radius-navigation);
+}
+
+.bot-header .session-section-toggle:hover {
+  background: var(--chat-session-active-bg);
+}
+
+.bot-header-icon {
+  flex: 0 0 auto;
+  color: var(--chat-muted);
+}
+
+/* Level 3: a bot's sessions, text aligned under the bot name. */
 .bot-session-item {
-  padding-left: 22px;
+  padding-left: 34px;
+}
+
+.bot-session-item .session-title {
+  font-size: 13px;
+  font-weight: 400;
+  color: rgba(var(--v-theme-on-surface), 0.8);
+}
+
+.bot-session-item.active .session-title {
+  color: rgb(var(--v-theme-on-surface));
+  font-weight: 500;
 }
 
 .bot-session-tag {
   flex: 0 0 auto;
   font-size: 11px;
-  color: var(--chat-section-label);
+  color: var(--chat-muted);
 }
 
 .bot-empty {
@@ -3095,11 +3142,28 @@ async function stopCurrentSession() {
   padding: 0 16px;
 }
 
+/* Opaque so scrolled messages never show through; neutral text for contrast. */
 .bot-session-notice {
+  position: relative;
+  z-index: 1;
   width: var(--chat-content-width, 76%);
   max-width: var(--chat-content-max-width, 760px);
   margin: 0 auto 8px;
+  padding: 8px 14px;
   box-sizing: border-box;
+  border-radius: 12px;
+  background: var(--chat-page-bg);
+  font-size: 13px;
+  line-height: 20px;
+  pointer-events: auto;
+}
+
+.bot-session-notice :deep(.v-alert__content) {
+  color: rgba(var(--v-theme-on-surface), 0.87);
+}
+
+.chat-ui:not(.is-dark) .bot-session-notice :deep(.v-alert__prepend) {
+  color: rgba(var(--v-theme-on-surface), 0.7);
 }
 
 @media (max-width: 768px) {

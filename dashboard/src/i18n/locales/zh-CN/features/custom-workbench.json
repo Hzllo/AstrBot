@@ -2,11 +2,29 @@
   "description": "在本机用户聊天里让 AI 编写带页面和脚本的小应用，预览并同意保存后会出现在这里和聊天右侧工作台的“新工作台”中。",
   "empty": "还没有保存的应用。",
   "missing": "应用不存在或已删除。",
-  "scheduled": "定时：{cron}",
+  "scheduled": "定时：",
   "rename": "改名",
   "delete": "删除",
   "deleteConfirm": "删除“{name}”及其全部数据和定时任务？",
   "name": "名称",
   "cancel": "取消",
-  "save": "保存"
+  "save": "保存",
+  "cron": {
+    "daily": "每天 {time}",
+    "weekly": "每{day} {time}",
+    "weekdays": "工作日 {time}",
+    "monthly": "每月 {day} 日 {time}",
+    "hourly": "每小时",
+    "everyHours": "每 {n} 小时",
+    "everyMinutes": "每 {n} 分钟",
+    "days": {
+      "0": "周日",
+      "1": "周一",
+      "2": "周二",
+      "3": "周三",
+      "4": "周四",
+      "5": "周五",
+      "6": "周六"
+    }
+  }
 }

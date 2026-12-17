@@ -310,22 +310,27 @@ async function handleDeleteSession(projectId: string, session: ProjectSession) {
   margin-top: 2px;
 }
 
+/* Level 1: same group band as Chat.vue. */
 .sidebar-section-header {
-  min-height: 24px;
+  min-height: 32px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 10px;
-  color: var(--chat-section-label);
-  font-size: 12px;
-  font-weight: 500;
+  margin-bottom: 2px;
+  padding: 0 0 0 10px;
+  border-radius: var(--astrbot-radius-navigation);
+  background: var(--chat-group-bg);
+  color: var(--chat-group-text);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .project-section-toggle {
+  flex: 1;
+  min-height: 32px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 36px;
   color: inherit;
   font: inherit;
   cursor: pointer;
@@ -357,9 +362,9 @@ async function handleDeleteSession(projectId: string, session: ProjectSession) {
 }
 
 .section-action-btn {
-  width: 36px;
-  height: 36px;
-  min-width: 36px;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
 }
 
 .section-action-btn:hover,

@@ -30,9 +30,11 @@
           v-for="app in apps"
           :key="app.id"
           :title="app.name"
-          :subtitle="app.schedule ? tm('scheduled', { cron: app.schedule.cron }) : ''"
           :to="`/custom-workbench/${app.id}`"
         >
+          <template v-if="app.schedule" #subtitle>
+            {{ tm('scheduled') }}<template v-if="describeCron(app.schedule.cron, tm)">{{ describeCron(app.schedule.cron, tm) }}</template><code v-else class="custom-workbench-page__cron">{{ app.schedule.cron }}</code>
+          </template>
           <template #append>
             <v-btn icon="mdi-pencil-outline" variant="text" size="small" :aria-label="tm('rename')" @click.prevent="openRename(app)" />
             <v-btn icon="mdi-delete-outline" variant="text" size="small" color="error" :aria-label="tm('delete')" @click.prevent="remove(app)" />
@@ -62,6 +64,7 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import PluginViewFrame from '@/components/plugins/PluginViewFrame.vue';
+import { describeCron } from '@/utils/cronText.mjs';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import {
   deleteCustomWorkbenchApp,

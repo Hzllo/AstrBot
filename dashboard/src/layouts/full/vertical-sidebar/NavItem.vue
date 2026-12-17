@@ -28,7 +28,7 @@ const isItemActive = computed(() => {
     return route.path === path && route.hash === `#${hash}`;
   }
   const targetPath = props.item.to.replace(/\/$/, '') || '/';
-  if (targetPath === '/') {
+  if (targetPath === '/' || props.item.exact) {
     return route.path === targetPath;
   }
   return route.path === targetPath || route.path.startsWith(`${targetPath}/`);

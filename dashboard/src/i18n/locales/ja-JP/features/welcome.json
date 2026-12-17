@@ -170,6 +170,7 @@
     "connectHint": "先に Feishu 接続ページで従業員アカウントを接続してください。ボットの作成は不要です。既存の認証を使用し、一部の情報を読めなくても他の資料を処理します。",
     "manageBots": "飛書の接続を確認",
     "model": "分析モデル",
+    "modelPlaceholder": "分析モデルを選択",
     "collectionRange": "期間",
     "collectionRanges": {
       "1m": "1 か月",

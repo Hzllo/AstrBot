@@ -103,12 +103,12 @@
                         {{ platformLabel(platform, tm('identity.employeeDefaultName')) }}
                       </div>
                       <div class="bot-list-item__subtitle">
+                        <span v-if="platform.type">{{ typeName(platform.type) }} ·</span>
                         <span
                           class="bot-list-item__status-dot"
                           :class="getPlatformStatusClass(platform)"
                         ></span>
                         <span>{{ getPlatformStatusLabel(platform) }}</span>
-                        <span v-if="platform.type">· {{ typeName(platform.type) }}</span>
                       </div>
                     </div>
                   </button>
@@ -382,7 +382,7 @@ const selectedPlatform = computed(
 const platformOptions = computed(() =>
   platforms.value.map((platform) => ({
     title: platformLabel(platform, tm("identity.employeeDefaultName")),
-    subtitle: `${getPlatformStatusLabel(platform)} · ${typeName(platform.type)}`,
+    subtitle: `${typeName(platform.type)} · ${getPlatformStatusLabel(platform)}`,
     value: platform.id,
     platform,
   })),

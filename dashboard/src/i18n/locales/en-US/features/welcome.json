@@ -170,6 +170,7 @@
     "connectHint": "Connect your employee account on Connect Feishu first; no bot needs to be created. Collection uses existing authorization and continues when some sources are inaccessible.",
     "manageBots": "View Feishu connection",
     "model": "Analysis model",
+    "modelPlaceholder": "Choose an analysis model",
     "collectionRange": "Time range",
     "collectionRanges": {
       "1m": "1 month",
