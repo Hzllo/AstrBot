@@ -1,3 +1,5 @@
+import { parseApp, parseButtonResult } from "./protocol.js";
+
 // Trusted shell of a custom workbench app. The AI-written page runs in a nested
 // sandboxed iframe without same-origin or network access; it reaches the app
 // only through the messages handled here.
@@ -75,12 +77,13 @@ async function runButton(message) {
   if (!button) throw new Error("按钮不在应用清单中。");
   if (button.write && !(await confirmAction(button.confirm))) throw new Error("已取消。");
   show("info", `正在执行：${button.label}`);
-  const response = await bridge.apiPost(`apps/${app.id}/actions`, {
-    button: button.id,
-    args: message.args && typeof message.args === "object" ? message.args : {},
-    confirmed: button.write,
-  });
-  const result = response?.data ?? response;
+  const result = parseButtonResult(
+    await bridge.apiPost(`apps/${app.id}/actions`, {
+      button: button.id,
+      args: message.args && typeof message.args === "object" ? message.args : {},
+      confirmed: button.write,
+    }),
+  );
   reply({ type: "data", data: result.data });
   if (!result.ok) throw new Error(result.error || "脚本执行失败。");
   show("", "");
@@ -102,10 +105,9 @@ window.addEventListener("message", async (event) => {
 async function load(appId) {
   instance = appId;
   try {
-    const response = await bridge.apiGet(`apps/${appId}`);
-    const result = response?.data ?? response;
+    const result = parseApp(appId, await bridge.apiGet(`apps/${appId}`));
     if (instance !== appId) return;
-    app = { id: appId, buttons: result.app.buttons };
+    app = result.app;
     show("", "");
     render(result.html, result.data);
   } catch (error) {
