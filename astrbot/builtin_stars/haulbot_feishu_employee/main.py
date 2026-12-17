@@ -1,5 +1,6 @@
 """Default system plugin registering the employee channel and authenticated API."""
 
+import asyncio
 import hashlib
 import json
 
@@ -10,6 +11,7 @@ from astrbot.api.web import error_response, json_response, request
 from astrbot.core.agent.message import TextPart
 from astrbot.core.platform.astr_message_event import CHATUI_ORIGIN_EXTRA
 from astrbot.core.platform.register import unregister_platform_adapters_by_module
+from astrbot.core.platform.sources.lark.shared_app import set_shared_app_provider
 
 from .adapter import TYPE, register_adapter
 from .connection import EmployeeConnection, normalize_bot_config
@@ -40,6 +42,7 @@ class Main(star.Star):
     async def initialize(self):
         self.connection = EmployeeConnection(self.context.platform_manager)
         register_adapter(self.connection)
+        set_shared_app_provider(self.connection.native_app_credentials)
         self.context.register_web_api(
             "/haulbot_feishu_employee/account",
             self.status,
@@ -218,9 +221,13 @@ class Main(star.Star):
 
     async def status(self):
         try:
-            return json_response(
-                {"status": "ok", "data": await self._account().auth_status()}
+            connection = self._account()
+            data = await connection.auth_status()
+            # Whether a native Feishu bot can be created from this connection.
+            data["native_app_ready"] = (
+                await asyncio.to_thread(connection.native_app_credentials) is not None
             )
+            return json_response({"status": "ok", "data": data})
         except (ValueError, WorkerError, TimeoutError) as exc:
             return error_response(str(exc), status_code=400)
 
@@ -254,6 +261,7 @@ class Main(star.Star):
             return error_response(str(exc), status_code=400)
 
     async def terminate(self):
+        set_shared_app_provider(None)
         self.connection._shutting_down = True
         manager = self.context.platform_manager
         for config in tuple(manager.platforms_config):

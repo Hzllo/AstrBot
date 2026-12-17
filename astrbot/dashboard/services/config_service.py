@@ -27,6 +27,10 @@ from astrbot.core.config.i18n_utils import ConfigMetadataI18n
 from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
 from astrbot.core.db import BaseDatabase
 from astrbot.core.platform.register import platform_cls_map, platform_registry
+from astrbot.core.platform.sources.lark.shared_app import (
+    CONNECTION_REQUIRED,
+    shared_app,
+)
 from astrbot.core.provider.register import provider_registry
 from astrbot.core.star.star import star_registry
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
@@ -1490,6 +1494,12 @@ class BotConfigService:
         Returns:
             Validated settings, or unchanged settings for other adapter types.
         """
+        if config.get("type") == "lark" and config.get("feishu_connection"):
+            # The secret stays with the connection; the bot keeps only the app ID.
+            credentials = shared_app()
+            if credentials is None:
+                raise ValueError(CONNECTION_REQUIRED)
+            return {**config, "app_id": credentials["app_id"], "app_secret": ""}
         if config.get("type") != "feishu_employee":
             return config
         adapter = platform_cls_map.get("feishu_employee")

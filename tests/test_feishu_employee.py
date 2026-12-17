@@ -1471,3 +1471,71 @@ async def test_feishu_send_reports_uncertain_delivery(adapter):
     # Reading has no side effect, so a timeout keeps the generic retry advice.
     worker.side_effect = WorkerError("slow", code="PROCESS_TIMEOUT")
     assert await plugin.feishu_read_messages(event, chat_id="oc_c") == TOOL_FAILED
+
+
+def test_native_feishu_bots_use_the_connected_app_secret(adapter, monkeypatch):
+    from astrbot.core.platform.sources.lark import shared_app
+    from astrbot.dashboard.services.config_service import BotConfigService
+
+    connection = adapter.connection
+    app_id = "cli_0123456789abcdef"
+    cli_config = connection.data_dir / "cli" / "config.json"
+    cli_config.parent.mkdir(parents=True)
+
+    def bind(app):
+        cli_config.write_text(
+            json.dumps({"apps": [{"name": connection.profile, "appId": app}]})
+        )
+
+    bind(app_id)
+    connection._save_native_app({"app_id": app_id, "app_secret": "secret-1"})
+    if sys.platform != "win32":
+        assert connection.native_app_path.stat().st_mode & 0o777 == 0o600
+    assert connection.native_app_credentials() == {
+        "app_id": app_id,
+        "app_secret": "secret-1",
+    }
+
+    monkeypatch.setattr(shared_app, "_provider", connection.native_app_credentials)
+    service = object.__new__(BotConfigService)
+    service.config = {"platform": []}
+    lark = {"id": "lark", "type": "lark", "feishu_connection": True, "app_secret": "x"}
+    # The bot keeps only the app ID; the secret is resolved when it starts.
+    saved = service._validate_bot_config(lark)
+    assert saved["app_id"] == app_id and saved["app_secret"] == ""
+    assert shared_app.resolve_bot_credentials(saved)["app_secret"] == "secret-1"
+    # Bots configured with their own app keep working unchanged.
+    own = {"id": "own", "type": "lark", "app_id": "cli_x", "app_secret": "own"}
+    assert service._validate_bot_config(own) == own
+
+    # Rebinding to another app or disconnecting invalidates and clears the copy.
+    bind("cli_fedcba9876543210")
+    with pytest.raises(ValueError, match="凭据已失效"):
+        shared_app.resolve_bot_credentials(saved)
+    assert not connection.native_app_path.exists()
+    with pytest.raises(ValueError, match="连接飞书"):
+        service._validate_bot_config(lark)
+    bind(app_id)
+    connection._save_native_app({"app_id": app_id, "app_secret": "secret-1"})
+    cli_config.unlink()
+    assert connection.native_app_credentials() is None
+    assert not connection.native_app_path.exists()
+
+    monkeypatch.setattr(shared_app, "_provider", None)
+    with pytest.raises(ValueError, match="凭据已失效"):
+        shared_app.resolve_bot_credentials(saved)
+
+
+@pytest.mark.asyncio
+async def test_native_feishu_bot_reports_invalid_credentials_when_started(monkeypatch):
+    from astrbot.core.platform.sources.lark import shared_app
+    from astrbot.core.platform.sources.lark.lark_adapter import LarkPlatformAdapter
+
+    monkeypatch.setattr(shared_app, "_provider", None)
+    bot = LarkPlatformAdapter(
+        {"id": "lark", "type": "lark", "feishu_connection": True, "app_id": "cli_a"},
+        {},
+        asyncio.Queue(),
+    )
+    with pytest.raises(RuntimeError, match="凭据已失效"):
+        await bot.run()

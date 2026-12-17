@@ -108,68 +108,8 @@
               </v-row>
               <div v-if="!updatingMode">
                 <div class="mt-3" v-if="selectedPlatformConfig">
-                  <div v-if="isLarkPlatform">
-                    <div class="creation-mode-title mt-4 mb-1">
-                      {{ tm("registrationAction.mode.title") }}
-                    </div>
-                    <v-radio-group
-                      v-model="larkCreationMode"
-                      class="creation-mode-group"
-                      hide-details
-                    >
-                      <v-radio
-                        value="scan"
-                        :label="tm('registrationAction.mode.scan')"
-                      ></v-radio>
-                      <v-radio
-                        value="manual"
-                        :label="tm('registrationAction.mode.larkManual')"
-                      ></v-radio>
-                    </v-radio-group>
-
-                    <div
-                      v-if="larkCreationMode === 'scan'"
-                      class="registration-inline mt-3"
-                    >
-                      <v-text-field
-                        :model-value="selectedPlatformConfig.id || ''"
-                        :label="tm('registrationAction.platformIdLabel')"
-                        :error="Boolean(scanPlatformIdError)"
-                        :error-messages="scanPlatformIdError"
-                        variant="outlined"
-                        density="compact"
-                        hide-details="auto"
-                        class="registration-platform-id-field"
-                        @update:model-value="setScanPlatformId"
-                      />
-                      <PlatformRegistrationAction
-                        :platform-config="selectedPlatformConfig"
-                        :active="larkCreationMode === 'scan'"
-                        @created="handlePlatformRegistrationCreated"
-                        @success="showSuccess"
-                        @error="showError"
-                      />
-                    </div>
-
-                    <div v-else-if="larkCreationMode === 'manual'" class="mt-2">
-                      <div class="platform-action-row">
-                        <v-btn
-                          color="info"
-                          variant="tonal"
-                          @click="openTutorial"
-                          class="mt-2"
-                        >
-                          <v-icon start>mdi-book-open-variant</v-icon>
-                          {{ tm("dialog.viewTutorial") }}
-                        </v-btn>
-                      </div>
-                      <AstrBotConfig
-                        :iterable="selectedPlatformConfig"
-                        :metadata="platformMetadata"
-                        metadataKey="platform"
-                      />
-                    </div>
-                  </div>
+                  <!-- Feishu bots use the "连接飞书" app; the backend supplies its credentials. -->
+                  <template v-if="isLarkPlatform" />
 
                   <div v-else-if="isDingtalkPlatform">
                     <div class="creation-mode-title mt-4 mb-1">
@@ -835,6 +775,7 @@ import {
 } from "@/utils/platformTemplates.mjs";
 import {
   botApi,
+  pluginExtensionApi,
   configProfileApi,
   configRouteApi,
   fileApi,
@@ -899,7 +840,6 @@ export default {
       selectedPlatformConfig: null,
       initialPlatformConfigSnapshot: "",
       newPlatformName: "",
-      larkCreationMode: "",
       dingtalkCreationMode: "",
       qqOfficialCreationMode: "",
       scanPlatformIdCustomized: false,
@@ -1030,19 +970,6 @@ export default {
 
       if (!this.isPlatformIdValid(this.selectedPlatformConfig?.id)) {
         return false;
-      }
-
-      if (this.isLarkPlatform && !this.larkCreationMode) {
-        return false;
-      }
-
-      if (this.isLarkPlatform && this.larkCreationMode === "scan") {
-        if (
-          !this.selectedPlatformConfig?.app_id ||
-          !this.selectedPlatformConfig?.app_secret
-        ) {
-          return false;
-        }
       }
 
       if (this.isDingtalkPlatform && !this.dingtalkCreationMode) {
@@ -1193,13 +1120,11 @@ export default {
           this.newPlatformName,
         );
         this.initialPlatformConfigSnapshot = JSON.stringify(this.selectedPlatformConfig);
-        this.larkCreationMode = "";
         this.dingtalkCreationMode = "";
         this.qqOfficialCreationMode = "";
         this.scanPlatformIdCustomized = false;
       } else {
         this.selectedPlatformConfig = null;
-        this.larkCreationMode = "";
         this.dingtalkCreationMode = "";
         this.qqOfficialCreationMode = "";
         this.scanPlatformIdCustomized = false;
@@ -1289,7 +1214,6 @@ export default {
       this.selectedPlatformConfig = null;
       this.newPlatformName = "";
       this.initialPlatformConfigSnapshot = "";
-      this.larkCreationMode = "";
       this.dingtalkCreationMode = "";
       this.qqOfficialCreationMode = "";
       this.scanPlatformIdCustomized = false;
@@ -1445,6 +1369,16 @@ export default {
         this.showError(err.response?.data?.message || err.message);
       }
     },
+    async feishuConnectionReady() {
+      try {
+        const response = await pluginExtensionApi.get(
+          "haulbot_feishu_employee/account",
+        );
+        return response.data.status === "ok" && response.data.data?.native_app_ready === true;
+      } catch {
+        return false;
+      }
+    },
     async savePlatform() {
       if (!this.isPlatformIdValid(this.selectedPlatformConfig?.id)) {
         this.loading = false;
@@ -1477,11 +1411,21 @@ export default {
         }
       }
 
+      if (this.isLarkPlatform && !(await this.feishuConnectionReady())) {
+        // Without a usable "连接飞书" connection, go connect first.
+        this.loading = false;
+        this.showDialog = false;
+        await this.$router.push({ name: "FeishuEmployee" });
+        return;
+      }
+
       try {
         const createdPlatformId = this.selectedPlatformConfig.id;
         const connectEmployee = this.isFeishuEmployeePlatform;
         const config = await validateBotConfig(
-          this.selectedPlatformConfig,
+          this.isLarkPlatform
+            ? { ...this.selectedPlatformConfig, feishu_connection: true }
+            : this.selectedPlatformConfig,
           this.tm("messages.platformUpdateFailed"),
         );
         // 先保存平台配置
