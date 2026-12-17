@@ -45,6 +45,7 @@ class EnabledPatch(BaseModel):
 class VirtualPersonStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider_id: str = Field(min_length=1, max_length=128)
+    collection_range: Literal["1m", "3m", "6m", "1y"] = "1y"
 
 
 class VirtualPersonUseCollectedRequest(BaseModel):

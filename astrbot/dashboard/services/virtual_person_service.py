@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import calendar
 import copy
 import json
 import os
@@ -98,6 +99,17 @@ MEMORY_BATCH_TIMEOUT = 600
 KNOWLEDGE_BATCH_DOCUMENTS = 32
 KNOWLEDGE_BATCH_CHARS = 262144
 COLLECTION_WINDOW = timedelta(days=365)
+COLLECTION_RANGES = {"1m": 1, "3m": 3, "6m": 6, "1y": 12}  # months back from start
+
+
+def collection_start(created: datetime, collection_range: str) -> datetime:
+    months = created.year * 12 + created.month - 1 - COLLECTION_RANGES[collection_range]
+    year, month = divmod(months, 12)
+    month += 1
+    day = min(created.day, calendar.monthrange(year, month)[1])
+    return created.replace(year=year, month=month, day=day)
+
+
 DOCUMENT_ORIGINS = ("search", "drive", "wiki")
 # The window rule is part of the recipe: derived analysis of other windows is invalid.
 # Per-task bounds stay out so unchanged in-window sources still reuse analysis by input hash.
@@ -1928,7 +1940,7 @@ class VirtualPersonService:
                     type(exc).__name__,
                 )
 
-    async def start(self, provider_id: str) -> dict:
+    async def start(self, provider_id: str, collection_range: str = "1y") -> dict:
         await self.initialize()
         async with self._lock:
             if self._closed:
@@ -1987,7 +1999,8 @@ class VirtualPersonService:
                 "provider_id": provider_id,
                 "provider_name": _provider_name(model),
                 "account_name": str(identity.get("name") or ""),
-                "start_time": (created - COLLECTION_WINDOW).isoformat(),
+                "collection_range": collection_range,
+                "start_time": collection_start(created, collection_range).isoformat(),
                 "created_at": created.isoformat(),
                 "updated_at": created.isoformat(),
                 "use_collected": False,

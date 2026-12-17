@@ -5,9 +5,9 @@ import { renderUi, vueSetup } from './helpers/vueSetup.mjs';
 
 import { virtualPersonRunning } from './helpers/virtualPersonState.mjs';
 
-function progress(currentTask, memoryReason = '', locale = 'zh-CN') {
+function progress(currentTask, memoryReason = '', locale = 'zh-CN', collectionRange = '1y') {
   return vueSetup('components/overview/VirtualPersonProgress.vue', {
-    defineProps: () => ({ task: currentTask, memoryReason }),
+    defineProps: () => ({ task: currentTask, memoryReason, collectionRange }),
     virtualPersonRunning,
   }, locale);
 }
@@ -18,6 +18,12 @@ test('an idle card shows four waiting steps and no invented percentage', async (
   const html = await renderUi(component);
   assert.equal((html.match(/<li /g) || []).length, 4);
   assert.doesNotMatch(html, /<progress|0 \/ 0|NaN|Infinity/);
+});
+
+test('the idle collection step names the selected time range', async () => {
+  assert.match(await renderUi(progress(null)), /读取近一年的飞书消息/);
+  assert.match(await renderUi(progress(null, '', 'zh-CN', '3m')), /读取近三个月的飞书消息/);
+  assert.match(await renderUi(progress(null, '', 'en-US', '6m')), /from the past 6 months/);
 });
 
 test('analysis shows a labelled percentage while collection shows source counts', async () => {

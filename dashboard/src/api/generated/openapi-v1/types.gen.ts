@@ -958,7 +958,10 @@ export type VirtualPersonProgressCount = {
 
 export type VirtualPersonStartRequest = {
     provider_id: string;
+    collection_range?: '1m' | '3m' | '6m' | '1y';
 };
+
+export type collection_range = '1m' | '3m' | '6m' | '1y';
 
 export type VirtualPersonStatusResponse = {
     status: "ok";

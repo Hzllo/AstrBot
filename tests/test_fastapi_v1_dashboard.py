@@ -5904,7 +5904,7 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
         "/api/v1/virtual-person/tasks", headers=headers, json={"provider_id": "work"}
     )
     assert response.json()["data"]["id"] == task_id
-    service.start.assert_awaited_once_with(provider_id="work")
+    service.start.assert_awaited_once_with(provider_id="work", collection_range="1y")
     response = await asgi_client.get(
         f"/api/v1/virtual-person/tasks/{task_id}", headers=headers
     )

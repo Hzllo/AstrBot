@@ -9,6 +9,6 @@ vm.runInNewContext(ts.transpileModule(readFileSync(new URL('../../src/components
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, scope);
 
-export const { createVirtualPersonState, virtualPersonCanApply, virtualPersonCanRestartDraft, virtualPersonCanRetry, virtualPersonCharacters,
+export const { VIRTUAL_PERSON_RANGES, createVirtualPersonState, virtualPersonCanApply, virtualPersonCanRestartDraft, virtualPersonCanRetry, virtualPersonCharacters,
   virtualPersonCanSkipPersona, virtualPersonEvidenceUrl, virtualPersonHasOutputs,
   virtualPersonProviderLabel, virtualPersonRunning } = scope.exports;

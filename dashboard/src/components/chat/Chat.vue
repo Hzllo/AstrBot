@@ -595,23 +595,24 @@
               aria-hidden="true"
             />
           </button>
-          <v-alert
-            v-if="currentBotSession"
-            class="bot-session-notice"
-            density="compact"
-            variant="tonal"
-            :type="currentBotSession.relay ? 'warning' : 'info'"
-            role="status"
-          >
-            {{
-              currentBotSession.relay
-                ? tm("bots.relayNotice", {
-                    name: currentBotSession.name,
-                    platform: currentBotSession.platform,
-                  })
-                : tm("bots.localNotice")
-            }}
-          </v-alert>
+          <div v-if="currentBotSession" class="bot-session-notice-row">
+            <v-alert
+              class="bot-session-notice"
+              density="compact"
+              variant="tonal"
+              :type="currentBotSession.relay ? 'warning' : 'info'"
+              role="status"
+            >
+              {{
+                currentBotSession.relay
+                  ? tm("bots.relayNotice", {
+                      name: currentBotSession.name,
+                      platform: currentBotSession.platform,
+                    })
+                  : tm("bots.localNotice")
+              }}
+            </v-alert>
+          </div>
           <ChatInput
             ref="inputRef"
             v-model:prompt="draft"
@@ -3089,8 +3090,27 @@ async function stopCurrentSession() {
   color: var(--chat-section-label);
 }
 
+/* Same box as the chat input below it: the row mirrors ChatInput's .input-area padding. */
+.bot-session-notice-row {
+  padding: 0 16px;
+}
+
 .bot-session-notice {
-  margin-bottom: 8px;
+  width: var(--chat-content-width, 76%);
+  max-width: var(--chat-content-max-width, 760px);
+  margin: 0 auto 8px;
+  box-sizing: border-box;
+}
+
+@media (max-width: 768px) {
+  .bot-session-notice-row {
+    padding: 0;
+  }
+
+  .bot-session-notice {
+    width: calc(100% - 20px);
+    max-width: 100%;
+  }
 }
 
 .session-title {
@@ -3474,6 +3494,7 @@ kbd {
   }
 
   .messages-list-shell,
+  .bot-session-notice,
   .composer-shell :deep(.input-container) {
     transition:
       width 320ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -3483,6 +3504,7 @@ kbd {
 
 @media (prefers-reduced-motion: reduce) {
   .messages-list-shell,
+  .bot-session-notice,
   .composer-shell :deep(.input-container) {
     transition: none;
   }

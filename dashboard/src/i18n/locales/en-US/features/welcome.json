@@ -170,6 +170,19 @@
     "connectHint": "Connect your employee account on Connect Feishu first; no bot needs to be created. Collection uses existing authorization and continues when some sources are inaccessible.",
     "manageBots": "View Feishu connection",
     "model": "Analysis model",
+    "collectionRange": "Time range",
+    "collectionRanges": {
+      "1m": "1 month",
+      "3m": "3 months",
+      "6m": "6 months",
+      "1y": "1 year"
+    },
+    "collectionSpans": {
+      "1m": "the past month",
+      "3m": "the past 3 months",
+      "6m": "the past 6 months",
+      "1y": "the past year"
+    },
     "noModel": "No model selected",
     "start": "Start initialization",
     "startAgain": "Initialize again",
@@ -251,7 +264,7 @@
       "cancelled": "Future processing cancelled",
       "finishing_collection": "Saving the current page before using collected data",
       "consolidating": "Generating persona and work knowledge base",
-      "TASK_SUPERSEDED": "This run is retired. Use Initialize again to collect within the one-year window"
+      "TASK_SUPERSEDED": "This run is retired. Use Initialize again to collect within the selected time range"
     },
     "outputStates": {
       "pending": "Waiting to apply",
@@ -291,7 +304,7 @@
       "EMPLOYEE_UNAVAILABLE": "Employee connection is unavailable; progress is saved",
       "ACCOUNT_CHANGED": "Connected employee identity changed; check Feishu connection",
       "NO_MATERIALS": "No usable materials were retrieved",
-      "OUTSIDE_WINDOW": "Document outside the one-year window, skipped",
+      "OUTSIDE_WINDOW": "Document outside this run's time range, skipped",
       "DOCUMENT_UNDATED": "Document has no edit or creation time, skipped",
       "INVALID_ANALYSIS": "Model summary lacked valid content or source evidence",
       "ANALYSIS_LIMIT": "Analysis reached a processing limit; retrieved materials are kept",
@@ -389,7 +402,7 @@
       "memory": "Save to Memory Brain"
     },
     "stepDescriptions": {
-      "collection": "Read Feishu messages, documents and meeting notes from the past year",
+      "collection": "Read Feishu messages, documents and meeting notes from {range}",
       "analysis": "Organize materials by topic and extract your work profile and facts",
       "generation": "Save generated results for use by the Feishu employee",
       "memory": "Save facts with lasting value"

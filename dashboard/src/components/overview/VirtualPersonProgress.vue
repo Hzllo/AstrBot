@@ -25,7 +25,7 @@ import type { VirtualPersonProgressCount, VirtualPersonTask } from '@/api/virtua
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { virtualPersonRunning } from './virtualPersonState';
 
-const props = defineProps<{ task: VirtualPersonTask | null; memoryReason: string }>();
+const props = defineProps<{ task: VirtualPersonTask | null; memoryReason: string; collectionRange: string }>();
 const { tm } = useModuleI18n('features/welcome');
 const { locale } = useI18n();
 const t = (key: string, params?: Record<string, string | number>) => tm(`virtualPerson.${key}`, params);
@@ -67,7 +67,7 @@ const steps = computed(() => {
   return [
     { key: 'collection', status: collectionStatus, detail: task ? t('collectionCounts', {
       messages: count(task.counts.messages.fetched), documents: count(task.counts.documents.fetched), meetings: count(task.counts.meetings.fetched),
-    }) : t('stepDescriptions.collection') },
+    }) : t('stepDescriptions.collection', { range: t(`collectionSpans.${props.collectionRange}`) }) },
     { key: 'analysis', status: analysisStatus, detail: analysisDetail },
     { key: 'generation', status: generationStatus, detail: task && (task.draft || saving) ? t('generationCounts', {
       personas: count(task.outputs.persona.completed || (task.draft?.persona_prompt ? 1 : 0)),

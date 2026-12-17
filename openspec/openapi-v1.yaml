@@ -6686,6 +6686,15 @@ components:
           maxLength: 128
           minLength: 1
           title: Provider Id
+        collection_range:
+          type: string
+          enum:
+          - 1m
+          - 3m
+          - 6m
+          - 1y
+          title: Collection Range
+          default: 1y
       additionalProperties: false
       type: object
       required:

@@ -25,7 +25,8 @@ test('a single model has no dropdown, and every memory readiness state still all
     const component = await card(t, data);
     const html = await renderUi(component);
     assert.match(html, /gpt-6.1-sol（已自动选择）|gpt-6.1-sol （已自动选择）/);
-    assert.doesNotMatch(html, /<select|internal\/model/);
+    assert.doesNotMatch(html, /name="provider_id"|internal\/model/);
+    assert.match(html, /<select name="collection_range"[^>]*aria-label="时间范围"><option value="1m">1 个月<\/option><option value="3m">3 个月<\/option><option value="6m">半年<\/option><option value="1y" selected>1 年<\/option>/);
     assert.doesNotMatch(html, /virtual-person-model-check/);
     assert.equal(Boolean(component.binding.canStart.value), true);
     assert.ok(html.includes(component.messages.virtualPerson.memoryStates[memoryState]));

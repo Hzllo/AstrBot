@@ -81,8 +81,8 @@ export const virtualPersonApi: VirtualPersonApi = {
   status(signal) {
     return typed<VirtualPersonStatus>(openApiV1.getVirtualPersonStatus({ signal }));
   },
-  start(providerId, signal) {
-    return typed<VirtualPersonTask>(openApiV1.startVirtualPersonTask({ body: { provider_id: providerId }, signal }));
+  start(providerId, collectionRange, signal) {
+    return typed<VirtualPersonTask>(openApiV1.startVirtualPersonTask({ body: { provider_id: providerId, collection_range: collectionRange }, signal }));
   },
   task(taskId, signal) {
     return typed<VirtualPersonTask>(openApiV1.getVirtualPersonTask({ path: { task_id: taskId }, signal }));

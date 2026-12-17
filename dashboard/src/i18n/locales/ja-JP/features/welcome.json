@@ -170,6 +170,19 @@
     "connectHint": "先に Feishu 接続ページで従業員アカウントを接続してください。ボットの作成は不要です。既存の認証を使用し、一部の情報を読めなくても他の資料を処理します。",
     "manageBots": "飛書の接続を確認",
     "model": "分析モデル",
+    "collectionRange": "期間",
+    "collectionRanges": {
+      "1m": "1 か月",
+      "3m": "3 か月",
+      "6m": "半年",
+      "1y": "1 年"
+    },
+    "collectionSpans": {
+      "1m": "過去 1 か月",
+      "3m": "過去 3 か月",
+      "6m": "過去半年",
+      "1y": "過去 1 年"
+    },
     "noModel": "モデル未選択",
     "start": "初期化を開始",
     "startAgain": "再初期化",
@@ -251,7 +264,7 @@
       "cancelled": "以降の処理を中止しました",
       "finishing_collection": "現在のページを保存してから取得済み資料を処理します",
       "consolidating": "人格と業務ナレッジベースを生成中",
-      "TASK_SUPERSEDED": "この実行は停止済みです。「再初期化」で 1 年の期間を取得し直してください"
+      "TASK_SUPERSEDED": "この実行は停止済みです。「再初期化」で選択した期間を取得し直してください"
     },
     "outputStates": {
       "pending": "適用待ち",
@@ -291,7 +304,7 @@
       "EMPLOYEE_UNAVAILABLE": "社員アカウントに接続できません。進捗は保存済みです",
       "ACCOUNT_CHANGED": "接続した社員が変わりました。飛書の接続を確認してください",
       "NO_MATERIALS": "整理に利用できる資料を取得できませんでした",
-      "OUTSIDE_WINDOW": "1 年の範囲外の文書をスキップしました",
+      "OUTSIDE_WINDOW": "今回の期間外の文書をスキップしました",
       "DOCUMENT_UNDATED": "更新日時も作成日時もない文書をスキップしました",
       "INVALID_ANALYSIS": "モデルの整理結果に有効な内容または根拠が不足しています",
       "ANALYSIS_LIMIT": "整理処理の上限に達しました。取得済み資料は保持されます",
@@ -389,7 +402,7 @@
       "memory": "記憶ブレインへの書き込み"
     },
     "stepDescriptions": {
-      "collection": "過去 1 年の Feishu メッセージ、文書、会議メモを読み取ります",
+      "collection": "{range}の Feishu メッセージ、文書、会議メモを読み取ります",
       "analysis": "資料をテーマ別に整理し、業務上の人物像と事実を抽出します",
       "generation": "生成した結果を保存し、Feishu デジタル社員に適用できます",
       "memory": "長期的に役立つ事実を保存します"
