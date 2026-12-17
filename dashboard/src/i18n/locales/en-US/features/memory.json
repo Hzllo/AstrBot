@@ -39,7 +39,9 @@
     "delete": "Delete {name}",
     "deleteConfirm": "Delete “{name}”? All contents of a directory will also be deleted. This cannot be undone.",
     "discard": "Discard unsaved changes?",
-    "readOnly": "This content has a privacy projection and is read-only here."
+    "readOnly": "This content has a privacy projection and is read-only here.",
+    "teamMeta": "Mentioned by {count} people · Last updated {date}",
+    "teamReadOnly": "Team knowledge is compiled automatically from several colleagues' memories and is read-only."
   },
   "experiences": {
     "description": "Reusable experience extracted from completed tasks. Reading records are linked to actual execution trajectories.",
@@ -96,7 +98,8 @@
   "roots": {
     "memories": "My memory",
     "resources": "My resources",
-    "shared": "Team resources",
+    "team": "Team knowledge",
+    "shared": "Shared resources",
     "sessions": "My sessions",
     "all": "All"
   }

@@ -2003,7 +2003,15 @@ export interface MemoryStatus {
   failed_count: number;
   error?: string | null;
 }
-export interface MemoryFile { uri: string; name: string; is_dir: boolean; size?: number }
+export interface MemoryFile {
+  uri: string; name: string; is_dir: boolean; size?: number;
+  /** Team entries only: distinct people the entry is supported by, and its last content change. */
+  source_person_count?: number; updated_at?: string | null;
+}
+export interface MemoryTeamEntry {
+  entry_id: string; uri: string; title: string; category: string;
+  source_person_count: number; updated_at: string | null;
+}
 export interface MemoryFileContent { uri: string; content: string; revision: string; editable: boolean }
 export interface MemoryFileWriteInput { uri: string; content: string; expected_revision?: string }
 export interface MemoryExperience { uri: string; name: string; description?: string; updated_at?: string }
@@ -2050,5 +2058,8 @@ export const memoryApi = {
   },
   experience(uri: string, signal?: AbortSignal) {
     return typed<MemoryExperienceDetail>(openApiV1.readMemoryExperience({ query: { uri }, signal }));
+  },
+  teamEntries(signal?: AbortSignal, offset = 0) {
+    return typed<{ items: MemoryTeamEntry[]; has_more: boolean }>(openApiV1.listTeamMemoryEntries({ query: { offset, limit: 50 }, signal }));
   },
 };

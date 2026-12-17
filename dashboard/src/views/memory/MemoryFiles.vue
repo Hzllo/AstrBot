@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
-import { memoryApi, type MemoryFile } from "@/api/v1";
-import { useModuleI18n } from "@/i18n/composables";
+import { memoryApi, type MemoryFile, type MemoryTeamEntry } from "@/api/v1";
+import { useI18n, useModuleI18n } from "@/i18n/composables";
 import { askForConfirmation, useConfirmDialog } from "@/utils/confirmDialog";
 import {
   appendMemoryPage,
@@ -10,11 +10,14 @@ import {
   memoryPathUri,
   memoryRoots,
   createMemoryRequest,
+  isTeamMemory,
   memoryData,
   memoryError,
+  TEAM_MEMORY_ROOT,
 } from "./memoryState";
 
 const { tm: t } = useModuleI18n("features/memory");
+const { locale } = useI18n();
 const confirm = useConfirmDialog();
 const props = defineProps<{ userRoot?: string | null }>();
 const roots = computed(() => memoryRoots(props.userRoot, t));
@@ -52,11 +55,17 @@ async function load(target = uri.value, search = false, append = false) {
   error.value = "";
   notice.value = "";
   try {
-    const data = memoryData(
-      await (search
-        ? memoryApi.search((query.value || "").trim(), signal)
-        : memoryApi.files(target, signal, nextOffset)),
-    );
+    // The team root lists only compiler-published entries, read through data.
+    const data =
+      !search && target === TEAM_MEMORY_ROOT
+        ? teamPage(
+            memoryData(await memoryApi.teamEntries(signal, nextOffset)),
+          )
+        : memoryData(
+            await (search
+              ? memoryApi.search((query.value || "").trim(), signal)
+              : memoryApi.files(target, signal, nextOffset)),
+          );
     if (!listRequest.current(signal)) return;
     items.value = append
       ? appendMemoryPage(items.value, data.items)
@@ -76,6 +85,38 @@ async function load(target = uri.value, search = false, append = false) {
   } finally {
     if (listRequest.current(signal)) loading.value = false;
   }
+}
+function teamPage(page: {
+  items: MemoryTeamEntry[];
+  has_more: boolean;
+}): { items: MemoryFile[]; has_more: boolean } {
+  return {
+    has_more: page.has_more,
+    items: page.items.map((entry) => ({
+      uri: entry.uri,
+      name: entry.title,
+      is_dir: false,
+      source_person_count: entry.source_person_count,
+      updated_at: entry.updated_at,
+    })),
+  };
+}
+function subtitle(item: MemoryFile) {
+  if (item.source_person_count === undefined) return show(item.uri);
+  const date = item.updated_at ? new Date(item.updated_at) : undefined;
+  return t("files.teamMeta", {
+    count: item.source_person_count,
+    date:
+      date && !Number.isNaN(date.getTime())
+        ? date.toLocaleString(locale.value, {
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+          })
+        : "-",
+  });
 }
 async function openFile(item: MemoryFile) {
   if (item.is_dir) {
@@ -189,6 +230,11 @@ onBeforeRouteLeave(
     !dirty.value || (await askForConfirmation(t("files.discard"), confirm)),
 );
 onMounted(() => void load());
+// Another signed-in account never sees the previous account's listing.
+watch(
+  () => props.userRoot,
+  () => void load("viking://"),
+);
 onBeforeUnmount(() => {
   active = false;
   listRequest.cancel();
@@ -202,7 +248,7 @@ onBeforeUnmount(() => {
       <v-btn
         variant="tonal"
         prepend-icon="mdi-file-plus-outline"
-        :disabled="busy"
+        :disabled="busy || isTeamMemory(uri)"
         @click="newFile"
         >{{ t("files.new") }}</v-btn
       >
@@ -280,14 +326,14 @@ onBeforeUnmount(() => {
         :title="
           roots.some(([root]) => root === item.uri) ? show(item.uri) : item.name
         "
-        :subtitle="show(item.uri)"
+        :subtitle="subtitle(item)"
         :prepend-icon="
           item.is_dir ? 'mdi-folder-outline' : 'mdi-file-document-outline'
         "
         :disabled="busy"
         @click="openFile(item)"
       >
-        <template #append>
+        <template v-if="!isTeamMemory(item.uri)" #append>
           <v-btn
             :aria-label="t('files.delete', { name: item.name })"
             icon="mdi-delete-outline"
@@ -343,7 +389,11 @@ onBeforeUnmount(() => {
             type="info"
             variant="tonal"
             class="mb-3"
-            >{{ t("files.readOnly") }}</v-alert
+            >{{
+              isTeamMemory(memoryPathUri(fileUri, roots))
+                ? t("files.teamReadOnly")
+                : t("files.readOnly")
+            }}</v-alert
           >
           <v-textarea
             v-model="content"

@@ -136,22 +136,24 @@ def create_dashboard_asgi_app(
         dashboard_static_folder=static_folder,
     )
     chat_service = ChatService(db, core_lifecycle)
+    auth_service = AuthService(
+        db,
+        core_lifecycle.astrbot_config,
+        tms_provider_store=getattr(
+            getattr(core_lifecycle, "provider_manager", None), "tms_store", None
+        ),
+        memory_identity=getattr(
+            getattr(core_lifecycle, "memory_manager", None), "identity", None
+        ),
+    )
     app.state.services = SimpleNamespace(
         config_profiles=ConfigProfileService(core_lifecycle, db, runtime=stats.runtime),
         config_display=ConfigDisplayService(core_lifecycle),
         config_files=ConfigFileService(core_lifecycle),
         config_routes=ConfigRoutingService(core_lifecycle),
         api_keys=ApiKeyService(db),
-        auth=AuthService(
-            db,
-            core_lifecycle.astrbot_config,
-            tms_provider_store=getattr(
-                getattr(core_lifecycle, "provider_manager", None), "tms_store", None
-            ),
-            memory_identity=getattr(
-                getattr(core_lifecycle, "memory_manager", None), "identity", None
-            ),
-        ),
+        auth=auth_service,
+        memory=MemoryService(core_lifecycle, auth_service),
         backups=BackupService(db, core_lifecycle),
         chat=chat_service,
         chat_projects=ChatUIProjectService(db),
@@ -160,7 +162,6 @@ def create_dashboard_asgi_app(
         cron=CronService(core_lifecycle),
         files=FileService(),
         knowledge_bases=KnowledgeBaseService(core_lifecycle),
-        memory=MemoryService(core_lifecycle),
         virtual_person=VirtualPersonService(core_lifecycle, db),
         live_chat=LiveChatService(db, core_lifecycle, chat_service),
         logs=LogService(

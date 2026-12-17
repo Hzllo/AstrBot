@@ -193,6 +193,9 @@ class AuthService:
         self.demo_mode = demo_mode
         self.tms_provider_store = tms_provider_store
         self.memory_identity = memory_identity
+        # (TMS user id, TMS Bearer) of the last TMS sign-in, held in process memory
+        # only, so it never reaches storage, backups, logs or the model.
+        self._tms_bearer: tuple[str, str] | None = None
 
     async def setup_status(self) -> AuthServiceResult:
         return AuthServiceResult(
@@ -553,6 +556,7 @@ class AuthService:
             "login_at": login_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "expires_at": expires_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
+        self._tms_bearer = (user["userId"], access_token)
         provider_notice = await self._apply_bootstrap(user["userId"], bootstrap)
         await self._apply_memory(user["userId"], bootstrap)
         await sp.global_put(TMS_ACCOUNT_SNAPSHOT_KEY, tms_user)
@@ -667,6 +671,25 @@ class AuthService:
         if saved is None or saved.get("userId") != user_id:
             await store.clear()
 
+    def tms_bearer(self, tms_user_id: object) -> str | None:
+        """Return the held TMS Bearer only for the account the session belongs to.
+
+        Args:
+            tms_user_id: ``tms_user_id`` claim of the Dashboard session.
+
+        Returns:
+            The token, or None when this process holds none for that account.
+        """
+        held = self._tms_bearer
+        if held is None or not tms_user_id or held[0] != tms_user_id:
+            return None
+        return held[1]
+
+    def forget_tms_bearer(self, token: str) -> None:
+        """Drop the held token after the data service rejects it as expired."""
+        if self._tms_bearer is not None and self._tms_bearer[1] == token:
+            self._tms_bearer = None
+
     def _provider_status(self) -> dict:
         store = self.tms_provider_store
         return {"tms_provider": store.status()} if store is not None else {}
@@ -690,6 +713,7 @@ class AuthService:
         )
 
     async def logout(self) -> None:
+        self._tms_bearer = None
         await sp.global_remove(TMS_ACCOUNT_SNAPSHOT_KEY)
         if self.tms_provider_store is not None:
             await self.tms_provider_store.unload()

@@ -1,18 +1,43 @@
 """Dashboard use cases for the account's remote OpenViking memory."""
 
 import hashlib
+import re
+import time
 from typing import Any
 from urllib.parse import unquote
 
+import httpx
+
+from astrbot.core import logger
 from astrbot.core.memory.manager import MemoryOperationError
 from astrbot.dashboard.responses import ApiError
+from astrbot.dashboard.services.auth_service import (
+    TMS_REQUEST_TIMEOUT_SECONDS,
+    data_base_url,
+)
 
 SHARED_RESOURCES = "viking://resources"
+# Published by the data service's team-memory compiler; nothing else writes here.
+TEAM_ROOT = "viking://resources/team"
+_TEAM_ENTRY_URI = re.compile(
+    r"viking://resources/team/[A-Za-z0-9-]{1,64}/[A-Za-z0-9-]{1,64}/entry\.md"
+)
+TEAM_RELOGIN_MESSAGE = "TMS 登录已过期，请重新登录后查看团队资料"
+TEAM_UNREACHABLE_MESSAGE = "暂时无法连接团队资料服务，请稍后重试"
+# data HTTP status -> (HaulBot HTTP status, employee-facing message)
+TEAM_MEMORY_ERRORS = {
+    400: (400, "团队资料请求参数不正确，请刷新后重试"),
+    401: (401, TEAM_RELOGIN_MESSAGE),
+    403: (403, "当前账号没有查看团队资料的权限，请联系管理员"),
+    404: (404, "这条团队资料不存在或已被撤回"),
+    503: (503, "团队资料功能尚未开通，请联系管理员"),
+}
 
 
 class MemoryService:
-    def __init__(self, core_lifecycle) -> None:
+    def __init__(self, core_lifecycle, auth=None) -> None:
         self.core = core_lifecycle
+        self.auth = auth
 
     @property
     def manager(self):
@@ -43,6 +68,17 @@ class MemoryService:
             raise ApiError("This memory path is not available.", status_code=403)
         if any(part.startswith(".") for part in uri.split("/")[3:]):
             raise ApiError("Hidden memory paths are unavailable.", status_code=403)
+        return uri
+
+    @staticmethod
+    def _is_team(uri: str) -> bool:
+        return uri == TEAM_ROOT or uri.startswith(TEAM_ROOT + "/")
+
+    def _writable(self, uri: str) -> str:
+        uri = self._uri(uri)
+        # Team entries are published and withdrawn only through the data service.
+        if self._is_team(uri):
+            raise ApiError("团队资料由系统自动汇总，不能在这里修改或删除。", 403)
         return uri
 
     @staticmethod
@@ -128,6 +164,7 @@ class MemoryService:
                 "items": [
                     {"uri": memories, "name": "memories", "is_dir": True},
                     {"uri": resources, "name": "~/resources", "is_dir": True},
+                    {"uri": TEAM_ROOT, "name": "team", "is_dir": True},
                     {"uri": shared, "name": "resources", "is_dir": True},
                 ],
                 "has_more": False,
@@ -193,13 +230,15 @@ class MemoryService:
             "content": content,
             "revision": hashlib.sha256((raw or "").encode()).hexdigest(),
             # Privacy-projected or live-context files would lose data if saved back.
-            "editable": raw == content and "/sessions/" not in uri,
+            "editable": raw == content
+            and "/sessions/" not in uri
+            and not self._is_team(uri),
         }
 
     async def write(
         self, uri: str, content: str, expected_revision: str | None = None
     ) -> Any:
-        uri = self._uri(uri)
+        uri = self._writable(uri)
         # shortcut: check-then-write is not atomic; the official API has no revision guard.
         raw = await self._raw(uri)
         if raw is None and expected_revision is not None:
@@ -215,7 +254,7 @@ class MemoryService:
         )
 
     async def delete(self, uri: str) -> Any:
-        uri = self._uri(uri)
+        uri = self._writable(uri)
         if uri in self._roots():
             raise ApiError("Memory roots cannot be deleted.")
         return await self.manager.api(
@@ -297,3 +336,94 @@ class MemoryService:
             else None
         )
         return result
+
+    async def team_entries(
+        self,
+        tms_user_id: object,
+        *,
+        category: str | None = None,
+        offset: int = 0,
+        limit: int = 50,
+    ) -> dict:
+        """List published team entries through the data service.
+
+        The call carries the signed-in employee's own TMS Bearer, so data applies
+        that account's current permissions; nothing is cached across accounts.
+
+        Args:
+            tms_user_id: ``tms_user_id`` claim of the Dashboard session.
+            category: Optional data category filter.
+            offset: Page offset.
+            limit: Page size, 1-100.
+
+        Returns:
+            ``items`` with display fields and ``has_more``.
+
+        Raises:
+            ApiError: Re-login is required or data rejected or failed the call.
+        """
+        token = self.auth.tms_bearer(tms_user_id) if self.auth is not None else None
+        if token is None:
+            raise ApiError(TEAM_RELOGIN_MESSAGE, status_code=401)
+        params: dict[str, Any] = {"offset": offset, "limit": limit}
+        if category:
+            params["category"] = category
+        started_at = time.monotonic()
+        try:
+            async with httpx.AsyncClient(
+                timeout=TMS_REQUEST_TIMEOUT_SECONDS, follow_redirects=False
+            ) as client:
+                response = await client.get(
+                    f"{data_base_url()}/haulbot/team-memory/entries",
+                    params=params,
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "Team memory list failed error=%s elapsed_ms=%d",
+                type(exc).__name__,
+                int((time.monotonic() - started_at) * 1000),
+            )
+            raise ApiError(TEAM_UNREACHABLE_MESSAGE, status_code=502) from exc
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        if response.status_code != 200 or not isinstance(body, dict):
+            detail = body.get("detail") if isinstance(body, dict) else None
+            logger.warning(
+                "Team memory list rejected http_status=%s detail=%s elapsed_ms=%d",
+                response.status_code,
+                detail if isinstance(detail, str) and len(detail) <= 64 else None,
+                int((time.monotonic() - started_at) * 1000),
+            )
+            if response.status_code == 401:
+                self.auth.forget_tms_bearer(token)
+            status_code, message = TEAM_MEMORY_ERRORS.get(
+                response.status_code, (502, TEAM_UNREACHABLE_MESSAGE)
+            )
+            raise ApiError(message, status_code=status_code)
+        items = []
+        for entry in self._items(body.get("items")):
+            uri, count = entry.get("uri"), entry.get("sourcePersonCount")
+            if (
+                not isinstance(uri, str)
+                or not _TEAM_ENTRY_URI.fullmatch(uri)
+                or not isinstance(entry.get("entryId"), str)
+                or isinstance(count, bool)
+                or not isinstance(count, int)
+            ):
+                continue
+            items.append(
+                {
+                    "entry_id": entry["entryId"],
+                    "uri": uri,
+                    "title": str(entry.get("title") or uri.rsplit("/", 2)[-2]),
+                    "category": str(entry.get("category") or ""),
+                    "source_person_count": count,
+                    "updated_at": entry.get("updatedAt")
+                    if isinstance(entry.get("updatedAt"), str)
+                    else None,
+                }
+            )
+        return {"items": items, "has_more": body.get("hasMore") is True}

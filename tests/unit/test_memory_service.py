@@ -113,6 +113,7 @@ async def test_root_lists_the_current_users_roots():
     assert [item["uri"] for item in page["items"]] == [
         f"{ROOT}/memories",
         f"{ROOT}/resources",
+        "viking://resources/team",
         "viking://resources",
     ]
 
@@ -190,6 +191,27 @@ async def test_write_checks_the_revision_and_delete_never_removes_a_root():
         "/api/v1/fs",
         params={"uri": uri, "recursive": True, "wait": True},
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "uri",
+    ["viking://resources/team", "viking://resources/team/cases/id/entry.md"],
+)
+async def test_team_entries_are_read_only_outside_the_data_service(uri):
+    service, api = service_with(AsyncMock(return_value="body"))
+    for call in (service.write(uri, "new"), service.delete(uri)):
+        with pytest.raises(ApiError) as denied:
+            await call
+        assert denied.value.status_code == 403
+    api.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_team_entry_body_opens_read_only():
+    service, _ = service_with(AsyncMock(return_value="body"))
+    value = await service.file("viking://resources/team/cases/id/entry.md")
+    assert value["content"] == "body" and value["editable"] is False
 
 
 @pytest.mark.asyncio

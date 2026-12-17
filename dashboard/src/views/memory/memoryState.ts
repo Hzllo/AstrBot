@@ -38,12 +38,20 @@ export function appendMemoryPage<T extends { uri: string }>(
   );
 }
 
+/** Entries published by the team-memory compiler; listed and changed only through data. */
+export const TEAM_MEMORY_ROOT = "viking://resources/team";
+
+export function isTeamMemory(uri: string) {
+  return uri === TEAM_MEMORY_ROOT || uri.startsWith(`${TEAM_MEMORY_ROOT}/`);
+}
+
 /** Display prefixes for the visible roots and the top level, as [original URI, label]. */
 export function memoryRoots(
   userRoot: string | null | undefined,
   t: (key: string) => string,
 ): [string, string][] {
   const roots: [string, string][] = [
+    [TEAM_MEMORY_ROOT, t("roots.team")],
     ["viking://resources", t("roots.shared")],
     ["viking://", t("roots.all")],
   ];

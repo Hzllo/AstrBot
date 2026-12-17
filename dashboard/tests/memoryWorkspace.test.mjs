@@ -26,6 +26,7 @@ const {
   displayMemoryPath,
   memoryData,
   memoryError,
+  isTeamMemory,
   memoryPathUri,
   memoryRoots,
 } = context.exports;
@@ -210,7 +211,9 @@ test("memory paths show root labels and convert back to the original URI", () =>
     ["viking://user/tms-7/memories/a/b.md", "roots.memories/a/b.md"],
     ["viking://user/tms-7/resources/doc.md", "roots.resources/doc.md"],
     ["viking://resources", "roots.shared"],
-    ["viking://resources/team/x.md", "roots.shared/team/x.md"],
+    ["viking://resources/team", "roots.team"],
+    ["viking://resources/team/x.md", "roots.team/x.md"],
+    ["viking://resources/teamwork/x.md", "roots.shared/teamwork/x.md"],
     [
       "viking://user/tms-7/sessions/s1/messages.jsonl",
       "roots.sessions/s1/messages.jsonl",
@@ -240,6 +243,21 @@ test("memory paths show root labels and convert back to the original URI", () =>
     memoryRoots(undefined, (key) => key)
       .map(([uri]) => uri)
       .join(),
-    "viking://resources,viking://",
+    "viking://resources/team,viking://resources,viking://",
   );
+});
+
+test("the team root lists data entries read-only without delete or new-file actions", () => {
+  const page = fs.readFileSync(
+    new URL("../src/views/memory/MemoryFiles.vue", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /target === TEAM_MEMORY_ROOT[\s\S]*memoryApi\.teamEntries/);
+  assert.match(page, /<template v-if="!isTeamMemory\(item\.uri\)" #append>/);
+  assert.match(page, /:disabled="busy \|\| isTeamMemory\(uri\)"/);
+  assert.match(page, /watch\(\s*\(\) => props\.userRoot/);
+  assert.equal(isTeamMemory("viking://resources/team"), true);
+  assert.equal(isTeamMemory("viking://resources/team/cases/id/entry.md"), true);
+  assert.equal(isTeamMemory("viking://resources/teamwork/a.md"), false);
+  assert.equal(isTeamMemory("viking://resources"), false);
 });

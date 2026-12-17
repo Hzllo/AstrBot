@@ -39,7 +39,9 @@
     "delete": "删除 {name}",
     "deleteConfirm": "确认删除“{name}”？目录下的内容也会删除，此操作不可撤销。",
     "discard": "放弃尚未保存的修改？",
-    "readOnly": "此内容经过隐私保护处理，仅可查看，不能在此编辑。"
+    "readOnly": "此内容经过隐私保护处理，仅可查看，不能在此编辑。",
+    "teamMeta": "{count} 人提到 · 最后更新 {date}",
+    "teamReadOnly": "团队资料由系统根据多位同事的记忆自动汇总，仅可查看。"
   },
   "experiences": {
     "description": "从完成的任务中提炼可复用经验。经验的读取记录与真实执行轨迹关联。",
@@ -96,7 +98,8 @@
   "roots": {
     "memories": "我的记忆",
     "resources": "我的资料",
-    "shared": "团队资料",
+    "team": "团队资料",
+    "shared": "共享资料",
     "sessions": "我的会话",
     "all": "全部"
   }

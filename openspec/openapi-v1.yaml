@@ -6001,6 +6001,56 @@ paths:
           $ref: '#/components/responses/Error'
       security:
       - BearerAuth: []
+  /api/v1/memory/team/entries:
+    get:
+      tags:
+      - Long-term Memory
+      summary: Team Entries
+      description: Lists published team memory entries from the data service with the
+        signed-in TMS account's own credential. Requires a TMS Dashboard session; an
+        expired or missing TMS sign-in returns 401. Data errors are mapped to employee
+        messages (400, 403, 404, 503) and an unreachable service returns 502.
+      operationId: listTeamMemoryEntries
+      parameters:
+      - name: category
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^[a-z-]{1,40}$
+          - type: 'null'
+          title: Category
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          maximum: 100
+          minimum: 1
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+        '401':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
   /api/v1/memory/retrieval:
     post:
       tags:

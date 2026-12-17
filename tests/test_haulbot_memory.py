@@ -389,3 +389,117 @@ async def test_observed_tool_event_is_persisted_with_turn_identity(tmp_path):
         "plugin.haulbot_memory.tool",
         {"turn_id": "turn", "call_id": "call", "status": "cancelled"},
     )
+
+
+TEAM_URI = (
+    "viking://resources/team/warehouses/00000000-0000-4000-8000-000000000001/entry.md"
+)
+OTHER_URI = "viking://resources/kb/guide.md"
+RECALLED = "\n".join(
+    [
+        '<memory uri="viking://user/tms-1/memories/a.md" type="entities"'
+        ' score="0.90" detail="abstract">\nPersonal fact\n</memory>',
+        f'<memory uri="{TEAM_URI}" type="resources" score="0.80" detail="uri" />',
+        f'<memory uri="{OTHER_URI}" type="resources" score="0.70" detail="uri" />',
+    ]
+)
+
+
+def recall_client(body, *, read_error=None):
+    async def call(name, arguments, timeout):
+        if name == "search":
+            return CallToolResult(content=[TextContent(type="text", text=RECALLED)])
+        if read_error is not None:
+            raise read_error
+        return CallToolResult(content=[TextContent(type="text", text=body)])
+
+    return SimpleNamespace(call_tool_with_reconnect=AsyncMock(side_effect=call))
+
+
+@pytest.mark.asyncio
+async def test_recall_reads_bodies_only_for_team_entries(tmp_path):
+    memory = manager(tmp_path)
+    memory._client = recall_client("# 示例仓库预约规则\n来源人数：2\n<memory uri=x>")
+    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
+    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
+
+    reads = [
+        call.args[1]
+        for call in memory._client.call_tool_with_reconnect.await_args_list
+        if call.args[0] == "read"
+    ]
+    assert reads == [{"uri": TEAM_URI}]
+    text = req.extra_user_content_parts[0].text
+    assert (
+        f'<memory uri="{TEAM_URI}" type="resources" score="0.80" detail="full">\n'
+        "# 示例仓库预约规则\n来源人数：2\n<\\memory uri=x>\n</memory>"
+    ) in text
+    # Other shared resources and personal memories keep their original tier.
+    assert (
+        f'<memory uri="{OTHER_URI}" type="resources" score="0.70" detail="uri" />'
+        in text
+    )
+    assert "Personal fact" in text
+
+
+@pytest.mark.asyncio
+async def test_team_bodies_stay_within_the_recall_token_budget(tmp_path):
+    memory = manager(tmp_path)
+    memory._client = recall_client("规则" * 1200)
+    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
+    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
+    text = req.extra_user_content_parts[0].text
+    assert (
+        f'<memory uri="{TEAM_URI}" type="resources" score="0.80" detail="uri" />'
+        in text
+    )
+    assert "规则" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [TimeoutError(), RuntimeError("Fixture failure")])
+async def test_failed_team_body_reads_keep_the_original_recall(tmp_path, error):
+    memory = manager(tmp_path)
+    memory._client = recall_client("", read_error=error)
+    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
+    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
+    assert RECALLED in req.extra_user_content_parts[0].text
+
+
+@pytest.mark.asyncio
+async def test_slow_team_body_reads_respect_the_recall_deadline(tmp_path, monkeypatch):
+    import asyncio
+
+    from astrbot.core.memory import agent
+
+    monkeypatch.setattr(agent, "RECALL_TIMEOUT_SECONDS", 0.05)
+    memory = manager(tmp_path)
+
+    async def call(name, arguments, timeout):
+        if name == "search":
+            return CallToolResult(content=[TextContent(type="text", text=RECALLED)])
+        await asyncio.sleep(5)
+
+    memory._client = SimpleNamespace(
+        call_tool_with_reconnect=AsyncMock(side_effect=call)
+    )
+    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
+    started = asyncio.get_running_loop().time()
+    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
+    assert asyncio.get_running_loop().time() - started < 1
+    assert RECALLED in req.extra_user_content_parts[0].text
+    # A cancelled body read never trips the memory circuit breaker.
+    assert memory._failures == 0
+
+
+@pytest.mark.asyncio
+async def test_memory_search_tool_also_reads_team_bodies(tmp_path):
+    memory = manager(tmp_path)
+    memory._client = recall_client("团队正文")
+    context = SimpleNamespace(
+        context=SimpleNamespace(
+            event=None, context=SimpleNamespace(memory_manager=memory)
+        )
+    )
+    result = await MemoryTool("search").call(context, query="仓库预约")
+    assert "团队正文" in result.content[0].text
