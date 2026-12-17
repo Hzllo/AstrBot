@@ -310,12 +310,7 @@ class AppRunner:
         """
         path = await asyncio.to_thread(self.store.script_path, app_id, script)
         app_dir = await asyncio.to_thread(self.store.app_dir, app_id)
-        if path.suffix == ".py":
-            command = [sys.executable, str(path)]
-        elif os.name != "nt" and os.path.exists("/bin/sh"):
-            command = ["/bin/sh", str(path)]
-        else:
-            raise AppError("本系统不能运行 shell 脚本，请改用 Python 脚本。")
+        command = [sys.executable, str(path)]
         await self._ensure_server()
         await asyncio.to_thread(
             (app_dir / "haulbot_app.py").write_text, HELPER, "utf-8"

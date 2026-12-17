@@ -1,5 +1,7 @@
 """Saved workbench apps: page, scripts, manifest and append-only data."""
 
+import ast
+import importlib.util
 import json
 import re
 import shutil
@@ -8,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 APP_ID = re.compile(r"^[a-f0-9]{32}$")
-SCRIPT_FILE = re.compile(r"^[A-Za-z0-9_-]{1,64}\.(py|sh)$")
+SCRIPT_FILE = re.compile(r"^[A-Za-z0-9_-]{1,64}\.py$")
 ITEM_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 TOOL_NAME = re.compile(r"^[A-Za-z0-9_.:/-]{1,128}$")
 MAX_HTML = 1024 * 1024
@@ -22,6 +24,48 @@ MAX_RECORD = 256 * 1024
 
 class AppError(ValueError):
     """A request about an app that is invalid or not allowed; safe to show."""
+
+
+def check_scripts(scripts: dict[str, str]) -> None:
+    """Reject scripts with syntax errors or imports HaulBot's Python cannot resolve.
+
+    Only parses the sources; no script code runs. ``haulbot_app``, relative
+    imports and the app's own script modules count as available.
+
+    Raises:
+        AppError: Listing each file, line and reason.
+    """
+    local = {"haulbot_app", *(Path(file).stem for file in scripts)}
+    problems = []
+    for file, source in scripts.items():
+        try:
+            compile(source, file, "exec")  # also catches errors ast.parse allows
+            tree = ast.parse(source, file)
+        except SyntaxError as exc:
+            problems.append(f"{file} 第 {exc.lineno or 0} 行：语法错误：{exc.msg}")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and not node.level:
+                names = [node.module or ""]
+            else:
+                continue
+            for name in names:
+                top = name.partition(".")[0]
+                if top in local:
+                    continue
+                try:
+                    found = importlib.util.find_spec(top) is not None
+                except (ImportError, ValueError):
+                    found = False
+                if not found:
+                    problems.append(
+                        f"{file} 第 {node.lineno} 行：导入的 {top} 不可用，"
+                        "只能用 Python 标准库、haulbot_app 和 HaulBot 自带的包。"
+                    )
+    if problems:
+        raise AppError("脚本检查未通过，请修改后再保存：\n" + "\n".join(problems))
 
 
 def _now() -> str:
@@ -57,11 +101,10 @@ def normalize_manifest(
         raise AppError(f"脚本需是“文件名: 内容”的对象，最多 {MAX_SCRIPTS} 个。")
     for file, source in scripts.items():
         if not SCRIPT_FILE.match(str(file)) or not isinstance(source, str):
-            raise AppError(
-                "脚本文件名只能用字母、数字、下划线或横线，扩展名为 .py 或 .sh。"
-            )
+            raise AppError("脚本文件名只能用字母、数字、下划线或横线，扩展名为 .py。")
         if len(source.encode()) > MAX_SCRIPT:
             raise AppError(f"脚本 {file} 超过 256 KB。")
+    check_scripts(scripts)
     if not isinstance(buttons, list) or len(buttons) > MAX_BUTTONS:
         raise AppError(f"按钮需是列表，最多 {MAX_BUTTONS} 个。")
     normalized_buttons = []

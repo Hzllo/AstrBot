@@ -143,6 +143,65 @@ def test_manifest_buttons_must_run_registered_scripts_and_write_needs_wording():
         normalize_manifest(scripts={"../x.py": ""}, buttons=[], **base)
 
 
+@pytest.mark.parametrize(
+    ("source", "reason"),
+    [
+        ("import json\nprint(json.dumps(", "report.py 第 2 行：语法错误"),
+        ("x = 1\nreturn x\n", "report.py 第 2 行：语法错误"),
+        ("import json\nimport requests_not_installed_x\n", "report.py 第 2 行"),
+        ("from no_such_pkg_x.sub import thing\n", "report.py 第 1 行"),
+    ],
+)
+def test_saving_rejects_scripts_that_do_not_compile_or_import(source, reason):
+    with pytest.raises(AppError) as caught:
+        normalize_manifest(
+            name="x",
+            scripts={"report.py": source},
+            buttons=[],
+            tools=[],
+            schedule=None,
+        )
+    assert reason in str(caught.value)
+
+
+def test_script_check_accepts_stdlib_helper_and_app_modules_without_running_them(
+    tmp_path,
+):
+    marker = tmp_path / "ran.txt"
+    main = (
+        "import json, pathlib\nfrom datetime import date\nimport haulbot_app\n"
+        "from helpers import fmt\nfrom . import helpers\n"
+        f"pathlib.Path({str(marker)!r}).write_text('ran')\n"
+    )
+    manifest = normalize_manifest(
+        name="x",
+        scripts={"main.py": main, "helpers.py": "def fmt(v):\n    return v\n"},
+        buttons=[],
+        tools=[],
+        schedule=None,
+    )
+    assert manifest["scripts"] == ["helpers.py", "main.py"]
+    assert not marker.exists()
+
+
+def test_only_python_scripts_are_accepted():
+    with pytest.raises(AppError):
+        normalize_manifest(
+            name="x", scripts={"run.sh": "echo hi"}, buttons=[], tools=[], schedule=None
+        )
+
+
+@pytest.mark.asyncio
+async def test_save_returns_script_problems_to_the_model(plugin):
+    result = await save(
+        plugin,
+        user_confirmed=False,
+        scripts={"collect.py": COLLECT, "report.py": "import yaml_x_missing\n"},
+    )
+    assert "report.py 第 1 行" in result and "yaml_x_missing" in result
+    assert plugin.store.all() == []
+
+
 def test_appending_data_keeps_history(tmp_path):
     store = AppStore(tmp_path)
     app = store.save(

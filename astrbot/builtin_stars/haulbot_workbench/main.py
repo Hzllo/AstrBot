@@ -98,13 +98,13 @@ class Main(star.Star):
     ) -> str:
         """把小应用保存到“自定义工作台”，或在传入 app_id 时更新已保存的应用（保留历史数据）。保存前必须先在聊天里把清单逐条列给用户：有哪些脚本、页面上哪个按钮调哪个脚本、哪些按钮是写操作（会对外产生影响）、脚本要调用哪些 HaulBot 工具（哪些是写类工具，如 feishu_send_message）、是否定时及频率，并附上每个脚本的完整源码（每个脚本用 <details><summary>文件名</summary> 包住代码块默认折叠，用户可展开查看）；用户明确同意后，才用 user_confirmed=true 调用。不要自行决定保存。先用 user_confirmed=false 调用，会校验清单并返回待确认的清单和脚本源码，照此列给用户。脚本以当前用户身份在本机运行，用户确认保存就是对脚本的授权。写类工具只能由页面上的写操作按钮经用户确认后执行，或由保存时确认过的定时任务执行。
 
-        脚本在本机运行：.py 用 HaulBot 自带 Python（macOS 和 Windows 都可用），.sh 仅在 macOS/Linux 可用。脚本里 `import haulbot_app`：haulbot_app.call_tool(工具名, **参数) 调用清单里登记的 HaulBot 工具（如 feishu_read_messages、feishu_search_targets、已接的 MCP 工具），haulbot_app.read_data() 读本应用全部历史数据，haulbot_app.append_data(value, date=None) 按日期追加一条数据（不覆盖历史），haulbot_app.read_args() 读按钮或定时传入的参数。脚本也可以在最后一行打印一个 JSON，作为一条数据追加。脚本里不要写任何账号、令牌或密钥。
+        脚本一律写 .py，不要写 .sh（Windows 运行不了），由 HaulBot 自带 Python 在本机运行（macOS 和 Windows 都要能跑）。只用 Python 标准库、haulbot_app 和 HaulBot 安装包里本来就有的包，不要 import 需要另装的第三方包；文件路径用 pathlib 拼接，不写死 / 或 \\ 分隔符，也不用 macOS 或 Windows 专用路径。保存时会检查每个脚本的语法和导入，不通过会返回文件、行号和原因，按提示改好再保存。脚本里 `import haulbot_app`：haulbot_app.call_tool(工具名, **参数) 调用清单里登记的 HaulBot 工具（如 feishu_read_messages、feishu_search_targets、已接的 MCP 工具），haulbot_app.read_data() 读本应用全部历史数据，haulbot_app.append_data(value, date=None) 按日期追加一条数据（不覆盖历史），haulbot_app.read_args() 读按钮或定时传入的参数。脚本也可以在最后一行打印一个 JSON，作为一条数据追加。脚本里不要写任何账号、令牌或密钥。
 
         Args:
             name(string): 应用名称。
             html(string): 页面 HTML（同 workbench_preview_app 的约定）。
             user_confirmed(boolean): 用户已在聊天中确认清单并同意保存时为 true。
-            scripts(object): 脚本，{"文件名.py": "源码"}；文件名只能含字母、数字、下划线、横线。
+            scripts(object): 脚本，{"文件名.py": "源码"}；只能是 .py，文件名只能含字母、数字、下划线、横线。
             buttons(array[object]): 页面按钮，[{"id": "refresh", "label": "刷新", "script": "collect.py", "write": false, "confirm": ""}]；write 为 true 的按钮必须写 confirm（如“预约 12 个订单”），执行前会弹框确认。
             tools(array[object]): 脚本可调用的 HaulBot 工具，[{"name": "feishu_read_messages", "write": false}]；会对外写入的工具 write 设为 true。
             schedule(object): 定时更新，{"script": "collect.py", "cron": "0 18 * * *", "args": {}}；不需要就不传。
