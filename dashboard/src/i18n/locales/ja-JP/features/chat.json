@@ -117,6 +117,8 @@
     "mainSession": "ユーザーチャット",
     "localOnly": "ローカルのみ",
     "unnamedSession": "名前のないセッション",
+    "privateChat": "{platform} 個人チャット",
+    "groupChat": "{platform} グループチャット",
     "localNotice": "ローカルのみ：ここでの返信はこのコンピューターにのみ残り、送信されません。",
     "relayNotice": "返信は{platform}に送信されます：{name}",
     "modelByBot": "ボットに設定されたモデルで返信します",

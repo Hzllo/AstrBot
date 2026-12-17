@@ -1253,7 +1253,10 @@ function botSidebarItems(bot: ChatBot): BotSidebarItem[] {
     },
     ...bot.sessions.map((session) => ({
       sessionId: session.session_id,
-      name: session.name || tm("bots.unnamedSession"),
+      // Unnamed sessions say what kind of chat they are, never an ID.
+      name:
+        session.name ||
+        tm(session.is_group ? "bots.groupChat" : "bots.privateChat", { platform }),
       botName,
       relay: true,
       platform,

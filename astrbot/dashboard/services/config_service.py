@@ -28,6 +28,7 @@ from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
 from astrbot.core.db import BaseDatabase
 from astrbot.core.platform.register import platform_cls_map, platform_registry
 from astrbot.core.platform.sources.lark.shared_app import (
+    CONNECTION_BOT_EXISTS,
     CONNECTION_REQUIRED,
     shared_app,
 )
@@ -1496,6 +1497,12 @@ class BotConfigService:
         """
         if config.get("type") == "lark" and config.get("feishu_connection"):
             # The secret stays with the connection; the bot keeps only the app ID.
+            # One Feishu connection backs a single native bot.
+            if any(
+                bot.get("feishu_connection") and bot.get("id") != config.get("id")
+                for bot in self.config.get("platform", [])
+            ):
+                raise ValueError(CONNECTION_BOT_EXISTS)
             credentials = shared_app()
             if credentials is None:
                 raise ValueError(CONNECTION_REQUIRED)

@@ -117,6 +117,8 @@
     "mainSession": "用户聊天",
     "localOnly": "仅本机",
     "unnamedSession": "未命名会话",
+    "privateChat": "{platform}私聊",
+    "groupChat": "{platform}群聊",
     "localNotice": "仅本机：这里的回复只留在本机，不会发出。",
     "relayNotice": "回复会发到{platform}：{name}",
     "modelByBot": "按机器人配置的模型回复",

@@ -77,11 +77,13 @@ test("new bots hide the build-time platform list, matched by platform type", () 
 });
 
 test("Feishu bots from the connection hide their empty App Secret field", () => {
-  const metadata = { platform: { items: { app_id: {}, app_secret: { type: "string" } } } };
+  const metadata = { platform: { items: { id: { description: "机器人名称" }, app_id: {}, app_secret: { type: "string" } } } };
   const hidden = editorPlatformMetadata(metadata, { type: "lark", feishu_connection: true });
   assert.equal(hidden.platform.items.app_secret.invisible, true);
   assert.equal(hidden.platform.items.feishu_connection.invisible, true);
   assert.equal(hidden.platform.items.name.invisible, true);
+  // The bot name is shown once, in its own field, not again as the ID.
+  assert.equal(hidden.platform.items.id.invisible, true);
   assert.equal(metadata.platform.items.app_secret.invisible, undefined);
   assert.equal(editorPlatformMetadata(metadata, { type: "lark" }), metadata);
 });

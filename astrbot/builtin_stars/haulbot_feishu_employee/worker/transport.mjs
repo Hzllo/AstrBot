@@ -558,6 +558,37 @@ export class FeishuWorker {
     );
   }
 
+  // One person's or group's display name by ID, for naming recorded sessions.
+  async targetName(params) {
+    await this.checkAccount({ requireScopes: false });
+    if (!this.account)
+      throw fail("AUTH_REQUIRED", "Authorize the employee before reading names");
+    const id = String(params?.id || "");
+    let path;
+    if (params?.kind === "user" && /^ou_[\w-]+$/.test(id))
+      path = `/open-apis/contact/v3/users/${encodeURIComponent(id)}`;
+    else if (params?.kind === "group" && /^oc_[\w-]+$/.test(id))
+      path = `/open-apis/im/v1/chats/${encodeURIComponent(id)}`;
+    else throw fail("INVALID_TARGET", "Choose exactly one group or contact");
+    const result = await this.cli(
+      [
+        "api",
+        "GET",
+        path,
+        "--params",
+        '{"user_id_type":"open_id"}',
+        "--as",
+        "user",
+        "--format",
+        "json",
+      ],
+      { user: true },
+    );
+    const name =
+      params.kind === "user" ? result.data?.user?.name : result.data?.name;
+    return { name: String(name || "").slice(0, 200) };
+  }
+
   async searchTargets(params) {
     const { kind } = params;
     const query = params.query ?? "";
@@ -1692,6 +1723,8 @@ export class FeishuWorker {
         return this.configureRoutes(params);
       case "targets.search":
         return this.searchTargets(params);
+      case "targets.name":
+        return this.targetName(params);
       case "tool.messages":
         return this.readMessages(params);
       case "tool.send":

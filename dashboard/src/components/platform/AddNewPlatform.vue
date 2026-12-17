@@ -109,7 +109,16 @@
               <div v-if="!updatingMode">
                 <div class="mt-3" v-if="selectedPlatformConfig">
                   <!-- Feishu bots use the "连接飞书" app; the backend supplies its credentials. -->
-                  <template v-if="isLarkPlatform" />
+                  <v-alert
+                    v-if="isLarkPlatform && feishuConnectionBotExists"
+                    type="warning"
+                    variant="tonal"
+                    density="compact"
+                    class="mt-4"
+                  >
+                    {{ tm("dialog.feishuConnectionBotExists") }}
+                  </v-alert>
+                  <template v-else-if="isLarkPlatform" />
 
                   <div v-else-if="isDingtalkPlatform">
                     <div class="creation-mode-title mt-4 mb-1">
@@ -917,11 +926,16 @@ export default {
         this.metadata["platform_group"]?.metadata?.platform?.logo_tokens || {}
       );
     },
+    // One Feishu connection backs a single native Feishu bot.
+    feishuConnectionBotExists() {
+      return (this.config_data.platform || []).some((bot) => bot?.feishu_connection);
+    },
     canSave() {
       // 基本条件：必须选择平台类型
       if (!this.selectedPlatformType) {
         return false;
       }
+      if (this.isLarkPlatform && this.feishuConnectionBotExists) return false;
 
       if (this.isFeishuEmployeePlatform && !this.botName.trim()) return false;
 

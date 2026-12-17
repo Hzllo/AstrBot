@@ -598,6 +598,32 @@ class EmployeeConnection:
             timeout=45,
         )
 
+    async def target_name(self, kind: str, target_id: str) -> str:
+        """Read one person's or group's name through the authorized employee.
+
+        Args:
+            kind: ``user`` for an open_id, ``group`` for a chat_id.
+            target_id: The Feishu ID.
+
+        Returns:
+            The name, or an empty string when Feishu has none.
+
+        Raises:
+            WorkerError: Not authorized, or the lookup failed.
+        """
+        if (
+            self.worker is None
+            or self._closed
+            or not (self.employee_status.get("account") or {}).get("open_id")
+        ):
+            raise WorkerError(
+                "Feishu employee is not authorized.", code="AUTH_REQUIRED"
+            )
+        result = await self.worker.request(
+            "targets.name", {"kind": kind, "id": target_id}, timeout=10
+        )
+        return str(result.get("name") or "") if isinstance(result, dict) else ""
+
     async def targets(self, kind: str, query: str, page_token: str):
         """Search authorized groups or people by name.
 

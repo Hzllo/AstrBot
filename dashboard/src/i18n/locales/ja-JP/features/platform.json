@@ -91,6 +91,7 @@
       "title": "セキュリティに関する注意",
       "aiocqhttpTokenMissing": "接続のセキュリティを強化するため、ws_reverse_token の設定を強く推奨します。トークンを設定しない場合、セキュリティ上のリスクが生じる可能性があります。"
     },
+    "feishuConnectionBotExists": "Feishu 接続からすでに Feishu ボットを作成済みです。1 つの Feishu 接続で作成できるのは 1 つだけです。",
     "invalidPlatformId": "プラットフォーム ID に ':' または '!' を含めることはできません。"
   },
   "createDialog": {

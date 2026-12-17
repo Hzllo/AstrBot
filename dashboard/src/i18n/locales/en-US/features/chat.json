@@ -117,6 +117,8 @@
     "mainSession": "User chat",
     "localOnly": "Local only",
     "unnamedSession": "Unnamed session",
+    "privateChat": "{platform} private chat",
+    "groupChat": "{platform} group chat",
     "localNotice": "Local only: replies here stay on this computer and are not sent anywhere.",
     "relayNotice": "Replies will be sent to {platform}: {name}",
     "modelByBot": "Replies with the bot's configured model",

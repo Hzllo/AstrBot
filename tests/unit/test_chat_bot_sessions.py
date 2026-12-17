@@ -21,6 +21,30 @@ from astrbot.dashboard.services.chat_service import (
 GROUP = "研发群:GroupMessage:tenant/ou_self/oc_group/"
 
 
+class FakePreferences:
+    def __init__(self):
+        self.values = {}
+
+    async def range_get_async(self, scope, scope_id=None, key=None):
+        return [
+            SimpleNamespace(scope_id=umo, value={"val": value})
+            for (umo, name), value in self.values.items()
+            if name == key
+        ]
+
+    async def put_async(self, scope, scope_id, key, value):
+        self.values[(scope_id, key)] = value
+
+
+@pytest.fixture(autouse=True)
+def preferences(monkeypatch):
+    from astrbot.dashboard.services import chat_service
+
+    fake = FakePreferences()
+    monkeypatch.setattr(chat_service, "sp", fake)
+    return fake
+
+
 def make_service(database, platform=None):
     service = object.__new__(ChatService)
     service.db = database
@@ -279,6 +303,112 @@ def test_bot_sessions_are_named_by_person_or_group_not_feishu_ids():
         bot_session_name({"umo": group, "auto_name": ""}, {}, [("ou_peer", "张三")])
         == ""
     )
-    # Aliases win, and with nothing readable the recorded name stays as it was.
+    # Aliases win; with nothing readable the WebUI shows a generic label.
     assert bot_session_name({"umo": private, "user_alias": "老板"}, bot, []) == "老板"
-    assert bot_session_name({"umo": private, "auto_name": "ou_x"}, {}, []) == "ou_x"
+    assert bot_session_name({"umo": private, "auto_name": "ou_x"}, {}, []) == ""
+
+
+def test_bot_session_names_skip_the_local_users_own_records():
+    from astrbot.dashboard.services.chat_service import bot_session_name
+
+    lark_private = "lark:FriendMessage:ou_8aba44ff"
+    # Replies typed in ChatUI were recorded as haulbot / 用户聊天; Feishu fell back
+    # to the truncated open_id. Neither is the other person's name.
+    senders = [
+        ("haulbot", "用户聊天"),
+        ("owner", "用户聊天"),
+        ("ou_8aba44ff", "ou_8aba4"),
+    ]
+    info = {"umo": lark_private, "auto_name": "用户聊天"}
+    assert bot_session_name(info, {}, senders, local_ids={"owner"}) == ""
+    assert bot_session_name(info, {}, senders, "胡泽林", {"owner"}) == "胡泽林"
+
+
+@pytest.mark.asyncio
+async def test_missing_feishu_names_are_looked_up_once_and_cached(
+    database, preferences, monkeypatch
+):
+    from astrbot.core.platform.register import platform_cls_map
+
+    service = make_service(database)
+    service.core_lifecycle.astrbot_config["platform"].append(
+        {"id": "lark", "type": "lark", "name": "飞书机器人"}
+    )
+    private = "lark:FriendMessage:ou_peer"
+    group = "lark:GroupMessage:oc_group"
+    failed = "lark:FriendMessage:ou_gone"
+    names = {("user", "ou_peer"): "胡泽林", ("group", "oc_group"): "城配研发小组"}
+    calls = []
+
+    async def target_name(kind, target):
+        calls.append((kind, target))
+        if (kind, target) not in names:
+            raise RuntimeError("not found")
+        return names[(kind, target)]
+
+    monkeypatch.setitem(
+        platform_cls_map,
+        "feishu_employee",
+        SimpleNamespace(shared_account=SimpleNamespace(target_name=target_name)),
+    )
+    sessions = SimpleNamespace(
+        list_active_umos=AsyncMock(
+            return_value={
+                "umo_infos": [
+                    {"umo": private, "auto_name": "ou_peer"},
+                    {"umo": group},
+                    {"umo": failed},
+                ]
+            }
+        )
+    )
+
+    def names_of(bots):
+        bot = next(item for item in bots if item["bot_id"] == "lark")
+        return [session["name"] for session in bot["sessions"]]
+
+    # The list returns at once; unknown names are empty until looked up.
+    assert names_of(await service.list_bot_sessions("owner", sessions)) == ["", "", ""]
+    await asyncio.gather(*service._name_lookup_tasks)
+    assert names_of(await service.list_bot_sessions("owner", sessions)) == [
+        "胡泽林",
+        "城配研发小组",
+        "",
+    ]
+    await asyncio.gather(*service._name_lookup_tasks)
+    # Each session was queried once, including the failed one.
+    assert sorted(calls) == [
+        ("group", "oc_group"),
+        ("user", "ou_gone"),
+        ("user", "ou_peer"),
+    ]
+    assert preferences.values[(failed, "feishu_display_name")] == {"name": ""}
+
+
+@pytest.mark.asyncio
+async def test_unauthorized_lookups_are_retried_later(
+    database, preferences, monkeypatch
+):
+    from astrbot.core.platform.register import platform_cls_map
+
+    service = make_service(database)
+    service.core_lifecycle.astrbot_config["platform"].append(
+        {"id": "lark", "type": "lark"}
+    )
+
+    async def target_name(kind, target):
+        raise type("AuthRequired", (Exception,), {"code": "AUTH_REQUIRED"})()
+
+    monkeypatch.setitem(
+        platform_cls_map,
+        "feishu_employee",
+        SimpleNamespace(shared_account=SimpleNamespace(target_name=target_name)),
+    )
+    sessions = SimpleNamespace(
+        list_active_umos=AsyncMock(
+            return_value={"umo_infos": [{"umo": "lark:FriendMessage:ou_peer"}]}
+        )
+    )
+    await service.list_bot_sessions("owner", sessions)
+    await asyncio.gather(*service._name_lookup_tasks)
+    assert preferences.values == {} and service._name_lookups == set()

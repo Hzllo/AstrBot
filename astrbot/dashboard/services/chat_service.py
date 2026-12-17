@@ -22,6 +22,7 @@ from astrbot.core.db import BaseDatabase
 from astrbot.core.db.conversation import ContextUnavailableError
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
+from astrbot.core.platform.register import platform_cls_map
 from astrbot.core.platform.sources.webchat.message_parts_helper import (
     build_webchat_message_parts,
     create_attachment_part_from_existing_file,
@@ -33,6 +34,7 @@ from astrbot.core.platform.sources.webchat.request_flags import (
     resolve_webchat_request_flags,
 )
 from astrbot.core.platform.sources.webchat.webchat_queue_mgr import webchat_queue_mgr
+from astrbot.core.umo_alias import LOCAL_CHAT_NAME
 from astrbot.core.utils.active_event_registry import active_event_registry
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_data_path,
@@ -470,19 +472,57 @@ def decode_bot_session_id(session_id: str) -> str | None:
 
 
 ID_LIKE_NAME = re.compile(r"^(ou|oc|on|om|cli)_[A-Za-z0-9_-]+$")
+# Records written for the local user's own ChatUI input, never a Feishu person.
+LOCAL_SENDER_IDS = {"haulbot", "astrbot", "webchat"}
+FEISHU_NAME_KEY = "feishu_display_name"
+"""Per-UMO preference caching a looked-up Feishu name; empty after a failed lookup."""
+NAME_LOOKUPS_PER_LIST = 20
 
 
 def _readable(name: object) -> str:
     text = str(name or "").strip()
-    return "" if not text or ID_LIKE_NAME.match(text) else text
+    if not text or ID_LIKE_NAME.match(text) or text == LOCAL_CHAT_NAME:
+        return ""
+    return text
 
 
-def bot_session_name(info: dict, bot: dict, senders: list[tuple[str, str]]) -> str:
-    """Name a bot's session by person or group, from data already recorded.
+def _session_parts(umo: str) -> list[str]:
+    # Employee session IDs are tenant/self/chat/thread, each URL-quoted.
+    return [unquote(part) for part in umo.split(":", 2)[-1].split("/")]
 
-    Uses the alias, the bot's configured reply targets, the automatic name and
-    the senders seen in the session, skipping values that are only Feishu IDs;
-    no platform request is made. Falls back to the recorded name as before.
+
+def _other_senders(
+    info: dict, senders: list[tuple[str, str]], local_ids: set[str]
+) -> list[tuple[str, str]]:
+    """Senders in a private session other than the bot and the local user."""
+    if ":GroupMessage:" in info["umo"]:
+        # A group is named by its group name, never after one of its members.
+        return []
+    parts = _session_parts(info["umo"])
+    own_id = parts[1] if len(parts) == 4 else ""
+    return [
+        (sid, name)
+        for sid, name in senders
+        if sid != own_id
+        and sid not in local_ids
+        and sid not in LOCAL_SENDER_IDS
+        and str(name or "").strip() != LOCAL_CHAT_NAME
+    ]
+
+
+def bot_session_name(
+    info: dict,
+    bot: dict,
+    senders: list[tuple[str, str]],
+    cached: str = "",
+    local_ids: set[str] | frozenset = frozenset(),
+) -> str:
+    """Name a bot's session by person or group, or return "" when unknown.
+
+    Uses the alias, the bot's configured reply targets, a cached Feishu lookup,
+    the automatic name and the other person's recorded sender name. Values that
+    are only Feishu IDs, and records of the local user's own ChatUI input, are
+    skipped; the WebUI shows a generic private or group label for "".
     """
     targets = {
         str(item.get("id")): item.get("name")
@@ -490,25 +530,45 @@ def bot_session_name(info: dict, bot: dict, senders: list[tuple[str, str]]) -> s
         for item in bot.get(key) or []
         if isinstance(item, dict)
     }
-    # Employee session IDs are tenant/self/chat/thread, each URL-quoted.
-    parts = [unquote(part) for part in info["umo"].split(":", 2)[-1].split("/")]
-    own_id = parts[1] if len(parts) == 4 else ""
-    # A group is named by its group name, never after one of its members.
-    others = (
-        []
-        if ":GroupMessage:" in info["umo"]
-        else [(sid, name) for sid, name in senders if sid != own_id]
-    )
+    parts = _session_parts(info["umo"])
+    chat_id = parts[2] if len(parts) == 4 else parts[0]
+    others = _other_senders(info, senders, local_ids)
     candidates = [
         info.get("user_alias"),
-        targets.get(parts[2]) if len(parts) == 4 else None,
+        targets.get(chat_id),
         *(targets.get(sid) for sid, _ in others),
+        cached,
         info.get("auto_name"),
         *(name for _, name in others),
     ]
-    return next(
-        (name for name in map(_readable, candidates) if name),
-        str(info.get("user_alias") or info.get("auto_name") or ""),
+    return next((name for name in map(_readable, candidates) if name), "")
+
+
+def feishu_name_target(
+    info: dict,
+    bot: dict,
+    senders: list[tuple[str, str]],
+    local_ids: set[str] | frozenset = frozenset(),
+) -> tuple[str, str] | None:
+    """Return the ``(kind, id)`` whose Feishu name would name this session."""
+    if bot.get("type") not in {"lark", "feishu_employee"}:
+        return None
+    is_group = ":GroupMessage:" in info["umo"]
+    parts = _session_parts(info["umo"])
+    if bot.get("type") == "lark":
+        target = parts[0]
+    elif len(parts) != 4:
+        return None
+    elif is_group:
+        target = parts[2]
+    else:
+        target = next((sid for sid, _ in _other_senders(info, senders, local_ids)), "")
+    kind = "group" if is_group else "user"
+    prefix = "oc_" if is_group else "ou_"
+    return (
+        (kind, target)
+        if target.startswith(prefix) and ID_LIKE_NAME.match(target)
+        else None
     )
 
 
@@ -1851,6 +1911,18 @@ class ChatService:
         bots = []
         known = (await sessions.list_active_umos())["umo_infos"]
         senders = await self._umo_senders([info["umo"] for info in known])
+        cached_names = {
+            preference.scope_id: (preference.value or {}).get("val") or {}
+            for preference in await sp.range_get_async("umo", key=FEISHU_NAME_KEY)
+        }
+        local_ids = {
+            username,
+            str(
+                self.core_lifecycle.astrbot_config.get("dashboard", {}).get("username")
+                or ""
+            ),
+        }
+        lookups: list[tuple[str, str, str]] = []
         for bot in self._bot_configs():
             bot_id = str(bot["id"])
             main, _ = await self.db.get_platform_sessions_by_creator_paginated(
@@ -1875,24 +1947,78 @@ class ChatService:
                     "type": bot.get("type", ""),
                     "enable": bool(bot.get("enable", False)),
                     "main_session_id": main_session_id,
-                    "sessions": [
-                        {
-                            "session_id": encode_bot_session_id(info["umo"]),
-                            "umo": info["umo"],
-                            "name": bot_session_name(
-                                info, bot, senders.get(info["umo"], [])
-                            ),
-                            "is_group": ":GroupMessage:" in info["umo"],
-                        }
-                        for info in known
-                        # ChatUI main sessions use the bot ID as their session prefix.
-                        if (parts := info["umo"].split(":", 2))[0] == bot_id
-                        and len(parts) == 3
-                        and not parts[2].startswith(f"{bot_id}!")
-                    ],
+                    "sessions": [],
                 }
             )
+            for info in known:
+                parts = info["umo"].split(":", 2)
+                # ChatUI main sessions use the bot ID as their session prefix.
+                if (
+                    parts[0] != bot_id
+                    or len(parts) != 3
+                    or parts[2].startswith(f"{bot_id}!")
+                ):
+                    continue
+                umo = info["umo"]
+                cached = cached_names.get(umo)
+                name = bot_session_name(
+                    info,
+                    bot,
+                    senders.get(umo, []),
+                    (cached or {}).get("name", ""),
+                    local_ids,
+                )
+                if not name and cached is None:
+                    target = feishu_name_target(
+                        info, bot, senders.get(umo, []), local_ids
+                    )
+                    if target:
+                        lookups.append((umo, *target))
+                bots[-1]["sessions"].append(
+                    {
+                        "session_id": encode_bot_session_id(umo),
+                        "umo": umo,
+                        "name": name,
+                        "is_group": ":GroupMessage:" in umo,
+                    }
+                )
+        self._schedule_name_lookups(lookups)
         return bots
+
+    def _schedule_name_lookups(self, lookups: list[tuple[str, str, str]]) -> None:
+        """Look up missing Feishu names in the background, once per session.
+
+        The list is returned without waiting; names appear on a later refresh.
+        """
+        connection = getattr(
+            platform_cls_map.get("feishu_employee"), "shared_account", None
+        )
+        if connection is None:
+            return
+        running = self.__dict__.setdefault("_name_lookups", set())
+        tasks = self.__dict__.setdefault("_name_lookup_tasks", set())
+        for umo, kind, target in lookups[:NAME_LOOKUPS_PER_LIST]:
+            if umo in running:
+                continue
+            running.add(umo)
+            task = asyncio.create_task(self._lookup_name(connection, umo, kind, target))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+    async def _lookup_name(self, connection, umo: str, kind: str, target: str) -> None:
+        name = ""
+        try:
+            name = await asyncio.wait_for(connection.target_name(kind, target), 15)
+        except Exception as exc:
+            if getattr(exc, "code", None) == "AUTH_REQUIRED":
+                # Not authorized yet: try again once the employee is connected.
+                self._name_lookups.discard(umo)
+                return
+            logger.debug(
+                "Feishu name lookup failed: kind=%s error=%s", kind, type(exc).__name__
+            )
+        # A failed lookup is stored too, so the session is not queried again.
+        await sp.put_async("umo", umo, FEISHU_NAME_KEY, {"name": str(name or "")[:200]})
 
     async def _umo_senders(self, umos: list[str]) -> dict[str, list[tuple[str, str]]]:
         """Return recorded ``(sender_id, sender_name)`` pairs per UMO."""

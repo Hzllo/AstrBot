@@ -398,3 +398,14 @@ test("saving an employee default profile preserves hidden advanced rules and oth
     "other:*:*": "other-profile",
   } }]);
 });
+
+test("a second Feishu bot from the same connection is refused before saving", async () => {
+  const form = addForm();
+  form.app.config_data = { platform: [{ id: "lark", type: "lark", feishu_connection: true }] };
+  form.select("lark");
+  assert.equal(form.app.feishuConnectionBotExists, true);
+  assert.equal(form.app.canSave, false);
+  form.select("feishu_employee");
+  form.app.botName = "助手";
+  assert.equal(form.app.canSave, true);
+});

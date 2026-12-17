@@ -91,6 +91,7 @@
       "title": "Безопасность",
       "aiocqhttpTokenMissing": "Для защиты соединения крайне рекомендуется установить ws_reverse_token. Работа без токена небезопасна."
     },
+    "feishuConnectionBotExists": "Бот Feishu уже создан через подключение Feishu. Одно подключение Feishu позволяет создать только одного бота.",
     "invalidPlatformId": "ID платформы не может содержать символы ':' или '!'."
   },
   "createDialog": {

@@ -122,8 +122,10 @@ export function editorPlatformMetadata(metadata, config) {
         // An internal marker, not a choice: turning it off would leave the bot
         // without credentials, so the editor does not show it.
         feishu_connection: { type: "bool", invisible: true },
-        // The name has its own field above the settings.
+        // The name has its own field above the settings; the ID, labelled as
+        // the bot name in the shared schema, would repeat it.
         name: { type: "string", invisible: true },
+        ...(items.id ? { id: { ...items.id, invisible: true } } : {}),
       },
     },
   };

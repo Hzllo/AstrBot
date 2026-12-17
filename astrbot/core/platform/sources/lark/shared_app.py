@@ -14,6 +14,8 @@ CREDENTIALS_INVALID = (
     "请在「连接飞书」中重新扫码，然后重新保存此机器人。"
 )
 
+CONNECTION_BOT_EXISTS = "已用连接飞书创建过飞书机器人，一个飞书连接只能创建一个。"
+
 _provider: Callable[[], dict | None] | None = None
 
 

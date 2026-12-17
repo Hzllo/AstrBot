@@ -1504,6 +1504,12 @@ def test_native_feishu_bots_use_the_connected_app_secret(adapter, monkeypatch):
     saved = service._validate_bot_config(lark)
     assert saved["app_id"] == app_id and saved["app_secret"] == ""
     assert shared_app.resolve_bot_credentials(saved)["app_secret"] == "secret-1"
+    # One connection backs one native bot; a second one is refused clearly.
+    service.config = {"platform": [{**saved, "id": "lark"}]}
+    with pytest.raises(ValueError, match="一个飞书连接只能创建一个"):
+        service._validate_bot_config({**lark, "id": "lark-2"})
+    assert service._validate_bot_config(lark)["app_id"] == app_id
+    service.config = {"platform": []}
     # Bots configured with their own app keep working unchanged.
     own = {"id": "own", "type": "lark", "app_id": "cli_x", "app_secret": "own"}
     assert service._validate_bot_config(own) == own

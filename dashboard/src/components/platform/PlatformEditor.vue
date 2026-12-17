@@ -686,6 +686,10 @@ async function initialize(platform, preserveDraft = false) {
   draft.value = template
     ? mergeConfigWithTemplate(platformCopy, template)
     : platformCopy;
+  // The single name field of a connected Feishu bot shows its current name.
+  if (draft.value.feishu_connection && !String(draft.value.name || "").trim()) {
+    draft.value.name = draft.value.id;
+  }
   simpleBindings.value = [];
   savedSessionBindings.value = {};
   advancedRoutes.value = [];

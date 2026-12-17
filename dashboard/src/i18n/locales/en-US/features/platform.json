@@ -91,6 +91,7 @@
       "title": "Security Warning",
       "aiocqhttpTokenMissing": "To enhance connection security, it is strongly recommended to set ws_reverse_token. Not setting a token may lead to security risks."
     },
+    "feishuConnectionBotExists": "A Feishu bot has already been created from the Feishu connection. Each Feishu connection can create only one.",
     "invalidPlatformId": "Platform ID cannot contain ':' or '!'."
   },
   "createDialog": {
