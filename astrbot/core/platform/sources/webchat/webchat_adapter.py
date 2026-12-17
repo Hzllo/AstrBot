@@ -18,7 +18,11 @@ from astrbot.core.platform import (
     Platform,
     PlatformMetadata,
 )
-from astrbot.core.platform.astr_message_event import MessageSesion
+from astrbot.core.platform.astr_message_event import (
+    CHATUI_ORIGIN_EXTRA,
+    MessageSesion,
+)
+from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 
 from ...register import register_platform_adapter
@@ -304,6 +308,14 @@ class WebChatAdapter(Platform):
         if isinstance(raw_message, tuple) and len(raw_message) >= 3:
             payload = raw_message[2]
             if isinstance(payload, dict):
+                message_event.set_extra(
+                    CHATUI_ORIGIN_EXTRA, payload.get("_chatui_origin") is True
+                )
+                # A bot session typed in ChatUI runs as that bot's session (config, history).
+                bot_umo = payload.get("_bot_umo")
+                if isinstance(bot_umo, str) and bot_umo:
+                    message_event.session = MessageSession.from_str(bot_umo)
+                    message.type = message_event.session.message_type
                 message_event.set_extra("view_session_id", raw_message[1])
                 message_event.set_extra(
                     "view_history_platform_id",

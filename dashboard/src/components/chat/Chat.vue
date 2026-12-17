@@ -240,6 +240,91 @@
             @retry="getSessions(sessionsPagination.append)"
           />
         </section>
+
+        <section class="sidebar-section session-list">
+          <div class="sidebar-section-header">
+            <button
+              type="button"
+              class="session-section-toggle"
+              :aria-expanded="botsExpanded"
+              @click="botsExpanded = !botsExpanded"
+            >
+              <span>{{ tm("bots.title") }}</span>
+              <ChevronDown
+                v-if="botsExpanded"
+                class="expanded-chevron"
+                :size="16"
+                aria-hidden="true"
+              />
+              <ChevronRight v-else :size="16" aria-hidden="true" />
+            </button>
+          </div>
+          <template v-if="botsExpanded">
+            <template v-for="bot in bots" :key="bot.bot_id">
+              <div class="sidebar-section-header bot-header">
+                <button
+                  type="button"
+                  class="session-section-toggle"
+                  :aria-expanded="!collapsedBots[bot.bot_id]"
+                  @click="collapsedBots[bot.bot_id] = !collapsedBots[bot.bot_id]"
+                >
+                  <span>{{ bot.bot_id }}</span>
+                  <ChevronRight
+                    v-if="collapsedBots[bot.bot_id]"
+                    :size="16"
+                    aria-hidden="true"
+                  />
+                  <ChevronDown
+                    v-else
+                    class="expanded-chevron"
+                    :size="16"
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+              <template v-if="!collapsedBots[bot.bot_id]">
+                <div
+                  v-for="item in botSidebarItems(bot)"
+                  :key="item.sessionId"
+                  class="session-item bot-session-item"
+                  :class="{
+                    active:
+                      !isProviderWorkspace &&
+                      !isOnboardingWorkspace &&
+                      currSessionId === item.sessionId,
+                    running: isSessionRunning(item.sessionId),
+                  }"
+                  role="button"
+                  tabindex="0"
+                  @click="selectSession(item.sessionId)"
+                  @keydown.enter="selectSession(item.sessionId)"
+                  @keydown.space.prevent="selectSession(item.sessionId)"
+                >
+                  <span class="session-title">{{ item.name }}</span>
+                  <span v-if="!item.relay" class="bot-session-tag">{{
+                    tm("bots.localOnly")
+                  }}</span>
+                  <v-progress-circular
+                    v-if="isSessionRunning(item.sessionId)"
+                    class="session-progress"
+                    indeterminate
+                    size="16"
+                    width="2"
+                  />
+                </div>
+              </template>
+            </template>
+            <div v-if="botsLoaded && !botsError && !bots.length" class="bot-empty">
+              {{ tm("bots.empty") }}
+            </div>
+            <ChatLoadError
+              v-if="botsError"
+              :message="tm('bots.loadFailed')"
+              :loading="false"
+              @retry="loadBots"
+            />
+          </template>
+        </section>
       </div>
 
       <div class="sidebar-footer">
@@ -510,6 +595,20 @@
               aria-hidden="true"
             />
           </button>
+          <v-alert
+            v-if="currentBotSession"
+            class="bot-session-notice"
+            density="compact"
+            variant="tonal"
+            :type="currentBotSession.relay ? 'warning' : 'info'"
+            role="status"
+          >
+            {{
+              currentBotSession.relay
+                ? tm("bots.relayNotice", { name: currentBotSession.name })
+                : tm("bots.localNotice")
+            }}
+          </v-alert>
           <ChatInput
             ref="inputRef"
             v-model:prompt="draft"
@@ -701,7 +800,7 @@ import {
   SquarePen,
   Trash2,
 } from "@lucide/vue";
-import { chatApi, providerApi } from "@/api/v1";
+import { chatApi, providerApi, type ChatBot } from "@/api/v1";
 import ChatSettingsDialog from "@/components/chat/ChatSettingsDialog.vue";
 import ChatToolbarContext from "@/components/chat/ChatToolbarContext.vue";
 import ProjectDialog, {
@@ -1383,7 +1482,12 @@ onMounted(async () => {
 
   loadingSessions.value = true;
   try {
-    await Promise.all([getSessions(), getProjects(), loadTokenProviders()]);
+    await Promise.all([
+      getSessions(),
+      getProjects(),
+      loadTokenProviders(),
+      loadBots(),
+    ]);
     const sessionId = routeSessionId.value;
     if (sessionId && sessionId !== currSessionId.value) {
       await selectSession(sessionId, false);
@@ -1738,6 +1842,55 @@ watch(projectDialogOpen, (open) => {
     savingProject.value = false;
   }
 });
+
+const bots = ref<ChatBot[]>([]);
+const botsExpanded = ref(true);
+const botsLoaded = ref(false);
+const botsError = ref(false);
+const collapsedBots = reactive<Record<string, boolean>>({});
+
+interface BotSidebarItem {
+  sessionId: string;
+  name: string;
+  relay: boolean;
+}
+
+function botSidebarItems(bot: ChatBot): BotSidebarItem[] {
+  return [
+    { sessionId: bot.main_session_id, name: tm("bots.mainSession"), relay: false },
+    ...bot.sessions.map((session) => ({
+      sessionId: session.session_id,
+      name: session.name || tm("bots.unnamedSession"),
+      relay: true,
+    })),
+  ];
+}
+
+const currentBotSession = computed(() => {
+  for (const bot of bots.value) {
+    const item = botSidebarItems(bot).find(
+      (entry) => entry.sessionId === currSessionId.value,
+    );
+    if (item) return item;
+  }
+  return null;
+});
+
+async function loadBots() {
+  botsError.value = false;
+  try {
+    const response = await chatApi.listBots();
+    if (response.data.status !== "ok") {
+      throw new Error(response.data.message || "Failed to load bots");
+    }
+    bots.value = response.data.data || [];
+  } catch (err) {
+    botsError.value = true;
+    console.error(err);
+  } finally {
+    botsLoaded.value = true;
+  }
+}
 
 async function selectSession(sessionId: string, pushRoute = true) {
   selectedProjectId.value = null;
@@ -2863,6 +3016,30 @@ async function stopCurrentSession() {
 .session-item:hover,
 .session-item:focus-within {
   padding-right: 56px;
+}
+
+.bot-header {
+  padding-left: 14px;
+}
+
+.bot-session-item {
+  padding-left: 22px;
+}
+
+.bot-session-tag {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--chat-section-label);
+}
+
+.bot-empty {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--chat-section-label);
+}
+
+.bot-session-notice {
+  margin-bottom: 8px;
 }
 
 .session-title {

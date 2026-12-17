@@ -1697,6 +1697,10 @@ export type ListChatSessionsData = {
     query?: {
         page?: number;
         page_size?: number;
+        /**
+         * Only sessions of this platform, such as webchat.
+         */
+        platform_id?: string;
         username?: string;
     };
 };
@@ -1704,6 +1708,10 @@ export type ListChatSessionsData = {
 export type ListChatSessionsResponse = (SuccessEnvelope);
 
 export type ListChatSessionsError = unknown;
+
+export type ListChatBotsResponse = (SuccessEnvelope);
+
+export type ListChatBotsError = unknown;
 
 export type CreateChatSessionData = {
     query?: {

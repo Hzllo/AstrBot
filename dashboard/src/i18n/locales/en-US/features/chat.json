@@ -110,6 +110,16 @@
     "confirmDelete": "Delete this thread? This action cannot be undone.",
     "placeholder": "Ask about this excerpt..."
   },
+  "bots": {
+    "title": "Bots",
+    "loadFailed": "Failed to load bots",
+    "empty": "No bots yet",
+    "mainSession": "Main session",
+    "localOnly": "Local only",
+    "unnamedSession": "Unnamed session",
+    "localNotice": "Local only: replies here stay in ChatUI and are not sent to Feishu.",
+    "relayNotice": "Replies will be sent to Feishu: {name}"
+  },
   "conversation": {
     "loading": "Loading conversations",
     "loadFailed": "Could not load conversations",

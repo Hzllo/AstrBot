@@ -233,6 +233,7 @@ async def run_chat_view_action(
                 post_data,
                 ui_interaction=interaction,
                 ui_plugin_module=record["module"],
+                via_api_key=auth.via == "api_key",
             )
         except BaseException:
             await asyncio.to_thread(
@@ -394,6 +395,20 @@ async def transcribe_chat_audio(
         return await _run(lambda: service.transcribe_audio(file, provider_id))
     finally:
         await file.close()
+
+
+@router.get("/chat/bots")
+async def list_chat_bots(
+    request: Request,
+    auth: AuthContext = Depends(require_chat_scope),
+    service: ChatService = Depends(get_service),
+):
+    """List bots with the user's main session and each bot's recorded sessions."""
+    return await _run(
+        lambda: service.list_bot_sessions(
+            auth.username, request.app.state.services.sessions
+        )
+    )
 
 
 @router.get("/chat/sessions/new")

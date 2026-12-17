@@ -59,9 +59,13 @@ async def _build_streaming_chat_response(
     chat_service: ChatService,
     username: str,
     post_data: dict[str, Any],
+    *,
+    via_api_key: bool = False,
 ) -> StreamingResponse | JSONResponse:
     try:
-        stream = await chat_service.build_chat_stream(username, post_data)
+        stream = await chat_service.build_chat_stream(
+            username, post_data, via_api_key=via_api_key
+        )
     except ChatServiceError as exc:
         return _open_api_error(str(exc))
 
@@ -116,6 +120,7 @@ async def _open_api_chat_response(
         chat_service,
         effective_username,
         post_data,
+        via_api_key=True,
     )
 
 

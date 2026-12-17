@@ -215,6 +215,22 @@ export interface ChatSessionListParams {
   page?: number;
   page_size?: number;
   username?: string;
+  platform_id?: string;
+}
+
+export interface ChatBotSession {
+  session_id: string;
+  umo: string;
+  name: string;
+  is_group: boolean;
+}
+
+export interface ChatBot {
+  bot_id: string;
+  type: string;
+  enable: boolean;
+  main_session_id: string;
+  sessions: ChatBotSession[];
 }
 
 export interface ChatHistoryPageParams {
@@ -883,6 +899,9 @@ export const chatApi = {
   unifiedWebSocketUrl(token: string, host = window.location.host) {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${protocol}//${host}/api/v1/unified-chat/ws?token=${encodeURIComponent(token)}`;
+  },
+  listBots() {
+    return typed<ChatBot[]>(openApiV1.listChatBots());
   },
   listSessions(params?: ChatSessionListParams) {
     return typed<any>(

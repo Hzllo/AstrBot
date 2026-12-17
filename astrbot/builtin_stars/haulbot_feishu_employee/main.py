@@ -8,6 +8,7 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.web import error_response, json_response, request
 from astrbot.core.agent.message import TextPart
+from astrbot.core.platform.astr_message_event import CHATUI_ORIGIN_EXTRA
 from astrbot.core.platform.register import unregister_platform_adapters_by_module
 
 from .adapter import TYPE, register_adapter
@@ -31,6 +32,8 @@ TOOL_ERRORS = {
 TOOL_FAILED = (
     "飞书未能完成该操作，请确认群或联系人是否正确且员工账号可以访问，稍后再试。"
 )
+# A send that timed out or returned no message ID may still have reached Feishu.
+UNCERTAIN_SEND_CODES = {"PROCESS_TIMEOUT", "DELIVERY_UNCERTAIN"}
 
 
 class Main(star.Star):
@@ -94,19 +97,34 @@ class Main(star.Star):
                 )
             )
 
-    async def _employee_tool(self, event: AstrMessageEvent, call) -> str:
-        # Tools of a reserved plugin bypass per-bot plugin selection; limit them here.
-        if event.get_platform_name() != "webchat":
+    @staticmethod
+    def _local_chat(event: AstrMessageEvent) -> bool:
+        # Tools of a reserved plugin bypass per-bot plugin selection; limit them to
+        # input the owner typed in the local ChatUI, whatever the event's platform.
+        return event.get_extra(CHATUI_ORIGIN_EXTRA) is True
+
+    async def _employee_tool(self, event: AstrMessageEvent, call, *, send=False) -> str:
+        if not self._local_chat(event):
             return WEBCHAT_ONLY
         connection = getattr(self, "connection", None)
         if connection is None or connection._closed:
             return TOOL_ERRORS["WORKER_FAILED"]
         try:
-            return json.dumps(await call(connection), ensure_ascii=False)
+            result = await call(connection)
         except WorkerError as exc:
+            if send and (
+                exc.code in UNCERTAIN_SEND_CODES
+                or isinstance(exc.__cause__, (TimeoutError, ConnectionError))
+            ):
+                return TOOL_ERRORS["DELIVERY_UNCERTAIN"]
             return TOOL_ERRORS.get(exc.code, TOOL_FAILED)
-        except (ValueError, TimeoutError, OSError):
+        except TimeoutError:
+            return TOOL_ERRORS["DELIVERY_UNCERTAIN"] if send else TOOL_FAILED
+        except (ValueError, OSError):
             return TOOL_FAILED
+        if send and not (isinstance(result, dict) and result.get("message_id")):
+            return TOOL_ERRORS["DELIVERY_UNCERTAIN"]
+        return json.dumps(result, ensure_ascii=False)
 
     @filter.llm_tool(name="feishu_search_targets")
     async def feishu_search_targets(
@@ -165,6 +183,8 @@ class Main(star.Star):
             chat_id(string): 群聊 ID（oc_ 开头），与 user_id 二选一。
             user_id(string): 联系人 ID（ou_ 开头），与 chat_id 二选一。
         """
+        if not self._local_chat(event):
+            return WEBCHAT_ONLY
         # One user turn re-sending the same text to the same target is one message.
         key = hashlib.sha256(
             json.dumps(
@@ -188,6 +208,7 @@ class Main(star.Star):
                     "idempotency_key": key,
                 },
             ),
+            send=True,
         )
 
     def _account(self):

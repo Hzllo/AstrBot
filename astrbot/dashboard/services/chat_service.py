@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import os
 import re
@@ -9,7 +11,7 @@ import uuid
 from collections.abc import AsyncIterator
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -17,6 +19,7 @@ from astrbot.core import logger, sp
 from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
 from astrbot.core.db import BaseDatabase
 from astrbot.core.db.conversation import ContextUnavailableError
+from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.sources.webchat.message_parts_helper import (
     build_webchat_message_parts,
@@ -431,6 +434,44 @@ def build_webchat_unified_msg_origin(session) -> str:
     )
 
 
+BOT_SESSION_PREFIX = "bot-"
+
+
+def encode_bot_session_id(umo: str) -> str:
+    """Return the URL-safe ChatUI ID of a bot's existing session (group or private chat)."""
+    return BOT_SESSION_PREFIX + base64.urlsafe_b64encode(umo.encode()).decode().rstrip(
+        "="
+    )
+
+
+def decode_bot_session_id(session_id: str) -> str | None:
+    """Return the UMO of a bot session ID, or None for ordinary ChatUI sessions."""
+    if not session_id.startswith(BOT_SESSION_PREFIX):
+        return None
+    raw = session_id.removeprefix(BOT_SESSION_PREFIX)
+    try:
+        umo = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode()
+    except (binascii.Error, ValueError):
+        return None
+    return umo if umo.count(":") >= 2 else None
+
+
+def conversation_text(content: object) -> str:
+    """Return the visible text of a stored model message, without injected reminders."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(
+        part["text"]
+        for part in content
+        if isinstance(part, dict)
+        and part.get("type") == "text"
+        and isinstance(part.get("text"), str)
+        and not part["text"].lstrip().startswith("<system_reminder>")
+    )
+
+
 def build_thread_unified_msg_origin(creator: str, thread_id: str) -> str:
     return f"webchat:{MessageType.FRIEND_MESSAGE.value}:webchat!{creator}!{thread_id}"
 
@@ -501,6 +542,8 @@ class ChatRunState:
     revision: int = 0
     status: str = "running"
     task: asyncio.Task[None] | None = None
+    relay_umo: str | None = None
+    """Bot session whose real platform also receives the final reply."""
 
 
 class ChatService:
@@ -1147,7 +1190,10 @@ class ChatService:
             parts = reply.build_message_parts(final=final)
             if final:
                 run.message_parts = deepcopy(parts)
-            if not (parts or run.refs or run.agent_stats):
+            # Existing bot sessions keep their record in the conversation journal only.
+            if not run.platform_history_id or not (
+                parts or run.refs or run.agent_stats
+            ):
                 return
 
             try:
@@ -1231,6 +1277,8 @@ class ChatService:
                     end_frame = result
                     await save_reply(final=True)
                     finalized = True
+                    if run.relay_umo and run.status != "failed":
+                        await self._relay_bot_reply(run, reply.build_message_parts())
                     if run.status != "failed":
                         run.status = "completed"
                     break
@@ -1372,7 +1420,24 @@ class ChatService:
         *,
         ui_interaction=None,
         ui_plugin_module: str | None = None,
+        via_api_key: bool = False,
     ) -> AsyncIterator[str]:
+        """Start a chat run and return its SSE stream.
+
+        Args:
+            username: Authenticated session owner.
+            post_data: Chat request body.
+            ui_interaction: View action submitted by the authenticated view route.
+            ui_plugin_module: Plugin module owning that view.
+            via_api_key: Whether the request was authenticated by an API key rather
+                than by the local dashboard ChatUI.
+
+        Returns:
+            SSE iterator of the run.
+
+        Raises:
+            ChatServiceError: If the request or its session is invalid.
+        """
         if "message" not in post_data and "files" not in post_data:
             raise ChatServiceError("Missing key: message or files")
         if "session_id" not in post_data and "conversation_id" not in post_data:
@@ -1396,10 +1461,21 @@ class ChatService:
                 "Message content is empty (reply only is not allowed)"
             )
 
-        if platform_history_id == "webchat":
+        bot_umo = await self.resolve_bot_session_umo(webchat_conv_id)
+        relay_umo = bot_umo
+        if bot_umo is not None:
+            platform_history_id = ""
+        elif platform_history_id == "webchat":
             platform_session = await self.db.get_platform_session_by_id(webchat_conv_id)
             if platform_session is not None and platform_session.creator != username:
                 raise ChatServiceError("Permission denied")
+            if platform_session is not None and platform_session.platform_id not in {
+                "webchat",
+                "webchat_thread",
+            }:
+                # A bot's main session: ChatUI-only history, the bot's private-chat UMO.
+                platform_history_id = platform_session.platform_id
+                bot_umo = build_webchat_unified_msg_origin(platform_session)
             if platform_session is None:
                 try:
                     await self.db.create_platform_session(
@@ -1421,7 +1497,9 @@ class ChatService:
         saved_user_record = None
 
         message_parts_for_storage = strip_message_parts_path_fields(message_parts)
-        if not skip_user_history:
+        if not platform_history_id:
+            skip_user_history = True
+        elif not skip_user_history:
             saved_user_record = await self.platform_history_mgr.insert(
                 platform_id=platform_history_id,
                 user_id=webchat_conv_id,
@@ -1431,7 +1509,7 @@ class ChatService:
                 turn_id=turn_id,
             )
 
-        if skip_user_history:
+        if skip_user_history and platform_history_id:
             from sqlmodel import select
 
             from astrbot.core.db.po import PlatformMessageHistory
@@ -1463,6 +1541,7 @@ class ChatService:
             turn_id=turn_id,
             platform_history_id=platform_history_id,
             back_queue=back_queue,
+            relay_umo=relay_umo,
             user_message_created_at=(
                 saved_user_record.created_at
                 if saved_user_record is not None and not skip_user_history
@@ -1506,6 +1585,8 @@ class ChatService:
                         "_api_key_allow_admin_role": post_data.get(
                             "_api_key_allow_admin_role"
                         ),
+                        "_chatui_origin": not via_api_key,
+                        "_bot_umo": bot_umo,
                     },
                 ),
             )
@@ -1516,7 +1597,235 @@ class ChatService:
 
         return stream
 
+    def _bot_configs(self) -> list[dict]:
+        return [
+            bot
+            for bot in self.core_lifecycle.astrbot_config.get("platform", [])
+            if isinstance(bot, dict) and bot.get("id") and bot.get("type") != "webchat"
+        ]
+
+    async def resolve_bot_session_umo(self, session_id: str) -> str | None:
+        """Resolve a bot existing-session ID to its recorded UMO.
+
+        Args:
+            session_id: ChatUI session ID.
+
+        Returns:
+            The UMO, or None for an ordinary ChatUI session.
+
+        Raises:
+            ChatServiceError: If the ID names no recorded session of a configured bot.
+        """
+        umo = decode_bot_session_id(session_id)
+        if umo is None:
+            return None
+        from sqlmodel import select
+
+        from astrbot.core.db.po import ConversationV3
+
+        bot_id = umo.partition(":")[0]
+        if not any(bot["id"] == bot_id for bot in self._bot_configs()):
+            raise ChatServiceError(f"Session {session_id} not found")
+        async with self.db.get_db() as db_session:
+            exists = (
+                await db_session.execute(
+                    select(ConversationV3.id).where(ConversationV3.umo == umo).limit(1)
+                )
+            ).first()
+        if exists is None:
+            raise ChatServiceError(f"Session {session_id} not found")
+        return umo
+
+    async def _get_bot_session(
+        self,
+        username: str,
+        session_id: str,
+        umo: str,
+        page: int,
+        page_size: int,
+    ) -> dict:
+        """Return a bot session's current conversation as ChatUI history records."""
+        history = []
+        cid = await self.conv_mgr.get_curr_conversation_id(umo)
+        conversation = await self.conv_mgr.get_conversation(umo, cid) if cid else None
+        messages = json.loads(conversation.history) if conversation else []
+        # shortcut: the journal keeps no per-message time, so rows show the conversation's
+        # last update; read event timestamps if per-message times are needed.
+        created_at = (
+            to_utc_isoformat(datetime.fromtimestamp(conversation.updated_at, UTC))
+            if conversation
+            else None
+        )
+        for index, message in enumerate(messages):
+            role = message.get("role") if isinstance(message, dict) else None
+            text = conversation_text(message.get("content")) if role else ""
+            if role not in {"user", "assistant"} or not text.strip():
+                continue
+            history.append(
+                {
+                    "id": index + 1,
+                    "platform_id": umo.partition(":")[0],
+                    "user_id": session_id,
+                    "content": {
+                        "type": "user" if role == "user" else "bot",
+                        "message": [{"type": "plain", "text": text}],
+                    },
+                    "sender_id": "user" if role == "user" else "bot",
+                    "sender_name": "" if role == "user" else "bot",
+                    "is_active": True,
+                    "created_at": created_at,
+                    "updated_at": created_at,
+                    **{
+                        key: value
+                        for action in ("fork", "edit", "retry")
+                        for key, value in (
+                            (f"can_{action}", False),
+                            (f"{action}_unavailable_reason", "unsupported_message"),
+                        )
+                    },
+                }
+            )
+        total = len(history)
+        end = total - (page - 1) * page_size
+        page_rows = history[max(0, end - page_size) : max(0, end)]
+        return {
+            "session": {
+                "session_id": session_id,
+                "platform_id": umo.partition(":")[0],
+                "creator": username,
+                "display_name": None,
+                "is_group": int(":GroupMessage:" in umo),
+                "created_at": created_at,
+                "updated_at": created_at,
+            },
+            "history": page_rows,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": max(0, end - page_size) > 0,
+            "threads": [],
+            "is_running": self.running_convs.get(session_id, False),
+            "active_runs": self.get_active_chat_runs(username, session_id),
+        }
+
+    async def _relay_bot_reply(self, run: ChatRunState, parts: list[dict]) -> None:
+        """Send a finished ChatUI reply to the bot session's real chat.
+
+        Only the bot's reply is delivered; the owner's ChatUI input never is. A
+        failure is shown in ChatUI as an error instead of being dropped.
+        """
+        from astrbot.core.message.components import File, Image, Plain
+        from astrbot.core.message.message_event_result import MessageChain
+
+        umo = run.relay_umo or ""
+        chain = []
+        text = collect_plain_text_from_message_parts(parts)
+        if text.strip():
+            chain.append(Plain(text))
+        for part in parts:
+            if part.get("type") not in {"image", "file"} or not part.get(
+                "attachment_id"
+            ):
+                continue
+            attachment = await self.db.get_attachment_by_id(part["attachment_id"])
+            if attachment is None:
+                continue
+            chain.append(
+                Image.fromFileSystem(attachment.path)
+                if part["type"] == "image"
+                else File(
+                    name=part.get("filename") or Path(attachment.path).name,
+                    file=attachment.path,
+                )
+            )
+        if not chain:
+            return
+        bot_id = umo.partition(":")[0]
+        platform = next(
+            (
+                inst
+                for inst in self.core_lifecycle.platform_manager.get_insts()
+                if inst.meta().id == bot_id
+            ),
+            None,
+        )
+        try:
+            if platform is None:
+                raise RuntimeError("The bot is not running.")
+            await platform.send_by_session(
+                MessageSession.from_str(umo), MessageChain(chain)
+            )
+        except Exception as exc:
+            logger.warning(
+                "ChatUI bot reply relay failed: bot=%s error=%s",
+                bot_id,
+                type(exc).__name__,
+            )
+            run.status = "failed"
+            error = {
+                "code": "bot_relay_failed",
+                "message": "回复未能发到飞书，请检查机器人连接后重试。",
+            }
+            run.message_parts = [*deepcopy(parts), {**error, "type": "error"}]
+            self._publish_chat_run(run, {"type": "error", "data": error})
+
+    async def list_bot_sessions(self, username: str, sessions) -> list[dict]:
+        """List bots with the owner's main ChatUI session and their recorded sessions.
+
+        Args:
+            username: Authenticated dashboard user owning the main sessions.
+            sessions: Session management service listing recorded UMOs.
+
+        Returns:
+            One entry per configured bot, in configuration order.
+        """
+        bots = []
+        known = (await sessions.list_active_umos())["umo_infos"]
+        for bot in self._bot_configs():
+            bot_id = str(bot["id"])
+            main, _ = await self.db.get_platform_sessions_by_creator_paginated(
+                creator=username,
+                platform_id=bot_id,
+                page=1,
+                page_size=1,
+                exclude_project_sessions=True,
+            )
+            if main:
+                main_session_id = main[0]["session"].session_id
+            else:
+                main_session_id = (await self.new_session(username, bot_id))[
+                    "session_id"
+                ]
+            bots.append(
+                {
+                    "bot_id": bot_id,
+                    "type": bot.get("type", ""),
+                    "enable": bool(bot.get("enable", False)),
+                    "main_session_id": main_session_id,
+                    "sessions": [
+                        {
+                            "session_id": encode_bot_session_id(info["umo"]),
+                            "umo": info["umo"],
+                            "name": info.get("user_alias")
+                            or info.get("auto_name")
+                            or "",
+                            "is_group": ":GroupMessage:" in info["umo"],
+                        }
+                        for info in known
+                        # ChatUI main sessions use the bot ID as their session prefix.
+                        if (parts := info["umo"].split(":", 2))[0] == bot_id
+                        and len(parts) == 3
+                        and not parts[2].startswith(f"{bot_id}!")
+                    ],
+                }
+            )
+        return bots
+
     async def stop_session(self, username: str, session_id: str) -> dict:
+        if bot_umo := await self.resolve_bot_session_umo(session_id):
+            return {
+                "stopped_count": active_event_registry.request_agent_stop_all(bot_umo)
+            }
         session = await self.db.get_platform_session_by_id(session_id)
         if not session:
             raise ChatServiceError(f"Session {session_id} not found")
@@ -1835,6 +2144,10 @@ class ChatService:
             raise ChatServiceError("page must be at least 1")
         if page_size < 1 or page_size > 1000:
             raise ChatServiceError("page_size must be between 1 and 1000")
+        if bot_umo := await self.resolve_bot_session_umo(session_id):
+            return await self._get_bot_session(
+                username, session_id, bot_umo, page, page_size
+            )
         session = await self.db.get_platform_session_by_id(session_id)
         if not session:
             raise ChatServiceError(f"Session {session_id} not found")

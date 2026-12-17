@@ -110,6 +110,16 @@
     "confirmDelete": "确定要删除这个分支吗？此操作无法撤销。",
     "placeholder": "继续追问这段内容..."
   },
+  "bots": {
+    "title": "机器人",
+    "loadFailed": "机器人列表加载失败",
+    "empty": "暂无机器人",
+    "mainSession": "主会话",
+    "localOnly": "仅本机",
+    "unnamedSession": "未命名会话",
+    "localNotice": "仅本机：这里的回复只留在 ChatUI，不会发到飞书。",
+    "relayNotice": "回复会发到飞书：{name}"
+  },
   "conversation": {
     "loading": "正在加载会话",
     "loadFailed": "会话列表加载失败",

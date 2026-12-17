@@ -1,0 +1,197 @@
+"""ChatUI bot sessions: main session, existing sessions and reply relay."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from astrbot.core.platform.sources.webchat.webchat_queue_mgr import webchat_queue_mgr
+from astrbot.core.platform_message_history_mgr import PlatformMessageHistoryManager
+from astrbot.dashboard.services.chat_service import (
+    ChatRunState,
+    ChatService,
+    ChatServiceError,
+    build_webchat_unified_msg_origin,
+    decode_bot_session_id,
+    encode_bot_session_id,
+)
+
+GROUP = "研发群:GroupMessage:tenant/ou_self/oc_group/"
+
+
+def make_service(database, platform=None):
+    service = object.__new__(ChatService)
+    service.db = database
+    service.platform_history_mgr = PlatformMessageHistoryManager(database)
+    service.running_convs = {}
+    service.chat_runs = {}
+    service.chat_runs_by_session = {}
+    service.core_lifecycle = SimpleNamespace(
+        astrbot_config={
+            "platform": [
+                {"id": "webchat", "type": "webchat"},
+                {"id": "研发群", "type": "feishu_employee", "enable": True},
+            ]
+        },
+        platform_manager=SimpleNamespace(
+            get_insts=lambda: [platform] if platform else []
+        ),
+    )
+    return service
+
+
+def test_bot_session_ids_round_trip_and_ignore_ordinary_sessions():
+    session_id = encode_bot_session_id(GROUP)
+    assert session_id.startswith("bot-") and "/" not in session_id
+    assert decode_bot_session_id(session_id) == GROUP
+    assert decode_bot_session_id("1f0e3c52-0000-4000-8000-000000000000") is None
+    assert decode_bot_session_id("bot-!!") is None
+
+
+@pytest.mark.asyncio
+async def test_bot_sessions_run_as_the_bot_and_keep_main_history_local(
+    database, monkeypatch
+):
+    service = make_service(database)
+    sessions = SimpleNamespace(
+        list_active_umos=AsyncMock(
+            return_value={
+                "umo_infos": [
+                    {"umo": GROUP, "user_alias": None, "auto_name": "城配研发小组"},
+                    {"umo": "其他:FriendMessage:x", "auto_name": "其他"},
+                ]
+            }
+        )
+    )
+    (bot,) = await service.list_bot_sessions("owner", sessions)
+    assert bot["bot_id"] == "研发群"
+    assert bot["sessions"] == [
+        {
+            "session_id": encode_bot_session_id(GROUP),
+            "umo": GROUP,
+            "name": "城配研发小组",
+            "is_group": True,
+        }
+    ]
+    # The main session is created once and is not an ordinary ChatUI conversation.
+    assert (await service.list_bot_sessions("owner", sessions))[0][
+        "main_session_id"
+    ] == bot["main_session_id"]
+    main = await database.get_platform_session_by_id(bot["main_session_id"])
+    assert main.platform_id == "研发群"
+    main_umo = build_webchat_unified_msg_origin(main)
+    assert main_umo.startswith("研发群:FriendMessage:研发群!owner!")
+
+    # Its own conversation then appears in the recorded UMOs but stays excluded.
+    sessions.list_active_umos.return_value["umo_infos"].append({"umo": main_umo})
+    assert len((await service.list_bot_sessions("owner", sessions))[0]["sessions"]) == 1
+
+    queued = []
+
+    class Queue:
+        async def put(self, item):
+            queued.append(item)
+
+    monkeypatch.setattr(webchat_queue_mgr, "get_or_create_queue", lambda _: Queue())
+    monkeypatch.setattr(service, "_consume_chat_run", AsyncMock())
+    await service.build_chat_stream(
+        "owner", {"session_id": main.session_id, "message": "hello"}
+    )
+    payload = queued[-1][2]
+    assert payload["_bot_umo"] == main_umo and payload["_chatui_origin"] is True
+    (record,) = await service.platform_history_mgr.get("研发群", main.session_id)
+    assert record.content["type"] == "user"
+
+    existing = encode_bot_session_id(GROUP)
+    with pytest.raises(ChatServiceError):
+        await service.build_chat_stream(
+            "owner", {"session_id": existing, "message": "hello"}
+        )
+    await database.create_conversation(user_id=GROUP, platform_id="研发群")
+    await service.build_chat_stream(
+        "owner", {"session_id": existing, "message": "hello"}, via_api_key=True
+    )
+    payload = queued[-1][2]
+    assert payload["_bot_umo"] == GROUP and payload["_chatui_origin"] is False
+    run = service.chat_runs[payload["message_id"]]
+    assert run.relay_umo == GROUP and run.platform_history_id == ""
+    assert await service.platform_history_mgr.get("", existing) == []
+
+
+@pytest.mark.asyncio
+async def test_existing_session_history_comes_from_its_conversation(database):
+    service = make_service(database)
+    await database.create_conversation(user_id=GROUP, platform_id="研发群")
+    history = [
+        {"role": "system", "content": "persona"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "张三: 明天几点开会？"},
+                {
+                    "type": "text",
+                    "text": "<system_reminder>群聊：城配</system_reminder>",
+                },
+            ],
+        },
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "t"}]},
+        {"role": "assistant", "content": "十点。"},
+    ]
+    service.conv_mgr = SimpleNamespace(
+        get_curr_conversation_id=AsyncMock(return_value="cid"),
+        get_conversation=AsyncMock(
+            return_value=SimpleNamespace(history=json.dumps(history), updated_at=0)
+        ),
+    )
+    data = await service.get_session("owner", encode_bot_session_id(GROUP))
+    assert [
+        (row["content"]["type"], row["content"]["message"][0]["text"])
+        for row in data["history"]
+    ] == [("user", "张三: 明天几点开会？"), ("bot", "十点。")]
+    assert data["session"]["is_group"] == 1 and not data["history"][0]["can_edit"]
+
+
+@pytest.mark.asyncio
+async def test_existing_session_reply_is_relayed_and_failure_is_shown(database):
+    platform = SimpleNamespace(
+        meta=lambda: SimpleNamespace(id="研发群"), send_by_session=AsyncMock()
+    )
+    service = make_service(database, platform)
+    frames = []
+    service._publish_chat_run = lambda run, payload: frames.append(payload)
+
+    async def run_reply():
+        run = ChatRunState(
+            run_id="run",
+            username="owner",
+            session_id=encode_bot_session_id(GROUP),
+            turn_id="turn",
+            platform_history_id="",
+            back_queue=asyncio.Queue(),
+            relay_umo=GROUP,
+        )
+        for event in (
+            {"type": "plain", "data": "thinking", "chain_type": "reasoning"},
+            {"type": "plain", "data": "十点开会。"},
+            {"type": "end"},
+        ):
+            run.back_queue.put_nowait(event)
+        await asyncio.wait_for(service._consume_chat_run(run), timeout=5)
+        return run
+
+    run = await run_reply()
+    session, chain = platform.send_by_session.await_args.args
+    assert str(session) == GROUP
+    assert chain.get_plain_text() == "十点开会。"
+    assert run.status == "completed"
+    assert await service.platform_history_mgr.get("", run.session_id) == []
+
+    platform.send_by_session.side_effect = RuntimeError("offline")
+    run = await run_reply()
+    assert run.status == "failed"
+    assert any(
+        frame["type"] == "error" and frame["data"]["code"] == "bot_relay_failed"
+        for frame in frames
+    )

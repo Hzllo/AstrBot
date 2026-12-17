@@ -48,7 +48,7 @@ export function useSessions(chatboxMode: boolean = false) {
         try {
             // Refresh the loaded range after mutations so older visible sessions stay accessible.
             for (let page = append ? lastPage : 1; page <= lastPage; page++) {
-                const response = await chatApi.listSessions({ page, page_size: 30 });
+                const response = await chatApi.listSessions({ page, page_size: 30, platform_id: 'webchat' });
                 if (requestId !== sessionsRequestId) return;
                 if (response.data.status !== 'ok') {
                     throw new Error(response.data.message || 'Failed to load sessions');
