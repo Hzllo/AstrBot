@@ -9,7 +9,7 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.web import error_response, json_response, request
 from astrbot.core.agent.message import TextPart
-from astrbot.core.platform.astr_message_event import CHATUI_ORIGIN_EXTRA
+from astrbot.core.platform.astr_message_event import is_local_chat_event
 from astrbot.core.platform.register import unregister_platform_adapters_by_module
 from astrbot.core.platform.sources.lark.shared_app import set_shared_app_provider
 
@@ -104,7 +104,7 @@ class Main(star.Star):
     def _local_chat(event: AstrMessageEvent) -> bool:
         # Tools of a reserved plugin bypass per-bot plugin selection; limit them to
         # input the owner typed in the local ChatUI, whatever the event's platform.
-        return event.get_extra(CHATUI_ORIGIN_EXTRA) is True
+        return is_local_chat_event(event)
 
     async def _employee_tool(self, event: AstrMessageEvent, call, *, send=False) -> str:
         if not self._local_chat(event):

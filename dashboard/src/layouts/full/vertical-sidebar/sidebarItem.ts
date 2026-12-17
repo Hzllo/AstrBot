@@ -7,6 +7,7 @@ import {
   Clock3,
   Database,
   House,
+  LayoutDashboard,
   Heart,
   Link2,
   Puzzle,
@@ -39,6 +40,23 @@ export interface menu {
     version?: string;
   };
   groupToggle?: boolean;
+}
+
+export const CUSTOM_WORKBENCH_TITLE = 'core.navigation.customWorkbench';
+
+/** The custom workbench entry: a group with one child per saved app. */
+export function customWorkbenchItem(apps: Array<{ id: string; name: string }>): menu {
+  const base = { title: CUSTOM_WORKBENCH_TITLE, icon: markRaw(LayoutDashboard) };
+  if (!apps.length) return { ...base, to: '/custom-workbench' };
+  return {
+    ...base,
+    value: 'custom-workbench',
+    children: apps.map((app) => ({
+      title: app.name,
+      isRawTitle: true,
+      to: `/custom-workbench/${app.id}`,
+    })),
+  };
 }
 
 export const SYSTEM_GROUP_KEY = 'core.navigation.groups.system';

@@ -11,6 +11,7 @@ import zhCNConversation from './features/conversation.json';
 import zhCNToolUse from './features/tool-use.json';
 import zhCNProvider from './features/provider.json';
 import zhCNPlatform from './features/platform.json';
+import zhCNCustomWorkbench from './features/custom-workbench.json';
 import zhCNConfig from './features/config.json';
 import zhCNConfigMetadata from './features/config-metadata.json';
 import zhCNConsole from './features/console.json';
@@ -53,6 +54,7 @@ export default {
       tooluse: zhCNToolUse,
       provider: zhCNProvider,
       platform: zhCNPlatform,
+      'custom-workbench': zhCNCustomWorkbench,
       config: zhCNConfig,
       'config-metadata': zhCNConfigMetadata,
       console: zhCNConsole,

@@ -1,0 +1,240 @@
+"""Saved workbench apps: page, scripts, manifest and append-only data."""
+
+import json
+import re
+import shutil
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+
+APP_ID = re.compile(r"^[a-f0-9]{32}$")
+SCRIPT_FILE = re.compile(r"^[A-Za-z0-9_-]{1,64}\.(py|sh)$")
+ITEM_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+TOOL_NAME = re.compile(r"^[A-Za-z0-9_.:/-]{1,128}$")
+MAX_HTML = 1024 * 1024
+MAX_SCRIPT = 256 * 1024
+MAX_SCRIPTS = 20
+MAX_BUTTONS = 30
+MAX_TOOLS = 30
+MAX_NAME = 60
+MAX_RECORD = 256 * 1024
+
+
+class AppError(ValueError):
+    """A request about an app that is invalid or not allowed; safe to show."""
+
+
+def _now() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _name(value: object) -> str:
+    name = str(value or "").strip()
+    if not name or len(name) > MAX_NAME:
+        raise AppError(f"应用名称不能为空，且不超过 {MAX_NAME} 个字。")
+    return name
+
+
+def normalize_manifest(
+    *, name: object, scripts: object, buttons: object, tools: object, schedule: object
+) -> dict:
+    """Validate what an app may run: its scripts, buttons, tools and schedule.
+
+    Args:
+        name: Display name.
+        scripts: Mapping of script file name to source code.
+        buttons: Page buttons, each naming one registered script.
+        tools: HaulBot tools the scripts may call, each marked read or write.
+        schedule: Optional ``{"script", "cron", "args"}`` for future tasks.
+
+    Returns:
+        The manifest without script sources.
+
+    Raises:
+        AppError: If any part is invalid.
+    """
+    if not isinstance(scripts, dict) or len(scripts) > MAX_SCRIPTS:
+        raise AppError(f"脚本需是“文件名: 内容”的对象，最多 {MAX_SCRIPTS} 个。")
+    for file, source in scripts.items():
+        if not SCRIPT_FILE.match(str(file)) or not isinstance(source, str):
+            raise AppError(
+                "脚本文件名只能用字母、数字、下划线或横线，扩展名为 .py 或 .sh。"
+            )
+        if len(source.encode()) > MAX_SCRIPT:
+            raise AppError(f"脚本 {file} 超过 256 KB。")
+    if not isinstance(buttons, list) or len(buttons) > MAX_BUTTONS:
+        raise AppError(f"按钮需是列表，最多 {MAX_BUTTONS} 个。")
+    normalized_buttons = []
+    for button in buttons:
+        if not isinstance(button, dict):
+            raise AppError("每个按钮需包含 id、label、script。")
+        button_id, script = str(button.get("id") or ""), str(button.get("script") or "")
+        if not ITEM_ID.match(button_id) or script not in scripts:
+            raise AppError(f"按钮 {button_id or '?'} 需有合法 id，并指向已登记的脚本。")
+        write = button.get("write") is True
+        confirm = str(button.get("confirm") or "").strip()
+        if write and not confirm:
+            raise AppError(f"写操作按钮 {button_id} 需写明确认提示（要做什么）。")
+        normalized_buttons.append(
+            {
+                "id": button_id,
+                "label": str(button.get("label") or button_id)[:40],
+                "script": script,
+                "write": write,
+                "confirm": confirm[:200],
+            }
+        )
+    if len({button["id"] for button in normalized_buttons}) != len(normalized_buttons):
+        raise AppError("按钮 id 不能重复。")
+    if not isinstance(tools, list) or len(tools) > MAX_TOOLS:
+        raise AppError(f"工具需是列表，最多 {MAX_TOOLS} 个。")
+    normalized_tools = {}
+    for tool in tools:
+        tool_name = str(tool.get("name") if isinstance(tool, dict) else tool or "")
+        if not TOOL_NAME.match(tool_name):
+            raise AppError(f"工具名 {tool_name or '?'} 不合法。")
+        normalized_tools[tool_name] = {
+            "name": tool_name,
+            "write": isinstance(tool, dict) and tool.get("write") is True,
+        }
+    normalized_schedule = None
+    if schedule:
+        if not isinstance(schedule, dict) or schedule.get("script") not in scripts:
+            raise AppError("定时更新需指定已登记的脚本。")
+        cron = str(schedule.get("cron") or "").strip()
+        if not cron or len(cron) > 100:
+            raise AppError("定时更新需填写 cron 表达式，如 0 18 * * *。")
+        args = schedule.get("args") or {}
+        if not isinstance(args, dict):
+            raise AppError("定时参数需是对象。")
+        normalized_schedule = {"script": schedule["script"], "cron": cron, "args": args}
+    return {
+        "name": _name(name),
+        "scripts": sorted(scripts),
+        "buttons": normalized_buttons,
+        "tools": list(normalized_tools.values()),
+        "schedule": normalized_schedule,
+    }
+
+
+class AppStore:
+    """File-backed apps, one directory each; deleting it removes everything."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def _dir(self, app_id: str) -> Path:
+        if not APP_ID.match(str(app_id)):
+            raise AppError("应用不存在。")
+        path = self.root / app_id
+        if not (path / "manifest.json").is_file():
+            raise AppError("应用不存在。")
+        return path
+
+    def save(
+        self,
+        manifest: dict,
+        html: str,
+        scripts: dict[str, str],
+        *,
+        app_id: str | None = None,
+    ) -> dict:
+        """Create an app, or replace an existing app's page, scripts and manifest.
+
+        Existing data records are kept.
+        """
+        if not isinstance(html, str) or not html.strip():
+            raise AppError("页面 HTML 不能为空。")
+        if len(html.encode()) > MAX_HTML:
+            raise AppError("页面 HTML 超过 1 MB。")
+        if app_id:
+            path = self._dir(app_id)
+            previous = self.get(app_id)
+        else:
+            app_id = uuid.uuid4().hex
+            path = self.root / app_id
+            previous = {"created_at": _now()}
+        record = {
+            **manifest,
+            "id": app_id,
+            "created_at": previous["created_at"],
+            "updated_at": _now(),
+            "cron_job_id": previous.get("cron_job_id"),
+        }
+        scripts_dir = path / "scripts"
+        if scripts_dir.exists():
+            shutil.rmtree(scripts_dir)
+        scripts_dir.mkdir(parents=True)
+        for file, source in scripts.items():
+            (scripts_dir / file).write_text(source, encoding="utf-8")
+        (path / "index.html").write_text(html, encoding="utf-8")
+        self._write_manifest(path, record)
+        return record
+
+    def _write_manifest(self, path: Path, record: dict) -> None:
+        temporary = path / "manifest.json.tmp"
+        temporary.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(path / "manifest.json")
+
+    def get(self, app_id: str) -> dict:
+        return json.loads((self._dir(app_id) / "manifest.json").read_text("utf-8"))
+
+    def update(self, app_id: str, **fields) -> dict:
+        record = {**self.get(app_id), **fields, "updated_at": _now()}
+        self._write_manifest(self._dir(app_id), record)
+        return record
+
+    def rename(self, app_id: str, name: object) -> dict:
+        return self.update(app_id, name=_name(name))
+
+    def all(self) -> list[dict]:
+        if not self.root.is_dir():
+            return []
+        apps = []
+        for path in self.root.iterdir():
+            if APP_ID.match(path.name) and (path / "manifest.json").is_file():
+                apps.append(self.get(path.name))
+        return sorted(apps, key=lambda app: app["created_at"])
+
+    def html(self, app_id: str) -> str:
+        return (self._dir(app_id) / "index.html").read_text("utf-8")
+
+    def app_dir(self, app_id: str) -> Path:
+        return self._dir(app_id)
+
+    def script_path(self, app_id: str, file: str) -> Path:
+        """Return a script registered in this app's manifest, and nothing else."""
+        if file not in self.get(app_id)["scripts"]:
+            raise AppError(f"脚本 {file} 不在应用清单中。")
+        return self._dir(app_id) / "scripts" / file
+
+    def read_data(self, app_id: str) -> list[dict]:
+        path = self._dir(app_id) / "data.jsonl"
+        if not path.is_file():
+            return []
+        records = []
+        for line in path.read_text("utf-8").splitlines():
+            try:
+                records.append(json.loads(line))
+            except ValueError:
+                continue
+        return records
+
+    def append_data(self, app_id: str, value: object, date: str | None = None) -> dict:
+        """Append one dated record; earlier records are never rewritten."""
+        record = {
+            "date": str(date or datetime.now().date().isoformat())[:32],
+            "at": _now(),
+            "value": value,
+        }
+        line = json.dumps(record, ensure_ascii=False)
+        if len(line.encode()) > MAX_RECORD:
+            raise AppError("单条数据超过 256 KB。")
+        with (self._dir(app_id) / "data.jsonl").open("a", encoding="utf-8") as file:
+            file.write(line + "\n")
+        return record
+
+    def delete(self, app_id: str) -> dict:
+        record = self.get(app_id)
+        shutil.rmtree(self._dir(app_id))
+        return record

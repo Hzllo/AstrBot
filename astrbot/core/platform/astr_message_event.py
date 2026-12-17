@@ -90,8 +90,18 @@ CHATUI_ORIGIN_EXTRA = "chatui_origin"
 The WebChat adapter sets it for dashboard-authenticated ChatUI requests, including a
 bot's main or existing session opened there, whose event carries that bot's UMO.
 Messages from external platforms, API-key callers, scheduled jobs and plugin wakeups
-never carry it. Check it with ``event.get_extra(CHATUI_ORIGIN_EXTRA) is True``.
+never carry it. Check it with :func:`is_local_chat_event`.
 """
+
+
+def is_local_chat_event(event: Any) -> bool:
+    """Whether local-only capabilities may run for this event.
+
+    True only for input the dashboard user typed in the local ChatUI, including a
+    bot session opened there, and for tool calls of a workbench app the user saved
+    and confirmed there. External platforms, API keys and wakeups are excluded.
+    """
+    return event.get_extra(CHATUI_ORIGIN_EXTRA) is True
 
 
 class AstrMessageEvent(abc.ABC):

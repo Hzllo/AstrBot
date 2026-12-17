@@ -1,0 +1,314 @@
+"""Run app scripts and give them a loopback entry to HaulBot tools.
+
+Each run gets its own token, bound to one app and revoked when the run ends or
+the app is deleted. Scripts call tools only through this entry, so they hold no
+account secrets; the tools they may call are those the user confirmed in the
+app's manifest.
+"""
+
+import asyncio
+import hmac
+import inspect
+import json
+import os
+import secrets
+import sys
+from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
+
+from aiohttp import web
+
+from astrbot import logger
+from astrbot.core.platform.astr_message_event import CHATUI_ORIGIN_EXTRA
+
+from .store import AppError, AppStore
+
+SCRIPT_TIMEOUT = 120
+MAX_OUTPUT = 1024 * 1024
+TOOL_TIMEOUT = 120
+# Tools with external side effects; a manifest must mark them as write tools.
+KNOWN_WRITE_TOOLS = {"feishu_send_message"}
+# Tools of this plugin are for the chat model, never for app scripts.
+BLOCKED_TOOLS_PREFIX = "workbench_"
+
+HELPER = '''"""HaulBot app helper: call confirmed HaulBot tools and this app's data."""
+
+import json
+import os
+import urllib.request
+
+
+def _post(path, body):
+    request = urllib.request.Request(
+        os.environ["HAULBOT_APP_ENDPOINT"] + path,
+        data=json.dumps(body).encode(),
+        headers={
+            "Authorization": "Bearer " + os.environ["HAULBOT_APP_TOKEN"],
+            "Content-Type": "application/json",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=150) as response:
+        result = json.loads(response.read().decode())
+    if not result.get("ok"):
+        raise RuntimeError(result.get("error") or "HaulBot call failed")
+    return result.get("result")
+
+
+def call_tool(name, **args):
+    """Call a HaulBot tool listed in this app's manifest; returns its text result."""
+    return _post("/tool", {"name": name, "args": args})
+
+
+def read_data():
+    """Return every data record of this app, oldest first."""
+    return _post("/data/read", {})
+
+
+def append_data(value, date=None):
+    """Append one dated record (today by default); history is kept."""
+    return _post("/data/append", {"value": value, "date": date})
+
+
+def read_args():
+    """Return the JSON arguments of this run."""
+    raw = os.environ.get("HAULBOT_APP_ARGS") or "{}"
+    return json.loads(raw)
+'''
+
+
+class AppToolEvent:
+    """The event an app script's tool call runs with.
+
+    The app was written in the local ChatUI and its tools were confirmed by the
+    user when it was saved, so it counts as local chat for local-only tools.
+    """
+
+    def __init__(self, app_id: str, run_id: str) -> None:
+        self.unified_msg_origin = f"haulbot_workbench:FriendMessage:{app_id}"
+        self.message_obj = SimpleNamespace(message_id=run_id)
+        self._extras = {CHATUI_ORIGIN_EXTRA: True}
+
+    def get_extra(self, key: str, default=None):
+        return self._extras.get(key, default)
+
+    def set_extra(self, key: str, value) -> None:
+        self._extras[key] = value
+
+    def get_platform_name(self) -> str:
+        return "haulbot_workbench"
+
+    def get_platform_id(self) -> str:
+        return "haulbot_workbench"
+
+
+async def call_tool(tool_manager, manifest: dict, name: str, args: dict, run_id: str):
+    """Run one HaulBot tool for an app script, if its manifest allows it.
+
+    Raises:
+        AppError: The tool is not in the manifest, is a write tool not marked
+            as such, or does not exist.
+    """
+    allowed = {tool["name"]: tool for tool in manifest.get("tools", [])}
+    if name not in allowed or name.startswith(BLOCKED_TOOLS_PREFIX):
+        raise AppError(f"工具 {name} 不在应用清单中，不能调用。")
+    if name in KNOWN_WRITE_TOOLS and not allowed[name]["write"]:
+        raise AppError(f"工具 {name} 会对外写入，需在保存时登记为写操作并经确认。")
+    tool = tool_manager.get_func(name)
+    if tool is None:
+        raise AppError(f"工具 {name} 当前不可用。")
+    if not isinstance(args, dict):
+        raise AppError("工具参数需是对象。")
+    if getattr(tool, "mcp_client", None) is not None:
+        result = await tool.call(
+            SimpleNamespace(tool_call_timeout=TOOL_TIMEOUT), **args
+        )
+        return "\n".join(
+            getattr(part, "text", "") for part in getattr(result, "content", []) or []
+        )
+    if not tool.handler:
+        raise AppError(f"工具 {name} 不能在脚本中调用。")
+    result = tool.handler(AppToolEvent(manifest["id"], run_id), **args)
+    if inspect.isasyncgen(result):
+        values = [value async for value in result if value is not None]
+        result = values[0] if values else None
+    elif inspect.isawaitable(result):
+        result = await result
+    return result if isinstance(result, str | dict | list | None) else str(result)
+
+
+class AppRunner:
+    """Owns the loopback tool entry and runs registered app scripts."""
+
+    def __init__(self, store: AppStore, tool_manager) -> None:
+        self.store = store
+        self.tool_manager = tool_manager
+        self.tokens: dict[str, tuple[str, str]] = {}
+        self._appended_runs: set[str] = set()
+        self._site: web.TCPSite | None = None
+        self._runner: web.AppRunner | None = None
+        self._lock = asyncio.Lock()
+        self.endpoint = ""
+
+    async def _ensure_server(self) -> None:
+        async with self._lock:
+            if self._site is not None:
+                return
+            app = web.Application(client_max_size=MAX_OUTPUT)
+            app.router.add_post("/tool", self._handle_tool)
+            app.router.add_post("/data/read", self._handle_read)
+            app.router.add_post("/data/append", self._handle_append)
+            runner = web.AppRunner(app, access_log=None)
+            await runner.setup()
+            # Loopback only: the entry is never reachable from another machine.
+            site = web.TCPSite(runner, "127.0.0.1", 0)
+            await site.start()
+            port = site._server.sockets[0].getsockname()[1]
+            self._runner, self._site = runner, site
+            self.endpoint = f"http://127.0.0.1:{port}"
+
+    def resolve_token(self, header: str) -> tuple[str, str]:
+        """Return ``(app_id, run_id)`` for a live token, or raise AppError."""
+        token = header.removeprefix("Bearer ").strip()
+        for known, owner in self.tokens.items():
+            if hmac.compare_digest(known, token):
+                return owner
+        raise AppError("令牌无效或已失效。")
+
+    async def _respond(
+        self, request: web.Request, action: Callable[[str, str, dict], Awaitable]
+    ):
+        try:
+            app_id, run_id = self.resolve_token(
+                request.headers.get("Authorization", "")
+            )
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise AppError("请求体需是 JSON 对象。")
+            return web.json_response(
+                {"ok": True, "result": await action(app_id, run_id, body)},
+                dumps=lambda value: json.dumps(value, ensure_ascii=False, default=str),
+            )
+        except AppError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=403)
+        except Exception as exc:
+            logger.warning("Workbench app tool call failed: %s", type(exc).__name__)
+            return web.json_response(
+                {"ok": False, "error": f"调用失败：{type(exc).__name__}"}, status=500
+            )
+
+    async def _handle_tool(self, request: web.Request):
+        async def action(app_id, run_id, body):
+            return await call_tool(
+                self.tool_manager,
+                await asyncio.to_thread(self.store.get, app_id),
+                str(body.get("name") or ""),
+                body.get("args") or {},
+                run_id,
+            )
+
+        return await self._respond(request, action)
+
+    async def _handle_read(self, request: web.Request):
+        return await self._respond(
+            request,
+            lambda app_id, _run, _body: asyncio.to_thread(self.store.read_data, app_id),
+        )
+
+    async def _handle_append(self, request: web.Request):
+        async def action(app_id, run_id, body):
+            self._appended_runs.add(run_id)
+            return await asyncio.to_thread(
+                self.store.append_data, app_id, body.get("value"), body.get("date")
+            )
+
+        return await self._respond(request, action)
+
+    def revoke_app(self, app_id: str) -> None:
+        """Invalidate every token of a deleted app."""
+        for token, (owner, _run) in list(self.tokens.items()):
+            if owner == app_id:
+                self.tokens.pop(token, None)
+
+    async def run_script(
+        self, app_id: str, script: str, args: dict | None = None
+    ) -> dict:
+        """Run one registered script of an app; its JSON output is appended as data.
+
+        This is the single place a button or schedule runs an app action; change
+        the execution strategy here.
+
+        Returns:
+            ``{"ok", "output", "error"}`` with the parsed output when valid JSON.
+        """
+        path = await asyncio.to_thread(self.store.script_path, app_id, script)
+        app_dir = await asyncio.to_thread(self.store.app_dir, app_id)
+        if path.suffix == ".py":
+            command = [sys.executable, str(path)]
+        elif os.name != "nt" and os.path.exists("/bin/sh"):
+            command = ["/bin/sh", str(path)]
+        else:
+            raise AppError("本系统不能运行 shell 脚本，请改用 Python 脚本。")
+        await self._ensure_server()
+        await asyncio.to_thread(
+            (app_dir / "haulbot_app.py").write_text, HELPER, "utf-8"
+        )
+        token, run_id = secrets.token_urlsafe(32), secrets.token_hex(8)
+        self.tokens[token] = (app_id, run_id)
+        env = {
+            **os.environ,
+            "HAULBOT_APP_ENDPOINT": self.endpoint,
+            "HAULBOT_APP_TOKEN": token,
+            "HAULBOT_APP_ID": app_id,
+            "HAULBOT_APP_ARGS": json.dumps(args or {}, ensure_ascii=False),
+            "PYTHONPATH": str(app_dir),
+            "PYTHONIOENCODING": "utf-8",
+        }
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *command,
+                cwd=str(app_dir),
+                env=env,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            try:
+                stdout, stderr = await asyncio.wait_for(
+                    process.communicate(), SCRIPT_TIMEOUT
+                )
+            except TimeoutError:
+                process.kill()
+                await process.wait()
+                return {
+                    "ok": False,
+                    "output": None,
+                    "error": f"脚本超过 {SCRIPT_TIMEOUT} 秒未完成。",
+                }
+        finally:
+            self.tokens.pop(token, None)
+            appended = run_id in self._appended_runs
+            self._appended_runs.discard(run_id)
+        text = stdout[:MAX_OUTPUT].decode("utf-8", "replace").strip()
+        if process.returncode != 0:
+            tail = stderr[-2000:].decode("utf-8", "replace").strip()
+            return {
+                "ok": False,
+                "output": None,
+                "error": tail or f"脚本退出码 {process.returncode}",
+            }
+        output = None
+        last_line = text.splitlines()[-1] if text else ""
+        try:
+            output = json.loads(last_line) if last_line else None
+        except ValueError:
+            output = last_line
+        # A script that appended its own records is not recorded twice.
+        if output is not None and not appended:
+            await asyncio.to_thread(self.store.append_data, app_id, output)
+        return {"ok": True, "output": output, "error": ""}
+
+    async def close(self) -> None:
+        self.tokens.clear()
+        if self._runner is not None:
+            await self._runner.cleanup()
+        self._runner = self._site = None

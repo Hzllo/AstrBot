@@ -11,6 +11,7 @@ import ruRUConversation from './features/conversation.json';
 import ruRUToolUse from './features/tool-use.json';
 import ruRUProvider from './features/provider.json';
 import ruRUPlatform from './features/platform.json';
+import ruRUCustomWorkbench from './features/custom-workbench.json';
 import ruRUConfig from './features/config.json';
 import ruRUConfigMetadata from './features/config-metadata.json';
 import ruRUConsole from './features/console.json';
@@ -53,6 +54,7 @@ export default {
       tooluse: ruRUToolUse,
       provider: ruRUProvider,
       platform: ruRUPlatform,
+      'custom-workbench': ruRUCustomWorkbench,
       config: ruRUConfig,
       'config-metadata': ruRUConfigMetadata,
       console: ruRUConsole,

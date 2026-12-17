@@ -4,6 +4,7 @@
   "dashboard": "数据统计",
   "platforms": "机器人",
   "feishuEmployee": "连接飞书",
+  "customWorkbench": "自定义工作台",
   "providers": "模型提供商",
   "commands": "指令管理",
   "persona": "人格设定",

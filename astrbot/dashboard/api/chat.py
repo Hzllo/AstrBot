@@ -73,13 +73,28 @@ async def list_workbench_views(
             entry = await pages.serialize_plugin_page(
                 plugin, spec.name, target="chat_workbench_with_launcher"
             )
-            if entry:
+            if not entry:
+                continue
+            view = {
+                **entry,
+                "plugin_name": plugin.name,
+                "display_name": plugin.display_name or plugin.name,
+                "i18n": plugin.i18n or {},
+            }
+            # A plugin may list saved items (such as workbench apps) as entries
+            # of one view; each opens the same view with its own instance.
+            instances = getattr(plugin.star_cls, "workbench_instances", None)
+            if instances is None:
+                views.append(view)
+                continue
+            for item in await instances(spec.name):
                 views.append(
                     {
-                        **entry,
-                        "plugin_name": plugin.name,
-                        "display_name": plugin.display_name or plugin.name,
-                        "i18n": plugin.i18n or {},
+                        **view,
+                        "instance": str(item["instance"]),
+                        "title": str(item["title"]),
+                        "description": "",
+                        "i18n": {},
                     }
                 )
     return ok(views)

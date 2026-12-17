@@ -11,6 +11,7 @@ import enUSConversation from './features/conversation.json';
 import enUSToolUse from './features/tool-use.json';
 import enUSProvider from './features/provider.json';
 import enUSPlatform from './features/platform.json';
+import enUSCustomWorkbench from './features/custom-workbench.json';
 import enUSConfig from './features/config.json';
 import enUSConfigMetadata from './features/config-metadata.json';
 import enUSConsole from './features/console.json';
@@ -53,6 +54,7 @@ export default {
       tooluse: enUSToolUse,
       provider: enUSProvider,
       platform: enUSPlatform,
+      'custom-workbench': enUSCustomWorkbench,
       config: enUSConfig,
       'config-metadata': enUSConfigMetadata,
       console: enUSConsole,

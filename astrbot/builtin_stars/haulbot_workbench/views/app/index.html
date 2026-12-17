@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>自定义工作台</title>
+    <style>
+      html, body { height: 100%; margin: 0; }
+      body { display: flex; flex-direction: column; font: 13px system-ui, sans-serif; color: var(--astrbot-color-on-surface, inherit); }
+      #notice { display: none; padding: 8px 12px; }
+      #notice.error { display: block; background: rgba(220, 38, 38, 0.12); color: rgb(185, 28, 28); }
+      #notice.info { display: block; background: rgba(37, 99, 235, 0.1); }
+      #page { flex: 1; width: 100%; border: 0; background: #fff; }
+      #confirm { display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); align-items: center; justify-content: center; }
+      #confirm.open { display: flex; }
+      #confirm div { background: var(--astrbot-color-surface, #fff); color: inherit; padding: 20px; border-radius: 12px; max-width: 360px; }
+      #confirm p { margin: 0 0 16px; line-height: 1.5; }
+      #confirm button { margin-left: 8px; padding: 6px 14px; border-radius: 8px; border: 1px solid #999; background: transparent; color: inherit; cursor: pointer; }
+      #confirm button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+    </style>
+  </head>
+  <body>
+    <div id="notice" role="status"></div>
+    <iframe id="page" title="页面" sandbox="allow-scripts"></iframe>
+    <div id="confirm" role="dialog" aria-modal="true">
+      <div>
+        <p id="confirm-text"></p>
+        <div style="text-align: right; padding: 0; background: none">
+          <button type="button" id="confirm-cancel">取消</button>
+          <button type="button" id="confirm-ok" class="primary">确认执行</button>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

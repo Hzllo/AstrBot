@@ -6,6 +6,7 @@ export interface WorkbenchLayout {
     name?: string;
     title?: string;
     plugin_name?: string;
+    instance?: string;
     launcher?: boolean;
   }>;
   activeId: string;

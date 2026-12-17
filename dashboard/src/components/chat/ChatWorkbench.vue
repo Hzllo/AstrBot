@@ -141,6 +141,7 @@
           v-else-if="tab.page"
           :plugin-id="tab.page.plugin_name"
           :view-name="tab.page.name"
+          :instance="tab.page.instance || ''"
           target="chat_workbench_with_launcher"
           :session-id="sessionId"
           @metadata="Object.assign(tab.page, $event)"

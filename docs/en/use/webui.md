@@ -6,7 +6,7 @@ Overview no longer displays resource cards. **System Settings → About** retain
 
 ## Navigation and Previous Entry Points
 
-These paths use the current default sidebar. System contains Overview, Chat, Platforms, Connect Feishu, and Config, in that order. System functions contains only Providers, Extensions, and Data & Logs. Extension items still support collapsing, pinning, and grouping by plugin.
+These paths use the current default sidebar. System contains Overview, Chat, Custom workbench, Platforms, Connect Feishu, and Config, in that order. System functions contains only Providers, Extensions, and Data & Logs. Extension items still support collapsing, pinning, and grouping by plugin.
 
 | Previous entry point or name | Current entry point |
 | --- | --- |
@@ -35,6 +35,12 @@ These paths use the current default sidebar. System contains Overview, Chat, Pla
 | New virtual persona initialization | Connect Feishu → Initialize my virtual persona |
 
 Old log, trace, conversation, and statistics URLs still redirect to the corresponding tabs. Agent runners are now saved in each profile; they are no longer created as model providers. See [Agent Execution Mode](./agent-runner.md) for the setup steps.
+
+## Custom workbench {#custom-workbench}
+
+In local user chat, including sessions in the sidebar Bots group, ask the AI to write a small app with a page and scripts, such as a daily summary of a bot's group and private chats, or the number of unbooked orders in the last 3 days with a one-click booking button. The AI first previews the page in the chat workbench, then lists the manifest for you to confirm: its scripts, which button runs which script, which buttons write, which HaulBot tools the scripts call, and whether and how often it runs on a schedule. It saves only after you agree. Sessions on external platforms such as Feishu cannot create or save apps.
+
+Saved apps appear under **System → Custom workbench** and under **+ → New workbench** in the chat workbench, where you can rename or delete them; deleting removes the page, scripts, all data and the scheduled task. Pages run in a sandbox without network or local access. Scripts run on this computer, may call only the HaulBot tools listed in the manifest, and append dated data while keeping history. Write buttons ask for confirmation first. Scheduled apps appear in **Future tasks** and run their script directly, without the model.
 
 ## Initialize my virtual persona {#virtual-person-initialization}
 

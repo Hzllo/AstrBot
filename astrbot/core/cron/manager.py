@@ -187,6 +187,29 @@ class CronJobManager:
             self._schedule_job(job)
         return job
 
+    async def register_basic_handler(
+        self, job_id: str, handler: Callable[..., Any | Awaitable[Any]]
+    ) -> bool:
+        """Reattach the handler of a persistent basic job after a restart.
+
+        Args:
+            job_id: Stored basic job.
+            handler: Callable receiving the job payload as keyword arguments.
+
+        Returns:
+            Whether the job still exists; it is scheduled again when enabled.
+        """
+        job = await self.db.get_cron_job(job_id)
+        if not job or job.job_type != "basic":
+            return False
+        self._basic_handlers[job_id] = handler
+        if job.enabled:
+            try:
+                self._schedule_job(job)
+            except CronJobSchedulingError:
+                return False
+        return True
+
     async def add_active_job(
         self,
         *,

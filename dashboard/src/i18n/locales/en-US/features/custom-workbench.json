@@ -1,0 +1,12 @@
+{
+  "description": "Ask the AI in local user chat to write small apps with a page and scripts. After preview and your consent, saved apps appear here and under New workbench in the chat workbench.",
+  "empty": "No saved apps yet.",
+  "missing": "This app does not exist or was deleted.",
+  "scheduled": "Scheduled: {cron}",
+  "rename": "Rename",
+  "delete": "Delete",
+  "deleteConfirm": "Delete \"{name}\" with all its data and scheduled task?",
+  "name": "Name",
+  "cancel": "Cancel",
+  "save": "Save"
+}

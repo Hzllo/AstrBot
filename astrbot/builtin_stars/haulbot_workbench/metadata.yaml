@@ -1,0 +1,11 @@
+name: haulbot_workbench
+display_name: 自定义工作台
+desc: 在本机用户聊天里让 AI 编写带页面和脚本的小应用，预览、保存并定时更新。
+author: HAULGO LOGISTICS
+version: 1.0.0
+astrbot_version: ">=4.30.0-beta.2"
+views:
+  - name: app
+    target: chat_workbench_with_launcher
+    title: 自定义工作台
+    description: 打开保存的自定义工作台应用
