@@ -16,6 +16,11 @@ export function parseHiddenPlatformTypes(value) {
   );
 }
 
+// Vite replaces the variable at build time; it is absent when tests import this module.
+export const HIDDEN_PLATFORM_TYPES = parseHiddenPlatformTypes(
+  import.meta.env?.VITE_HAULBOT_HIDDEN_PLATFORM_TYPES,
+);
+
 export function platformTypeOptions(templates, displayNames = {}, hidden = new Set()) {
   return Object.entries(templates || {})
     .filter(([value, template]) => !hidden.has(template?.type || value))

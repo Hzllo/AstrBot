@@ -1805,6 +1805,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "platform_id",
+            "in": "query",
+            "description": "Only sessions of this platform, such as webchat.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1812,6 +1820,22 @@
             "$ref": "#/components/responses/Ok"
           }
         }
+      }
+    },
+    "/api/v1/chat/bots": {
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "List bots with their ChatUI main session and recorded sessions",
+        "operationId": "listChatBots",
+        "x-astrbot-scope": "chat",
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Ok"
+          }
+        },
+        "description": "**Required scope:** `chat`"
       }
     },
     "/api/v1/chat/sessions/new": {

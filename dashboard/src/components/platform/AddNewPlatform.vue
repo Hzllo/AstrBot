@@ -729,7 +729,7 @@ import isEqual from "lodash/isEqual.js";
 import {
   createPlatformConfig,
   hasPlatformTemplate,
-  parseHiddenPlatformTypes,
+  HIDDEN_PLATFORM_TYPES,
   platformLabel,
   platformTypeOptions,
 } from "@/utils/platformTemplates.mjs";
@@ -895,9 +895,7 @@ export default {
       return platformTypeOptions(
         this.platformTemplates,
         this.metadata["platform_group"]?.metadata?.platform?.display_names,
-        parseHiddenPlatformTypes(
-          import.meta.env.VITE_HAULBOT_HIDDEN_PLATFORM_TYPES,
-        ),
+        HIDDEN_PLATFORM_TYPES,
       );
     },
     showDialog: {
