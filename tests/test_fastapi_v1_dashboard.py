@@ -6123,3 +6123,36 @@ async def test_session_auth_rejects_scoped_asset_token(asgi_client, asgi_app):
         asgi_app.state.services.backups.prepare_download(
             filename="sample.zip", token=asset_token, jwt_secret=JWT_SECRET
         )
+
+
+@pytest.mark.asyncio
+async def test_chatui_origin_is_set_only_for_dashboard_login_sessions(
+    asgi_client, asgi_app, fake_db: FakeDb
+):
+    service = asgi_app.state.services.chat
+    origins = []
+
+    async def prepared(_username, data):
+        return {"session_id": "session-1", "message": "hi", **data}
+
+    async def build_chat_stream(_username, _post_data, *, chatui_origin=False):
+        origins.append(chatui_origin)
+
+        async def stream():
+            yield "data: {}\n\n"
+
+        return stream()
+
+    service.prepare_regenerate_message_payload = prepared
+    service.prepare_thread_chat_payload = prepared
+    service.build_chat_stream = build_chat_stream
+    raw_key = "abk_fastapi_v1_chat_origin"
+    fake_db.add_api_key(raw_key, scopes=["chat"])
+    for headers, expected in (({"X-API-Key": raw_key}, False), (_jwt_headers(), True)):
+        for path, body in (
+            ("/api/v1/chat/sessions/session-1/messages/1/regenerate", {}),
+            ("/api/v1/chat/threads/thread-1/messages", {"message": "hi"}),
+        ):
+            response = await asgi_client.post(path, json=body, headers=headers)
+            assert response.status_code == 200, path
+            assert origins.pop() is expected, (path, expected)

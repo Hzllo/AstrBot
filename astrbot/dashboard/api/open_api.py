@@ -60,11 +60,11 @@ async def _build_streaming_chat_response(
     username: str,
     post_data: dict[str, Any],
     *,
-    via_api_key: bool = False,
+    chatui_origin: bool,
 ) -> StreamingResponse | JSONResponse:
     try:
         stream = await chat_service.build_chat_stream(
-            username, post_data, via_api_key=via_api_key
+            username, post_data, chatui_origin=chatui_origin
         )
     except ChatServiceError as exc:
         return _open_api_error(str(exc))
@@ -91,6 +91,7 @@ async def _open_api_chat_response(
             chat_service,
             auth.username,
             post_data,
+            chatui_origin=auth.via == "jwt",
         )
 
     allow_admin_username = "*" in auth.scopes or CHAT_ADMIN_SCOPE in auth.scopes
@@ -120,7 +121,7 @@ async def _open_api_chat_response(
         chat_service,
         effective_username,
         post_data,
-        via_api_key=True,
+        chatui_origin=False,
     )
 
 

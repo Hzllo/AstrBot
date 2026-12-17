@@ -605,7 +605,10 @@
           >
             {{
               currentBotSession.relay
-                ? tm("bots.relayNotice", { name: currentBotSession.name })
+                ? tm("bots.relayNotice", {
+                    name: currentBotSession.name,
+                    platform: currentBotSession.platform,
+                  })
                 : tm("bots.localNotice")
             }}
           </v-alert>
@@ -1853,18 +1856,40 @@ interface BotSidebarItem {
   sessionId: string;
   name: string;
   relay: boolean;
+  platform: string;
 }
 
+const KNOWN_BOT_PLATFORMS = new Set([
+  "lark",
+  "feishu_employee",
+  "dingtalk",
+  "wecom",
+  "wecom_ai_bot",
+  "weixin_oc",
+  "weixin_official_account",
+  "telegram",
+]);
+
 function botSidebarItems(bot: ChatBot): BotSidebarItem[] {
+  const platform = tm(
+    `bots.platforms.${KNOWN_BOT_PLATFORMS.has(bot.type) ? bot.type : "other"}`,
+  );
   return [
-    { sessionId: bot.main_session_id, name: tm("bots.mainSession"), relay: false },
+    {
+      sessionId: bot.main_session_id,
+      name: tm("bots.mainSession"),
+      relay: false,
+      platform,
+    },
     ...bot.sessions.map((session) => ({
       sessionId: session.session_id,
       name: session.name || tm("bots.unnamedSession"),
       relay: true,
+      platform,
     })),
   ];
 }
+
 
 const currentBotSession = computed(() => {
   for (const bot of bots.value) {
@@ -1875,6 +1900,15 @@ const currentBotSession = computed(() => {
   }
   return null;
 });
+
+// Bot sessions answer with the bot's own model; the header hides the picker.
+watch(
+  () => Boolean(currentBotSession.value),
+  (botSession) => {
+    chatHeader.botSession = botSession;
+  },
+  { immediate: true },
+);
 
 async function loadBots() {
   botsError.value = false;

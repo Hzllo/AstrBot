@@ -435,6 +435,18 @@ def build_webchat_unified_msg_origin(session) -> str:
 
 
 BOT_SESSION_PREFIX = "bot-"
+BOT_SESSION_LOCAL_ONLY = "机器人会话只能在本机 ChatUI 中使用。"
+# Names people know a bot's platform by; others are called 外部平台.
+BOT_PLATFORM_NAMES = {
+    "lark": "飞书",
+    "feishu_employee": "飞书",
+    "dingtalk": "钉钉",
+    "wecom": "企业微信",
+    "wecom_ai_bot": "企业微信",
+    "weixin_oc": "微信",
+    "weixin_official_account": "微信公众号",
+    "telegram": "Telegram",
+}
 
 
 def encode_bot_session_id(umo: str) -> str:
@@ -1420,7 +1432,7 @@ class ChatService:
         *,
         ui_interaction=None,
         ui_plugin_module: str | None = None,
-        via_api_key: bool = False,
+        chatui_origin: bool = False,
     ) -> AsyncIterator[str]:
         """Start a chat run and return its SSE stream.
 
@@ -1429,8 +1441,9 @@ class ChatService:
             post_data: Chat request body.
             ui_interaction: View action submitted by the authenticated view route.
             ui_plugin_module: Plugin module owning that view.
-            via_api_key: Whether the request was authenticated by an API key rather
-                than by the local dashboard ChatUI.
+            chatui_origin: Whether the dashboard user sent it from the local ChatUI
+                (session login). Only such requests may use bot sessions and
+                local-only tools; every other caller keeps the default False.
 
         Returns:
             SSE iterator of the run.
@@ -1463,6 +1476,8 @@ class ChatService:
 
         bot_umo = await self.resolve_bot_session_umo(webchat_conv_id)
         relay_umo = bot_umo
+        if bot_umo is not None and not chatui_origin:
+            raise ChatServiceError(BOT_SESSION_LOCAL_ONLY)
         if bot_umo is not None:
             platform_history_id = ""
         elif platform_history_id == "webchat":
@@ -1474,6 +1489,8 @@ class ChatService:
                 "webchat_thread",
             }:
                 # A bot's main session: ChatUI-only history, the bot's private-chat UMO.
+                if not chatui_origin:
+                    raise ChatServiceError(BOT_SESSION_LOCAL_ONLY)
                 platform_history_id = platform_session.platform_id
                 bot_umo = build_webchat_unified_msg_origin(platform_session)
             if platform_session is None:
@@ -1572,7 +1589,10 @@ class ChatService:
                         "selected_model": selected_model,
                         "selected_stt_provider": post_data.get("selected_stt_provider"),
                         "selected_tts_provider": post_data.get("selected_tts_provider"),
-                        "persona_prompt": post_data.get("persona_prompt"),
+                        # A bot session always uses the bot's own model and persona.
+                        "persona_prompt": None
+                        if bot_umo
+                        else post_data.get("persona_prompt"),
                         "show_reasoning": post_data.get("show_reasoning"),
                         "flags": flags,
                         "locale": post_data.get("locale"),
@@ -1585,7 +1605,7 @@ class ChatService:
                         "_api_key_allow_admin_role": post_data.get(
                             "_api_key_allow_admin_role"
                         ),
-                        "_chatui_origin": not via_api_key,
+                        "_chatui_origin": chatui_origin,
                         "_bot_umo": bot_umo,
                     },
                 ),
@@ -1762,9 +1782,14 @@ class ChatService:
                 type(exc).__name__,
             )
             run.status = "failed"
+            bot_type = next(
+                (bot.get("type") for bot in self._bot_configs() if bot["id"] == bot_id),
+                "",
+            )
             error = {
                 "code": "bot_relay_failed",
-                "message": "回复未能发到飞书，请检查机器人连接后重试。",
+                "message": f"回复未能发到{BOT_PLATFORM_NAMES.get(bot_type, '外部平台')}，"
+                "请检查机器人连接后重试。",
             }
             run.message_parts = [*deepcopy(parts), {**error, "type": "error"}]
             self._publish_chat_run(run, {"type": "error", "data": error})

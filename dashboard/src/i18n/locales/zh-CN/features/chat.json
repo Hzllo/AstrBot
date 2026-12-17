@@ -117,8 +117,20 @@
     "mainSession": "用户聊天",
     "localOnly": "仅本机",
     "unnamedSession": "未命名会话",
-    "localNotice": "仅本机：这里的回复只留在 ChatUI，不会发到飞书。",
-    "relayNotice": "回复会发到飞书：{name}"
+    "localNotice": "仅本机：这里的回复只留在本机，不会发出。",
+    "relayNotice": "回复会发到{platform}：{name}",
+    "modelByBot": "按机器人配置的模型回复",
+    "platforms": {
+      "lark": "飞书",
+      "feishu_employee": "飞书",
+      "dingtalk": "钉钉",
+      "wecom": "企业微信",
+      "wecom_ai_bot": "企业微信",
+      "weixin_oc": "微信",
+      "weixin_official_account": "微信公众号",
+      "telegram": "Telegram",
+      "other": "外部平台"
+    }
   },
   "conversation": {
     "loading": "正在加载会话",

@@ -351,11 +351,14 @@ async def test_dashboard_rejects_new_chat_models_but_not_tms(fake_sp, monkeypatc
         await service.upsert_provider_source("new", {"id": "new", "key": ["k"]})
     pm.create_provider.assert_not_awaited()
 
-    # Speech and other non-chat providers and edits to an own source still work.
+    # Speech and other non-chat providers and edits to an own source still work,
+    # including when only the adapter type says what the provider is.
     await service.create_provider(
         {"id": "tts", "type": "edge_tts", "provider_type": "text_to_speech"}
     )
-    pm.create_provider.assert_awaited_once()
+    await service.create_provider({"id": "tts2", "type": "edge_tts"})
+    await service.create_provider({"id": "rerank", "type": "vllm_rerank"})
+    assert pm.create_provider.await_count == 3
     await service.upsert_provider_source("own", {"id": "own", "key": ["****"]})
     assert service.config["provider_sources"][0]["key"] == ["own-key"]
 

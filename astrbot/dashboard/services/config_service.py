@@ -31,7 +31,7 @@ from astrbot.core.platform.sources.lark.shared_app import (
     CONNECTION_REQUIRED,
     shared_app,
 )
-from astrbot.core.provider.register import provider_registry
+from astrbot.core.provider.register import provider_cls_map, provider_registry
 from astrbot.core.star.star import star_registry
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 from astrbot.core.utils.totp import (
@@ -1693,13 +1693,32 @@ class ProviderConfigService:
             raise ValueError(f"Provider source {source_id} not found")
         return {"provider_source": mask_provider_config(source)}
 
+    def _provider_type_of(self, config: dict) -> str | None:
+        """Resolve what a new provider is: declared type, its source, or its adapter."""
+        if config.get("provider_type"):
+            return str(config["provider_type"])
+        if source_id := config.get("provider_source_id"):
+            # Sources hold chat models unless they declare another type.
+            source = self._find_provider_source(str(source_id)) or {}
+            return source.get("provider_type", "chat_completion")
+        adapter = config.get("type")
+        if meta := provider_cls_map.get(adapter):
+            return meta.provider_type.value
+        templates = CONFIG_METADATA_2["provider_group"]["metadata"]["provider"][
+            "config_template"
+        ]
+        return next(
+            (
+                template.get("provider_type")
+                for template in templates.values()
+                if adapter and template.get("type") == adapter
+            ),
+            None,
+        )
+
     def _reject_new_chat_model(self, config: dict) -> None:
         """Reject a user-created chat model; TMS installs its models internally."""
-        source = self._find_provider_source(str(config.get("provider_source_id") or ""))
-        provider_type = config.get("provider_type") or (source or {}).get(
-            "provider_type", "chat_completion"
-        )
-        if provider_type == "chat_completion":
+        if self._provider_type_of(config) == "chat_completion":
             raise ValueError(TMS_ONLY_CHAT_MODELS)
 
     def _reject_builtin_source(self, *source_ids: object) -> None:
@@ -1736,7 +1755,8 @@ class ProviderConfigService:
                 await self._reload_providers(affected_providers)
                 return
 
-        self._reject_new_chat_model(config)
+        if config.get("provider_type", "chat_completion") == "chat_completion":
+            raise ValueError(TMS_ONLY_CHAT_MODELS)
         sources.append(config)
         save_config(self.config, self.config, is_core=True)
         self.provider_manager.provider_sources_config = sources

@@ -117,8 +117,20 @@
     "mainSession": "ユーザーチャット",
     "localOnly": "ローカルのみ",
     "unnamedSession": "名前のないセッション",
-    "localNotice": "ローカルのみ：ここでの返信は ChatUI にのみ残り、Feishu には送信されません。",
-    "relayNotice": "返信は Feishu に送信されます：{name}"
+    "localNotice": "ローカルのみ：ここでの返信はこのコンピューターにのみ残り、送信されません。",
+    "relayNotice": "返信は{platform}に送信されます：{name}",
+    "modelByBot": "ボットに設定されたモデルで返信します",
+    "platforms": {
+      "lark": "Feishu",
+      "feishu_employee": "Feishu",
+      "dingtalk": "DingTalk",
+      "wecom": "WeCom",
+      "wecom_ai_bot": "WeCom",
+      "weixin_oc": "WeChat",
+      "weixin_official_account": "WeChat 公式アカウント",
+      "telegram": "Telegram",
+      "other": "外部プラットフォーム"
+    }
   },
   "conversation": {
     "loading": "会話を読み込み中",

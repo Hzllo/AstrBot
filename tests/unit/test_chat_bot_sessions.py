@@ -96,27 +96,64 @@ async def test_bot_sessions_run_as_the_bot_and_keep_main_history_local(
 
     monkeypatch.setattr(webchat_queue_mgr, "get_or_create_queue", lambda _: Queue())
     monkeypatch.setattr(service, "_consume_chat_run", AsyncMock())
+    chat = {
+        "message": "hello",
+        "selected_provider": "own-provider",
+        "selected_model": "own-model",
+        "persona_prompt": "be someone else",
+    }
+    # Bot sessions are for the local ChatUI only, never for API-key callers.
+    with pytest.raises(ChatServiceError, match="本机 ChatUI"):
+        await service.build_chat_stream(
+            "owner", {"session_id": main.session_id, **chat}
+        )
     await service.build_chat_stream(
-        "owner", {"session_id": main.session_id, "message": "hello"}
+        "owner", {"session_id": main.session_id, **chat}, chatui_origin=True
     )
     payload = queued[-1][2]
     assert payload["_bot_umo"] == main_umo and payload["_chatui_origin"] is True
+    assert payload["persona_prompt"] is None
     (record,) = await service.platform_history_mgr.get("研发群", main.session_id)
     assert record.content["type"] == "user"
 
     existing = encode_bot_session_id(GROUP)
     with pytest.raises(ChatServiceError):
         await service.build_chat_stream(
-            "owner", {"session_id": existing, "message": "hello"}
+            "owner", {"session_id": existing, **chat}, chatui_origin=True
         )
     await database.create_conversation(user_id=GROUP, platform_id="研发群")
+    sent = len(queued)
+    with pytest.raises(ChatServiceError, match="本机 ChatUI"):
+        await service.build_chat_stream("owner", {"session_id": existing, **chat})
+    assert len(queued) == sent
     await service.build_chat_stream(
-        "owner", {"session_id": existing, "message": "hello"}, via_api_key=True
+        "owner", {"session_id": existing, **chat}, chatui_origin=True
     )
     payload = queued[-1][2]
-    assert payload["_bot_umo"] == GROUP and payload["_chatui_origin"] is False
+    assert payload["_bot_umo"] == GROUP and payload["_chatui_origin"] is True
     run = service.chat_runs[payload["message_id"]]
     assert run.relay_umo == GROUP and run.platform_history_id == ""
+
+    # The bot's own model applies: ChatUI model choices are not passed on.
+    from astrbot.core.platform import AstrBotMessage, MessageMember, MessageType
+    from astrbot.core.platform.platform_metadata import PlatformMetadata
+    from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
+
+    adapter = SimpleNamespace(
+        metadata=PlatformMetadata(name="webchat", description="", id="webchat")
+    )
+    adapter.meta = lambda: adapter.metadata
+    for bot_umo, expected in ((GROUP, None), (None, "own-model")):
+        message = AstrBotMessage()
+        message.type = MessageType.FRIEND_MESSAGE
+        message.sender = MessageMember("owner", "owner")
+        message.session_id = "webchat!owner!cid"
+        message.message_id = "turn"
+        message.message, message.message_str = [], "hello"
+        message.raw_message = ("owner", "cid", {**payload, "_bot_umo": bot_umo})
+        event = WebChatAdapter.create_event(adapter, message)
+        assert event.get_extra("selected_model") == expected
+        assert event.get_extra("selected_provider") == (expected and "own-provider")
     assert await service.platform_history_mgr.get("", existing) == []
 
 
@@ -191,7 +228,12 @@ async def test_existing_session_reply_is_relayed_and_failure_is_shown(database):
     platform.send_by_session.side_effect = RuntimeError("offline")
     run = await run_reply()
     assert run.status == "failed"
-    assert any(
-        frame["type"] == "error" and frame["data"]["code"] == "bot_relay_failed"
-        for frame in frames
-    )
+    (error,) = [frame["data"] for frame in frames if frame["type"] == "error"]
+    assert error["code"] == "bot_relay_failed"
+    # The message names the bot's platform, or 外部平台 when it has no known name.
+    assert "回复未能发到飞书" in error["message"]
+    service.core_lifecycle.astrbot_config["platform"][1]["type"] = "matrix"
+    frames.clear()
+    await run_reply()
+    (error,) = [frame["data"] for frame in frames if frame["type"] == "error"]
+    assert "回复未能发到外部平台" in error["message"]

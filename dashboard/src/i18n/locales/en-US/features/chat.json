@@ -117,8 +117,20 @@
     "mainSession": "User chat",
     "localOnly": "Local only",
     "unnamedSession": "Unnamed session",
-    "localNotice": "Local only: replies here stay in ChatUI and are not sent to Feishu.",
-    "relayNotice": "Replies will be sent to Feishu: {name}"
+    "localNotice": "Local only: replies here stay on this computer and are not sent anywhere.",
+    "relayNotice": "Replies will be sent to {platform}: {name}",
+    "modelByBot": "Replies with the bot's configured model",
+    "platforms": {
+      "lark": "Feishu",
+      "feishu_employee": "Feishu",
+      "dingtalk": "DingTalk",
+      "wecom": "WeCom",
+      "wecom_ai_bot": "WeCom",
+      "weixin_oc": "WeChat",
+      "weixin_official_account": "WeChat Official Account",
+      "telegram": "Telegram",
+      "other": "the external platform"
+    }
   },
   "conversation": {
     "loading": "Loading conversations",

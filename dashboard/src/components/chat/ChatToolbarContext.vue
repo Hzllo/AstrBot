@@ -126,6 +126,9 @@ function onTitleMousemove(event: MouseEvent) {
         <v-list-item-title>{{ type.label }}</v-list-item-title>
       </v-list-item>
     </StyledMenu>
+    <span v-else-if="chatHeader.botSession" class="chat-toolbar-bot-model">
+      {{ tmChat("bots.modelByBot") }}
+    </span>
     <ProviderModelMenu v-else variant="header" />
     <input
       v-if="editing"
@@ -157,6 +160,12 @@ function onTitleMousemove(event: MouseEvent) {
 </template>
 
 <style scoped>
+.chat-toolbar-bot-model {
+  flex: 0 0 auto;
+  font-size: 13px;
+  color: rgba(var(--v-theme-on-surface), 0.6);
+}
+
 .chat-onboarding-brand {
   min-width: 0;
   display: inline-flex;

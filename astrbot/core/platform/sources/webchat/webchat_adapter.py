@@ -339,10 +339,14 @@ class WebChatAdapter(Platform):
                 message_event.set_extra("flags", flags)
                 for key, value in flags.items():
                     message_event.set_extra(key, value)
-                message_event.set_extra(
-                    "selected_provider", payload.get("selected_provider")
-                )
-                message_event.set_extra("selected_model", payload.get("selected_model"))
+                # A bot session answers with the bot's own configured model.
+                if not bot_umo:
+                    message_event.set_extra(
+                        "selected_provider", payload.get("selected_provider")
+                    )
+                    message_event.set_extra(
+                        "selected_model", payload.get("selected_model")
+                    )
                 message_event.set_extra("action_type", payload.get("action_type"))
                 message_event.set_extra("turn_id", payload.get("turn_id"))
                 message_event.set_extra(

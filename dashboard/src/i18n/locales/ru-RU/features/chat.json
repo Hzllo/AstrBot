@@ -117,8 +117,20 @@
     "mainSession": "Чат пользователя",
     "localOnly": "Только локально",
     "unnamedSession": "Сеанс без названия",
-    "localNotice": "Только локально: ответы здесь остаются в ChatUI и не отправляются в Feishu.",
-    "relayNotice": "Ответы будут отправлены в Feishu: {name}"
+    "localNotice": "Только локально: ответы здесь остаются на этом компьютере и никуда не отправляются.",
+    "relayNotice": "Ответы будут отправлены в {platform}: {name}",
+    "modelByBot": "Отвечает моделью, настроенной для бота",
+    "platforms": {
+      "lark": "Feishu",
+      "feishu_employee": "Feishu",
+      "dingtalk": "DingTalk",
+      "wecom": "WeCom",
+      "wecom_ai_bot": "WeCom",
+      "weixin_oc": "WeChat",
+      "weixin_official_account": "официальный аккаунт WeChat",
+      "telegram": "Telegram",
+      "other": "внешнюю платформу"
+    }
   },
   "conversation": {
     "loading": "Загрузка бесед",

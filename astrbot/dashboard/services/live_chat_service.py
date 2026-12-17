@@ -564,6 +564,8 @@ class LiveChatService:
                         )
                     },
                 },
+                # The live-chat socket authenticates the dashboard login token.
+                chatui_origin=True,
             )
             # The shared run owns persistence; this task only forwards its stream.
             async for event in stream:
