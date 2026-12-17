@@ -23,7 +23,7 @@ const title = ref("");
 const message = ref("");
 const cancelText = ref("");
 const confirmText = ref("");
-const confirmColor = ref("primary");
+const confirmColor = ref(undefined);
 const cancelButton = ref(null);
 let resolvePromise = null; // ✅ 确保 Promise 句柄可用
 
@@ -32,8 +32,9 @@ const open = (options) => {
   message.value = options.message || t('core.common.dialog.confirmMessage');
   cancelText.value = options.cancelText || "";
   confirmText.value = options.confirmText || "";
-  // A theme token, so the generated color classes exist in every theme.
-  confirmColor.value = options.color || "primary";
+  // No color by default keeps the neutral button; callers pass a theme token such
+  // as "error" for destructive confirmations.
+  confirmColor.value = options.color || undefined;
   isOpen.value = true;
 
   return new Promise((resolve) => {

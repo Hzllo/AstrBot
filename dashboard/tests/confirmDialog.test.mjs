@@ -24,7 +24,7 @@ test('confirmation labels reset between uses and dismissal keeps the form', asyn
     setup: () => ({ ...dialog, t: key => key }) });
   view.config.compilerOptions.isCustomElement = tag => tag.startsWith('v-') && tag !== 'v-dialog';
   const html = await renderToString(view);
-  assert.equal(dialog.confirmColor.value, 'primary');
+  assert.equal(dialog.confirmColor.value, undefined);
   assert.ok(html.includes('Keep editing'));
   assert.ok(html.includes('Discard and connect'));
   dialog.handleCancel();
@@ -38,7 +38,7 @@ test('confirmation labels reset between uses and dismissal keeps the form', asyn
   assert.equal(await next, true);
   await nextTick();
   const dismissed = dialog.open({ message: 'Leave?' });
-  assert.equal(dialog.confirmColor.value, 'primary');
+  assert.equal(dialog.confirmColor.value, undefined);
   let focused = false;
   dialog.cancelButton.value = { $el: { focus: () => { focused = true; } } };
   dialog.focusCancel();
@@ -52,7 +52,9 @@ test('confirmation labels reset between uses and dismissal keeps the form', asyn
 test('the confirm button uses a theme color and the dialog focuses Cancel on open', () => {
   const source = readFileSync(new URL('../src/components/ConfirmDialog.vue', import.meta.url), 'utf8');
   assert.match(source, /:color="confirmColor"/);
+  // The default stays neutral as before; only callers such as team deletion pass error.
   assert.doesNotMatch(source, /color="red"/);
+  assert.doesNotMatch(source, /ref\("(error|primary|red)"\)/);
   assert.match(source, /@after-enter="focusCancel"/);
 });
 
