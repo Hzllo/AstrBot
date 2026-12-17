@@ -109,8 +109,12 @@ test('leaving a ChatUI workspace restores ordinary chat or the last conversation
       }) });
       view.config.compilerOptions.isCustomElement = tag => tag.startsWith('v-') || /^[A-Z]/.test(tag);
       const html = await renderToString(view);
-      assert.equal((html.match(/aria-label="core.navigation.botMode"/g) || []).length,
+      assert.equal((html.match(/aria-label="core.navigation.backToHome"/g) || []).length,
         Number(!chatboxMode && !inSidebar));
+      // Models come from TMS, so the chat sidebar has no model settings entry.
+      assert.doesNotMatch(html, /actions\.providerConfig|sidebar-provider-btn/);
+      assert.equal((html.match(/mdi-home-outline/g) || []).length, Number(!chatboxMode && !inSidebar));
+      assert.doesNotMatch(html, /mdi-robot/);
       assert.equal((html.match(/aria-label="core.navigation.backToNavigation"/g) || []).length,
         Number(!chatboxMode && inSidebar && mobile));
       if (!chatboxMode) {

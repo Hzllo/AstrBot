@@ -29,7 +29,7 @@
     "config": "Конфигурация",
     "chat": "Чат",
     "backToNavigation": "Назад к навигации",
-    "botMode": "Бот",
+    "backToHome": "На главную",
     "options": "Параметры",
     "cron": "Запланированные задачи",
     "conversation": "Данные диалогов",

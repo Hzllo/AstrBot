@@ -87,27 +87,6 @@
 
         <button
           v-if="isSidebarCollapsed"
-          class="new-chat-btn sidebar-provider-btn icon-only chat-sidebar-rail-btn"
-          :class="{ 'sidebar-workspace-btn--active': isProviderWorkspace }"
-          type="button"
-          :title="tm('actions.providerConfig')"
-          @click="openProviderWorkspace()"
-        >
-          <Box :size="18" class="sidebar-action-icon" />
-        </button>
-        <v-btn
-          v-else
-          class="new-chat-btn sidebar-provider-btn"
-          :class="{ 'sidebar-workspace-btn--active': isProviderWorkspace }"
-          variant="text"
-          @click="openProviderWorkspace()"
-        >
-          <Box :size="18" class="sidebar-action-icon mr-2" />
-          <span>{{ tm("actions.providerConfig") }}</span>
-        </v-btn>
-
-        <button
-          v-if="isSidebarCollapsed"
           class="new-chat-btn icon-only chat-sidebar-rail-btn"
           type="button"
           :title="tm('actions.newChat')"
@@ -125,13 +104,13 @@
           :class="{ 'icon-only': isSidebarCollapsed }"
           variant="text"
           :icon="isSidebarCollapsed"
-          :aria-label="t('core.navigation.botMode')"
+          :aria-label="t('core.navigation.backToHome')"
           @click="backToNavigation"
         >
-          <v-icon size="18" :class="['sidebar-action-icon', { 'mr-2': !isSidebarCollapsed }]">mdi-robot</v-icon>
-          <span v-if="!isSidebarCollapsed">{{ t('core.navigation.botMode') }}</span>
+          <v-icon size="18" :class="['sidebar-action-icon', { 'mr-2': !isSidebarCollapsed }]">mdi-home-outline</v-icon>
+          <span v-if="!isSidebarCollapsed">{{ t('core.navigation.backToHome') }}</span>
           <v-tooltip v-if="isSidebarCollapsed" activator="parent" location="right"
-            :text="t('core.navigation.botMode')" :open-delay="0" />
+            :text="t('core.navigation.backToHome')" :open-delay="0" />
         </v-btn>
       </div>
 
@@ -799,7 +778,6 @@ import {
   ChevronLeft,
   ChevronDown,
   ChevronRight,
-  Box,
   PanelLeft,
   PanelRightOpen,
   Pencil,
@@ -2965,10 +2943,6 @@ async function stopCurrentSession() {
   margin-bottom: 2px;
 }
 
-.sidebar-provider-btn {
-  margin-bottom: 2px;
-}
-
 .new-chat-btn:not(.icon-only),
 .settings-btn:not(.icon-only) {
   padding-inline: 10px;
@@ -3006,11 +2980,6 @@ async function stopCurrentSession() {
 .new-chat-btn:hover,
 .settings-btn:hover {
   background: var(--chat-session-active-bg);
-}
-
-.sidebar-workspace-btn--active {
-  background: var(--chat-session-active-bg);
-  color: rgb(var(--v-theme-on-surface));
 }
 
 .sidebar-content {

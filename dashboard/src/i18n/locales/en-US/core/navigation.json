@@ -21,7 +21,7 @@
   "config": "Config",
   "chat": "Chat",
   "backToNavigation": "Back to navigation",
-  "botMode": "Bot",
+  "backToHome": "Back to home",
   "options": "Options",
   "cron": "Future Tasks",
   "extension": "Extensions",

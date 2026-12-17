@@ -29,7 +29,7 @@
   "config": "設定ファイル",
   "chat": "チャット",
   "backToNavigation": "ナビゲーションに戻る",
-  "botMode": "ボット",
+  "backToHome": "ホームに戻る",
   "options": "オプション",
   "cron": "スケジュールタスク",
   "conversation": "会話データ",
