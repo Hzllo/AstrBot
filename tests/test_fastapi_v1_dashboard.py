@@ -1483,7 +1483,7 @@ async def test_conversation_workspace_filters_and_options(
     )
     assert options_response.status_code == 200
     assert options_response.json()["data"]["bots"] == [
-        {"id": "webchat-main", "type": "webchat"}
+        {"id": "webchat-main", "name": "webchat-main", "type": "webchat"}
     ]
 
     list_response = await asgi_client.get(

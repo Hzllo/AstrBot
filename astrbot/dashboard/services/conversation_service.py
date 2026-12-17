@@ -126,11 +126,9 @@ class ConversationService:
         bots = [
             {
                 "id": str(platform.get("id", "")),
-                **(
-                    {"name": str(platform.get("name") or "")}
-                    if platform.get("type") == "feishu_employee"
-                    else {}
-                ),
+                # Every bot is shown by its configured name, or its ID without one.
+                "name": str(platform.get("name") or "").strip()
+                or str(platform.get("id", "")),
                 "type": str(platform.get("type", "")),
             }
             for platform in configured_platforms
