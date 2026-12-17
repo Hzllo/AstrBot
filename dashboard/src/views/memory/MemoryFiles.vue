@@ -246,6 +246,11 @@ async function withdraw(item: MemoryFile) {
     !(await askForConfirmation(
       t("files.teamDeleteConfirm", { name: item.name }),
       confirm,
+      {
+        title: t("files.teamDeleteTitle"),
+        confirmText: t("files.teamDeleteAction"),
+        color: "error",
+      },
     )) ||
     !active
   )
@@ -350,15 +355,17 @@ onBeforeUnmount(() => {
       v-if="error"
       type="error"
       variant="tonal"
-      class="mb-4"
+      class="mb-4 memory-alert"
       role="alert"
+      closable
+      @click:close="error = ''"
       >{{ error }}</v-alert
     >
     <v-alert
       v-if="teamSignIn"
       type="info"
       variant="tonal"
-      class="mb-4"
+      class="mb-4 memory-alert"
       role="status"
     >
       <div class="d-flex flex-wrap align-center ga-3">
@@ -381,8 +388,10 @@ onBeforeUnmount(() => {
       v-if="notice"
       type="success"
       variant="tonal"
-      class="mb-4"
+      class="mb-4 memory-alert"
       role="status"
+      closable
+      @click:close="notice = ''"
       >{{ notice }}</v-alert
     >
     <v-progress-linear
@@ -422,6 +431,7 @@ onBeforeUnmount(() => {
             :aria-label="t('files.delete', { name: item.name })"
             icon="mdi-delete-outline"
             variant="text"
+            density="comfortable"
             :disabled="busy"
             @click.stop="isTeamMemory(item.uri) ? withdraw(item) : remove(item)"
           />
@@ -514,6 +524,16 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* Tonal alerts use the status color for text, which fails contrast on light
+   surfaces. Keep the tinted background (it follows the root color) and give the
+   text and icons on-surface colors. */
+.v-theme--light .memory-alert :deep(.v-alert__content) {
+  color: rgba(var(--v-theme-on-surface), 0.87);
+}
+.v-theme--light .memory-alert :deep(.v-alert__prepend),
+.v-theme--light .memory-alert :deep(.v-alert__close) {
+  color: rgba(var(--v-theme-on-surface), 0.7);
+}
 .memory-file-list :deep(.v-list-item) {
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   border-radius: 8px;

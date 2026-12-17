@@ -324,6 +324,7 @@ function teamWithdraw({ canWithdraw = true, confirmed = true, fail } = {}) {
   );
   const calls = [];
   const loads = [];
+  const confirmations = [];
   const other = { ...ENTRY, uri: "other", entry_id: "other" };
   const scope = {
     canWithdraw: { value: canWithdraw },
@@ -335,7 +336,10 @@ function teamWithdraw({ canWithdraw = true, confirmed = true, fail } = {}) {
     active: true,
     confirm: {},
     t: (key) => key,
-    askForConfirmation: async () => confirmed,
+    askForConfirmation: async (...args) => {
+      confirmations.push(args);
+      return confirmed;
+    },
     canWithdrawTeamEntry,
     teamMemorySignIn,
     teamWithdrawFailure,
@@ -359,7 +363,7 @@ function teamWithdraw({ canWithdraw = true, confirmed = true, fail } = {}) {
     }).outputText,
     scope,
   );
-  return { scope, calls, loads };
+  return { scope, calls, loads, confirmations };
 }
 
 const apiFailure = (code, message = "server message") => ({
@@ -370,6 +374,13 @@ const apiFailure = (code, message = "server message") => ({
 test("a confirmed withdrawal sends the revision and removes the entry at once", async () => {
   const run = teamWithdraw();
   await run.scope.withdraw(ENTRY);
+  // The destructive confirmation names the action and uses the error color.
+  assert.deepEqual({ ...run.confirmations[0][2] }, {
+    title: "files.teamDeleteTitle",
+    confirmText: "files.teamDeleteAction",
+    color: "error",
+  });
+  assert.equal(run.confirmations[0][0], "files.teamDeleteConfirm");
   assert.deepEqual(run.calls, [[ENTRY.entry_id, 7]]);
   assert.deepEqual(
     run.scope.items.value.map((item) => item.uri),
@@ -409,4 +420,19 @@ test("withdrawal failures stay in place and never end the session", async () => 
   assert.equal(denied.scope.error.value, "no permission");
   assert.equal(denied.scope.items.value.length, 2);
   assert.equal(denied.scope.busy.value, false);
+});
+
+test("team list alerts stay readable on light surfaces and can be closed", () => {
+  const page = fs.readFileSync(
+    new URL("../src/views/memory/MemoryFiles.vue", import.meta.url),
+    "utf8",
+  );
+  assert.equal((page.match(/class="mb-4 memory-alert"/g) || []).length, 3);
+  assert.match(page, /closable\s+@click:close="error = ''"/);
+  assert.match(page, /closable\s+@click:close="notice = ''"/);
+  assert.match(
+    page,
+    /\.v-theme--light \.memory-alert :deep\(\.v-alert__content\) \{\s*color: rgba\(var\(--v-theme-on-surface\), 0\.87\)/,
+  );
+  assert.match(page, /icon="mdi-delete-outline"\s+variant="text"\s+density="comfortable"/);
 });

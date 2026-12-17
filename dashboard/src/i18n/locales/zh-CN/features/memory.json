@@ -47,7 +47,9 @@
     "teamTmsRequired": "团队资料需要使用 TMS 账号登录。",
     "teamDeleteConfirm": "确认删除团队资料“{name}”？删除后所有人都看不到这条内容，以后汇总也不会再把它加回来，此操作不可恢复。",
     "teamDeleted": "已删除，以后汇总不会再加回。",
-    "teamConflict": "这条团队资料刚刚有更新，列表已刷新，请确认后重试。"
+    "teamConflict": "这条团队资料刚刚有更新，列表已刷新，请确认后重试。",
+    "teamDeleteTitle": "删除团队资料",
+    "teamDeleteAction": "删除"
   },
   "experiences": {
     "description": "从完成的任务中提炼可复用经验。经验的读取记录与真实执行轨迹关联。",

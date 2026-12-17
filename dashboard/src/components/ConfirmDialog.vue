@@ -1,12 +1,12 @@
 <template>
-  <v-dialog v-model="isOpen" max-width="400">
+  <v-dialog v-model="isOpen" max-width="400" @after-enter="focusCancel">
     <v-card>
       <v-card-title class="text-h3 pa-4 pb-0 pl-6">{{ title }}</v-card-title>
       <v-card-text>{{ message }}</v-card-text>
       <v-card-actions>
         <v-spacer></v-spacer>
-        <v-btn color="gray" variant="text" @click="handleCancel">{{ cancelText || t('core.common.dialog.cancelButton') }}</v-btn>
-        <v-btn color="red" variant="tonal" @click="handleConfirm">{{ confirmText || t('core.common.dialog.confirmButton') }}</v-btn>
+        <v-btn ref="cancelButton" color="gray" variant="text" @click="handleCancel">{{ cancelText || t('core.common.dialog.cancelButton') }}</v-btn>
+        <v-btn :color="confirmColor" variant="tonal" @click="handleConfirm">{{ confirmText || t('core.common.dialog.confirmButton') }}</v-btn>
       </v-card-actions>
     </v-card>
   </v-dialog>
@@ -23,6 +23,8 @@ const title = ref("");
 const message = ref("");
 const cancelText = ref("");
 const confirmText = ref("");
+const confirmColor = ref("error");
+const cancelButton = ref(null);
 let resolvePromise = null; // ✅ 确保 Promise 句柄可用
 
 const open = (options) => {
@@ -30,11 +32,18 @@ const open = (options) => {
   message.value = options.message || t('core.common.dialog.confirmMessage');
   cancelText.value = options.cancelText || "";
   confirmText.value = options.confirmText || "";
+  // A theme token, so the generated color classes exist in every theme.
+  confirmColor.value = options.color || "error";
   isOpen.value = true;
 
   return new Promise((resolve) => {
     resolvePromise = resolve; // ✅ 赋值 Promise 解析方法
   });
+};
+
+// Keyboard users land in the dialog; Cancel is the safe default for confirmations.
+const focusCancel = () => {
+  cancelButton.value?.$el?.focus();
 };
 
 const handleConfirm = () => {
