@@ -1310,3 +1310,55 @@ async def test_worker_initialization_preserves_document_body_above_one_megabyte(
         assert len(page["items"][0]["text"]) == 2 * 1024 * 1024
     finally:
         await client.close()
+
+
+def tool_event(platform):
+    return SimpleNamespace(
+        get_platform_name=lambda: platform,
+        unified_msg_origin=f"{platform}:FriendMessage:session",
+        message_obj=SimpleNamespace(message_id="turn"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_feishu_tools_run_only_in_local_chat(adapter):
+    from astrbot.builtin_stars.haulbot_feishu_employee.main import Main
+
+    plugin = Main(SimpleNamespace())
+    plugin.connection = adapter.connection
+    adapter.connection.ensure_started = AsyncMock()
+    worker = adapter.connection.worker.request
+    calls = (
+        lambda event: plugin.feishu_search_targets(event, "group", "Ops"),
+        lambda event: plugin.feishu_read_messages(event, chat_id="oc_chat"),
+        lambda event: plugin.feishu_send_message(event, "hi", user_id="ou_x"),
+    )
+    for platform in ("feishu_employee", "lark", "aiocqhttp"):
+        for call in calls:
+            assert (
+                await call(tool_event(platform)) == "该能力仅在本机 HaulBot 聊天中可用"
+            )
+    worker.assert_not_awaited()
+
+    worker.return_value = {"message_id": "om_1", "sent_at": "now"}
+    assert json.loads(
+        await plugin.feishu_send_message(tool_event("webchat"), "hi", user_id="ou_x")
+    ) == {"message_id": "om_1", "sent_at": "now"}
+    await plugin.feishu_send_message(tool_event("webchat"), "hi", user_id="ou_x")
+    first, second = (call.args for call in worker.await_args_list)
+    assert first[0] == "tool.send" and first == second
+    assert first[1]["idempotency_key"] and first[1]["text"] == "hi"
+
+    await plugin.feishu_read_messages(tool_event("webchat"), chat_id="oc_c", limit=5)
+    assert worker.await_args.args == (
+        "tool.messages",
+        {"chat_id": "oc_c", "user_id": "", "limit": 5, "page_token": ""},
+    )
+    worker.side_effect = WorkerError("expired", code="AUTH_REQUIRED")
+    assert "未授权" in await plugin.feishu_search_targets(
+        tool_event("webchat"), "user", "Alex"
+    )
+    adapter.connection._closed = True
+    assert "连接不可用" in await plugin.feishu_read_messages(
+        tool_event("webchat"), chat_id="oc_c"
+    )

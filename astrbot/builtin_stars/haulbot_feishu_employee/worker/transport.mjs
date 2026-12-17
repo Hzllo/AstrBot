@@ -58,6 +58,13 @@ export const REQUIRED_SCOPES = [
 function fail(code, message) {
   return Object.assign(new Error(message), { code, safe: true });
 }
+
+// Exactly one group chat or contact, as CLI target flags.
+function toolTarget({ chat_id: chat, user_id: user }) {
+  if (chat && !user && /^oc_[\w-]+$/.test(chat)) return ["--chat-id", chat];
+  if (user && !chat && /^ou_[\w-]+$/.test(user)) return ["--user-id", user];
+  throw fail("INVALID_TARGET", "Choose exactly one group or contact");
+}
 // Diagnostic summary of a CLI error envelope: structured enums, the Feishu
 // numeric code and log ID, plus a truncated server message with IDs, contacts
 // and token-like strings removed. CLI-local messages may echo arguments such as
@@ -639,6 +646,152 @@ export class FeishuWorker {
         "Group search pagination is incomplete; retry the search",
       );
     return { items, has_more: data.has_more === true, page_token: next };
+  }
+
+  // Owner-requested chat tools: any chat the employee can see, not bot routes.
+  async toolAccount() {
+    await this.checkAccount();
+    if (!this.account)
+      throw fail("AUTH_REQUIRED", "Authorize the employee before using chats");
+  }
+
+  async readMessages(params) {
+    const target = toolTarget(params);
+    const limit = params.limit ?? 20;
+    const token = params.page_token ?? "";
+    if (
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 50 ||
+      typeof token !== "string" ||
+      token.length > 4096 ||
+      /[\r\n\0]/.test(token)
+    )
+      throw fail("INVALID_REQUEST", "Choose 1 to 50 messages and a valid page");
+    await this.toolAccount();
+    const args = ["im", "+chat-messages-list", "--as", "user", ...target];
+    args.push("--page-size", String(limit), "--no-reactions");
+    args.push("--format", "json");
+    if (token) args.push("--page-token", token);
+    const { data } = await this.cli(args, { user: true });
+    if (!Array.isArray(data?.messages))
+      throw fail("CLI_INVALID_RESPONSE", "Feishu did not return chat messages");
+    const items = data.messages
+      .filter((message) => message && !message.deleted)
+      .map((message) => {
+        const attachments = [];
+        let text = String(message.content ?? "")
+          .replace(/!\[[^\]]*\]\(img_[\w-]+\)/g, () => {
+            attachments.push({ type: "image", name: "" });
+            return "";
+          })
+          .replace(
+            /<(file|audio|video|media|folder)\b([^>]*?)\/?>(?:[\s\S]*?<\/\1>)?/g,
+            (_, type, attrs) => {
+              const name = /\bname="([^"]*)"/.exec(attrs)?.[1] || "";
+              attachments.push({ type, name: name.slice(0, 200) });
+              return "";
+            },
+          )
+          .trim();
+        if (
+          ["image", "sticker"].includes(message.msg_type) &&
+          !attachments.length
+        ) {
+          attachments.push({ type: message.msg_type, name: "" });
+          text = "";
+        }
+        const time = messageTime(message);
+        return {
+          message_id: String(message.message_id || ""),
+          sender: String(message.sender?.name || message.sender?.id || ""),
+          time: time ? new Date(time).toISOString() : "",
+          text: text.slice(0, 4000),
+          attachments,
+        };
+      });
+    const next =
+      data.has_more && typeof data.page_token === "string"
+        ? data.page_token
+        : "";
+    return { items, has_more: Boolean(next), page_token: next };
+  }
+
+  async toolSend(params) {
+    const target = toolTarget(params);
+    if (
+      typeof params.text !== "string" ||
+      !params.text.trim() ||
+      Buffer.byteLength(params.text) > 100000
+    )
+      throw fail("INVALID_SEND", "A non-empty text message is required");
+    const key = params.idempotency_key;
+    if (!/^[\w-]{1,50}$/.test(key || ""))
+      throw fail("INVALID_SEND", "A stable idempotency key is required");
+    const payload = {
+      tool: true,
+      chat_id: params.chat_id || "",
+      peer_id: params.user_id || "",
+      kind: "text",
+      text: params.text,
+    };
+    const existing = this.state.outbound(key);
+    if (existing && existing.payload !== JSON.stringify(payload))
+      throw fail(
+        "IDEMPOTENCY_CONFLICT",
+        "Idempotency key already belongs to another payload",
+      );
+    if (existing?.status === "confirmed")
+      return {
+        message_id: existing.message_id,
+        sent_at: new Date(existing.created).toISOString(),
+        identity: "user",
+      };
+    await this.toolAccount();
+    if (!existing) this.state.queueSend(key, payload);
+    // Keep background retries (which only resend bot-owned replies) off this row.
+    this.sending.add(key);
+    try {
+      return await this.sendQueue.run(
+        `${payload.chat_id || payload.peer_id}:`,
+        async () => {
+          const result = await this.cli(
+            [
+              "im",
+              "+messages-send",
+              "--as",
+              "user",
+              ...target,
+              "--text",
+              "-",
+              "--idempotency-key",
+              key,
+              "--format",
+              "json",
+            ],
+            { user: true, input: payload.text },
+          );
+          const id = result.data?.message_id;
+          if (!id)
+            throw fail(
+              "DELIVERY_UNCERTAIN",
+              "Feishu did not confirm a sent message ID",
+            );
+          this.state.sent(key, id);
+          return {
+            message_id: id,
+            sent_at: new Date().toISOString(),
+            identity: "user",
+          };
+        },
+      );
+    } catch (error) {
+      if (this.state.outbound(key)?.status === "pending")
+        this.state.cancelSend(key);
+      throw error;
+    } finally {
+      this.sending.delete(key);
+    }
   }
 
   async authorize() {
@@ -1539,6 +1692,10 @@ export class FeishuWorker {
         return this.configureRoutes(params);
       case "targets.search":
         return this.searchTargets(params);
+      case "tool.messages":
+        return this.readMessages(params);
+      case "tool.send":
+        return this.toolSend(params);
       case "initialization.identity":
         return initializationIdentity(this);
       case "initialization.collect":

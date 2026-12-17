@@ -560,6 +560,19 @@ class EmployeeConnection:
             },
         )
 
+    async def tool(self, method: str, params: dict) -> dict:
+        """Read or send in any chat visible to the employee, outside bot routes.
+
+        Args:
+            method: ``messages`` or ``send``.
+            params: One ``chat_id`` or ``user_id`` plus the method's fields.
+
+        Returns:
+            Safe message metadata from the fixed worker method.
+        """
+        await self.ensure_started()
+        return await self.worker.request(f"tool.{method}", params)
+
     async def close(self):
         """Stop the plugin-owned connection, retaining official CLI credentials."""
         if self._closed:
