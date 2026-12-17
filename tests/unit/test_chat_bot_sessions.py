@@ -103,6 +103,7 @@ async def test_bot_sessions_run_as_the_bot_and_keep_main_history_local(
             "umo": GROUP,
             "name": "城配研发小组",
             "is_group": True,
+            "name_pending": False,
         }
     ]
     # The main session is created once and is not an ordinary ChatUI conversation.
@@ -363,18 +364,21 @@ async def test_missing_feishu_names_are_looked_up_once_and_cached(
         )
     )
 
-    def names_of(bots):
-        bot = next(item for item in bots if item["bot_id"] == "lark")
-        return [session["name"] for session in bot["sessions"]]
+    def lark_sessions(bots):
+        return next(item for item in bots if item["bot_id"] == "lark")["sessions"]
 
-    # The list returns at once; unknown names are empty until looked up.
-    assert names_of(await service.list_bot_sessions("owner", sessions)) == ["", "", ""]
+    def names_of(bots):
+        return [session["name"] for session in lark_sessions(bots)]
+
+    # The list returns at once; unknown names are empty and marked pending
+    # so the client lists again shortly.
+    first = await service.list_bot_sessions("owner", sessions)
+    assert names_of(first) == ["", "", ""]
+    assert [session["name_pending"] for session in lark_sessions(first)] == [True] * 3
     await asyncio.gather(*service._name_lookup_tasks)
-    assert names_of(await service.list_bot_sessions("owner", sessions)) == [
-        "胡泽林",
-        "城配研发小组",
-        "",
-    ]
+    second = await service.list_bot_sessions("owner", sessions)
+    assert names_of(second) == ["胡泽林", "城配研发小组", ""]
+    assert not any(session["name_pending"] for session in lark_sessions(second))
     await asyncio.gather(*service._name_lookup_tasks)
     # Each session was queried once, including the failed one.
     assert sorted(calls) == [

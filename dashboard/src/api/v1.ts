@@ -223,6 +223,8 @@ export interface ChatBotSession {
   umo: string;
   name: string;
   is_group: boolean;
+  /** A background name lookup is running; list again shortly for the name. */
+  name_pending?: boolean;
 }
 
 export interface ChatBot {

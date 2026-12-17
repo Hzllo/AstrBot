@@ -396,12 +396,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useTheme } from "vuetify";
-import { botApi, cronApi } from "@/api/v1";
+import { botApi, conversationApi, cronApi, sessionApi } from "@/api/v1";
 import { useModuleI18n } from "@/i18n/composables";
 import OutlinedActionListItem from "@/components/shared/OutlinedActionListItem.vue";
 import StyledMenu from "@/components/shared/StyledMenu.vue";
 import UmoSelector from "@/components/shared/UmoSelector.vue";
 import { platformLabel } from "@/utils/platformTemplates.mjs";
+import { umoLabel } from "@/utils/umoLabel.mjs";
 
 const { tm } = useModuleI18n("features/cron");
 const { tm: platformTm } = useModuleI18n("features/platform");
@@ -555,8 +556,29 @@ function getJobSession(job: any): string {
   return String(job.session || job?.payload?.session || "").trim();
 }
 
+// Bot names and session aliases come from the same sources as the UMO selector.
+const botNames = ref<Record<string, string>>({});
+const umoInfos = ref<Record<string, { user_alias?: string; auto_name?: string }>>({});
+
+async function loadTargetNames() {
+  try {
+    const [bots, active] = await Promise.all([
+      conversationApi.filterOptions(),
+      sessionApi.activeUmos(),
+    ]);
+    if (bots.data.status === "ok") botNames.value = bots.data.data?.bot_names || {};
+    if (active.data.status === "ok")
+      umoInfos.value = Object.fromEntries(
+        (active.data.data?.umo_infos || []).map((info: any) => [info.umo, info]),
+      );
+  } catch {
+    // Targets fall back to their raw UMO.
+  }
+}
+
 function deliveryTargetText(item: any): string {
-  return getJobSession(item) || tm("card.noDeliveryTarget");
+  const umo = getJobSession(item);
+  return umo ? umoLabel(umo, botNames.value, umoInfos.value[umo]) : tm("card.noDeliveryTarget");
 }
 
 function nextRunText(item: any): string {
@@ -1169,6 +1191,7 @@ async function submitJob() {
 onMounted(() => {
   loadJobs();
   loadPlatforms();
+  void loadTargetNames();
 });
 </script>
 

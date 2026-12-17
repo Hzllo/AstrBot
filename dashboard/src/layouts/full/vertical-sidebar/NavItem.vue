@@ -110,7 +110,7 @@ const markIconFailed = (event) => {
   >
     <template v-slot:activator="{ props: tooltipProps }">
       <v-list-item v-bind="tooltipProps" :to="item.type === 'external' ? '' : item.to" :href="item.type === 'external' ? item.to : ''"
-        :active="isItemActive" rounded class="dashboard-nav-item" color="secondary" :disabled="item.disabled"
+        :active="isItemActive" rounded class="dashboard-nav-item" :class="{ 'dashboard-nav-item--child': (level || 0) > 0 }" color="secondary" :disabled="item.disabled"
         :target="item.type === 'external' ? '_blank' : ''" :style="itemStyle" :aria-label="itemTitle">
         <template v-slot:prepend>
           <img v-if="iconUrl" :key="iconUrl" :src="iconUrl" alt="" width="18" height="18"
@@ -217,6 +217,16 @@ const markIconFailed = (event) => {
   font-weight: 500;
   line-height: 20px;
   word-break: break-word;
+}
+
+/* Items under a group sit one step below it: smaller, regular weight, softer. */
+.dashboard-nav-item--child .dashboard-nav-item__title {
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.dashboard-nav-item--child:not(.v-list-item--active) .dashboard-nav-item__title {
+  color: rgba(var(--v-theme-on-surface), 0.8);
 }
 
 .sidebar-lucide-icon {

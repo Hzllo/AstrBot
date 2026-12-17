@@ -1980,21 +1980,26 @@ class ChatService:
                         "umo": umo,
                         "name": name,
                         "is_group": ":GroupMessage:" in umo,
+                        "name_pending": False,
                     }
                 )
-        self._schedule_name_lookups(lookups)
+        pending = self._schedule_name_lookups(lookups)
+        for bot in bots:
+            for session in bot["sessions"]:
+                session["name_pending"] = session["umo"] in pending
         return bots
 
-    def _schedule_name_lookups(self, lookups: list[tuple[str, str, str]]) -> None:
+    def _schedule_name_lookups(self, lookups: list[tuple[str, str, str]]) -> set[str]:
         """Look up missing Feishu names in the background, once per session.
 
-        The list is returned without waiting; names appear on a later refresh.
+        The list is returned without waiting; the returned UMOs are still being
+        looked up, so the client can list again shortly to show their names.
         """
         connection = getattr(
             platform_cls_map.get("feishu_employee"), "shared_account", None
         )
         if connection is None:
-            return
+            return set()
         running = self.__dict__.setdefault("_name_lookups", set())
         tasks = self.__dict__.setdefault("_name_lookup_tasks", set())
         for umo, kind, target in lookups[:NAME_LOOKUPS_PER_LIST]:
@@ -2004,6 +2009,7 @@ class ChatService:
             task = asyncio.create_task(self._lookup_name(connection, umo, kind, target))
             tasks.add(task)
             task.add_done_callback(tasks.discard)
+        return {umo for umo, _, _ in lookups if umo in running}
 
     async def _lookup_name(self, connection, umo: str, kind: str, target: str) -> None:
         name = ""
@@ -2018,7 +2024,12 @@ class ChatService:
                 "Feishu name lookup failed: kind=%s error=%s", kind, type(exc).__name__
             )
         # A failed lookup is stored too, so the session is not queried again.
-        await sp.put_async("umo", umo, FEISHU_NAME_KEY, {"name": str(name or "")[:200]})
+        try:
+            await sp.put_async(
+                "umo", umo, FEISHU_NAME_KEY, {"name": str(name or "")[:200]}
+            )
+        finally:
+            self._name_lookups.discard(umo)
 
     async def _umo_senders(self, umos: list[str]) -> dict[str, list[tuple[str, str]]]:
         """Return recorded ``(sender_id, sender_name)`` pairs per UMO."""

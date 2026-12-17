@@ -1596,6 +1596,7 @@ onBeforeUnmount(() => {
   }
   chatHeader.CLEAR_CONTEXT();
   cleanupMediaCache();
+  if (botNameTimer !== null) clearTimeout(botNameTimer);
 });
 
 watch(
@@ -1931,14 +1932,36 @@ watch(projectDialogOpen, (open) => {
   }
 });
 
+// Names looked up in the background show up on a few spaced re-lists
+// (lookups time out after 15s), instead of waiting for a manual refresh.
+const BOT_NAME_RETRY_MS = 4000;
+const BOT_NAME_RETRIES = 4;
+let botNameRetries = 0;
+let botNameTimer: ReturnType<typeof setTimeout> | null = null;
+
 async function loadBots() {
   botsError.value = false;
+  if (botNameTimer !== null) {
+    clearTimeout(botNameTimer);
+    botNameTimer = null;
+  }
   try {
     const response = await chatApi.listBots();
     if (response.data.status !== "ok") {
       throw new Error(response.data.message || "Failed to load bots");
     }
     bots.value = response.data.data || [];
+    const pending = bots.value.some((bot) =>
+      bot.sessions.some((session) => session.name_pending),
+    );
+    if (!pending) botNameRetries = 0;
+    else if (botNameRetries < BOT_NAME_RETRIES) {
+      botNameRetries += 1;
+      botNameTimer = setTimeout(() => {
+        botNameTimer = null;
+        void loadBots();
+      }, BOT_NAME_RETRY_MS);
+    }
   } catch (err) {
     botsError.value = true;
     console.error(err);
