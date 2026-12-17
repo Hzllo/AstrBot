@@ -232,6 +232,7 @@ async def _call_plugin_extension(
     plugin_path: str,
     request: Request,
     username: str,
+    auth_via: str,
 ):
     registered_web_apis = (
         request.app.state.core_lifecycle.star_context.registered_web_apis
@@ -251,6 +252,7 @@ async def _call_plugin_extension(
         path_params=path_values,
         plugin_name=plugin_name,
         username=username,
+        auth_via=auth_via,
     )
     app_adapter = getattr(request.app.state, "dashboard_app_adapter", None)
     with (
@@ -398,7 +400,7 @@ async def get_plugin_extension_route(
     request: Request,
     auth: AuthContext = Depends(require_plugin_scope),
 ):
-    return await _call_plugin_extension(plugin_path, request, auth.username)
+    return await _call_plugin_extension(plugin_path, request, auth.username, auth.via)
 
 
 @router.post("/plugins/extensions/{plugin_path:path}")
@@ -407,7 +409,7 @@ async def post_plugin_extension_route(
     request: Request,
     auth: AuthContext = Depends(require_plugin_scope),
 ):
-    return await _call_plugin_extension(plugin_path, request, auth.username)
+    return await _call_plugin_extension(plugin_path, request, auth.username, auth.via)
 
 
 @router.put("/plugins/extensions/{plugin_path:path}")
@@ -416,7 +418,7 @@ async def put_plugin_extension_route(
     request: Request,
     auth: AuthContext = Depends(require_plugin_scope),
 ):
-    return await _call_plugin_extension(plugin_path, request, auth.username)
+    return await _call_plugin_extension(plugin_path, request, auth.username, auth.via)
 
 
 @router.patch("/plugins/extensions/{plugin_path:path}")
@@ -425,7 +427,7 @@ async def patch_plugin_extension_route(
     request: Request,
     auth: AuthContext = Depends(require_plugin_scope),
 ):
-    return await _call_plugin_extension(plugin_path, request, auth.username)
+    return await _call_plugin_extension(plugin_path, request, auth.username, auth.via)
 
 
 @router.delete("/plugins/extensions/{plugin_path:path}")
@@ -434,7 +436,7 @@ async def delete_plugin_extension_route(
     request: Request,
     auth: AuthContext = Depends(require_plugin_scope),
 ):
-    return await _call_plugin_extension(plugin_path, request, auth.username)
+    return await _call_plugin_extension(plugin_path, request, auth.username, auth.via)
 
 
 @router.get("/plugins/failed")
@@ -1516,4 +1518,5 @@ async def dashboard_plugin_extension_route(
     request: Request,
     username: str = Depends(require_dashboard_user),
 ):
-    return await _call_plugin_extension(plugin_path, request, username)
+    # The legacy route accepts only a dashboard login session.
+    return await _call_plugin_extension(plugin_path, request, username, "jwt")

@@ -9,6 +9,7 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.web import error_response, json_response, request
 from astrbot.core.platform.astr_message_event import is_local_chat_event
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
+from astrbot.core.workspace import API_KEY_USERNAME_PREFIX
 
 from .runner import AppRunner
 from .store import AppError, AppStore, normalize_manifest
@@ -95,7 +96,7 @@ class Main(star.Star):
         schedule=None,
         app_id: str = "",
     ) -> str:
-        """把小应用保存到“自定义工作台”，或在传入 app_id 时更新已保存的应用（保留历史数据）。保存前必须先在聊天里把清单逐条列给用户：有哪些脚本、页面上哪个按钮调哪个脚本、哪些按钮是写操作（会对外产生影响）、脚本要调用哪些 HaulBot 工具（哪些是写类工具，如 feishu_send_message）、是否定时及频率；用户明确同意后，才用 user_confirmed=true 调用。不要自行决定保存。
+        """把小应用保存到“自定义工作台”，或在传入 app_id 时更新已保存的应用（保留历史数据）。保存前必须先在聊天里把清单逐条列给用户：有哪些脚本、页面上哪个按钮调哪个脚本、哪些按钮是写操作（会对外产生影响）、脚本要调用哪些 HaulBot 工具（哪些是写类工具，如 feishu_send_message）、是否定时及频率，并附上每个脚本的完整源码（每个脚本用 <details><summary>文件名</summary> 包住代码块默认折叠，用户可展开查看）；用户明确同意后，才用 user_confirmed=true 调用。不要自行决定保存。先用 user_confirmed=false 调用，会校验清单并返回待确认的清单和脚本源码，照此列给用户。脚本以当前用户身份在本机运行，用户确认保存就是对脚本的授权。写类工具只能由页面上的写操作按钮经用户确认后执行，或由保存时确认过的定时任务执行。
 
         脚本在本机运行：.py 用 HaulBot 自带 Python（macOS 和 Windows 都可用），.sh 仅在 macOS/Linux 可用。脚本里 `import haulbot_app`：haulbot_app.call_tool(工具名, **参数) 调用清单里登记的 HaulBot 工具（如 feishu_read_messages、feishu_search_targets、已接的 MCP 工具），haulbot_app.read_data() 读本应用全部历史数据，haulbot_app.append_data(value, date=None) 按日期追加一条数据（不覆盖历史），haulbot_app.read_args() 读按钮或定时传入的参数。脚本也可以在最后一行打印一个 JSON，作为一条数据追加。脚本里不要写任何账号、令牌或密钥。
 
@@ -111,8 +112,6 @@ class Main(star.Star):
         """
         if not is_local_chat_event(event):
             return LOCAL_ONLY
-        if user_confirmed is not True:
-            return "请先把清单列给用户并得到明确同意，再以 user_confirmed=true 保存。"
         try:
             script_sources = _json_arg(scripts, {})
             manifest = normalize_manifest(
@@ -122,6 +121,18 @@ class Main(star.Star):
                 tools=_json_arg(tools, []),
                 schedule=_json_arg(schedule, None),
             )
+            if user_confirmed is not True:
+                # The user approves the scripts themselves, not only their names.
+                return json.dumps(
+                    {
+                        "saved": False,
+                        "next": "把下面的清单和每个脚本的完整源码（默认折叠）列给用户，"
+                        "用户明确同意后再以 user_confirmed=true 保存。",
+                        "manifest": manifest,
+                        "script_sources": script_sources,
+                    },
+                    ensure_ascii=False,
+                )
             record = await asyncio.to_thread(
                 self.store.save,
                 {**manifest, "origin": "chatui"},
@@ -141,7 +152,7 @@ class Main(star.Star):
     async def workbench_run_app_script(
         self, event: AstrMessageEvent, app_id: str, script: str, args=None
     ) -> str:
-        """运行已保存应用清单里登记的一个脚本，用于测试或手动更新数据；脚本输出会追加到应用数据区。会对外写入的脚本运行前先征得用户同意。
+        """运行已保存应用清单里登记的一个脚本，用于测试或手动更新数据；脚本输出会追加到应用数据区。这里运行的脚本不能调用写类工具（如发飞书消息），写操作只能由用户在页面上点写操作按钮并确认后执行。
 
         Args:
             app_id(string): 应用 ID。
@@ -151,7 +162,9 @@ class Main(star.Star):
         if not is_local_chat_event(event):
             return LOCAL_ONLY
         try:
-            result = await self.runner.run_script(app_id, script, _json_arg(args, {}))
+            result = await self.runner.run_script(
+                app_id, script, _json_arg(args, {}), allow_write=False
+            )
         except AppError as exc:
             return str(exc)
         return json.dumps(result, ensure_ascii=False, default=str)
@@ -197,7 +210,10 @@ class Main(star.Star):
 
     async def _run_scheduled(self, app_id: str, script: str, args: dict | None = None):
         # The script runs directly; the chat model is not involved each time.
-        result = await self.runner.run_script(app_id, script, args or {})
+        # The schedule and its tools were confirmed by the user when saving.
+        result = await self.runner.run_script(
+            app_id, script, args or {}, allow_write=True
+        )
         if not result["ok"]:
             raise RuntimeError(result["error"])
 
@@ -205,14 +221,19 @@ class Main(star.Star):
 
     @staticmethod
     def _authenticated():
-        if not request.username:
-            raise PermissionError("Dashboard authentication is required.")
+        # Only the dashboard user's login session, never an API key: these routes
+        # run app scripts and expose app data.
+        username = request.username or ""
+        if request.auth_via != "jwt" or username.startswith(API_KEY_USERNAME_PREFIX):
+            raise PermissionError("自定义工作台只接受本机登录用户的操作。")
 
     async def _respond(self, action):
         try:
             self._authenticated()
             return json_response({"status": "ok", "data": await action()})
-        except (AppError, PermissionError) as exc:
+        except PermissionError as exc:
+            return error_response(str(exc), status_code=403)
+        except AppError as exc:
             return error_response(str(exc), status_code=400)
 
     async def list_apps(self):
@@ -290,7 +311,10 @@ class Main(star.Star):
             raise AppError(f"需要先确认：{button['confirm']}")
         if not isinstance(args, dict):
             raise AppError("按钮参数需是对象。")
-        result = await self.runner.run_script(app_id, button["script"], args)
+        # Write tools run only after the user confirmed a write button.
+        result = await self.runner.run_script(
+            app_id, button["script"], args, allow_write=button["write"] and confirmed
+        )
         if not result["ok"]:
             logger.info(
                 "Workbench app button failed: app=%s button=%s", app_id, button_id

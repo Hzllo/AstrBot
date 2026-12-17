@@ -173,6 +173,7 @@ class PluginRequest:
         path_params: dict[str, Any] | None = None,
         plugin_name: str | None = None,
         username: str | None = None,
+        auth_via: str | None = None,
     ) -> None:
         self._request: Any = request_
         self.method: str = request_.method
@@ -184,6 +185,9 @@ class PluginRequest:
         self.path_params: dict[str, Any] = path_params or {}
         self.plugin_name: str | None = plugin_name
         self.username: str | None = username
+        self.auth_via: str | None = auth_via
+        """How the caller authenticated: ``jwt`` for a dashboard login session,
+        ``api_key`` for an API key."""
         self.query: PluginMultiDict[str] = PluginMultiDict[str](
             list(request_.query_params.multi_items())
         )
@@ -299,6 +303,10 @@ class PluginRequestProxy:
     @property
     def username(self) -> str | None:
         return self._get_current().username
+
+    @property
+    def auth_via(self) -> str | None:
+        return self._get_current().auth_via
 
     @property
     def query(self) -> PluginMultiDict[str]:

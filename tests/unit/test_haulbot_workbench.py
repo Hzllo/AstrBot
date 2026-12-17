@@ -258,3 +258,151 @@ async def test_scheduled_runs_use_the_registered_script_and_report_failures(plug
     assert plugin.store.read_data(app_id)[-1]["value"] == {"orders": 12}
     with pytest.raises(AppError):
         await plugin._run_scheduled(app_id, "missing.py")
+
+
+SEND = """
+import haulbot_app
+print(haulbot_app.call_tool("feishu_send_message", text="日报", chat_id="oc_1"))
+"""
+
+
+async def save_sender(plugin):
+    return json.loads(
+        await save(
+            plugin,
+            name="发日报",
+            scripts={"send.py": SEND},
+            buttons=[
+                {"id": "peek", "label": "看看", "script": "send.py"},
+                {
+                    "id": "send",
+                    "label": "发送",
+                    "script": "send.py",
+                    "write": True,
+                    "confirm": "向群发送日报",
+                },
+            ],
+            tools=[{"name": "feishu_send_message", "write": True}],
+            schedule=None,
+        )
+    )["app_id"]
+
+
+@pytest.mark.asyncio
+async def test_write_tools_run_only_from_a_confirmed_write_button_or_schedule(plugin):
+    app_id = await save_sender(plugin)
+    # A read button running the same script cannot write.
+    result = await plugin.press_button(app_id, "peek", {}, confirmed=True)
+    assert not result["ok"] and "写操作按钮确认" in result["error"]
+    # Neither can the chat model's run tool.
+    result = json.loads(
+        await plugin.workbench_run_app_script(event(True), app_id, "send.py")
+    )
+    assert not result["ok"] and "写操作按钮确认" in result["error"]
+    assert plugin.tools.calls == []
+
+    result = await plugin.press_button(app_id, "send", {}, confirmed=True)
+    assert result["ok"], result["error"]
+    assert plugin.tools.calls == [("send", "日报")]
+    await plugin._run_scheduled(app_id, "send.py")
+    assert plugin.tools.calls[-1] == ("send", "日报")
+    assert plugin.runner._write_runs == set()
+
+
+@pytest.mark.asyncio
+async def test_saving_first_returns_the_scripts_for_the_user_to_confirm(plugin):
+    pending = json.loads(await save(plugin, user_confirmed=False))
+    assert pending["saved"] is False
+    assert pending["script_sources"]["collect.py"] == COLLECT
+    assert pending["manifest"]["buttons"][1]["write"] is True
+    assert plugin.store.all() == []
+
+
+@pytest.mark.asyncio
+async def test_scripts_get_only_runtime_environment(plugin, monkeypatch):
+    monkeypatch.setenv("HAULBOT_SECRET_SETTING", "secret")
+    monkeypatch.setenv("LANG", "zh_CN.UTF-8")
+    app_id = json.loads(
+        await save(
+            plugin,
+            scripts={
+                "env.py": "import json, os\nprint(json.dumps(sorted(os.environ)))\n"
+            },
+            buttons=[],
+            tools=[],
+            schedule=None,
+        )
+    )["app_id"]
+    result = await plugin.runner.run_script(app_id, "env.py")
+    assert "HAULBOT_SECRET_SETTING" not in result["output"]
+    assert {"LANG", "PATH", "HAULBOT_APP_TOKEN", "HAULBOT_APP_ENDPOINT"} <= set(
+        result["output"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_script_output_is_capped_while_reading(plugin, monkeypatch):
+    from astrbot.builtin_stars.haulbot_workbench import runner
+
+    monkeypatch.setattr(runner, "MAX_OUTPUT", 10)
+    app_id = json.loads(
+        await save(
+            plugin,
+            scripts={"big.py": "print('x' * 100000)\nprint('tail')\n"},
+            buttons=[],
+            tools=[],
+            schedule=None,
+        )
+    )["app_id"]
+    result = await plugin.runner.run_script(app_id, "big.py")
+    assert result["ok"] and result["output"] == "x" * 10
+
+
+@pytest.mark.asyncio
+async def test_dashboard_api_accepts_only_the_login_session(plugin):
+    from starlette.requests import Request
+
+    from astrbot.api.web import PluginRequest, bind_request_context
+
+    app_id = json.loads(await save(plugin))["app_id"]
+
+    async def call(handler, via, username, body=b"{}", **params):
+        async def receive():
+            return {"type": "http.request", "body": body}
+
+        request = PluginRequest(
+            Request(
+                {
+                    "type": "http",
+                    "method": "POST",
+                    "path": "/haulbot_workbench/apps",
+                    "headers": [(b"content-type", b"application/json")],
+                    "query_string": b"",
+                },
+                receive,
+            ),
+            username=username,
+            auth_via=via,
+        )
+        with bind_request_context(request):
+            return await handler(**params)
+
+    for via, username in (("api_key", "api_key:k1"), ("jwt", "api_key:k1")):
+        for handler, params, body in (
+            (plugin.list_apps, {}, b"{}"),
+            (plugin.get_app, {"app_id": app_id}, b"{}"),
+            (plugin.rename_app, {"app_id": app_id}, b'{"name": "x"}'),
+            (plugin.delete_app, {"app_id": app_id}, b"{}"),
+            (
+                plugin.run_action,
+                {"app_id": app_id},
+                b'{"button": "book", "confirmed": true}',
+            ),
+        ):
+            response = await call(handler, via, username, body, **params)
+            assert response.status_code == 403, (via, handler.__name__)
+    (app,) = plugin.store.all()
+    assert app["name"] == "群消息日报" and plugin.store.read_data(app_id) == []
+
+    response = await call(plugin.list_apps, "jwt", "haulbot")
+    assert json.loads(response.body)["data"][0]["id"] == app_id

@@ -35,6 +35,7 @@ HELPER = '''"""HaulBot app helper: call confirmed HaulBot tools and this app's d
 
 import json
 import os
+import urllib.error
 import urllib.request
 
 
@@ -47,8 +48,11 @@ def _post(path, body):
             "Content-Type": "application/json",
         },
     )
-    with urllib.request.urlopen(request, timeout=150) as response:
-        result = json.loads(response.read().decode())
+    try:
+        with urllib.request.urlopen(request, timeout=150) as response:
+            result = json.loads(response.read().decode())
+    except urllib.error.HTTPError as error:
+        result = json.loads(error.read().decode() or "{}")
     if not result.get("ok"):
         raise RuntimeError(result.get("error") or "HaulBot call failed")
     return result.get("result")
@@ -76,6 +80,43 @@ def read_args():
 '''
 
 
+ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR")
+WINDOWS_ENV_KEYS = (
+    "SYSTEMROOT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PATHEXT",
+    "COMSPEC",
+)
+
+
+def script_environment() -> dict[str, str]:
+    """Pass scripts only what a runtime needs, never HaulBot's own settings."""
+    keys = ENV_KEYS + (WINDOWS_ENV_KEYS if os.name == "nt" else ())
+    return {key: os.environ[key] for key in keys if key in os.environ}
+
+
+async def _read_head(stream, limit: int) -> bytes:
+    """Keep the first ``limit`` bytes while draining the rest of a pipe."""
+    kept = bytearray()
+    while chunk := await stream.read(65536):
+        if len(kept) < limit:
+            kept += chunk[: limit - len(kept)]
+    return bytes(kept)
+
+
+async def _read_tail(stream, limit: int) -> bytes:
+    """Keep the last ``limit`` bytes while draining a pipe."""
+    kept = bytearray()
+    while chunk := await stream.read(65536):
+        kept += chunk
+        del kept[:-limit]
+    return bytes(kept)
+
+
 class AppToolEvent:
     """The event an app script's tool call runs with.
 
@@ -101,18 +142,33 @@ class AppToolEvent:
         return "haulbot_workbench"
 
 
-async def call_tool(tool_manager, manifest: dict, name: str, args: dict, run_id: str):
-    """Run one HaulBot tool for an app script, if its manifest allows it.
+async def call_tool(
+    tool_manager,
+    manifest: dict,
+    name: str,
+    args: dict,
+    run_id: str,
+    *,
+    allow_write: bool = False,
+):
+    """Run one HaulBot tool for an app script, if its manifest and run allow it.
+
+    Args:
+        allow_write: Whether this run may call write tools: a confirmed write
+            button or a schedule the user confirmed when saving.
 
     Raises:
         AppError: The tool is not in the manifest, is a write tool not marked
-            as such, or does not exist.
+            as such or called by a run without write permission, or does not
+            exist.
     """
     allowed = {tool["name"]: tool for tool in manifest.get("tools", [])}
     if name not in allowed or name.startswith(BLOCKED_TOOLS_PREFIX):
         raise AppError(f"工具 {name} 不在应用清单中，不能调用。")
     if name in KNOWN_WRITE_TOOLS and not allowed[name]["write"]:
         raise AppError(f"工具 {name} 会对外写入，需在保存时登记为写操作并经确认。")
+    if allowed[name]["write"] and not allow_write:
+        raise AppError(f"工具 {name} 会对外写入，需要从写操作按钮确认后执行。")
     tool = tool_manager.get_func(name)
     if tool is None:
         raise AppError(f"工具 {name} 当前不可用。")
@@ -144,6 +200,7 @@ class AppRunner:
         self.tool_manager = tool_manager
         self.tokens: dict[str, tuple[str, str]] = {}
         self._appended_runs: set[str] = set()
+        self._write_runs: set[str] = set()
         self._site: web.TCPSite | None = None
         self._runner: web.AppRunner | None = None
         self._lock = asyncio.Lock()
@@ -204,6 +261,7 @@ class AppRunner:
                 str(body.get("name") or ""),
                 body.get("args") or {},
                 run_id,
+                allow_write=run_id in self._write_runs,
             )
 
         return await self._respond(request, action)
@@ -230,12 +288,21 @@ class AppRunner:
                 self.tokens.pop(token, None)
 
     async def run_script(
-        self, app_id: str, script: str, args: dict | None = None
+        self,
+        app_id: str,
+        script: str,
+        args: dict | None = None,
+        *,
+        allow_write: bool = False,
     ) -> dict:
         """Run one registered script of an app; its JSON output is appended as data.
 
         This is the single place a button or schedule runs an app action; change
         the execution strategy here.
+
+        Args:
+            allow_write: Whether the run may call write tools; only a confirmed
+                write button or a confirmed schedule passes True.
 
         Returns:
             ``{"ok", "output", "error"}`` with the parsed output when valid JSON.
@@ -254,8 +321,10 @@ class AppRunner:
         )
         token, run_id = secrets.token_urlsafe(32), secrets.token_hex(8)
         self.tokens[token] = (app_id, run_id)
+        if allow_write:
+            self._write_runs.add(run_id)
         env = {
-            **os.environ,
+            **script_environment(),
             "HAULBOT_APP_ENDPOINT": self.endpoint,
             "HAULBOT_APP_TOKEN": token,
             "HAULBOT_APP_ID": app_id,
@@ -273,8 +342,13 @@ class AppRunner:
                 stderr=asyncio.subprocess.PIPE,
             )
             try:
-                stdout, stderr = await asyncio.wait_for(
-                    process.communicate(), SCRIPT_TIMEOUT
+                stdout, stderr, _ = await asyncio.wait_for(
+                    asyncio.gather(
+                        _read_head(process.stdout, MAX_OUTPUT),
+                        _read_tail(process.stderr, 2000),
+                        process.wait(),
+                    ),
+                    SCRIPT_TIMEOUT,
                 )
             except TimeoutError:
                 process.kill()
@@ -286,11 +360,12 @@ class AppRunner:
                 }
         finally:
             self.tokens.pop(token, None)
+            self._write_runs.discard(run_id)
             appended = run_id in self._appended_runs
             self._appended_runs.discard(run_id)
-        text = stdout[:MAX_OUTPUT].decode("utf-8", "replace").strip()
+        text = stdout.decode("utf-8", "replace").strip()
         if process.returncode != 0:
-            tail = stderr[-2000:].decode("utf-8", "replace").strip()
+            tail = stderr.decode("utf-8", "replace").strip()
             return {
                 "ok": False,
                 "output": None,
