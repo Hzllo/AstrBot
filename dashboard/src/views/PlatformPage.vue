@@ -108,7 +108,7 @@
                           :class="getPlatformStatusClass(platform)"
                         ></span>
                         <span>{{ getPlatformStatusLabel(platform) }}</span>
-                        <span v-if="platform.type">· {{ platform.type }}</span>
+                        <span v-if="platform.type">· {{ typeName(platform.type) }}</span>
                       </div>
                     </div>
                   </button>
@@ -337,13 +337,23 @@ import {
   getPlatformIcon,
   setPlatformLogoTokens,
 } from "@/utils/platformUtils";
-import { platformLabel } from "@/utils/platformTemplates.mjs";
+import { platformLabel, platformTypeName } from "@/utils/platformTemplates.mjs";
 
 const { tm } = useModuleI18n("features/platform");
 const route = useRoute();
 
 const configData = ref({});
 const metadata = ref({});
+
+// The same platform names as the create-bot selector, not the type code.
+function typeName(type) {
+  const platformMeta = metadata.value["platform_group"]?.metadata?.platform;
+  return platformTypeName(
+    type,
+    platformMeta?.config_template,
+    platformMeta?.display_names,
+  );
+}
 const loadingPlatforms = ref(true);
 const selectedPlatformId = ref(
   typeof route.query.bot === "string" ? route.query.bot : null,
@@ -372,7 +382,7 @@ const selectedPlatform = computed(
 const platformOptions = computed(() =>
   platforms.value.map((platform) => ({
     title: platformLabel(platform, tm("identity.employeeDefaultName")),
-    subtitle: `${getPlatformStatusLabel(platform)} · ${platform.type || ""}`,
+    subtitle: `${getPlatformStatusLabel(platform)} · ${typeName(platform.type)}`,
     value: platform.id,
     platform,
   })),

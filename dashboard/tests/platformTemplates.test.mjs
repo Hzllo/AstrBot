@@ -4,6 +4,7 @@ import {
   DEFAULT_HIDDEN_PLATFORM_TYPES,
   editorPlatformMetadata,
   isHiddenPlatformSetting,
+  platformTypeName,
   hasPlatformTemplate,
   parseHiddenPlatformTypes,
   platformTypeOptions,
@@ -89,4 +90,18 @@ test("settings of hidden platforms are not shown, others stay", () => {
   assert.equal(isHiddenPlatformSetting("platform_specific.lark.pre_ack_emoji.enable", hidden), false);
   assert.equal(isHiddenPlatformSetting("platform_specific.discord.pre_ack_emoji.enable", new Set()), false);
   assert.equal(isHiddenPlatformSetting("provider_settings.enable", hidden), false);
+});
+
+test("bot lists show the platform name used when creating bots", () => {
+  const templates = {
+    "飞书（Lark）": { type: "lark" },
+    "钉钉（DingTalk）": { type: "dingtalk" },
+    feishu_employee: { type: "feishu_employee" },
+  };
+  const names = { feishu_employee: "飞书数字员工" };
+  assert.equal(platformTypeName("lark", templates, names), "飞书（Lark）");
+  assert.equal(platformTypeName("dingtalk", templates, names), "钉钉（DingTalk）");
+  assert.equal(platformTypeName("feishu_employee", templates, names), "飞书数字员工");
+  assert.equal(platformTypeName("matrix", templates, names), "matrix");
+  assert.equal(platformTypeName("", templates, names), "");
 });

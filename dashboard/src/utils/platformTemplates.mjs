@@ -42,6 +42,23 @@ export function platformTypeOptions(templates, displayNames = {}, hidden = new S
     }));
 }
 
+/**
+ * The platform name shown in the create-bot selector for a bot type: the
+ * registered display name, else the template title, else the type code.
+ * @param {string} type Bot adapter type, such as `lark`.
+ * @param {object} templates Platform config templates keyed by title.
+ * @param {object} displayNames Registered display names keyed by type.
+ * @returns {string} Name to show.
+ */
+export function platformTypeName(type, templates = {}, displayNames = {}) {
+  if (!type) return "";
+  if (displayNames?.[type]) return displayNames[type];
+  return (
+    Object.keys(templates || {}).find((key) => (templates[key]?.type || key) === type) ||
+    type
+  );
+}
+
 export function hasPlatformTemplate(platform, templates) {
   return Boolean(
     templates?.[platform?.type] ||

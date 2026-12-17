@@ -8,7 +8,13 @@
             {{ platformLabel(draft, tm('identity.employeeDefaultName')) }}
           </div>
           <div class="bot-editor__subtitle">
-            {{ draft.type || platform.type }}
+            {{
+              platformTypeName(
+                draft.type || platform.type,
+                platformTemplates,
+                platformMetadata?.platform?.display_names,
+              )
+            }}
             <template v-if="runtimeStat?.status">
               · {{ tm(`runtimeStatus.${runtimeStat.status}`) }}
             </template>
@@ -436,6 +442,7 @@ import {
   hasPlatformTemplate,
   platformLabel,
   editorPlatformMetadata,
+  platformTypeName,
 } from "@/utils/platformTemplates.mjs";
 import FeishuEmployeeSettings from "./FeishuEmployeeSettings.vue";
 
