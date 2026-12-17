@@ -435,6 +435,7 @@ import { getPlatformIcon } from "@/utils/platformUtils";
 import {
   hasPlatformTemplate,
   platformLabel,
+  editorPlatformMetadata,
 } from "@/utils/platformTemplates.mjs";
 import FeishuEmployeeSettings from "./FeishuEmployeeSettings.vue";
 
@@ -510,7 +511,7 @@ const platformAvailable = computed(() =>
   hasPlatformTemplate(draft.value, platformTemplates.value),
 );
 const platformMetadata = computed(() =>
-  props.metadata["platform_group"]?.metadata,
+  editorPlatformMetadata(props.metadata["platform_group"]?.metadata, draft.value),
 );
 
 const platformLogoTokens = computed(

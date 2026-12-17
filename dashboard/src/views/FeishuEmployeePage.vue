@@ -8,12 +8,12 @@
       <v-btn type="button" variant="text" to="/platforms">{{ tm('employee.backToBots') }}</v-btn>
     </header>
     <section class="feishu-employee-page__account">
-      <FeishuEmployeeAuthorization />
+      <FeishuEmployeeAuthorization @status="onAccountStatus" />
       <v-alert type="warning" variant="tonal" density="compact" class="mt-4 feishu-employee-page__warning">
         {{ tm('employee.sharedReauthorizationHint') }}
       </v-alert>
     </section>
-    <VirtualPersonCard />
+    <VirtualPersonCard ref="virtualPerson" />
     <p class="text-body-2 text-medium-emphasis mt-4">{{ tm('employee.botSettingsHint') }}</p>
     <p class="text-body-2 text-medium-emphasis mt-2">{{ tm('employee.leaveHint') }}</p>
   </div>
@@ -22,10 +22,20 @@
 <script setup lang="ts">
 import FeishuEmployeeAuthorization from '@/components/platform/FeishuEmployeeAuthorization.vue';
 import VirtualPersonCard from '@/components/overview/VirtualPersonCard.vue';
+import { ref } from 'vue';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 
 const { t } = useI18n();
 const { tm } = useModuleI18n('features/platform');
+const virtualPerson = ref<InstanceType<typeof VirtualPersonCard> | null>(null);
+let accountStatus = '';
+
+// Authorizing on this page changes what the card can do; reload it when the account status changes.
+function onAccountStatus(state: { status?: string }) {
+  const next = state?.status || '';
+  if (accountStatus && next !== accountStatus) void virtualPerson.value?.reload();
+  accountStatus = next;
+}
 </script>
 
 <style scoped>

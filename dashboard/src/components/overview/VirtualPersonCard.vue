@@ -319,6 +319,7 @@ async function retryReviewed() {
 }
 
 onMounted(model.load);
+defineExpose({ reload: model.load });
 onUnmounted(model.dispose);
 </script>
 

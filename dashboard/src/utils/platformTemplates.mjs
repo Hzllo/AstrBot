@@ -70,3 +70,22 @@ export function safeAuthorizationUrl(value) {
     return "";
   }
 }
+
+/**
+ * Hide the App Secret field for Feishu bots using the "连接飞书" app, whose secret
+ * stays in the backend; other bots keep their metadata unchanged.
+ * @param {object | undefined} metadata Platform group metadata.
+ * @param {object | undefined} config Bot settings being edited.
+ * @returns {object | undefined} Metadata for the editor.
+ */
+export function editorPlatformMetadata(metadata, config) {
+  const secret = metadata?.platform?.items?.app_secret;
+  if (!config?.feishu_connection || !secret) return metadata;
+  return {
+    ...metadata,
+    platform: {
+      ...metadata.platform,
+      items: { ...metadata.platform.items, app_secret: { ...secret, invisible: true } },
+    },
+  };
+}

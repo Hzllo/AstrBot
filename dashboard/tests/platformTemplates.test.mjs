@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   DEFAULT_HIDDEN_PLATFORM_TYPES,
+  editorPlatformMetadata,
   hasPlatformTemplate,
   parseHiddenPlatformTypes,
   platformTypeOptions,
@@ -71,4 +72,12 @@ test("new bots hide the build-time platform list, matched by platform type", () 
   );
   assert.equal(parseHiddenPlatformTypes("").size, 0);
   assert.equal(platformTypeOptions(templates, {}, parseHiddenPlatformTypes("")).length, 4);
+});
+
+test("Feishu bots from the connection hide their empty App Secret field", () => {
+  const metadata = { platform: { items: { app_id: {}, app_secret: { type: "string" } } } };
+  const hidden = editorPlatformMetadata(metadata, { type: "lark", feishu_connection: true });
+  assert.equal(hidden.platform.items.app_secret.invisible, true);
+  assert.equal(metadata.platform.items.app_secret.invisible, undefined);
+  assert.equal(editorPlatformMetadata(metadata, { type: "lark" }), metadata);
 });
