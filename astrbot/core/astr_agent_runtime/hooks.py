@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Any
 from mcp.types import CallToolResult
 
 from astrbot.core.agent.hooks import BaseAgentRunHooks
+from astrbot.core.agent.message import Message
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
@@ -15,6 +16,22 @@ if TYPE_CHECKING:
 
 
 class MainAgentHooks(BaseAgentRunHooks[AstrAgentContext]):
+    def before_provider_call(
+        self,
+        run_context: ContextWrapper[AstrAgentContext],
+        request: "ProviderRequest",
+        payload: dict[str, Any],
+        contexts: list[Message] | list[dict[str, Any]],
+    ) -> None:
+        from astrbot.core.memory.agent import check_memory, remove_memory_tools
+
+        event, context = run_context.context.event, run_context.context.context
+        if not check_memory(
+            event, request, context, [*run_context.messages, *contexts]
+        ):
+            remove_memory_tools(payload.get("func_tool"))
+            payload["extra_user_content_parts"] = request.extra_user_content_parts
+
     def __init__(
         self,
         request: "ProviderRequest | None" = None,

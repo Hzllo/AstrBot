@@ -589,7 +589,6 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         """
         request_id = new_event_id()
         await self._flush_pending_response()
-        payload["contexts"] = self._sanitize_contexts_for_provider(contexts)
         if self._events.active:
             if completed := self._finish_message():
                 await self._events.emit(completed)
@@ -700,8 +699,24 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 return
             if self._steering_signal.is_set():
                 raise _ModelInterruptedBySteering
+
+            def prepare_payload() -> None:
+                self.agent_hooks.before_provider_call(
+                    self.run_context, self.req, payload, contexts
+                )
+                payload["contexts"] = self._sanitize_contexts_for_provider(contexts)
+
             if streaming:
-                stream = iterate_in_task(self.provider.text_chat_stream(**payload))
+
+                async def call_stream() -> T.AsyncGenerator[LLMResponse, None]:
+                    prepare_payload()
+                    async with aclosing(
+                        self.provider.text_chat_stream(**payload)
+                    ) as responses:
+                        async for response in responses:
+                            yield response
+
+                stream = iterate_in_task(call_stream())
                 try:
                     while True:
                         try:
@@ -727,8 +742,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 finally:
                     await self._close_executor(stream)
             else:
+
+                async def call() -> LLMResponse:
+                    prepare_payload()
+                    return await self.provider.text_chat(**payload)
+
                 response = await self._await_or_stop(
-                    self.provider.text_chat(**payload), interrupt_for_steering=True
+                    call(), interrupt_for_steering=True
                 )
                 if response is not None:
                     final = response

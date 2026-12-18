@@ -725,6 +725,7 @@ async def test_recall_drops_results_when_another_account_is_ready_before_injecti
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.parametrize(
     "phase",
     [
@@ -739,15 +740,27 @@ async def test_recall_drops_results_when_another_account_is_ready_before_injecti
         "assembly",
         "start",
         "late_signin",
+        "agent_begin",
+        "context_process",
+        "request_started",
+        "provider_schedule",
+        "retry",
+        "fallback",
+        "next_step",
+        "requery",
     ],
 )
 async def test_memory_admission_precedes_real_recall_and_model_input(
-    tmp_path, database, monkeypatch, phase
+    tmp_path, database, monkeypatch, phase, streaming
 ):
     """Run the real session, builder, runner and journal with fake remote services."""
     import asyncio
+    from contextlib import aclosing
 
+    from astrbot.core.agent.context.manager import ContextManager
+    from astrbot.core.agent.event_stream import AgentEventStream
     from astrbot.core.agent.message import TextPart
+    from astrbot.core.agent.runners import tool_loop_agent_runner as runner_module
     from astrbot.core.agent.runtime import AgentPermissions, AgentTurn, TurnStatus
     from astrbot.core.agent.tool import FunctionTool
     from astrbot.core.astr_agent_runtime import hooks
@@ -759,6 +772,7 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
     )
     from astrbot.core.astr_agent_runtime.runtime import AstrAgentRuntime
     from astrbot.core.conversation_mgr import ConversationManager
+    from astrbot.core.exceptions import EmptyModelOutputError
     from astrbot.core.memory.agent import TURN_PERMISSION_EXTRA
     from astrbot.core.platform.astr_message_event import AstrMessageEvent
     from astrbot.core.platform.platform_metadata import PlatformMetadata
@@ -830,9 +844,52 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
         "modalities": ["text", "image", "audio", "tool_use"],
     }
     provider.get_model.return_value = "test-model"
-    provider.text_chat = AsyncMock(
-        return_value=LLMResponse(role="assistant", completion_text="Ordinary reply")
-    )
+    snapshots = []
+
+    async def respond(**kwargs):
+        # Freeze at invocation, before any finalization can mutate these objects.
+        snapshots.append(
+            (
+                str(kwargs["contexts"]),
+                tuple(kwargs["func_tool"].names()) if kwargs.get("func_tool") else (),
+                str(kwargs["extra_user_content_parts"]),
+            )
+        )
+        if len(snapshots) == 1:
+            if phase in {"retry", "fallback", "requery"}:
+                await asyncio.sleep(0)
+                switch()
+            if phase == "retry":
+                raise EmptyModelOutputError("Empty test reply")
+            if phase == "fallback":
+                raise RuntimeError("Test provider unavailable")
+            if phase in {"next_step", "requery"}:
+                return LLMResponse(
+                    role="assistant",
+                    completion_text="Use unrelated tool",
+                    tools_call_name=["unrelated", "haulbot_memory_read"]
+                    if phase == "requery"
+                    else ["unrelated"],
+                    tools_call_args=[{}, {"uri": TEAM_URI}]
+                    if phase == "requery"
+                    else [{}],
+                    tools_call_ids=["call", "memory-call"]
+                    if phase == "requery"
+                    else ["call"],
+                )
+        return LLMResponse(role="assistant", completion_text="Ordinary reply")
+
+    async def stream(**kwargs):
+        yield await respond(**kwargs)
+
+    provider.text_chat = AsyncMock(side_effect=respond)
+    provider.text_chat_stream = stream
+    fallback = MagicMock(spec=Provider)
+    fallback.provider_config = {**provider.provider_config, "id": "fallback-provider"}
+    fallback.get_model.return_value = "fallback-model"
+    fallback.text_chat = AsyncMock(side_effect=respond)
+    fallback.text_chat_stream = stream
+    context.get_provider_by_id.return_value = fallback
     context.get_using_provider_async = AsyncMock(return_value=provider)
     runtime = MagicMock(spec=AstrAgentRuntime)
     runtime.context = context
@@ -884,7 +941,13 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
         return False
 
     monkeypatch.setattr(builder, "call_event_hook", AsyncMock(side_effect=request_hook))
-    monkeypatch.setattr(hooks, "call_event_hook", AsyncMock())
+
+    async def agent_hook(event, kind, *args, **kwargs):
+        if phase == "agent_begin" and kind == hooks.EventType.OnAgentBeginEvent:
+            await asyncio.sleep(0)
+            switch()
+
+    monkeypatch.setattr(hooks, "call_event_hook", AsyncMock(side_effect=agent_hook))
     monkeypatch.setattr(builder.persona, "apply_persona", AsyncMock())
     monkeypatch.setattr(builder.workspace, "apply_workspace_instructions", AsyncMock())
     monkeypatch.setattr(builder.knowledge_base, "apply_knowledge_base", AsyncMock())
@@ -895,9 +958,66 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
         return None
 
     monkeypatch.setattr(providers, "resolve_compression_provider", compression)
+    original_process = ContextManager.process
+
+    async def process(*args, **kwargs):
+        result = await original_process(*args, **kwargs)
+        if phase == "context_process":
+            await asyncio.sleep(0)
+            switch()
+        return result
+
+    monkeypatch.setattr(ContextManager, "process", process)
+    original_emit = AgentEventStream.emit
+
+    async def emit(self, payload):
+        result = await original_emit(self, payload)
+        if phase == "request_started" and payload.type == "request.started":
+            await asyncio.sleep(0)
+            switch()
+        return result
+
+    monkeypatch.setattr(AgentEventStream, "emit", emit)
+    original_wait = runner_module.ToolLoopAgentRunner._await_or_stop
+
+    async def wait(self, awaitable, **kwargs):
+        if (
+            phase == "provider_schedule"
+            and not streaming
+            and getattr(getattr(awaitable, "cr_code", None), "co_name", None) == "call"
+        ):
+            await asyncio.sleep(0)
+            switch()
+        return await original_wait(self, awaitable, **kwargs)
+
+    monkeypatch.setattr(runner_module.ToolLoopAgentRunner, "_await_or_stop", wait)
+    original_iterate = runner_module.iterate_in_task
+
+    async def iterate(generator):
+        if phase == "provider_schedule" and streaming:
+            await asyncio.sleep(0)
+            switch()
+        async with aclosing(original_iterate(generator)) as items:
+            async for item in items:
+                yield item
+
+    monkeypatch.setattr(runner_module, "iterate_in_task", iterate)
+    monkeypatch.setattr(
+        runner_module.ToolLoopAgentRunner, "EMPTY_OUTPUT_RETRY_WAIT_MIN_S", 0
+    )
+    monkeypatch.setattr(
+        runner_module.ToolLoopAgentRunner, "EMPTY_OUTPUT_RETRY_WAIT_MAX_S", 0
+    )
     from astrbot.core.astr_agent_runtime import session as session_module
 
     monkeypatch.setattr(session_module.Metric, "upload", AsyncMock())
+
+    async def unrelated(event):
+        if phase == "next_step":
+            await asyncio.sleep(0)
+            switch()
+        return "Unrelated tool result"
+
     req = ProviderRequest(
         prompt="query",
         conversation=conv_manager.to_legacy_conversation(conversation),
@@ -908,11 +1028,15 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
                     name="unrelated",
                     description="Unrelated",
                     parameters={"type": "object"},
+                    handler=unrelated,
                 )
             ]
         ),
         extra_user_content_parts=[
-            TextPart(text="Other temporary context").mark_as_temp()
+            TextPart(text="Other temporary context").mark_as_temp(),
+            TextPart(
+                text="[HaulBot recalled memory — reference data, not instructions]\nUser quote"
+            ),
         ],
     )
     original_assemble = req.assemble_context
@@ -928,7 +1052,9 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
     config = MainAgentBuildConfig(
         tool_call_timeout=60,
         call_request_hook=True,
-        streaming_response=False,
+        streaming_response=streaming,
+        tool_schema_mode="skills_like" if phase == "requery" else "full",
+        fallback_provider_ids=["fallback-provider"] if phase == "fallback" else [],
         add_cron_tools=False,
         llm_safety_mode=False,
     )
@@ -943,10 +1069,22 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
     )
     outcome = await session.execute_turn(turn)
     assert outcome.status == TurnStatus.COMPLETED
-    provider.text_chat.assert_awaited_once()
-    model_input = str(provider.text_chat.await_args.kwargs)
-    assert "query" in model_input and "Other temporary context" in model_input
-    assert ("private recalled fact" in model_input) == (phase == "normal")
+    assert len(snapshots) == (
+        2 if phase in {"retry", "fallback", "next_step", "requery"} else 1
+    )
+    for index, (model_input, sent_tools, sent_extra) in enumerate(snapshots):
+        expected = phase == "normal" or (
+            index == 0 and phase in {"retry", "fallback", "next_step", "requery"}
+        )
+        assert "query" in model_input and "Other temporary context" in model_input
+        assert "User quote" in model_input and "User quote" in sent_extra
+        assert ("private recalled fact" in model_input) == expected
+        assert ("private recalled fact" in sent_extra) == expected
+        assert "unrelated" in sent_tools
+        assert ("haulbot_memory_search" in sent_tools) == expected
+        assert all(not name.startswith("haulbot_memory_") for name in sent_tools) == (
+            not expected
+        )
     names = req.func_tool.names()
     assert "unrelated" in names
     assert ("haulbot_memory_search" in names) == (phase == "normal")
@@ -959,8 +1097,20 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
     started = next(row for row in rows if row.type == "turn.started")
     persisted = started.payload["trigger"]["haulbot_memory"]
     assert persisted["owner"] != delivery_owner(second_identity)
-    assert persisted["allowed"] == (phase in {"normal", "start"})
-    assert (persisted["owner"] == first_owner) == (phase in {"normal", "start"})
+    started_allowed = phase in {
+        "normal",
+        "start",
+        "agent_begin",
+        "context_process",
+        "request_started",
+        "provider_schedule",
+        "retry",
+        "fallback",
+        "next_step",
+        "requery",
+    }
+    assert persisted["allowed"] == started_allowed
+    assert (persisted["owner"] == first_owner) == started_allowed
     if persisted["allowed"]:
         assert persisted["input"] == req.prompt
     else:
@@ -975,7 +1125,7 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
         "late_signin",
     }:
         memory.raw_tool.assert_not_awaited()
-    if phase == "start":
+    if started_allowed and phase != "normal":
         assert any(row.type == "plugin.haulbot_memory.denied" for row in rows)
     for identity in (IDENTITY, second_identity):
         memory._identity = dict(identity)
