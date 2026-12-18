@@ -4,6 +4,7 @@
     :key="pending.id"
     :model-value="true"
     :transition="false"
+    :content-props="{ onKeydown: pending.onKeydown }"
     max-width="400"
     @update:model-value="pending.dismiss"
     @after-enter="pending.focusCancel"
@@ -38,7 +39,8 @@
 </template>
 
 <script setup>
-import { ref, shallowRef, onBeforeUnmount } from "vue";
+import { ref, shallowRef, nextTick, onBeforeUnmount } from "vue";
+import { focusChild } from "vuetify/lib/util/helpers.mjs";
 import { getAuthSession, onAuthSessionChange } from "@/api/http";
 import { useI18n } from "@/i18n/composables";
 
@@ -46,8 +48,9 @@ const { t } = useI18n();
 const request = shallowRef(null);
 const cancelButton = ref(null);
 let nextId = 0;
+let disposed = false;
 
-const finish = (pending, confirmed = false) => {
+const finish = (pending, confirmed = false, restoreFocus = false) => {
   if (request.value !== pending) return;
   request.value = null;
   pending.dispose();
@@ -60,6 +63,27 @@ const finish = (pending, confirmed = false) => {
     pending.cancelText =
     pending.confirmText =
       "";
+  if (restoreFocus)
+    nextTick(() => {
+      const trigger = pending.trigger;
+      if (
+        !disposed &&
+        !request.value &&
+        nextId === pending.id &&
+        pending.session === getAuthSession() &&
+        !pending.signal?.aborted &&
+        trigger?.isConnected &&
+        trigger !== document.body &&
+        trigger !== document.documentElement &&
+        !trigger.matches(":disabled") &&
+        !trigger.closest("[inert], [hidden]") &&
+        trigger.getClientRects().length &&
+        [document.body, document.documentElement, trigger].includes(
+          document.activeElement,
+        )
+      )
+        trigger.focus({ preventScroll: true });
+    });
   pending.resolve(allowed);
 };
 
@@ -72,24 +96,41 @@ const open = (options) => {
       id: ++nextId,
       session: getAuthSession(),
       signal,
+      trigger: document.activeElement,
       title: options.title || t("core.common.dialog.confirmTitle"),
       message: options.message || t("core.common.dialog.confirmMessage"),
       cancelText: options.cancelText || "",
       confirmText: options.confirmText || "",
       color: options.color || undefined,
       resolve,
-      confirm: () => finish(pending, true),
-      cancel: () => finish(pending),
+      confirm: () => finish(pending, true, true),
+      cancel: () => finish(pending, false, true),
+      abort: () => finish(pending),
       dismiss: (visible) => {
-        if (!visible) finish(pending);
+        if (!visible) finish(pending, false, true);
+      },
+      onKeydown: (event) => {
+        if (
+          request.value !== pending ||
+          event.key !== "Tab" ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey
+        )
+          return;
+        if (pending.session !== getAuthSession() || signal?.aborted)
+          return finish(pending);
+        // Browser chrome does not emit focusin for Vuetify to pull focus back.
+        event.preventDefault();
+        focusChild(event.currentTarget, event.shiftKey ? "prev" : "next");
       },
       focusCancel: () => {
         if (request.value === pending) cancelButton.value?.[0]?.$el?.focus();
       },
-      dispose: () => signal?.removeEventListener("abort", pending.cancel),
+      dispose: () => signal?.removeEventListener("abort", pending.abort),
     };
     request.value = pending;
-    signal?.addEventListener("abort", pending.cancel, { once: true });
+    signal?.addEventListener("abort", pending.abort, { once: true });
   });
 };
 
@@ -98,6 +139,7 @@ const stopSessionWatch = onAuthSessionChange(() => {
   if (pending && pending.session !== getAuthSession()) finish(pending);
 });
 onBeforeUnmount(() => {
+  disposed = true;
   stopSessionWatch();
   if (request.value) finish(request.value);
 });

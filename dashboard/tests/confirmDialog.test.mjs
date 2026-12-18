@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
-import { createSSRApp, h, ref, shallowRef } from "vue";
+import { createSSRApp, h, ref, shallowRef, nextTick } from "vue";
+import { focusChild } from "vuetify/lib/util/helpers.mjs";
 import { parse } from "vue/compiler-sfc";
 import { renderToString } from "vue/server-renderer";
 
@@ -16,10 +17,13 @@ globalThis.localStorage = {
   removeItem: (key) => storage.delete(key),
 };
 globalThis.window = {
+  location: new URL("http://localhost:3000/#/memory"),
   addEventListener: events.addEventListener.bind(events),
   removeEventListener: events.removeEventListener.bind(events),
   dispatchEvent: events.dispatchEvent.bind(events),
 };
+globalThis.document = { body: {}, documentElement: {}, activeElement: null };
+document.activeElement = document.body;
 const auth = await import("../src/api/http.ts");
 const descriptor = parse(
   read("../src/components/ConfirmDialog.vue"),
@@ -35,6 +39,7 @@ function execute(source, modules, bindings = {}) {
     }).outputText,
     {
       exports,
+      document,
       ...bindings,
       require: (name) => {
         assert.ok(name in modules, `unexpected import ${name}`);
@@ -46,6 +51,7 @@ function execute(source, modules, bindings = {}) {
 }
 function fixture(t) {
   auth.setAuthToken("session-a");
+  document.activeElement = document.body;
   const cleanup = [];
   const { dialog } = execute(
     `${descriptor.scriptSetup.content}\nexports.dialog = { request, cancelButton, open, t };`,
@@ -53,9 +59,11 @@ function fixture(t) {
       vue: {
         ref,
         shallowRef,
+        nextTick,
         onBeforeUnmount: (callback) => cleanup.push(callback),
       },
       "@/api/http": auth,
+      "vuetify/lib/util/helpers.mjs": { focusChild },
       "@/i18n/composables": { useI18n: () => ({ t: (key) => key }) },
     },
     { defineExpose() {} },
@@ -69,17 +77,18 @@ async function html(dialog) {
     template: descriptor.template.content,
     components: {
       VDialog: {
-        props: ["modelValue", "transition"],
-        setup:
-          (props, { slots }) =>
-          () =>
+        props: ["modelValue", "transition", "contentProps"],
+        setup: (props, { slots }) => {
+          dialog.contentProps = props.contentProps;
+          return () =>
             h(
               "div",
               {
                 "data-transition": String(props.transition),
               },
               slots.default?.(),
-            ),
+            );
+        },
       },
     },
     setup: () => dialog,
@@ -308,4 +317,195 @@ test("askForConfirmation forwards options and cancellation without changing othe
     false,
   );
   assert.equal(await askForConfirmation("Native?"), true);
+});
+
+function focusTarget({
+  connected = true,
+  disabled = false,
+  hidden = false,
+  inert = false,
+} = {}) {
+  return {
+    isConnected: connected,
+    offsetParent: hidden ? null : {},
+    matches: () => disabled,
+    closest: () => (hidden || inert ? {} : null),
+    getClientRects: () => (hidden ? [] : [{}]),
+    focused: 0,
+    focus(options) {
+      this.focused++;
+      this.options = options;
+      document.activeElement = this;
+    },
+  };
+}
+
+test("Tab and Shift+Tab cycle both ways through the real framework focus helper", async (t) => {
+  const dialog = fixture(t);
+  const promise = dialog.open({ message: "Keyboard confirmation" });
+  const pending = dialog.request.value;
+  const cancel = focusTarget();
+  const confirm = focusTarget();
+  const buttons = [cancel, confirm];
+  const content = {
+    querySelectorAll: () => buttons,
+    contains: (target) => buttons.includes(target),
+  };
+  dialog.cancelButton.value = [{ $el: cancel }];
+  pending.focusCancel();
+  assert.equal(document.activeElement, cancel);
+  await html(dialog);
+  assert.equal(dialog.contentProps.onKeydown, pending.onKeydown);
+  let prevented = 0;
+  const tab = (shiftKey = false) =>
+    dialog.contentProps.onKeydown({
+      key: "Tab",
+      shiftKey,
+      currentTarget: content,
+      preventDefault: () => {
+        prevented++;
+      },
+    });
+  tab();
+  assert.equal(document.activeElement, confirm);
+  tab();
+  assert.equal(document.activeElement, cancel);
+  tab(true);
+  assert.equal(document.activeElement, confirm);
+  tab(true);
+  assert.equal(document.activeElement, cancel);
+  for (let index = 0; index < 6; index++) {
+    tab();
+    tab();
+    assert.equal(document.activeElement, cancel);
+    tab(true);
+    tab(true);
+    assert.equal(document.activeElement, cancel);
+  }
+  assert.equal(prevented, 28);
+  dialog.contentProps.onKeydown({
+    key: "Tab",
+    ctrlKey: true,
+    preventDefault: () => assert.fail("browser shortcut intercepted"),
+  });
+  pending.cancel();
+  assert.equal(await promise, false);
+});
+
+test("cancel and Esc dismissal return focus to the same-session keyboard opener after removal", async (t) => {
+  for (const close of [
+    (pending) => pending.cancel(),
+    (pending) => pending.dismiss(false),
+  ]) {
+    const dialog = fixture(t);
+    const trigger = focusTarget();
+    trigger.focus();
+    const promise = dialog.open({ message: "Keyboard-opened dialog" });
+    const pending = dialog.request.value;
+    const cancel = focusTarget();
+    dialog.cancelButton.value = [{ $el: cancel }];
+    pending.focusCancel();
+    assert.equal(document.activeElement, cancel);
+    close(pending);
+    assert.equal(dialog.request.value, null);
+    document.activeElement = document.body;
+    await nextTick();
+    assert.equal(await promise, false);
+    assert.equal(document.activeElement, trigger);
+    assert.deepEqual({ ...trigger.options }, { preventScroll: true });
+    dialog.dispose();
+  }
+});
+
+test("focus restoration skips detached, disabled, hidden or inert triggers", async (t) => {
+  for (const invalid of [
+    { connected: false },
+    { disabled: true },
+    { hidden: true },
+    { inert: true },
+  ]) {
+    const dialog = fixture(t);
+    const trigger = focusTarget(invalid);
+    document.activeElement = trigger;
+    const promise = dialog.open({ message: "Confirmation" });
+    dialog.request.value.cancel();
+    document.activeElement = document.body;
+    await nextTick();
+    assert.equal(await promise, false);
+    assert.equal(trigger.focused, 0);
+    assert.equal(document.activeElement, document.body);
+    dialog.dispose();
+  }
+});
+
+test("session changes and operation invalidation never restore an old trigger", async (t) => {
+  for (const invalidate of [
+    (_pending, _signal) => auth.setAuthToken("session-b"),
+    (_pending, signal) => signal.abort(),
+    (pending) => {
+      pending.cancel();
+      storage.set("token", "session-b");
+    },
+  ]) {
+    const dialog = fixture(t);
+    const trigger = focusTarget();
+    const signal = new AbortController();
+    document.activeElement = trigger;
+    const promise = dialog.open({
+      message: "Private A",
+      signal: signal.signal,
+    });
+    invalidate(dialog.request.value, signal);
+    document.activeElement = document.body;
+    await nextTick();
+    assert.equal(await promise, false);
+    assert.equal(trigger.focused, 0);
+    assert.equal(dialog.request.value, null);
+    dialog.dispose();
+  }
+});
+
+test("a queued old restoration or Tab callback cannot steal focus from a replacement", async (t) => {
+  const dialog = fixture(t);
+  const trigger = focusTarget();
+  document.activeElement = trigger;
+  const first = dialog.open({ message: "First" });
+  const old = dialog.request.value;
+  old.cancel();
+  const second = dialog.open({ message: "Second" });
+  const current = dialog.request.value;
+  const cancel = focusTarget();
+  dialog.cancelButton.value = [{ $el: cancel }];
+  current.focusCancel();
+  old.onKeydown({
+    key: "Tab",
+    preventDefault: () => assert.fail("stale key event intercepted"),
+  });
+  old.dismiss(false);
+  old.focusCancel();
+  await nextTick();
+  assert.equal(await first, false);
+  assert.equal(document.activeElement, cancel);
+  assert.equal(trigger.focused, 0);
+  assert.equal(dialog.request.value, current);
+  current.cancel();
+  document.activeElement = document.body;
+  dialog.dispose();
+  await nextTick();
+  assert.equal(await second, false);
+  assert.equal(trigger.focused, 0, "unmounted dialogs cannot restore focus");
+});
+
+test("closing does not take focus from another newly focused control", async (t) => {
+  const dialog = fixture(t);
+  const trigger = focusTarget();
+  const other = focusTarget();
+  document.activeElement = trigger;
+  const promise = dialog.open({ message: "Confirmation" });
+  dialog.request.value.cancel();
+  other.focus();
+  await nextTick();
+  assert.equal(await promise, false);
+  assert.equal(trigger.focused, 0);
+  assert.equal(document.activeElement, other);
 });

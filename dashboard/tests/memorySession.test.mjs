@@ -4,6 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 import * as vue from "vue";
+import { focusChild } from "vuetify/lib/util/helpers.mjs";
 import { parse } from "vue/compiler-sfc";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
@@ -21,6 +22,8 @@ globalThis.window = {
   removeEventListener: events.removeEventListener.bind(events),
   dispatchEvent: events.dispatchEvent.bind(events),
 };
+globalThis.document = { body: {}, documentElement: {}, activeElement: null };
+document.activeElement = document.body;
 const auth = await import("../src/api/http.ts");
 auth.setupHttpClient();
 
@@ -35,6 +38,7 @@ function execute(source, modules, bindings = {}) {
     }).outputText,
     {
       exports,
+      document,
       AbortController,
       console,
       ...bindings,
@@ -282,6 +286,7 @@ test("the real global confirmation closes and clears when memory resets or unmou
       {
         vue: { ...vue, onBeforeUnmount: (callback) => cleanup.push(callback) },
         "@/api/http": auth,
+        "vuetify/lib/util/helpers.mjs": { focusChild },
         "@/i18n/composables": { useI18n: () => ({ t: (key) => key }) },
       },
       { defineExpose() {} },
