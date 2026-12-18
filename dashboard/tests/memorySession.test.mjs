@@ -262,6 +262,76 @@ test("a pending delete confirmation cannot delete after a session switch", async
   }
 });
 
+test("the real global confirmation closes and clears when memory resets or unmounts", async (t) => {
+  for (const invalidate of [
+    (view) => {
+      view.props.userRoot = "viking://user/b";
+    },
+    (view) => view.dispose(),
+    () => auth.setAuthToken("session-b"),
+    () => auth.setAuthToken(null),
+    () => notifyOtherTab(),
+  ]) {
+    storage.set("token", "session-a");
+    const cleanup = [];
+    const descriptor = parse(
+      read("../src/components/ConfirmDialog.vue"),
+    ).descriptor;
+    const { dialog: confirmation } = execute(
+      `${descriptor.scriptSetup.content}\nexports.dialog = { open, request };`,
+      {
+        vue: { ...vue, onBeforeUnmount: (callback) => cleanup.push(callback) },
+        "@/api/http": auth,
+        "@/i18n/composables": { useI18n: () => ({ t: (key) => key }) },
+      },
+      { defineExpose() {} },
+    );
+    const { askForConfirmation } = execute(
+      read("../src/utils/confirmDialog.ts"),
+      {
+        vue: { inject: () => undefined },
+      },
+    );
+    const view = fixture(
+      "MemoryFiles",
+      undefined,
+      (message, _candidate, options) =>
+        askForConfirmation(message, confirmation.open, options),
+    );
+    const dispose = () => {
+      view.dispose();
+      cleanup.forEach((callback) => callback());
+    };
+    t.after(dispose);
+    const deleting = view.remove({ ...file, name: "A private filename" });
+    const old = confirmation.request.value;
+    assert.ok(old, "the real dialog opens");
+    assert.ok(
+      old.signal,
+      "the memory operation supplies its invalidation signal",
+    );
+    invalidate(view);
+    await vue.nextTick();
+    assert.equal(confirmation.request.value, null);
+    assert.equal(old.message, "");
+    await deleting;
+    assert.equal(
+      view.calls.some((call) => call.method === "delete"),
+      false,
+    );
+    const next = confirmation.open({ message: "B confirmation" });
+    const current = confirmation.request.value;
+    old.confirm();
+    old.cancel();
+    old.dismiss(false);
+    assert.equal(confirmation.request.value, current);
+    assert.equal(current.message, "B confirmation");
+    current.cancel();
+    assert.equal(await next, false);
+    dispose();
+  }
+});
+
 test("the credential interceptor rejects a switch between save and dispatch", async (t) => {
   const view = fixture();
   t.after(view.dispose);

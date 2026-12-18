@@ -1,65 +1,106 @@
 <template>
-  <v-dialog v-model="isOpen" max-width="400" @after-enter="focusCancel">
+  <v-dialog
+    v-for="pending in request ? [request] : []"
+    :key="pending.id"
+    :model-value="true"
+    :transition="false"
+    max-width="400"
+    @update:model-value="pending.dismiss"
+    @after-enter="pending.focusCancel"
+  >
     <v-card>
-      <v-card-title class="text-h3 pa-4 pb-0 pl-6">{{ title }}</v-card-title>
-      <v-card-text>{{ message }}</v-card-text>
+      <v-card-title class="text-h3 pa-4 pb-0 pl-6">{{
+        pending.title
+      }}</v-card-title>
+      <v-card-text>{{ pending.message }}</v-card-text>
       <v-card-actions>
         <v-spacer></v-spacer>
-        <v-btn ref="cancelButton" color="gray" variant="text" @click="handleCancel">{{ cancelText || t('core.common.dialog.cancelButton') }}</v-btn>
-        <v-btn :color="confirmColor" variant="tonal" @click="handleConfirm">{{ confirmText || t('core.common.dialog.confirmButton') }}</v-btn>
+        <v-btn
+          ref="cancelButton"
+          color="gray"
+          variant="text"
+          @click="pending.cancel"
+          >{{
+            pending.cancelText || t("core.common.dialog.cancelButton")
+          }}</v-btn
+        >
+        <v-btn
+          :color="pending.color"
+          variant="tonal"
+          @click="pending.confirm"
+          >{{
+            pending.confirmText || t("core.common.dialog.confirmButton")
+          }}</v-btn
+        >
       </v-card-actions>
     </v-card>
   </v-dialog>
 </template>
 
 <script setup>
-import { ref, watch } from "vue";
-import { useI18n } from '@/i18n/composables';
+import { ref, shallowRef, onBeforeUnmount } from "vue";
+import { getAuthSession, onAuthSessionChange } from "@/api/http";
+import { useI18n } from "@/i18n/composables";
 
 const { t } = useI18n();
-
-const isOpen = ref(false);
-const title = ref("");
-const message = ref("");
-const cancelText = ref("");
-const confirmText = ref("");
-const confirmColor = ref(undefined);
+const request = shallowRef(null);
 const cancelButton = ref(null);
-let resolvePromise = null; // ✅ 确保 Promise 句柄可用
+let nextId = 0;
+
+const finish = (pending, confirmed = false) => {
+  if (request.value !== pending) return;
+  request.value = null;
+  pending.dispose();
+  const allowed =
+    confirmed &&
+    pending.session === getAuthSession() &&
+    !pending.signal?.aborted;
+  pending.title =
+    pending.message =
+    pending.cancelText =
+    pending.confirmText =
+      "";
+  pending.resolve(allowed);
+};
 
 const open = (options) => {
-  title.value = options.title || t('core.common.dialog.confirmTitle');
-  message.value = options.message || t('core.common.dialog.confirmMessage');
-  cancelText.value = options.cancelText || "";
-  confirmText.value = options.confirmText || "";
-  // No color by default keeps the neutral button; callers pass a theme token such
-  // as "error" for destructive confirmations.
-  confirmColor.value = options.color || undefined;
-  isOpen.value = true;
-
+  const signal = options.signal;
+  if (signal?.aborted) return Promise.resolve(false);
+  if (request.value) finish(request.value);
   return new Promise((resolve) => {
-    resolvePromise = resolve; // ✅ 赋值 Promise 解析方法
+    const pending = {
+      id: ++nextId,
+      session: getAuthSession(),
+      signal,
+      title: options.title || t("core.common.dialog.confirmTitle"),
+      message: options.message || t("core.common.dialog.confirmMessage"),
+      cancelText: options.cancelText || "",
+      confirmText: options.confirmText || "",
+      color: options.color || undefined,
+      resolve,
+      confirm: () => finish(pending, true),
+      cancel: () => finish(pending),
+      dismiss: (visible) => {
+        if (!visible) finish(pending);
+      },
+      focusCancel: () => {
+        if (request.value === pending) cancelButton.value?.[0]?.$el?.focus();
+      },
+      dispose: () => signal?.removeEventListener("abort", pending.cancel),
+    };
+    request.value = pending;
+    signal?.addEventListener("abort", pending.cancel, { once: true });
   });
 };
 
-// Keyboard users land in the dialog; Cancel is the safe default for confirmations.
-const focusCancel = () => {
-  cancelButton.value?.$el?.focus();
-};
-
-const handleConfirm = () => {
-  isOpen.value = false;
-  if (resolvePromise) resolvePromise(true); // ✅ 解析 Promise
-};
-
-const handleCancel = () => {
-  isOpen.value = false;
-  if (resolvePromise) resolvePromise(false); // ✅ 解析 Promise
-};
-
-watch(isOpen, (open) => {
-  if (!open && resolvePromise) resolvePromise(false);
+const stopSessionWatch = onAuthSessionChange(() => {
+  const pending = request.value;
+  if (pending && pending.session !== getAuthSession()) finish(pending);
+});
+onBeforeUnmount(() => {
+  stopSessionWatch();
+  if (request.value) finish(request.value);
 });
 
-defineExpose({ open }); // ✅ 确保 `confirmPlugin.ts` 可以访问 `open`
+defineExpose({ open });
 </script>

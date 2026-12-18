@@ -217,6 +217,7 @@ async function remove(item: MemoryFile) {
     !(await askForConfirmation(
       t("files.deleteConfirm", { name: item.name }),
       confirm,
+      { signal },
     )) ||
     !currentSession() ||
     !mutationRequest.current(signal)
