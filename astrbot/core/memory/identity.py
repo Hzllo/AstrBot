@@ -14,8 +14,6 @@ if TYPE_CHECKING:
     from .manager import MemoryManager
 
 MEMORY_IDENTITY_PREF_KEY = "haulbot_memory_identity"
-# Display-only flags: refreshed on every login, even when the key version is unchanged.
-DISPLAY_FIELDS = ("contributeToTeam", "canWithdrawTeam")
 # Changing any of these targets a different remote user, so pending work never follows.
 CONNECTION_FIELDS = ("userId", "endpoint", "account", "ovUserId")
 _OV_USER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}")
@@ -50,7 +48,6 @@ def parse_memory_identity(user_id: str, payload: object) -> dict | None:
         "ovUserId": _text(payload.get("userId")),
         "apiKey": _text(payload.get("apiKey")),
         "version": _text(payload.get("version")),
-        **{name: payload.get(name) is True for name in DISPLAY_FIELDS},
     }
     if (
         parsed.scheme not in {"http", "https"}
@@ -94,7 +91,7 @@ class MemoryIdentityStore:
         """Store a freshly fetched identity.
 
         The connection (endpoint, account, user and key) is only replaced when
-        a connection field or ``version`` changes; display flags always refresh.
+        a connection field or ``version`` changes.
 
         Args:
             record: Output of :func:`parse_memory_identity`.
@@ -104,7 +101,7 @@ class MemoryIdentityStore:
             saved.get(name) == record[name] for name in (*CONNECTION_FIELDS, "version")
         )
         if same:
-            record = {**saved, **{name: record[name] for name in DISPLAY_FIELDS}}
+            record = {name: saved[name] for name in record}
         await sp.global_put(MEMORY_IDENTITY_PREF_KEY, {**record, "fetched_at": _now()})
         self._wake(changed=not same)
 

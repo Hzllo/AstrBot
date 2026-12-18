@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
-import re
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -17,23 +15,6 @@ from astrbot.core.platform.astr_message_event import RETRIEVAL_QUERY_EXTRA
 # Recall never delays a reply by more than this; a slower memory service is skipped.
 RECALL_TIMEOUT_SECONDS = 3
 RECALL_MAX_TOKENS = 1800
-# A team entry fragment in the official context rendering. Team entries are indexed
-# without generated abstracts, so recall otherwise carries only their URI.
-_TEAM_FRAGMENT = re.compile(
-    r'<memory uri="(viking://resources/team/[A-Za-z0-9-]+/[A-Za-z0-9-]+/entry\.md)"'
-    r' type="resources" (score="[0-9.]+") detail="(?!full")[a-z]+"'
-    r"(?: />|>\n.*?\n</memory>)",
-    re.DOTALL,
-)
-_ENVELOPE_TAG = re.compile(r"<(/?)memory(?=[\s/>])", re.IGNORECASE)
-# Any rendered fragment, with its trailing separator. Bodies cannot close the
-# envelope early because the service escapes "<memory" and "</memory" in them.
-_FRAGMENT = re.compile(
-    r"<memory(?=[\s/>])([^>]*?)(?: />|>\n.*?\n</memory>)\n?", re.DOTALL
-)
-_FRAGMENT_URI = re.compile(r'\buri="([^"]*)"')
-_TEAM_ROOT = "viking://resources/team"
-NO_CONTEXT = "No matching context found."
 # Event extra holding the memory owner recorded when the turn started.
 TURN_OWNER_EXTRA = "haulbot_memory_owner"
 TURN_PERMISSION_EXTRA = "haulbot_memory_permission"
@@ -184,36 +165,6 @@ async def admit_memory(
     event.set_extra("haulbot_memory_admitted", True)
 
 
-def _recall_roots(manager) -> tuple[str, ...]:
-    """Roots recall may return: the employee's own memories, resources and
-    experience (skills), and team knowledge; everything else is dropped."""
-    try:
-        root = manager.user_root
-    except ValueError:
-        return (_TEAM_ROOT,)
-    return (f"{root}/memories", f"{root}/resources", f"{root}/skills", _TEAM_ROOT)
-
-
-def _recallable(attrs: str, roots: tuple[str, ...]) -> bool:
-    """Whether a fragment's URI is one of ``roots`` or below it.
-
-    A fragment without a URI cannot be placed, so it is excluded.
-    """
-    found = _FRAGMENT_URI.search(attrs)
-    if found is None:
-        return False
-    uri = found.group(1)
-    return any(uri == root or uri.startswith(root + "/") for root in roots)
-
-
-def _tokens(text: str) -> int:
-    """Upper bound of OpenViking's own estimate, which defines ``max_tokens``."""
-    if text.isascii():
-        return (len(text) + 3) // 4
-    units = sum(1 if ord(c) < 0x1100 else 8 if ord(c) > 0xFFFF else 6 for c in text)
-    return (units + 3) // 4
-
-
 if TYPE_CHECKING:
     from astrbot.core.agent.conversation_events import ConversationEventWriter
     from astrbot.core.agent.message import Message
@@ -303,97 +254,10 @@ class MemoryTool(FunctionTool):
                 "max_tokens": RECALL_MAX_TOKENS,
             },
         )
-        result = await with_team_bodies(manager, result, timeout=20)
         if not _still_owner(manager, owner) or not _same_owner(event, manager):
             _deny_memory(event)
             return "Memory is not available for this conversation."
-        if not any(
-            getattr(part, "type", None) != "text" or part.text.strip()
-            for part in result.content
-        ):
-            # Everything was out of scope; answer as the service does for no hits.
-            return NO_CONTEXT
         return result
-
-
-async def with_team_bodies(manager, result, *, timeout: float):
-    """Scope recall like the memory page and add team entry bodies within budget.
-
-    Only the employee's own memories, resources and experience and team
-    knowledge are kept. Only published team entries the search already returned for this user are
-    read, with the same user's key. Other resources keep their default tier.
-
-    Args:
-        manager: Memory manager of the current identity.
-        result: Official ``search`` result in context mode.
-        timeout: Seconds the extra reads may take; on expiry the result is unchanged.
-
-    Returns:
-        The result, with text parts expanded where the budget allows.
-    """
-    parts = [part for part in result.content if getattr(part, "type", None) == "text"]
-    # Scope first, so the token budget below counts only what is actually recalled
-    # and dropped shared resources leave room for team entry bodies.
-    roots = _recall_roots(manager)
-    for part in parts:
-        part.text = _FRAGMENT.sub(
-            lambda match: match.group(0) if _recallable(match.group(1), roots) else "",
-            part.text,
-        ).rstrip("\n")
-    uris = list(
-        dict.fromkeys(
-            match.group(1)
-            for part in parts
-            for match in _TEAM_FRAGMENT.finditer(part.text)
-        )
-    )
-    if not uris:
-        return result
-    try:
-        async with asyncio.timeout(timeout):
-            reads = await asyncio.gather(
-                # Only the shared deadline cancels reads, so a slow read never
-                # counts toward the memory circuit breaker.
-                *(manager.raw_tool("read", {"uri": uri}) for uri in uris),
-                return_exceptions=True,
-            )
-    except TimeoutError:
-        logger.warning("Team memory body read timed out count=%d", len(uris))
-        return result
-    bodies = {}
-    for uri, read in zip(uris, reads, strict=True):
-        text = (
-            ""
-            if isinstance(read, BaseException)
-            else "".join(
-                part.text
-                for part in read.content
-                if getattr(part, "type", None) == "text"
-            ).strip()
-        )
-        if text:
-            bodies[uri] = _ENVELOPE_TAG.sub(r"<\\\1memory", text)
-    remaining = RECALL_MAX_TOKENS - sum(_tokens(part.text) for part in parts)
-
-    def expand(match: re.Match) -> str:
-        nonlocal remaining
-        body = bodies.get(match.group(1))
-        if body is None:
-            return match.group(0)
-        fragment = (
-            f'<memory uri="{match.group(1)}" type="resources" {match.group(2)}'
-            ' detail="full">\n'
-            f"{body}\n</memory>"
-        )
-        cost = _tokens(fragment) - _tokens(match.group(0))
-        if cost > remaining:
-            return match.group(0)
-        remaining -= cost
-        return fragment
-
-    for part in parts:
-        part.text = _TEAM_FRAGMENT.sub(expand, part.text)
-    return result
 
 
 async def apply_memory(
@@ -415,7 +279,6 @@ async def apply_memory(
     if not req.prompt:
         return
     try:
-        deadline = asyncio.get_running_loop().time() + RECALL_TIMEOUT_SECONDS
         result = await manager.raw_tool(
             "search",
             {
@@ -425,11 +288,6 @@ async def apply_memory(
                 "limit": 8,
             },
             timeout=RECALL_TIMEOUT_SECONDS,
-        )
-        result = await with_team_bodies(
-            manager,
-            result,
-            timeout=max(deadline - asyncio.get_running_loop().time(), 0.01),
         )
         text = "\n".join(
             part.text

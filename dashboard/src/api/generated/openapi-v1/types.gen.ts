@@ -4415,31 +4415,6 @@ export type ReadMemoryExperienceResponse = (SuccessEnvelope);
 
 export type ReadMemoryExperienceError = (ErrorEnvelope | HTTPValidationError);
 
-export type ListTeamMemoryEntriesData = {
-    query?: {
-        category?: (string | null);
-        limit?: number;
-        offset?: number;
-    };
-};
-
-export type ListTeamMemoryEntriesResponse = (SuccessEnvelope);
-
-export type ListTeamMemoryEntriesError = (ErrorEnvelope | HTTPValidationError);
-
-export type WithdrawTeamMemoryEntryData = {
-    path: {
-        entry_id: string;
-    };
-    query: {
-        revision: number;
-    };
-};
-
-export type WithdrawTeamMemoryEntryResponse = (SuccessEnvelope);
-
-export type WithdrawTeamMemoryEntryError = (ErrorEnvelope | HTTPValidationError);
-
 export type RetrieveMemoryData = {
     body: MemoryRetrievalRequest;
 };

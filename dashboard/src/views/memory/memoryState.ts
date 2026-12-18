@@ -38,51 +38,8 @@ export function appendMemoryPage<T extends { uri: string }>(
   );
 }
 
-/** Entries published by the team-memory compiler; listed and changed only through data. */
-export const TEAM_MEMORY_ROOT = "viking://resources/team";
-
-export function isTeamMemory(uri: string) {
-  return uri === TEAM_MEMORY_ROOT || uri.startsWith(`${TEAM_MEMORY_ROOT}/`);
-}
-
 /**
- * Team-list failures that need a TMS sign-in rather than a new Dashboard session:
- * "relogin" when the TMS sign-in is missing or expired, "required" for a local session.
- */
-export function teamMemorySignIn(error: unknown): "relogin" | "required" | undefined {
-  if (!isAxiosError(error)) return undefined;
-  const code = error.response?.data?.data?.code;
-  if (code === "TEAM_MEMORY_TMS_RELOGIN") return "relogin";
-  if (code === "TEAM_MEMORY_TMS_REQUIRED") return "required";
-  return undefined;
-}
-
-/** Display-only: data still checks the AI-config permission on every withdrawal. */
-export function canWithdrawTeamEntry(
-  item: { entry_id?: string; revision?: number | null; state?: string },
-  canWithdraw: boolean,
-): boolean {
-  return (
-    canWithdraw &&
-    item.state === "PUBLISHED" &&
-    Boolean(item.entry_id) &&
-    Number.isInteger(item.revision)
-  );
-}
-
-/** Withdrawal failures the team list handles in place beyond showing the message. */
-export function teamWithdrawFailure(
-  error: unknown,
-): "conflict" | "gone" | undefined {
-  if (!isAxiosError(error)) return undefined;
-  const code = error.response?.data?.data?.code;
-  if (code === "TEAM_MEMORY_VERSION_CONFLICT") return "conflict";
-  if (code === "TEAM_MEMORY_NOT_FOUND") return "gone";
-  return undefined;
-}
-
-/**
- * Class of the team list alerts. Light surfaces get on-surface text and icons,
+ * Class of memory alerts. Light surfaces get on-surface text and icons,
  * decided from the theme's dark flag rather than a theme class name.
  */
 export function memoryAlertClass(dark: boolean): string {
@@ -95,7 +52,7 @@ export function memoryRoots(
   t: (key: string) => string,
 ): [string, string][] {
   const roots: [string, string][] = [
-    [TEAM_MEMORY_ROOT, t("roots.team")],
+    ["viking://resources", t("roots.shared")],
     ["viking://", t("roots.all")],
   ];
   if (userRoot)

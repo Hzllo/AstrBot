@@ -49,7 +49,7 @@ from astrbot.dashboard.password_state import (
     set_password_storage_upgraded,
 )
 from astrbot.dashboard.server import AstrBotDashboard
-from astrbot.dashboard.services import auth_service, memory_service
+from astrbot.dashboard.services import auth_service
 from astrbot.dashboard.services.auth_service import (
     DASHBOARD_JWT_COOKIE_NAME,
     TMS_ACCOUNT_SNAPSHOT_KEY,
@@ -3853,8 +3853,6 @@ def fake_tms(monkeypatch: pytest.MonkeyPatch):
         token_response=_tms_ok_token,
         user_response=_tms_ok_user,
         bootstrap_response=lambda: httpx.Response(200, json=_bootstrap_body()),
-        team_response=lambda: httpx.Response(404),
-        withdraw_response=lambda request: httpx.Response(404),
         requests=[],
     )
 
@@ -3866,25 +3864,20 @@ def fake_tms(monkeypatch: pytest.MonkeyPatch):
             return state.user_response()
         if request.url.path == "/haulbot/bootstrap":
             return state.bootstrap_response()
-        if request.url.path == "/haulbot/team-memory/entries":
-            return state.team_response()
-        if request.url.path.startswith("/haulbot/team-memory/entries/"):
-            return state.withdraw_response(request)
         return httpx.Response(404)
 
     real_client = httpx.AsyncClient
-    for module in (auth_service, memory_service):
-        monkeypatch.setattr(
-            module,
-            "httpx",
-            SimpleNamespace(
-                AsyncClient=lambda **kwargs: real_client(
-                    transport=httpx.MockTransport(handler), **kwargs
-                ),
-                HTTPError=httpx.HTTPError,
-                Response=httpx.Response,
+    monkeypatch.setattr(
+        auth_service,
+        "httpx",
+        SimpleNamespace(
+            AsyncClient=lambda **kwargs: real_client(
+                transport=httpx.MockTransport(handler), **kwargs
             ),
-        )
+            HTTPError=httpx.HTTPError,
+            Response=httpx.Response,
+        ),
+    )
     return state
 
 
@@ -4250,8 +4243,6 @@ def _memory_section(**overrides) -> dict:
         "userId": f"tms-{_FAKE_TMS_USER['userId']}",
         "apiKey": _FAKE_MEMORY_KEY,
         "version": "1",
-        "contributeToTeam": True,
-        "canWithdrawTeam": False,
         **overrides,
     }
 
@@ -4327,7 +4318,6 @@ async def test_tms_login_memory_identity_outcomes(
     if saved is not None:
         assert saved["apiKey"] == _FAKE_MEMORY_KEY
         assert saved["ovUserId"] == f"tms-{_FAKE_TMS_USER['userId']}"
-        assert saved["contributeToTeam"] is True
 
     token = data["data"]["token"]
     await app.test_client().post(
@@ -4477,386 +4467,6 @@ async def test_auth_me_rejects_snapshot_of_another_tms_user(
 
     assert response.status_code == 401
     await sp.global_remove(TMS_ACCOUNT_SNAPSHOT_KEY)
-
-
-_TEAM_ENTRY = {
-    "entryId": "00000000-0000-4000-8000-000000000001",
-    "category": "warehouses",
-    "title": "示例仓库预约规则",
-    "uri": "viking://resources/team/warehouses/"
-    "00000000-0000-4000-8000-000000000001/entry.md",
-    "sourcePersonCount": 2,
-    "updatedAt": "2026-12-18T04:00:00Z",
-    "revision": 7,
-    "state": "PUBLISHED",
-}
-
-
-@pytest_asyncio.fixture
-async def team_tms(app: FastAPIAppAdapter, core_lifecycle_td, fake_tms):
-    """Fake TMS whose sign-ins are signed out afterwards, for later tests."""
-    yield fake_tms
-    token = _dashboard_jwt(core_lifecycle_td, auth_source="tms", tms_user_id="x")
-    await app.test_client().post(
-        "/api/v1/auth/logout", headers={"Authorization": f"Bearer {token}"}
-    )
-
-
-async def _team_entries(app: FastAPIAppAdapter, jwt_token: str):
-    response = await app.test_client().get(
-        "/api/v1/memory/team/entries?offset=50&limit=50",
-        headers={"Authorization": f"Bearer {jwt_token}"},
-    )
-    return response, await response.get_json()
-
-
-def _assert_tms_relogin(response, data) -> None:
-    # Never 401: the WebUI would sign the whole Dashboard session out.
-    assert response.status_code == 409
-    assert data["message"] == "需要重新登录 TMS 后查看团队资料"
-    assert data["data"] == {"code": "TEAM_MEMORY_TMS_RELOGIN"}
-
-
-@pytest.mark.asyncio
-async def test_team_memory_forwards_only_the_current_accounts_tms_bearer(
-    app: FastAPIAppAdapter,
-    core_lifecycle_td: AstrBotCoreLifecycle,
-    team_tms,
-):
-    team_tms.team_response = lambda: httpx.Response(
-        200, json={"items": [_TEAM_ENTRY], "hasMore": True}
-    )
-    _, first = await _tms_login(app)
-    response, data = await _team_entries(app, first["data"]["token"])
-
-    assert response.status_code == 200, data
-    assert data["data"] == {
-        "items": [
-            {
-                "entry_id": _TEAM_ENTRY["entryId"],
-                "uri": _TEAM_ENTRY["uri"],
-                "title": "示例仓库预约规则",
-                "category": "warehouses",
-                "source_person_count": 2,
-                "updated_at": "2026-12-18T04:00:00Z",
-                "revision": 7,
-                "state": "PUBLISHED",
-            }
-        ],
-        "has_more": True,
-        # Display-only and per account: no memory identity grants withdrawal here.
-        "can_withdraw": False,
-    }
-    team_request = team_tms.requests[-1]
-    assert str(team_request.url) == (
-        "https://data.haulgonb.com/haulbot/team-memory/entries?offset=50&limit=50"
-    )
-    assert team_request.headers["Authorization"] == f"Bearer {_FAKE_TMS_TOKEN}"
-    assert _FAKE_TMS_TOKEN not in str(data)
-    # A Dashboard JWT is never forwarded as the TMS credential.
-    assert first["data"]["token"] not in team_request.headers["Authorization"]
-
-    other = {**_FAKE_TMS_USER, "userId": "100000000000000002"}
-    team_tms.token_response = lambda: httpx.Response(
-        200, json={"accessToken": "other-tms-token", "tokenType": "Bearer"}
-    )
-    team_tms.user_response = lambda: _tms_ok_user(other)
-    _, second = await _tms_login(app)
-    sent = len(team_tms.requests)
-    response, data = await _team_entries(app, first["data"]["token"])
-    _assert_tms_relogin(response, data)
-    assert len(team_tms.requests) == sent
-
-    response, _ = await _team_entries(app, second["data"]["token"])
-    assert response.status_code == 200
-    assert team_tms.requests[-1].headers["Authorization"] == "Bearer other-tms-token"
-
-    await app.test_client().post(
-        "/api/v1/auth/logout",
-        headers={"Authorization": f"Bearer {second['data']['token']}"},
-    )
-    response, data = await _team_entries(app, second["data"]["token"])
-    _assert_tms_relogin(response, data)
-    assert len(team_tms.requests) == sent + 1
-
-
-@pytest.mark.asyncio
-async def test_team_memory_without_a_held_bearer_keeps_the_dashboard_session(
-    app: FastAPIAppAdapter,
-    core_lifecycle_td: AstrBotCoreLifecycle,
-    team_tms,
-):
-    # A valid TMS Dashboard session after a restart: the in-memory Bearer is gone.
-    token = _dashboard_jwt(
-        core_lifecycle_td, auth_source="tms", tms_user_id="100000000000000009"
-    )
-    response, data = await _team_entries(app, token)
-    _assert_tms_relogin(response, data)
-    assert not team_tms.requests
-
-
-@pytest.mark.asyncio
-async def test_team_memory_rejects_local_sessions_without_calling_data(
-    app: FastAPIAppAdapter,
-    core_lifecycle_td: AstrBotCoreLifecycle,
-    team_tms,
-):
-    await _tms_login(app)
-    sent = len(team_tms.requests)
-    response, data = await _team_entries(app, _dashboard_jwt(core_lifecycle_td))
-    assert response.status_code == 409
-    assert data["message"] == "团队资料需要使用 TMS 账号登录"
-    assert data["data"] == {"code": "TEAM_MEMORY_TMS_REQUIRED"}
-    assert len(team_tms.requests) == sent
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("status", "detail", "expected", "message"),
-    [
-        (
-            400,
-            "HAULBOT_TEAM_MEMORY_INVALID",
-            400,
-            "团队资料请求参数不正确，请刷新后重试",
-        ),
-        (401, None, 409, "需要重新登录 TMS 后查看团队资料"),
-        (403, None, 403, "当前账号没有查看团队资料的权限，请联系管理员"),
-        (404, "HAULBOT_TEAM_MEMORY_NOT_FOUND", 404, "这条团队资料不存在或已被撤回"),
-        (
-            503,
-            "HAULBOT_TEAM_MEMORY_NOT_CONFIGURED",
-            503,
-            "团队资料功能尚未开通，请联系管理员",
-        ),
-        (
-            503,
-            "HAULBOT_TEAM_MEMORY_SCOPE_MISMATCH",
-            503,
-            "团队资料功能尚未开通，请联系管理员",
-        ),
-        (502, None, 502, "暂时无法连接团队资料服务，请稍后重试"),
-        (500, "raw internal trace", 502, "暂时无法连接团队资料服务，请稍后重试"),
-    ],
-)
-async def test_team_memory_maps_data_errors_for_employees(
-    app: FastAPIAppAdapter,
-    team_tms,
-    status,
-    detail,
-    expected,
-    message,
-):
-    team_tms.team_response = lambda: httpx.Response(status, json={"detail": detail})
-    _, login = await _tms_login(app)
-    response, data = await _team_entries(app, login["data"]["token"])
-
-    assert response.status_code == expected
-    assert data["message"] == message
-    if status == 401:
-        # An expired TMS Bearer is dropped; the next call asks to sign in again
-        # without contacting data.
-        assert data["data"] == {"code": "TEAM_MEMORY_TMS_RELOGIN"}
-        sent = len(team_tms.requests)
-        response, data = await _team_entries(app, login["data"]["token"])
-        _assert_tms_relogin(response, data)
-        assert len(team_tms.requests) == sent
-
-
-async def _withdraw(app: FastAPIAppAdapter, jwt_token: str, revision: int = 7):
-    response = await app.test_client().delete(
-        f"/api/v1/memory/team/entries/{_TEAM_ENTRY['entryId']}?revision={revision}",
-        headers={"Authorization": f"Bearer {jwt_token}"},
-    )
-    return response, await response.get_json()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "created"), [(202, True), (200, False)])
-async def test_team_memory_withdraw_forwards_the_revision_and_tms_bearer(
-    app: FastAPIAppAdapter,
-    team_tms,
-    status,
-    created,
-):
-    team_tms.withdraw_response = lambda request: httpx.Response(
-        status,
-        json={
-            "entryId": _TEAM_ENTRY["entryId"],
-            "state": "WITHDRAW_PENDING" if created else "WITHDRAWN",
-            "withdrawnAt": "2026-12-18T04:30:00Z",
-            "revision": 8,
-        },
-    )
-    _, login = await _tms_login(app)
-    response, data = await _withdraw(app, login["data"]["token"])
-
-    assert response.status_code == 200, data
-    assert data["data"] == {
-        "entry_id": _TEAM_ENTRY["entryId"],
-        "state": "WITHDRAW_PENDING" if created else "WITHDRAWN",
-        "withdrawn_at": "2026-12-18T04:30:00Z",
-        "revision": 8,
-        "created": created,
-    }
-    request = team_tms.requests[-1]
-    assert request.method == "DELETE"
-    assert str(request.url) == (
-        f"https://data.haulgonb.com/haulbot/team-memory/entries/{_TEAM_ENTRY['entryId']}"
-    )
-    assert request.headers["If-Match"] == '"7"'
-    assert request.headers["Authorization"] == f"Bearer {_FAKE_TMS_TOKEN}"
-    assert _FAKE_TMS_TOKEN not in str(data)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("status", "detail", "expected", "message", "code"),
-    [
-        (
-            403,
-            None,
-            403,
-            "当前账号没有删除团队资料的权限，请联系管理员",
-            None,
-        ),
-        (
-            404,
-            "HAULBOT_TEAM_MEMORY_NOT_FOUND",
-            404,
-            "这条团队资料不存在或已被删除",
-            "TEAM_MEMORY_NOT_FOUND",
-        ),
-        (
-            412,
-            "HAULBOT_TEAM_MEMORY_VERSION_CONFLICT",
-            412,
-            "这条团队资料已更新，请刷新后重试",
-            "TEAM_MEMORY_VERSION_CONFLICT",
-        ),
-        (
-            428,
-            "HAULBOT_TEAM_MEMORY_VERSION_REQUIRED",
-            412,
-            "这条团队资料已更新，请刷新后重试",
-            "TEAM_MEMORY_VERSION_CONFLICT",
-        ),
-        (
-            401,
-            None,
-            409,
-            "需要重新登录 TMS 后查看团队资料",
-            "TEAM_MEMORY_TMS_RELOGIN",
-        ),
-        (
-            503,
-            "HAULBOT_TEAM_MEMORY_NOT_CONFIGURED",
-            503,
-            "团队资料功能尚未开通，请联系管理员",
-            None,
-        ),
-        (500, None, 502, "暂时无法连接团队资料服务，请稍后重试", None),
-    ],
-)
-async def test_team_memory_withdraw_maps_data_errors_without_401(
-    app: FastAPIAppAdapter,
-    team_tms,
-    status,
-    detail,
-    expected,
-    message,
-    code,
-):
-    team_tms.withdraw_response = lambda request: httpx.Response(
-        status, json={"detail": detail}
-    )
-    _, login = await _tms_login(app)
-    response, data = await _withdraw(app, login["data"]["token"])
-
-    assert response.status_code == expected != 401
-    assert data["message"] == message
-    assert data.get("data") == ({"code": code} if code else None)
-
-
-@pytest.mark.asyncio
-async def test_team_memory_withdraw_needs_a_tms_session_and_an_entry_id(
-    app: FastAPIAppAdapter,
-    core_lifecycle_td: AstrBotCoreLifecycle,
-    team_tms,
-):
-    response, data = await _withdraw(app, _dashboard_jwt(core_lifecycle_td))
-    assert response.status_code == 409
-    assert data["data"] == {"code": "TEAM_MEMORY_TMS_REQUIRED"}
-    _, login = await _tms_login(app)
-    response = await app.test_client().delete(
-        "/api/v1/memory/team/entries/x;rm?revision=7",
-        headers={"Authorization": f"Bearer {login['data']['token']}"},
-    )
-    assert response.status_code == 422
-    assert not any(r.method == "DELETE" for r in team_tms.requests)
-
-
-@pytest.mark.asyncio
-async def test_team_memory_list_offers_withdrawal_only_to_the_flagged_account(
-    app: FastAPIAppAdapter,
-    team_tms,
-):
-    from astrbot.core.memory.identity import MEMORY_IDENTITY_PREF_KEY
-
-    team_tms.team_response = lambda: httpx.Response(
-        200, json={"items": [_TEAM_ENTRY], "hasMore": False}
-    )
-    _, login = await _tms_login(app)
-    identity = {"apiKey": "k", "canWithdrawTeam": True}
-    try:
-        await sp.global_put(
-            MEMORY_IDENTITY_PREF_KEY, {**identity, "userId": _FAKE_TMS_USER["userId"]}
-        )
-        _, data = await _team_entries(app, login["data"]["token"])
-        assert data["data"]["can_withdraw"] is True
-        await sp.global_put(MEMORY_IDENTITY_PREF_KEY, {**identity, "userId": "other"})
-        _, data = await _team_entries(app, login["data"]["token"])
-        assert data["data"]["can_withdraw"] is False
-    finally:
-        await sp.global_remove(MEMORY_IDENTITY_PREF_KEY)
-
-
-@pytest.mark.asyncio
-async def test_team_memory_transport_failure_hides_details(
-    app: FastAPIAppAdapter,
-    team_tms,
-):
-    def fail():
-        raise httpx.ConnectError("data.internal:8443 refused")
-
-    team_tms.team_response = fail
-    _, login = await _tms_login(app)
-    response, data = await _team_entries(app, login["data"]["token"])
-    assert response.status_code == 502
-    assert data["message"] == "暂时无法连接团队资料服务，请稍后重试"
-
-
-@pytest.mark.asyncio
-async def test_team_memory_skips_entries_outside_the_team_directory(
-    app: FastAPIAppAdapter,
-    team_tms,
-):
-    team_tms.team_response = lambda: httpx.Response(
-        200,
-        json={
-            "items": [
-                {**_TEAM_ENTRY, "uri": "viking://resources/kb/a.md"},
-                {**_TEAM_ENTRY, "uri": "viking://user/tms-9/memories/a.md"},
-                {**_TEAM_ENTRY, "sourcePersonCount": True},
-                _TEAM_ENTRY,
-            ],
-            "hasMore": False,
-        },
-    )
-    _, login = await _tms_login(app)
-    _, data = await _team_entries(app, login["data"]["token"])
-    assert [item["uri"] for item in data["data"]["items"]] == [_TEAM_ENTRY["uri"]]
-    assert data["data"]["has_more"] is False
 
 
 @pytest.mark.asyncio

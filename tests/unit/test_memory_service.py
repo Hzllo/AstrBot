@@ -33,10 +33,6 @@ def service_with(api=None):
         f"{ROOT}/memories/../privacy/key",
         f"{ROOT}/memories/%2e%2e/privacy/key",
         f"{ROOT}/memories/.hidden",
-        # Account-wide resources other than the team directory are not visible.
-        "viking://resources",
-        "viking://resources/kb/a.md",
-        "viking://resources/teamwork/a.md",
         "viking://resources//team/cases/id/entry.md",
         f"{ROOT}/memories//a.md",
         f"{ROOT}/sessions/hb-1/messages.jsonl",
@@ -189,7 +185,7 @@ async def test_root_lists_the_current_users_roots():
     assert [item["uri"] for item in page["items"]] == [
         f"{ROOT}/memories",
         f"{ROOT}/resources",
-        "viking://resources/team",
+        "viking://resources",
     ]
 
 
@@ -269,42 +265,6 @@ async def test_write_checks_the_revision_and_delete_never_removes_a_root():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "uri",
-    [
-        "viking://resources/team",
-        "viking://resources/team/cases/id/entry.md",
-    ],
-)
-async def test_team_entries_are_read_only_outside_the_data_service(uri):
-    service, api = service_with(AsyncMock(return_value="body"))
-    for call in (service.write(uri, "new"), service.delete(uri)):
-        with pytest.raises(ApiError) as denied:
-            await call
-        assert denied.value.status_code == 403
-    api.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_empty_path_segments_cannot_bypass_the_team_root():
-    service, api = service_with()
-    for call in (
-        service.write("viking://resources//team/cases/id/entry.md", "new"),
-        service.delete("viking://resources//team"),
-    ):
-        with pytest.raises(ApiError):
-            await call
-    api.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_team_entry_body_opens_read_only():
-    service, _ = service_with(AsyncMock(return_value="body"))
-    value = await service.file("viking://resources/team/cases/id/entry.md")
-    assert value["content"] == "body" and value["editable"] is False
-
-
-@pytest.mark.asyncio
 async def test_retrieval_uses_official_search_within_the_current_user():
     api = AsyncMock(
         return_value={
@@ -321,9 +281,9 @@ async def test_retrieval_uses_official_search_within_the_current_user():
     service, api = service_with(api)
     query = {"mode": "search", "query": "reports", "context_type": "all", "limit": 10}
     result = await service.retrieve(query)
-    # Account-wide resources outside the team directory are never shown.
     assert [item["uri"] for item in result["items"]] == [
         f"{ROOT}/memories/a.md",
+        "viking://resources/c.md",
         TEAM_ENTRY,
     ]
     assert result["items"][0]["context_type"] == "memory"
@@ -336,7 +296,7 @@ async def test_retrieval_uses_official_search_within_the_current_user():
             "target_uri": [
                 f"{ROOT}/memories",
                 f"{ROOT}/resources",
-                "viking://resources/team",
+                "viking://resources",
             ],
             "limit": 10,
         },
@@ -356,8 +316,11 @@ async def test_file_search_uses_official_find():
     )
     service, api = service_with(api)
     result = await service.search("delivery")
-    assert result["items"] == [{"uri": TEAM_ENTRY, "name": "entry.md", "is_dir": False}]
-    assert "viking://resources" not in api.await_args.kwargs["json"]["target_uri"]
+    assert result["items"] == [
+        {"uri": "viking://resources/c.md", "name": "c.md", "is_dir": False},
+        {"uri": TEAM_ENTRY, "name": "entry.md", "is_dir": False},
+    ]
+    assert "viking://resources" in api.await_args.kwargs["json"]["target_uri"]
     assert api.await_args.args[1] == "/api/v1/search/find"
 
 
@@ -475,7 +438,16 @@ async def test_generic_mcp_mutations_cannot_modify_or_delete_the_managed_server(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "path",
-    ["/stats", "/import", "/sources", "/sources/validate", "/mounts", "/settings"],
+    [
+        "/stats",
+        "/import",
+        "/sources",
+        "/sources/validate",
+        "/mounts",
+        "/settings",
+        "/team/entries",
+        "/team/entries/00000000-0000-4000-8000-000000000001",
+    ],
 )
 async def test_retired_memory_endpoints_are_gone(path):
     from astrbot.dashboard.api.auth import require_dashboard_user
@@ -486,6 +458,31 @@ async def test_retired_memory_endpoints_are_gone(path):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
-        for method in ("GET", "POST", "PUT"):
+        for method in ("GET", "POST", "PUT", "DELETE"):
             response = await client.request(method, "/api/v1/memory" + path)
             assert response.status_code in {404, 405}
+
+
+@pytest.mark.asyncio
+async def test_shared_files_use_native_write_delete_and_permission_errors():
+    uri = "viking://resources/team/cases/id/entry.md"
+    service, api = service_with(AsyncMock(return_value="body"))
+    assert (await service.file(uri))["editable"] is True
+    await service.write(
+        uri, "new", expected_revision=hashlib.sha256(b"body").hexdigest()
+    )
+    assert api.await_args.args == ("POST", "/api/v1/content/write")
+    assert api.await_args.kwargs["json"]["uri"] == uri
+    await service.delete(uri)
+    assert api.await_args.args == ("DELETE", "/api/v1/fs")
+    assert api.await_args.kwargs["params"]["uri"] == uri
+
+    api.side_effect = MemoryOperationError("PERMISSION_DENIED")
+    for operation in (
+        service.file(uri),
+        service.write(uri, "new"),
+        service.delete(uri),
+    ):
+        with pytest.raises(MemoryOperationError) as denied:
+            await operation
+        assert denied.value.code == "PERMISSION_DENIED"

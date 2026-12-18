@@ -153,7 +153,7 @@ def create_dashboard_asgi_app(
         config_routes=ConfigRoutingService(core_lifecycle),
         api_keys=ApiKeyService(db),
         auth=auth_service,
-        memory=MemoryService(core_lifecycle, auth_service),
+        memory=MemoryService(core_lifecycle),
         backups=BackupService(db, core_lifecycle),
         chat=chat_service,
         chat_projects=ChatUIProjectService(db),

@@ -30,8 +30,6 @@ SECTION = {
     "userId": "tms-7",
     "apiKey": "key-v1",
     "version": 1,
-    "contributeToTeam": True,
-    "canWithdrawTeam": False,
 }
 
 
@@ -205,8 +203,6 @@ def test_bootstrap_memory_section_is_validated_at_the_trust_boundary():
         "ovUserId": "tms-7",
         "apiKey": "key-v1",
         "version": "1",
-        "contributeToTeam": True,
-        "canWithdrawTeam": False,
     }
     for broken in (
         {"available": False},
@@ -220,15 +216,14 @@ def test_bootstrap_memory_section_is_validated_at_the_trust_boundary():
 
 
 @pytest.mark.asyncio
-async def test_same_version_refreshes_display_flags_without_new_connection(prefs):
+async def test_same_version_keeps_key_without_new_connection(prefs):
     store = MemoryIdentityStore(make_manager())
     await store.apply(parse_memory_identity("7", SECTION))
-    rotated = {**SECTION, "apiKey": "key-other", "contributeToTeam": False}
+    rotated = {**SECTION, "apiKey": "key-other"}
     await store.apply(parse_memory_identity("7", rotated))
     saved = await store.saved()
     # Only memory.version decides whether the key and connection change.
     assert saved["apiKey"] == "key-v1"
-    assert (saved["contributeToTeam"], saved["canWithdrawTeam"]) == (False, False)
 
     await store.apply(parse_memory_identity("7", {**rotated, "version": 2}))
     assert (await store.saved())["apiKey"] == "key-other"
@@ -268,9 +263,7 @@ async def test_cycle_states_and_reconnect_on_version_endpoint_or_account_change(
     assert FakeMCP.connections[0]["type"] == "streamable_http"
     assert FakeMCP.connections[0]["headers"] == {"X-API-Key": "key-v1"}
 
-    await memory.identity.apply(
-        parse_memory_identity("7", {**SECTION, "canWithdrawTeam": True})
-    )
+    await memory.identity.apply(parse_memory_identity("7", SECTION))
     await memory._cycle()
     assert len(FakeMCP.connections) == 1
 
@@ -662,14 +655,12 @@ async def test_signing_out_mid_cycle_drops_the_identity_at_once(prefs, remote):
 
 
 @pytest.mark.asyncio
-async def test_refreshing_display_flags_keeps_the_connection(prefs, remote):
+async def test_refreshing_same_identity_keeps_the_connection(prefs, remote):
     memory = make_manager()
     memory._deliver = AsyncMock()
     await memory.identity.apply(parse_memory_identity("7", SECTION))
     await memory._cycle()
-    await memory.identity.apply(
-        parse_memory_identity("7", {**SECTION, "canWithdrawTeam": True})
-    )
+    await memory.identity.apply(parse_memory_identity("7", SECTION))
     assert memory.status()["state"] == "ready"
     assert memory.status()["user_root"] == "viking://user/tms-7"
     await memory.close()

@@ -2005,19 +2005,6 @@ export interface MemoryStatus {
 }
 export interface MemoryFile {
   uri: string; name: string; is_dir: boolean; size?: number;
-  /** Team entries only: distinct people the entry is supported by, and its last content change. */
-  source_person_count?: number; updated_at?: string | null;
-  entry_id?: string; revision?: number | null; state?: string;
-}
-export interface MemoryTeamEntry {
-  entry_id: string; uri: string; title: string; category: string;
-  source_person_count: number; updated_at: string | null;
-  revision: number | null; state: string;
-}
-export interface MemoryTeamWithdrawal {
-  entry_id: string; state: string; withdrawn_at: string | null; revision: number | null;
-  /** False when the entry had already been withdrawn. */
-  created: boolean;
 }
 export interface MemoryFileContent { uri: string; content: string; revision: string; editable: boolean }
 export interface MemoryFileWriteInput { uri: string; content: string; expected_revision?: string }
@@ -2065,11 +2052,5 @@ export const memoryApi = {
   },
   experience(uri: string, signal?: AbortSignal) {
     return typed<MemoryExperienceDetail>(openApiV1.readMemoryExperience({ query: { uri }, signal }));
-  },
-  teamEntries(signal?: AbortSignal, offset = 0) {
-    return typed<{ items: MemoryTeamEntry[]; has_more: boolean; can_withdraw: boolean }>(openApiV1.listTeamMemoryEntries({ query: { offset, limit: 50 }, signal }));
-  },
-  withdrawTeamEntry(entryId: string, revision: number) {
-    return typed<MemoryTeamWithdrawal>(openApiV1.withdrawTeamMemoryEntry({ path: { entry_id: entryId }, query: { revision } }));
   },
 };

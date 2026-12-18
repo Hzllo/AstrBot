@@ -413,229 +413,33 @@ RECALLED = "\n".join(
         f'<memory uri="{OTHER_URI}" type="resources" score="0.70" detail="uri" />',
     ]
 )
-# What recall keeps: account-wide resources outside the team directory are dropped.
-SCOPED = RECALLED.rsplit("\n", 1)[0]
-
-
-def recall_client(body, *, read_error=None):
-    async def call(name, arguments, timeout):
-        if name == "search":
-            return CallToolResult(content=[TextContent(type="text", text=RECALLED)])
-        if read_error is not None:
-            raise read_error
-        return CallToolResult(content=[TextContent(type="text", text=body)])
-
-    return SimpleNamespace(call_tool_with_reconnect=AsyncMock(side_effect=call))
 
 
 @pytest.mark.asyncio
-async def test_recall_reads_bodies_only_for_team_entries(tmp_path):
-    memory = manager(tmp_path)
-    memory._client = recall_client("# 示例仓库预约规则\n来源人数：2\n<memory uri=x>")
-    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
-    await apply_memory(memory_event(), req, SimpleNamespace(memory_manager=memory))
-
-    reads = [
-        call.args[1]
-        for call in memory._client.call_tool_with_reconnect.await_args_list
-        if call.args[0] == "read"
-    ]
-    assert reads == [{"uri": TEAM_URI}]
-    text = req.extra_user_content_parts[0].text
-    assert (
-        f'<memory uri="{TEAM_URI}" type="resources" score="0.80" detail="full">\n'
-        "# 示例仓库预约规则\n来源人数：2\n<\\memory uri=x>\n</memory>"
-    ) in text
-    # Personal memories keep their original tier; other shared resources are dropped.
-    assert OTHER_URI not in text
-    assert "Personal fact" in text
-
-
-@pytest.mark.asyncio
-async def test_team_bodies_stay_within_the_recall_token_budget(tmp_path):
-    memory = manager(tmp_path)
-    memory._client = recall_client("规则" * 1200)
-    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
-    await apply_memory(memory_event(), req, SimpleNamespace(memory_manager=memory))
-    text = req.extra_user_content_parts[0].text
-    assert (
-        f'<memory uri="{TEAM_URI}" type="resources" score="0.80" detail="uri" />'
-        in text
-    )
-    assert "规则" not in text
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("error", [TimeoutError(), RuntimeError("Fixture failure")])
-async def test_failed_team_body_reads_keep_the_original_recall(tmp_path, error):
-    memory = manager(tmp_path)
-    memory._client = recall_client("", read_error=error)
-    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
-    await apply_memory(memory_event(), req, SimpleNamespace(memory_manager=memory))
-    assert SCOPED in req.extra_user_content_parts[0].text
-
-
-@pytest.mark.asyncio
-async def test_slow_team_body_reads_respect_the_recall_deadline(tmp_path, monkeypatch):
-    import asyncio
-
-    from astrbot.core.memory import agent
-
-    monkeypatch.setattr(agent, "RECALL_TIMEOUT_SECONDS", 0.05)
-    memory = manager(tmp_path)
-
-    async def call(name, arguments, timeout):
-        if name == "search":
-            return CallToolResult(content=[TextContent(type="text", text=RECALLED)])
-        await asyncio.sleep(5)
-
-    memory._client = SimpleNamespace(
-        call_tool_with_reconnect=AsyncMock(side_effect=call)
-    )
-    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
-    started = asyncio.get_running_loop().time()
-    await apply_memory(memory_event(), req, SimpleNamespace(memory_manager=memory))
-    assert asyncio.get_running_loop().time() - started < 1
-    assert SCOPED in req.extra_user_content_parts[0].text
-    # A cancelled body read never trips the memory circuit breaker.
-    assert memory._failures == 0
-
-
-@pytest.mark.asyncio
-async def test_memory_search_tool_also_reads_team_bodies(tmp_path):
-    memory = manager(tmp_path)
-    memory._client = recall_client("团队正文")
-    context = SimpleNamespace(
-        context=SimpleNamespace(
-            event=None, context=SimpleNamespace(memory_manager=memory)
-        )
-    )
-    result = await MemoryTool("search").call(context, query="仓库预约")
-    assert "团队正文" in result.content[0].text
-
-
-@pytest.mark.asyncio
-async def test_recall_keeps_only_my_memory_my_resources_and_team_knowledge(tmp_path):
-    kept = [
-        '<memory uri="viking://user/tms-1/memories/a.md" type="entities"'
-        ' score="0.90" detail="abstract">\nPersonal fact\n</memory>',
-        '<memory uri="viking://user/tms-1/resources/doc.md" type="resources"'
-        ' score="0.85" detail="abstract">\nMy document\n</memory>',
-        '<memory uri="viking://user/tms-1/skills/x" type="skills"'
-        ' score="0.82" detail="abstract">\nMy experience\n</memory>',
-        f'<memory uri="{TEAM_URI}" type="resources" score="0.80" detail="uri" />',
-    ]
-    dropped = [
-        '<memory uri="viking://resources/kb/guide.md" type="resources"'
-        ' score="0.70" detail="abstract">\nShared guide\n</memory>',
-        '<memory uri="viking://resources/teamwork/a.md" type="resources"'
-        ' score="0.60" detail="abstract">\nLook-alike folder\n</memory>',
-        '<memory uri="viking://resources" type="resources" score="0.50"'
-        ' detail="overview">\nAccount overview\n</memory>',
-        '<memory type="resources" score="0.40" detail="abstract">\nNo URI\n</memory>',
-        '<memory uri="viking://agent/skills/x" type="skills" score="0.39"'
-        ' detail="abstract">\nShared skill\n</memory>',
-        '<memory uri="viking://user/tms-1/peers/x" type="entities" score="0.38"'
-        ' detail="abstract">\nPeer note\n</memory>',
-        '<memory uri="viking://user/tms-2/memories/x" type="entities" score="0.37"'
-        ' detail="abstract">\nSomeone else\n</memory>',
-    ]
-    # Interleave so filtering must work fragment by fragment.
-    text = "\n".join(
-        fragment
-        for pair in zip(dropped, kept + [""] * len(dropped), strict=False)
-        for fragment in pair
-        if fragment
-    )
-
-    async def call(name, arguments, timeout):
-        if name == "search":
-            return CallToolResult(content=[TextContent(type="text", text=text)])
-        return CallToolResult(content=[TextContent(type="text", text="团队正文")])
-
-    for run in ("recall", "tool"):
-        memory = manager(tmp_path)
-        memory._client = SimpleNamespace(
-            call_tool_with_reconnect=AsyncMock(side_effect=call)
-        )
-        if run == "recall":
-            req = SimpleNamespace(
-                prompt="query", extra_user_content_parts=[], func_tool=None
-            )
-            await apply_memory(
-                memory_event(), req, SimpleNamespace(memory_manager=memory)
-            )
-            recalled = req.extra_user_content_parts[0].text
-        else:
-            context = SimpleNamespace(
-                context=SimpleNamespace(
-                    event=None, context=SimpleNamespace(memory_manager=memory)
-                )
-            )
-            result = await MemoryTool("search").call(context, query="q")
-            recalled = result.content[0].text
-        # My memory, my resources and my own experience stay as they were.
-        for fragment in kept[:3]:
-            assert fragment in recalled
-        # The team entry is kept and still receives its body.
-        assert (
-            f'<memory uri="{TEAM_URI}" type="resources" score="0.80" detail="full">'
-            in recalled
-        )
-        assert "团队正文" in recalled
-        for marker in (
-            "Shared guide",
-            "Look-alike folder",
-            "Account overview",
-            "No URI",
-            "Shared skill",
-            "Peer note",
-            "Someone else",
-        ):
-            assert marker not in recalled
-
-
-@pytest.mark.asyncio
-async def test_recall_without_team_hits_is_still_scoped(tmp_path):
-    memory = manager(tmp_path)
-    shared = (
-        '<memory uri="viking://resources/kb/a.md" type="resources" score="0.9"'
-        ' detail="abstract">\nShared\n</memory>'
-    )
-    memory._client = SimpleNamespace(
-        call_tool_with_reconnect=AsyncMock(
-            return_value=CallToolResult(content=[TextContent(type="text", text=shared)])
-        )
-    )
-    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
-    await apply_memory(memory_event(), req, SimpleNamespace(memory_manager=memory))
-    # Nothing left in scope, so nothing is injected.
-    assert req.extra_user_content_parts == []
-
-
-@pytest.mark.asyncio
-async def test_memory_search_tool_reports_no_context_when_all_is_out_of_scope(
+async def test_mcp_search_and_recall_preserve_the_native_result_without_extra_reads(
     tmp_path,
 ):
     memory = manager(tmp_path)
-    shared = (
-        '<memory uri="viking://agent/skills/x" type="skills" score="0.9"'
-        ' detail="abstract">\nShared skill\n</memory>'
-    )
-    memory._client = SimpleNamespace(
-        call_tool_with_reconnect=AsyncMock(
-            return_value=CallToolResult(content=[TextContent(type="text", text=shared)])
-        )
-    )
+    result = CallToolResult(content=[TextContent(type="text", text=RECALLED)])
+    call = AsyncMock(return_value=result)
+    memory._client = SimpleNamespace(call_tool_with_reconnect=call)
+    trigger = memory_event()
     context = SimpleNamespace(
         context=SimpleNamespace(
-            event=None, context=SimpleNamespace(memory_manager=memory)
+            event=trigger, context=SimpleNamespace(memory_manager=memory)
         )
     )
-    assert (
-        await MemoryTool("search").call(context, query="q")
-        == "No matching context found."
-    )
+    assert await MemoryTool("search").call(context, query="q") is result
+    call.assert_awaited_once()
+    assert call.await_args.args[0] == "search"
+    assert result.content[0].text == RECALLED
+
+    call.reset_mock()
+    req = SimpleNamespace(prompt="q", extra_user_content_parts=[], func_tool=None)
+    await apply_memory(trigger, req, SimpleNamespace(memory_manager=memory))
+    call.assert_awaited_once()
+    assert call.await_args.args[0] == "search"
+    assert req.extra_user_content_parts[0].text.endswith(RECALLED)
 
 
 @pytest.mark.asyncio
@@ -693,21 +497,18 @@ async def test_a_turn_started_by_another_account_cannot_use_the_new_memory(tmp_p
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("switch_during", ["search", "read"])
 async def test_recall_drops_results_when_another_account_is_ready_before_injection(
-    tmp_path, switch_during
+    tmp_path,
 ):
     memory = manager(tmp_path)
     previous = memory.owner
 
     async def call(name, arguments, timeout):
-        if name == switch_during:
-            memory.invalidate()
-            memory._identity = {**IDENTITY, "userId": "9", "ovUserId": "tms-9"}
-            memory._stopping = False
-            memory._state = "ready"
-        text = RECALLED if name == "search" else "Team body"
-        return CallToolResult(content=[TextContent(type="text", text=text)])
+        memory.invalidate()
+        memory._identity = {**IDENTITY, "userId": "9", "ovUserId": "tms-9"}
+        memory._stopping = False
+        memory._state = "ready"
+        return CallToolResult(content=[TextContent(type="text", text=RECALLED)])
 
     memory._client = SimpleNamespace(
         call_tool_with_reconnect=AsyncMock(side_effect=call)
@@ -720,7 +521,7 @@ async def test_recall_drops_results_when_another_account_is_ready_before_injecti
     assert memory.status()["state"] == "ready" and memory.owner != previous
     assert [
         call.args[0] for call in memory._client.call_tool_with_reconnect.await_args_list
-    ] == ["search", "read"]
+    ] == ["search"]
     assert req.extra_user_content_parts == [] and req.func_tool.empty()
 
 
@@ -1383,10 +1184,8 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "operation,phase", [("search", "search"), ("search", "read"), ("read", "read")]
-)
-async def test_explicit_memory_search_drops_team_bodies_on_a_signin_switch(
+@pytest.mark.parametrize("operation,phase", [("search", "search"), ("read", "read")])
+async def test_explicit_memory_tools_drop_results_on_a_signin_switch(
     tmp_path, operation, phase
 ):
     memory = manager(tmp_path)
