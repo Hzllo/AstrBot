@@ -23,7 +23,7 @@ const { tm } = useModuleI18n("features/chat");
     <p v-else-if="!views.length">{{ tm("workbench.empty") }}</p>
     <button
       v-for="view in views"
-      :key="`${view.plugin_name}/${view.name}`"
+      :key="`${view.plugin_name}/${view.name}/${view.instance || ''}`"
       type="button"
       class="view-choice"
       @click="$emit('open', view)"

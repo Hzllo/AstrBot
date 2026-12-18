@@ -3617,7 +3617,10 @@ async def test_initialization_freezes_one_year_window_and_analyzes_only_inside_i
     ready = await settled(host.service, task["id"])
     assert ready["status"] == "ready", ready
     created = datetime.fromisoformat(task["created_at"])
-    assert created - datetime.fromisoformat(task["start_time"]) == timedelta(days=365)
+    assert task["collection_range"] == "1y"
+    assert datetime.fromisoformat(task["start_time"]) == module.collection_start(
+        created, "1y"
+    )
     assert set(host.employee.start_times) == {task["start_time"]}
     assert set(host.employee.end_times) == {task["created_at"]}
     prompts = "".join(call["prompt"] for call in host.model.calls)
@@ -3629,6 +3632,54 @@ async def test_initialization_freezes_one_year_window_and_analyzes_only_inside_i
     archived = {item["source_id"] for item in await host.service._materials(record)}
     assert "documents:edited" in archived
     assert {"documents:unedited", "messages:old"}.isdisjoint(archived)
+
+
+@pytest.mark.parametrize(
+    ("created", "collection_range", "expected"),
+    [
+        (
+            datetime(2026, 12, 18, 9, 30, tzinfo=UTC),
+            "1m",
+            datetime(2026, 11, 18, 9, 30, tzinfo=UTC),
+        ),
+        (
+            datetime(2026, 12, 18, 9, 30, tzinfo=UTC),
+            "3m",
+            datetime(2026, 9, 18, 9, 30, tzinfo=UTC),
+        ),
+        (
+            datetime(2026, 12, 18, 9, 30, tzinfo=UTC),
+            "6m",
+            datetime(2026, 6, 18, 9, 30, tzinfo=UTC),
+        ),
+        (
+            datetime(2026, 12, 18, 9, 30, tzinfo=UTC),
+            "1y",
+            datetime(2025, 12, 18, 9, 30, tzinfo=UTC),
+        ),
+        (datetime(2027, 1, 31, tzinfo=UTC), "1m", datetime(2026, 12, 31, tzinfo=UTC)),
+        (datetime(2026, 5, 31, tzinfo=UTC), "3m", datetime(2026, 2, 28, tzinfo=UTC)),
+        (datetime(2028, 8, 31, tzinfo=UTC), "6m", datetime(2028, 2, 29, tzinfo=UTC)),
+        (datetime(2028, 2, 29, tzinfo=UTC), "1y", datetime(2027, 2, 28, tzinfo=UTC)),
+    ],
+)
+def test_collection_start_steps_back_calendar_months(
+    created, collection_range, expected
+):
+    assert module.collection_start(created, collection_range) == expected
+
+
+@pytest.mark.asyncio
+async def test_initialization_collects_only_the_chosen_range(host):
+    task = await host.service.start("fixture", collection_range="3m")
+    ready = await settled(host.service, task["id"])
+    created = datetime.fromisoformat(task["created_at"])
+    assert ready["collection_range"] == "3m"
+    assert ready["window"]["start"] == task["start_time"]
+    assert datetime.fromisoformat(task["start_time"]) == module.collection_start(
+        created, "3m"
+    )
+    assert set(host.employee.start_times) == {task["start_time"]}
 
 
 @pytest.mark.asyncio

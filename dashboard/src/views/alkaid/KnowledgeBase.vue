@@ -9,10 +9,7 @@
             <!-- knowledge card -->
             <div v-if="!installed" class="d-flex align-center justify-center flex-column"
                 style="flex-grow: 1; width: 100%; height: 100%;">
-                <h2>{{ tm('notInstalled.title') }}
-                    <v-icon class="ml-2" size="small" color="grey"
-                        @click="openUrl('https://docs.astrbot.app/use/knowledge-base.html')">mdi-information-outline</v-icon>
-                </h2>
+                <h2>{{ tm('notInstalled.title') }}</h2>
                 <v-btn style="margin-top: 16px;" variant="tonal" color="primary" @click="installPlugin"
                     :loading="installing">
                     {{ tm('notInstalled.install') }}
@@ -29,10 +26,7 @@
                 </v-btn>
             </div>
             <div v-else>
-                <h2 class="mb-4">{{ tm('list.title') }}
-                    <v-icon class="ml-2" size="x-small" color="grey"
-                        @click="openUrl('https://docs.astrbot.app/use/knowledge-base.html')">mdi-information-outline</v-icon>
-                </h2>
+                <h2 class="mb-4">{{ tm('list.title') }}</h2>
                 <v-btn class="mb-4" prepend-icon="mdi-plus" variant="tonal" color="primary"
                     @click="showCreateDialog = true">
                     {{ tm('list.create') }}
@@ -1011,10 +1005,6 @@ export default {
                     this.showSnackbar(this.tm('messages.getEmbeddingModelListFailed'), 'error');
                     return [];
                 });
-        },
-
-        openUrl(url) {
-            window.open(url, '_blank');
         },
 
         // URL导入相关方法

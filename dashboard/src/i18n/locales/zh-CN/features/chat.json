@@ -87,7 +87,6 @@
     "fullscreen": "全屏模式",
     "exitFullscreen": "退出全屏",
     "reply": "引用回复",
-    "providerConfig": "模型配置",
     "toolsUsed": "已使用工具",
     "toolCallUsed": "已使用 {name} 工具",
     "pythonCodeAnalysis": "已使用 Python 代码分析"
@@ -109,6 +108,30 @@
     "delete": "删除分支",
     "confirmDelete": "确定要删除这个分支吗？此操作无法撤销。",
     "placeholder": "继续追问这段内容..."
+  },
+  "bots": {
+    "title": "机器人",
+    "loadFailed": "机器人列表加载失败",
+    "empty": "暂无机器人",
+    "mainSession": "用户聊天",
+    "localOnly": "仅本机",
+    "unnamedSession": "未命名会话",
+    "privateChat": "{platform}私聊",
+    "groupChat": "{platform}群聊",
+    "localNotice": "仅本机：这里的回复只留在本机，不会发出。",
+    "relayNotice": "回复会发到{platform}：{name}",
+    "modelByBot": "按机器人配置的模型回复",
+    "platforms": {
+      "lark": "飞书",
+      "feishu_employee": "飞书",
+      "dingtalk": "钉钉",
+      "wecom": "企业微信",
+      "wecom_ai_bot": "企业微信",
+      "weixin_oc": "微信",
+      "weixin_official_account": "微信公众号",
+      "telegram": "Telegram",
+      "other": "外部平台"
+    }
   },
   "conversation": {
     "loading": "正在加载会话",

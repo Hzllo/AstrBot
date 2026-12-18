@@ -87,7 +87,6 @@
     "fullscreen": "Fullscreen Mode",
     "exitFullscreen": "Exit Fullscreen",
     "reply": "Reply",
-    "providerConfig": "Model Configuration",
     "toolsUsed": "Tool Used",
     "toolCallUsed": "Used {name} tool",
     "pythonCodeAnalysis": "Python Code Analysis Used"
@@ -109,6 +108,30 @@
     "delete": "Delete thread",
     "confirmDelete": "Delete this thread? This action cannot be undone.",
     "placeholder": "Ask about this excerpt..."
+  },
+  "bots": {
+    "title": "Bots",
+    "loadFailed": "Failed to load bots",
+    "empty": "No bots yet",
+    "mainSession": "User chat",
+    "localOnly": "Local only",
+    "unnamedSession": "Unnamed session",
+    "privateChat": "{platform} private chat",
+    "groupChat": "{platform} group chat",
+    "localNotice": "Local only: replies here stay on this computer and are not sent anywhere.",
+    "relayNotice": "Replies will be sent to {platform}: {name}",
+    "modelByBot": "Replies with the bot's configured model",
+    "platforms": {
+      "lark": "Feishu",
+      "feishu_employee": "Feishu",
+      "dingtalk": "DingTalk",
+      "wecom": "WeCom",
+      "wecom_ai_bot": "WeCom",
+      "weixin_oc": "WeChat",
+      "weixin_official_account": "WeChat Official Account",
+      "telegram": "Telegram",
+      "other": "the external platform"
+    }
   },
   "conversation": {
     "loading": "Loading conversations",

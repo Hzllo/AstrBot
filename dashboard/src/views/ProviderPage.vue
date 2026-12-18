@@ -47,6 +47,7 @@
               :resolve-source-icon="resolveSourceIcon"
               :is-monochrome-source-icon="isMonochromeSourceIcon"
               :get-source-display-name="getSourceDisplayName"
+              :allow-add="selectedProviderType !== 'chat_completion'"
               @add-provider-source="selectedProviderType === 'chat_completion'
                 ? addProviderSource($event)
                 : addLegacyProvider($event)"
@@ -183,7 +184,7 @@
                     @toggle-provider-enable="toggleProviderEnable"
                     @test-provider="testProvider"
                     @delete-provider="deleteProvider"
-                    @add-model-provider="openModelAddDialog"
+                    :allow-add="false"
                   />
                 </section>
               </v-form>

@@ -4043,3 +4043,208 @@ test("initialization exposes a timed-out CLI page as an explicit retry without a
     false,
   );
 });
+
+test("session names come from granted reads and a failed lookup never stops the worker", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "haulbot-target-name-"));
+  const cli = join(dir, "fake-cli");
+  await writeFile(cli, "fake CLI is implemented by the injected runner");
+  await mkdir(join(dir, "cli"));
+  await writeFile(
+    join(dir, "cli", "config.json"),
+    JSON.stringify({
+      apps: [
+        { name: "employee-test", appId: "cli_1234567890abcdef", appSecret: "x" },
+      ],
+    }),
+  );
+  const calls = [];
+  const worker = new FeishuWorker(
+    () => {},
+    async (_command, args) => {
+      calls.push(args);
+      const ok = (data) => ({ ok: true, identity: "user", data });
+      let result;
+      if (args.includes("status"))
+        result = {
+          appId: "cli_1234567890abcdef",
+          identities: {
+            user: {
+              available: true,
+              openId: "ou_owner",
+              scope: REQUIRED_SCOPES.join(" "),
+            },
+          },
+        };
+      else if (args.includes("/open-apis/authen/v1/user_info"))
+        result = ok({ open_id: "ou_owner", tenant_key: "tenant", name: "Me" });
+      else if (args.includes("+chat-messages-list"))
+        result = ok({
+          messages: [
+            { message_id: "om_1", sender: { id: "ou_owner", name: "Me" } },
+            { message_id: "om_2", sender: { id: "ou_a", name: "Alex" } },
+          ],
+        });
+      else if (args.includes("/open-apis/im/v1/chats/oc_denied"))
+        throw Object.assign(new Error("failed"), {
+          code: "EXIT_1",
+          stderr: "Unauthorized: permission denied for this resource",
+        });
+      else assert.fail(`Unexpected CLI arguments: ${JSON.stringify(args)}`);
+      return { stdout: JSON.stringify(result), stderr: "" };
+    },
+  );
+  t.after(async () => {
+    worker.state?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await worker.configure({ cli_path: cli, data_dir: dir, profile: "employee-test" });
+  await worker.dispatch("auth.status", {});
+  assert.ok(worker.account);
+  worker.running = true;
+  const before = calls.length;
+  const status = worker.currentStatus;
+
+  assert.deepEqual(
+    await worker.dispatch("targets.name", { kind: "user", id: "ou_a" }),
+    { name: "Alex" },
+  );
+  assert.deepEqual(calls.at(-1).slice(0, 6), [
+    "im", "+chat-messages-list", "--as", "user", "--user-id", "ou_a",
+  ]);
+  assert.deepEqual(
+    await worker.dispatch("targets.name", { kind: "group", id: "oc_denied" }),
+    { name: "" },
+  );
+  assert.equal(worker.running, true);
+  assert.equal(worker.currentStatus, status);
+  assert.ok(worker.account);
+  // No contact API and no account re-check per name.
+  assert.equal(calls.length - before, 2);
+  assert.ok(!calls.flat().some((arg) => String(arg).includes("contact/v3")));
+});
+
+test("chat tools read any visible chat and send once per idempotency key", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "haulbot-chat-tools-"));
+  const cli = join(dir, "fake-cli");
+  await writeFile(cli, "fake CLI is implemented by the injected runner");
+  await mkdir(join(dir, "cli"));
+  await writeFile(
+    join(dir, "cli", "config.json"),
+    JSON.stringify({
+      apps: [
+        { name: "employee-test", appId: "cli_1234567890abcdef", appSecret: "x" },
+      ],
+    }),
+  );
+  const calls = [];
+  let authorized = true;
+  const worker = new FeishuWorker(
+    () => {},
+    async (_command, args, options) => {
+      calls.push({ args, input: options.input });
+      const ok = (data) => ({ ok: true, identity: "user", data });
+      let result;
+      if (args.includes("status"))
+        result = {
+          appId: "cli_1234567890abcdef",
+          identities: {
+            user: {
+              available: authorized,
+              openId: "ou_owner",
+              scope: REQUIRED_SCOPES.join(" "),
+            },
+          },
+        };
+      else if (args.includes("/open-apis/authen/v1/user_info"))
+        result = ok({ open_id: "ou_owner", tenant_key: "tenant", name: "Me" });
+      else if (args.includes("+chat-messages-list"))
+        result = ok({
+          messages: [
+            {
+              message_id: "om_1",
+              msg_type: "post",
+              create_time: "1765000000000",
+              sender: { id: "ou_a", name: "Alex" },
+              content:
+                'see ![Image](img_k1) and <file key="file_k2" name="plan.pdf"/>',
+            },
+            {
+              message_id: "om_2",
+              msg_type: "text",
+              deleted: true,
+              content: "gone",
+            },
+          ],
+          has_more: true,
+          page_token: "next",
+        });
+      else if (args.includes("+messages-send"))
+        result = ok({ message_id: "om_sent", chat_id: "oc_p2p" });
+      else assert.fail(`Unexpected CLI arguments: ${JSON.stringify(args)}`);
+      return { stdout: JSON.stringify(result), stderr: "" };
+    },
+  );
+  t.after(async () => {
+    worker.state?.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await worker.configure({ cli_path: cli, data_dir: dir, profile: "employee-test" });
+
+  const page = await worker.dispatch("tool.messages", {
+    user_id: "ou_a",
+    limit: 10,
+  });
+  assert.deepEqual(page, {
+    items: [
+      {
+        message_id: "om_1",
+        sender: "Alex",
+        time: "2025-12-06T05:46:40.000Z",
+        text: "see  and",
+        attachments: [
+          { type: "image", name: "" },
+          { type: "file", name: "plan.pdf" },
+        ],
+      },
+    ],
+    has_more: true,
+    page_token: "next",
+  });
+  const list = calls.find(({ args }) => args.includes("+chat-messages-list"));
+  assert.deepEqual(list.args.slice(0, 8), [
+    "im", "+chat-messages-list", "--as", "user", "--user-id", "ou_a",
+    "--page-size", "10",
+  ]);
+  for (const params of [{}, { chat_id: "oc_a", user_id: "ou_a" }])
+    await assert.rejects(worker.dispatch("tool.messages", params), {
+      code: "INVALID_TARGET",
+    });
+  await assert.rejects(
+    worker.dispatch("tool.messages", { chat_id: "oc_a", limit: 51 }),
+    { code: "INVALID_REQUEST" },
+  );
+
+  const send = { chat_id: "oc_any", text: "hello", idempotency_key: "k1" };
+  const sent = await worker.dispatch("tool.send", send);
+  assert.equal(sent.message_id, "om_sent");
+  assert.ok(sent.sent_at);
+  assert.equal(
+    (await worker.dispatch("tool.send", send)).message_id,
+    "om_sent",
+  );
+  const sends = calls.filter(({ args }) => args.includes("+messages-send"));
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].input, "hello");
+  assert.ok(sends[0].args.includes("k1") && sends[0].args.includes("oc_any"));
+  await assert.rejects(
+    worker.dispatch("tool.send", { ...send, text: "other" }),
+    { code: "IDEMPOTENCY_CONFLICT" },
+  );
+
+  authorized = false;
+  await assert.rejects(
+    worker.dispatch("tool.send", { ...send, idempotency_key: "k2" }),
+    { code: "AUTH_REQUIRED" },
+  );
+  assert.equal(worker.state.outbound("k2"), undefined);
+});

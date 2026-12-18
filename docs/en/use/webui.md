@@ -6,14 +6,15 @@ Overview no longer displays resource cards. **System Settings → About** retain
 
 ## Navigation and Previous Entry Points
 
-These paths use the current default sidebar. System contains Overview, Chat, Platforms, Connect Feishu, and Config, in that order. System functions contains only Providers, Extensions, and Data & Logs. Extension items still support collapsing, pinning, and grouping by plugin.
+These paths use the current default sidebar. System contains Overview, Chat, Custom workbench, Platforms, Connect Feishu, and Config, in that order. System functions contains only Providers, Extensions, and Data & Logs. Extension items still support collapsing, pinning, and grouping by plugin.
 
 | Previous entry point or name | Current entry point |
 | --- | --- |
 | Update AstrBot / update WebUI separately | Top-right menu → Update HaulBot → download the complete installer |
 | Welcome / Welcome page | Overview (the `/welcome` URL remains available) |
 | Top bar → Chat | Left sidebar → System → Chat (below Overview, above Platforms) |
-| Chat header → Bot | Chat sidebar → Bot below New chat; dual sidebars and mobile drawers retain their return controls |
+| Chat header → Bot; Chat sidebar → Bot | Chat sidebar → Back to home below New chat; dual sidebars and mobile drawers retain their return controls |
+| Chat sidebar → Model Configuration | Removed; models are provided centrally by TMS. The **Configure models** entry in the message box remains |
 | System → Providers, Extensions, Data & Logs | System functions → Providers, Extensions, Data & Logs |
 | Bots → Create bot → 飞书数字员工 → shared account authorization | System → Connect Feishu; no bot needs to be created or saved |
 | Providers → Add Provider → Agent Runner | Config → Select a profile → AI → `…` beside the AI heading → Change execution mode |
@@ -33,13 +34,19 @@ These paths use the current default sidebar. System contains Overview, Chat, Pla
 | Future Tasks / SubAgents | Future Tasks remains under Extensions; subagents are under Config → AI → Capabilities → Subagents |
 | New Long-term Memory entry | Extensions → Long-term Memory, below Future Tasks and above System Settings |
 | Long-term Memory → Filesystem → Team knowledge (dedicated list) | Long-term Memory → Filesystem → Shared resources (standard OpenViking directory) |
-| New virtual persona initialization | Overview → Initialize my virtual persona |
+| New virtual persona initialization | Connect Feishu → Initialize my virtual persona |
 
 Old log, trace, conversation, and statistics URLs still redirect to the corresponding tabs. Agent runners are now saved in each profile; they are no longer created as model providers. See [Agent Execution Mode](./agent-runner.md) for the setup steps.
 
+## Custom workbench {#custom-workbench}
+
+In local user chat, including sessions in the sidebar Bots group, ask the AI to write a small app with a page and scripts, such as a daily summary of a bot's group and private chats, or the number of unbooked orders in the last 3 days with a one-click booking button. The AI first previews the page in the chat workbench, then lists the manifest for you to confirm: its scripts, which button runs which script, which buttons write, which HaulBot tools the scripts call, and whether and how often it runs on a schedule. It saves only after you agree. Sessions on external platforms such as Feishu cannot create or save apps.
+
+Saved apps appear under **System → Custom workbench** and under **+ → New workbench** in the chat workbench, where you can rename or delete them; deleting removes the page, scripts, all data and the scheduled task. Pages run in a sandbox without network or local access. Scripts run on this computer, may call only the HaulBot tools listed in the manifest, and append dated data while keeping history. Write buttons ask for confirmation first. Scheduled apps appear in **Future tasks** and run their script directly, without the model.
+
 ## Initialize my virtual persona {#virtual-person-initialization}
 
-Use **Overview → Initialize my virtual persona** to read accessible chats, documents and meeting notes under your connected Feishu employee's existing authorization. HaulBot distills business topics, an evidenced profile and durable facts before creating persona, work knowledge base and long-term memory resources. Raw material remains evidence; individual messages are not imported as knowledge documents. Select the analysis model here. Long-term memory is written to the current TMS account's personal space on the remote Memory Brain, not stored on this device.
+Use **Connect Feishu → Initialize my virtual persona** to read accessible chats, documents and meeting notes under your connected Feishu employee's existing authorization. HaulBot distills business topics, an evidenced profile and durable facts before creating persona, work knowledge base and long-term memory resources. Raw material remains evidence; individual messages are not imported as knowledge documents. Select the analysis model here. Long-term memory is written to the current TMS account's personal space on the remote Memory Brain, not stored on this device.
 
 1. Under **Preparation**, check **Feishu employee connected** and the employee's name. If disconnected, select **View Feishu connection** and follow the [Feishu employee guide](./feishu-employee.md). A single chat model is selected automatically; with multiple models, choose one from the **Analysis model** dropdown. If none is available, use **Manage model providers** to add one. A Memory Brain that is not enabled or temporarily unreachable does not block starting. Select **Start initialization**.
 2. Progress shows **Collect materials, Understand and organize, Generate persona and work knowledge base, Save to Memory Brain**. Collection shows message, document and meeting-note counts; understanding shows a percentage once the total is known. Expand the initially collapsed **View processing details** to inspect **Discovered, Body read, Skipped, Failed** counts under **Original materials covered in this run**, issues and the time window. Document discovery combines search, cloud-space folders, team knowledge spaces and your personal document library before deduplicating and reading text. Counts describe raw material acquired in this run, not complete account history or the number of business topics. A few failures do not block other sources.
@@ -126,6 +133,7 @@ To replace the TOTP secret, you can do so in the TOTP management window, where y
 
 - Once two-factor authentication is enabled, modifying TOTP-related configurations requires verifying the current TOTP code to prevent unauthorized changes.
 - Changing the admin panel password will revoke all trusted devices.
+- After **Projects** and **Conversations**, the sidebar has a collapsible **Bots** group listing each bot. Its first entry, **User chat**, is the main session: it is handled as a private message to that bot with the bot's configuration profile, and replies stay on this computer. Below it are the bot's existing group and private chats. You can read their history, and when you type there the bot's reply is really sent to that Feishu chat; a notice above the input names the target chat, and your own text is not sent.
 - After selecting "Trust this device for 30 days" at login, the browser stores the trusted-device token in a cookie, while the database only keeps its hash and expiry time. Closing a private window, clearing cookies, or switching browsers requires verifying again; clearing cookies does not revoke the trusted records already stored on the server. The cookie carries the `Secure` flag, so access the WebUI over HTTPS (or `localhost`); otherwise the browser drops it and device trust does not take effect.
 
 ## ChatUI
@@ -136,7 +144,7 @@ Select **Chat** in the left sidebar's **System** menu, below **Overview** and ab
 
 The **Show Chat in the sidebar** option under **System Settings → Appearance** controls the dual-sidebar layout. When enabled, selecting **Chat** on desktop smoothly narrows the main navigation: labels fade out while icons and the logo move into the left rail, with the chat sidebar alongside it. The Chat icon becomes a **left arrow (Back to navigation)**. Select it to return to the previous page and restore the previous navigation width, or select any rail icon to navigate directly. The system settings button at the bottom of the rail is hidden in this mode; chat settings remain in the chat sidebar. Reduced-motion preferences disable the animation; narrow screens keep a single drawer.
 
-This option only changes the chat layout and how you return to the admin panel; **System → Chat** stays in the same location. When it is off, use **Bot** below **New chat** in the chat sidebar to return to the previous admin page. On mobile, open the chat drawer to return. The header no longer duplicates this action; switching neither creates a new conversation nor clears the current one. The embedded `/chatbox` view has no added admin entry.
+This option only changes the chat layout and how you return to the admin panel; **System → Chat** stays in the same location. When it is off, use **Back to home** below **New chat** in the chat sidebar to return to the previous admin page. On mobile, open the chat drawer to return. The header no longer duplicates this action; switching neither creates a new conversation nor clears the current one. The embedded `/chatbox` view has no added admin entry.
 
 ChatUI supports these common workflows:
 

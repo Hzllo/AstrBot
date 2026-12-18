@@ -283,7 +283,7 @@
     },
     "agent_computer_use": {
       "description": "Agent Computer Use",
-      "hint": "Allows the HaulBot to access and use your computer or an sandbox environment to perform more complex tasks. See: [Agent Sandbox Environment](https://docs.astrbot.app/en/use/astrbot-agent-sandbox.html).",
+      "hint": "Allows the HaulBot to access and use your computer or an sandbox environment to perform more complex tasks.",
       "provider_settings": {
         "computer_use_runtime": {
           "description": "Computer Use Runtime",
@@ -435,7 +435,7 @@
     },
     "proactive_capability": {
       "description": "Proactive Agent",
-      "hint": "HaulBot will wake up, run your tasks, and deliver the results to you. See [Proactive Agent](https://docs.astrbot.app/en/use/proactive-agent.html)",
+      "hint": "HaulBot will wake up, run your tasks, and deliver the results to you.",
       "provider_settings": {
         "proactive_capability": {
           "add_cron_tools": {
@@ -446,7 +446,7 @@
       }
     },
     "truncate_and_compress": {
-      "hint": "[Context Management](https://docs.astrbot.app/en/use/context-compress.html)",
+      "hint": "How HaulBot manages working memory.",
       "description": "Context Management Strategy",
       "agent": { "config": { "compression": {
         "max_turns": {
@@ -1136,7 +1136,7 @@
             },
             "emojis": {
               "description": "Emoji List (Unicode)",
-              "hint": "Telegram only supports a fixed reaction set, reference: [https://gist.github.com/Soulter/3f22c8e5f9c7e152e967e8bc28c97fc9](https://gist.github.com/Soulter/3f22c8e5f9c7e152e967e8bc28c97fc9)"
+              "hint": "Telegram only supports a fixed reaction set."
             }
           }
         },
@@ -2105,13 +2105,5 @@
         "hint": "When enabled, Coze manages conversation history. HaulBot's locally saved context will not take effect (read-only), and operations on HaulBot context will not apply. If disabled, HaulBot manages the context."
       }
     }
-  },
-  "help": {
-    "documentation": "Official Documentation",
-    "support": "Join Support Group",
-    "helpText": "Don't understand the configuration? See {documentation} or {support}.",
-    "helpPrefix": "Don't understand the configuration? See",
-    "helpMiddle": "or",
-    "helpSuffix": "."
   }
 }

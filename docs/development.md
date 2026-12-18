@@ -16,6 +16,8 @@ This repository owns the Python core and `dashboard/` WebUI. The separate [HaulB
 
 Desktop normally fetches `https://github.com/Hzllo/AstrBot.git`, resolves product `master` once at build start and uses that exact commit for the entire build. It builds this repository's WebUI and packages this core with its runtime. The installer and matching source archives record both Core and Desktop commits. Core and Desktop synchronize with their own upstream repositories independently.
 
+The WebUI build reads `VITE_HAULBOT_HIDDEN_PLATFORM_TYPES`, a comma-separated list of bot platform types hidden when creating a bot. When it is unset, `qq_official`, `qq_official_webhook`, `aiocqhttp`, `discord`, `misskey`, `slack`, `line`, `satori`, `kook` and `mattermost` are hidden; an empty value hides none. Existing bots of hidden types keep loading, editing and running. Desktop passes the variable in the environment of its WebUI build step, for example `VITE_HAULBOT_HIDDEN_PLATFORM_TYPES=discord,slack`.
+
 An explicit `ASTRBOT_SOURCE_DIR` in Desktop is a deliberate local-source override, not a required sibling checkout. Desktop's own development guide defines its clean-source and source-identity checks. Editing files inside Desktop's ignored `vendor/` directory is not how product changes are maintained.
 
 Keep the technical `astrbot` Python namespace, plugin declarations, API routes, configuration keys and Desktop Bridge contracts unless a requirement explicitly changes them. Product-facing labels use HaulBot; attribution and license references keep the original project names. Packaged data lives in `~/.haulbot` without automatic migration of official `~/.astrbot` data.

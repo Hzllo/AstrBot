@@ -135,7 +135,9 @@ async def test_retrieval_query_leads_with_the_current_line_and_stays_short(adapt
     query = event.get_extra(RETRIEVAL_QUERY_EXTRA)
     lines = query.split("\n")
     assert lines[0].startswith("Colleague: Line 2") and lines[1] == "群聊：Ops group"
-    assert lines[2].startswith("Colleague: Line 1") and lines[3].startswith("Colleague: Line 0")
+    assert lines[2].startswith("Colleague: Line 1") and lines[3].startswith(
+        "Colleague: Line 0"
+    )
     assert len(lines[0]) <= 400 and all(len(line) <= 150 for line in lines[1:])
     assert len(query) <= 500
     nameless = adapter.create_inbound_event(
@@ -165,7 +167,11 @@ def test_retrieval_query_keeps_most_of_a_long_current_line(adapter):
     query = "Colleague: " + "y" * 389
     assert event.get_extra(RETRIEVAL_QUERY_EXTRA) == query + "\n群聊：Ops group"
     later = adapter.create_inbound_event(
-        inbound(message_id="later", chat_name="Ops group", content=json.dumps({"text": "ok"}))
+        inbound(
+            message_id="later",
+            chat_name="Ops group",
+            content=json.dumps({"text": "ok"}),
+        )
     )
     context = later.get_extra(RETRIEVAL_QUERY_EXTRA).split("\n")[2:]
     # Earlier lines are context: each is cut to 150 characters.
@@ -178,7 +184,9 @@ def test_recent_lines_keep_only_the_latest_sessions(adapter, monkeypatch):
 
     monkeypatch.setattr(module, "RECENT_SESSIONS", 3)
     for index in range(5):
-        adapter.create_inbound_event(inbound(message_id=f"s{index}", thread_id=f"t{index}"))
+        adapter.create_inbound_event(
+            inbound(message_id=f"s{index}", thread_id=f"t{index}")
+        )
     assert len(adapter._recent) == 3
     assert [key.rsplit("/", 1)[1] for key in adapter._recent] == ["t2", "t3", "t4"]
 
@@ -187,7 +195,11 @@ def test_recent_lines_keep_only_the_latest_sessions(adapter, monkeypatch):
 @pytest.mark.parametrize(
     "platform, settings, expected",
     [
-        ("feishu_employee", {}, "<system_reminder>发言人：Colleague\n群聊：Ops group</system_reminder>"),
+        (
+            "feishu_employee",
+            {},
+            "<system_reminder>发言人：Colleague\n群聊：Ops group</system_reminder>",
+        ),
         ("feishu_employee", {"identifier": True, "group_name_display": True}, None),
         ("aiocqhttp", {}, None),
     ],
@@ -1310,3 +1322,226 @@ async def test_worker_initialization_preserves_document_body_above_one_megabyte(
         assert len(page["items"][0]["text"]) == 2 * 1024 * 1024
     finally:
         await client.close()
+
+
+def tool_event(platform, chatui=False):
+    extras = {"chatui_origin": True} if chatui else {}
+    return SimpleNamespace(
+        get_platform_name=lambda: platform,
+        get_extra=lambda key, default=None: extras.get(key, default),
+        unified_msg_origin=f"{platform}:FriendMessage:session",
+        message_obj=SimpleNamespace(message_id="turn"),
+    )
+
+
+def webchat_event(payload):
+    """Build an event the way the ChatUI queue does, with a dashboard payload."""
+    from astrbot.core.platform import AstrBotMessage, MessageMember, MessageType
+    from astrbot.core.platform.platform_metadata import PlatformMetadata
+    from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
+
+    adapter = SimpleNamespace(
+        metadata=PlatformMetadata(name="webchat", description="", id="webchat")
+    )
+    adapter.meta = lambda: adapter.metadata
+    message = AstrBotMessage()
+    message.type = MessageType.FRIEND_MESSAGE
+    message.self_id = "webchat"
+    message.sender = MessageMember("owner", "owner")
+    message.session_id = "webchat!owner!cid"
+    message.message_id = "turn"
+    message.message = []
+    message.message_str = "hi"
+    message.raw_message = ("owner", "cid", payload)
+    return WebChatAdapter.create_event(adapter, message)
+
+
+@pytest.mark.asyncio
+async def test_feishu_tools_run_only_in_local_chat(adapter):
+    from astrbot.builtin_stars.haulbot_feishu_employee.main import Main
+    from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
+    from astrbot.core.platform.message_session import MessageSession
+    from astrbot.core.platform.platform_metadata import PlatformMetadata
+
+    plugin = Main(SimpleNamespace())
+    plugin.connection = adapter.connection
+    adapter.connection.ensure_started = AsyncMock()
+    worker = adapter.connection.worker.request
+    calls = (
+        lambda event: plugin.feishu_search_targets(event, "group", "Ops"),
+        lambda event: plugin.feishu_read_messages(event, chat_id="oc_chat"),
+        lambda event: plugin.feishu_send_message(event, "hi", user_id="ou_x"),
+    )
+    chatui = webchat_event({"_chatui_origin": True})
+    group = "研发群:GroupMessage:tenant/ou_self/oc_group/"
+    rejected = [
+        # Messages arriving from Feishu, whatever platform name they carry.
+        tool_event("feishu_employee"),
+        tool_event("lark"),
+        tool_event("webchat"),
+        # API-key callers of the WebChat queue.
+        webchat_event({"_chatui_origin": False}),
+        webchat_event({}),
+        # Scheduled, background and plugin wakeups, even started from ChatUI.
+        *(
+            AgentWakeupEvent(
+                context=SimpleNamespace(),
+                session=MessageSession.from_str(group),
+                platform_meta=PlatformMetadata(
+                    id="研发群", name="feishu_employee", description=""
+                ),
+                prompt="wake",
+                source=source,
+                source_event=chatui,
+            )
+            for source in ("cron", "background_task", "plugin")
+        ),
+    ]
+    for event in rejected:
+        for call in calls:
+            assert await call(event) == "该能力仅在本机 HaulBot 聊天中可用"
+    worker.assert_not_awaited()
+
+    main_session = webchat_event(
+        {
+            "_chatui_origin": True,
+            "_bot_umo": "研发群:FriendMessage:研发群!owner!sid",
+        }
+    )
+    existing = webchat_event({"_chatui_origin": True, "_bot_umo": group})
+    assert existing.unified_msg_origin == group
+    assert existing.get_message_type().value == "GroupMessage"
+    worker.return_value = {"message_id": "om_1", "sent_at": "now"}
+    for event in (chatui, main_session, existing):
+        assert json.loads(
+            await plugin.feishu_send_message(event, "hi", user_id="ou_x")
+        ) == {"message_id": "om_1", "sent_at": "now"}
+    await plugin.feishu_send_message(tool_event("webchat", True), "hi", user_id="ou_x")
+    await plugin.feishu_send_message(tool_event("webchat", True), "hi", user_id="ou_x")
+    first, second = (call.args for call in worker.await_args_list[-2:])
+    assert first[0] == "tool.send" and first == second
+    assert first[1]["idempotency_key"] and first[1]["text"] == "hi"
+
+    await plugin.feishu_read_messages(
+        tool_event("webchat", True), chat_id="oc_c", limit=5
+    )
+    assert worker.await_args.args == (
+        "tool.messages",
+        {"chat_id": "oc_c", "user_id": "", "limit": 5, "page_token": ""},
+    )
+    worker.side_effect = WorkerError("expired", code="AUTH_REQUIRED")
+    assert "未授权" in await plugin.feishu_search_targets(
+        tool_event("webchat", True), "user", "Alex"
+    )
+    adapter.connection._closed = True
+    assert "连接不可用" in await plugin.feishu_read_messages(
+        tool_event("webchat", True), chat_id="oc_c"
+    )
+
+
+@pytest.mark.asyncio
+async def test_feishu_send_reports_uncertain_delivery(adapter):
+    from astrbot.builtin_stars.haulbot_feishu_employee.main import (
+        TOOL_ERRORS,
+        TOOL_FAILED,
+        Main,
+    )
+
+    plugin = Main(SimpleNamespace())
+    plugin.connection = adapter.connection
+    adapter.connection.ensure_started = AsyncMock()
+    worker = adapter.connection.worker.request
+    event = tool_event("webchat", True)
+    uncertain = TOOL_ERRORS["DELIVERY_UNCERTAIN"]
+    timed_out = WorkerError("timed out", code="WORKER_FAILED")
+    timed_out.__cause__ = TimeoutError()
+    for outcome in (
+        WorkerError("slow", code="PROCESS_TIMEOUT"),
+        WorkerError("no id", code="DELIVERY_UNCERTAIN"),
+        timed_out,
+        TimeoutError(),
+    ):
+        worker.side_effect = outcome
+        assert await plugin.feishu_send_message(event, "hi", user_id="ou_x") == (
+            uncertain
+        )
+    worker.side_effect = None
+    worker.return_value = {"sent_at": "now"}
+    assert await plugin.feishu_send_message(event, "hi", user_id="ou_x") == uncertain
+    # Reading has no side effect, so a timeout keeps the generic retry advice.
+    worker.side_effect = WorkerError("slow", code="PROCESS_TIMEOUT")
+    assert await plugin.feishu_read_messages(event, chat_id="oc_c") == TOOL_FAILED
+
+
+def test_native_feishu_bots_use_the_connected_app_secret(adapter, monkeypatch):
+    from astrbot.core.platform.sources.lark import shared_app
+    from astrbot.dashboard.services.config_service import BotConfigService
+
+    connection = adapter.connection
+    app_id = "cli_0123456789abcdef"
+    cli_config = connection.data_dir / "cli" / "config.json"
+    cli_config.parent.mkdir(parents=True)
+
+    def bind(app):
+        cli_config.write_text(
+            json.dumps({"apps": [{"name": connection.profile, "appId": app}]})
+        )
+
+    bind(app_id)
+    connection._save_native_app({"app_id": app_id, "app_secret": "secret-1"})
+    if sys.platform != "win32":
+        assert connection.native_app_path.stat().st_mode & 0o777 == 0o600
+    assert connection.native_app_credentials() == {
+        "app_id": app_id,
+        "app_secret": "secret-1",
+    }
+
+    monkeypatch.setattr(shared_app, "_provider", connection.native_app_credentials)
+    service = object.__new__(BotConfigService)
+    service.config = {"platform": []}
+    lark = {"id": "lark", "type": "lark", "feishu_connection": True, "app_secret": "x"}
+    # The bot keeps only the app ID; the secret is resolved when it starts.
+    saved = service._validate_bot_config(lark)
+    assert saved["app_id"] == app_id and saved["app_secret"] == ""
+    assert shared_app.resolve_bot_credentials(saved)["app_secret"] == "secret-1"
+    # One connection backs one native bot; a second one is refused clearly.
+    service.config = {"platform": [{**saved, "id": "lark"}]}
+    with pytest.raises(ValueError, match="一个飞书连接只能创建一个"):
+        service._validate_bot_config({**lark, "id": "lark-2"})
+    assert service._validate_bot_config(lark)["app_id"] == app_id
+    service.config = {"platform": []}
+    # Bots configured with their own app keep working unchanged.
+    own = {"id": "own", "type": "lark", "app_id": "cli_x", "app_secret": "own"}
+    assert service._validate_bot_config(own) == own
+
+    # Rebinding to another app or disconnecting invalidates and clears the copy.
+    bind("cli_fedcba9876543210")
+    with pytest.raises(ValueError, match="凭据已失效"):
+        shared_app.resolve_bot_credentials(saved)
+    assert not connection.native_app_path.exists()
+    with pytest.raises(ValueError, match="连接飞书"):
+        service._validate_bot_config(lark)
+    bind(app_id)
+    connection._save_native_app({"app_id": app_id, "app_secret": "secret-1"})
+    cli_config.unlink()
+    assert connection.native_app_credentials() is None
+    assert not connection.native_app_path.exists()
+
+    monkeypatch.setattr(shared_app, "_provider", None)
+    with pytest.raises(ValueError, match="凭据已失效"):
+        shared_app.resolve_bot_credentials(saved)
+
+
+@pytest.mark.asyncio
+async def test_native_feishu_bot_reports_invalid_credentials_when_started(monkeypatch):
+    from astrbot.core.platform.sources.lark import shared_app
+    from astrbot.core.platform.sources.lark.lark_adapter import LarkPlatformAdapter
+
+    monkeypatch.setattr(shared_app, "_provider", None)
+    bot = LarkPlatformAdapter(
+        {"id": "lark", "type": "lark", "feishu_connection": True, "app_id": "cli_a"},
+        {},
+        asyncio.Queue(),
+    )
+    with pytest.raises(RuntimeError, match="凭据已失效"):
+        await bot.run()

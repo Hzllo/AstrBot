@@ -1295,8 +1295,8 @@ async def test_md5_login_failure_includes_upgrade_faq_hint(
         assert data["message"].startswith("Incorrect username or password.")
         failed_login_sleep.assert_awaited_once_with(3)
         assert "用户名或密码错误" in data["message"]
-        assert "https://docs.astrbot.app/en/faq.html" in data["message"]
-        assert "https://docs.astrbot.app/faq.html" in data["message"]
+        assert "请重置密码后再试" in data["message"]
+        assert "astrbot.app" not in data["message"]
     finally:
         await _restore_dashboard_password_state(
             core_lifecycle_td,

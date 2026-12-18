@@ -17,14 +17,6 @@
     "import": "Импорт",
     "validate": "Проверить"
   },
-  "help": {
-    "documentation": "Документация",
-    "support": "Поддержка",
-    "helpText": "Нужна помощь? См. {documentation} или обратитесь в {support}.",
-    "helpPrefix": "Нужна помощь? См.",
-    "helpMiddle": "или обратитесь в",
-    "helpSuffix": "."
-  },
   "messages": {
     "configApplied": "Настройки применены образно. Нажмите «Сохранить» для окончательной записи.",
     "configApplyError": "Ошибка применения: некорректный формат JSON.",

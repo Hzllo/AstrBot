@@ -87,27 +87,6 @@
 
         <button
           v-if="isSidebarCollapsed"
-          class="new-chat-btn sidebar-provider-btn icon-only chat-sidebar-rail-btn"
-          :class="{ 'sidebar-workspace-btn--active': isProviderWorkspace }"
-          type="button"
-          :title="tm('actions.providerConfig')"
-          @click="openProviderWorkspace()"
-        >
-          <Box :size="18" class="sidebar-action-icon" />
-        </button>
-        <v-btn
-          v-else
-          class="new-chat-btn sidebar-provider-btn"
-          :class="{ 'sidebar-workspace-btn--active': isProviderWorkspace }"
-          variant="text"
-          @click="openProviderWorkspace()"
-        >
-          <Box :size="18" class="sidebar-action-icon mr-2" />
-          <span>{{ tm("actions.providerConfig") }}</span>
-        </v-btn>
-
-        <button
-          v-if="isSidebarCollapsed"
           class="new-chat-btn icon-only chat-sidebar-rail-btn"
           type="button"
           :title="tm('actions.newChat')"
@@ -125,13 +104,13 @@
           :class="{ 'icon-only': isSidebarCollapsed }"
           variant="text"
           :icon="isSidebarCollapsed"
-          :aria-label="t('core.navigation.botMode')"
+          :aria-label="t('core.navigation.backToHome')"
           @click="backToNavigation"
         >
-          <v-icon size="18" :class="['sidebar-action-icon', { 'mr-2': !isSidebarCollapsed }]">mdi-robot</v-icon>
-          <span v-if="!isSidebarCollapsed">{{ t('core.navigation.botMode') }}</span>
+          <v-icon size="18" :class="['sidebar-action-icon', { 'mr-2': !isSidebarCollapsed }]">mdi-home-outline</v-icon>
+          <span v-if="!isSidebarCollapsed">{{ t('core.navigation.backToHome') }}</span>
           <v-tooltip v-if="isSidebarCollapsed" activator="parent" location="right"
-            :text="t('core.navigation.botMode')" :open-delay="0" />
+            :text="t('core.navigation.backToHome')" :open-delay="0" />
         </v-btn>
       </div>
 
@@ -239,6 +218,92 @@
             :loading="sessionsPagination.loading"
             @retry="getSessions(sessionsPagination.append)"
           />
+        </section>
+
+        <section class="sidebar-section session-list">
+          <div class="sidebar-section-header">
+            <button
+              type="button"
+              class="session-section-toggle"
+              :aria-expanded="botsExpanded"
+              @click="botsExpanded = !botsExpanded"
+            >
+              <span>{{ tm("bots.title") }}</span>
+              <ChevronDown
+                v-if="botsExpanded"
+                class="expanded-chevron"
+                :size="16"
+                aria-hidden="true"
+              />
+              <ChevronRight v-else :size="16" aria-hidden="true" />
+            </button>
+          </div>
+          <template v-if="botsExpanded">
+            <template v-for="bot in bots" :key="bot.bot_id">
+              <div class="bot-header">
+                <button
+                  type="button"
+                  class="session-section-toggle"
+                  :aria-expanded="!collapsedBots[bot.bot_id]"
+                  @click="collapsedBots[bot.bot_id] = !collapsedBots[bot.bot_id]"
+                >
+                  <Bot :size="16" class="bot-header-icon" aria-hidden="true" />
+                  <span>{{ botLabel(bot) }}</span>
+                  <ChevronRight
+                    v-if="collapsedBots[bot.bot_id]"
+                    :size="16"
+                    aria-hidden="true"
+                  />
+                  <ChevronDown
+                    v-else
+                    class="expanded-chevron"
+                    :size="16"
+                    aria-hidden="true"
+                  />
+                </button>
+              </div>
+              <template v-if="!collapsedBots[bot.bot_id]">
+                <div
+                  v-for="item in botSidebarItems(bot)"
+                  :key="item.sessionId"
+                  class="session-item bot-session-item"
+                  :class="{
+                    active:
+                      !isProviderWorkspace &&
+                      !isOnboardingWorkspace &&
+                      currSessionId === item.sessionId,
+                    running: isSessionRunning(item.sessionId),
+                  }"
+                  role="button"
+                  tabindex="0"
+                  @click="selectSession(item.sessionId)"
+                  @keydown.enter="selectSession(item.sessionId)"
+                  @keydown.space.prevent="selectSession(item.sessionId)"
+                >
+                  <span class="session-title">{{ item.name }}</span>
+                  <span v-if="!item.relay" class="bot-session-tag">{{
+                    tm("bots.localOnly")
+                  }}</span>
+                  <v-progress-circular
+                    v-if="isSessionRunning(item.sessionId)"
+                    class="session-progress"
+                    indeterminate
+                    size="16"
+                    width="2"
+                  />
+                </div>
+              </template>
+            </template>
+            <div v-if="botsLoaded && !botsError && !bots.length" class="bot-empty">
+              {{ tm("bots.empty") }}
+            </div>
+            <ChatLoadError
+              v-if="botsError"
+              :message="tm('bots.loadFailed')"
+              :loading="false"
+              @retry="loadBots"
+            />
+          </template>
         </section>
       </div>
 
@@ -510,6 +575,25 @@
               aria-hidden="true"
             />
           </button>
+          <div v-if="currentBotSession">
+            <v-alert
+              class="bot-session-notice"
+              :class="{ 'bot-session-notice--relay': currentBotSession.relay }"
+              density="compact"
+              variant="tonal"
+              :type="currentBotSession.relay ? 'warning' : 'info'"
+              role="status"
+            >
+              {{
+                currentBotSession.relay
+                  ? tm("bots.relayNotice", {
+                      name: currentBotSession.name,
+                      platform: currentBotSession.platform,
+                    })
+                  : tm("bots.localNotice")
+              }}
+            </v-alert>
+          </div>
           <ChatInput
             ref="inputRef"
             v-model:prompt="draft"
@@ -690,10 +774,10 @@ import { useDisplay } from "vuetify";
 import { isAxiosError } from "axios";
 import {
   ArrowDown,
+  Bot,
   ChevronLeft,
   ChevronDown,
   ChevronRight,
-  Box,
   PanelLeft,
   PanelRightOpen,
   Pencil,
@@ -701,7 +785,7 @@ import {
   SquarePen,
   Trash2,
 } from "@lucide/vue";
-import { chatApi, providerApi } from "@/api/v1";
+import { chatApi, providerApi, type ChatBot } from "@/api/v1";
 import ChatSettingsDialog from "@/components/chat/ChatSettingsDialog.vue";
 import ChatToolbarContext from "@/components/chat/ChatToolbarContext.vue";
 import ProjectDialog, {
@@ -1106,20 +1190,101 @@ const currentSession = computed(
 const sessionProject = computed(() =>
   currSessionId.value ? sessionProjects[currSessionId.value] : null,
 );
+const bots = ref<ChatBot[]>([]);
+const botsExpanded = ref(true);
+const botsLoaded = ref(false);
+const botsError = ref(false);
+const collapsedBots = reactive<Record<string, boolean>>({});
+
+interface BotSidebarItem {
+  sessionId: string;
+  name: string;
+  botName: string;
+  relay: boolean;
+  platform: string;
+}
+
+const KNOWN_BOT_PLATFORMS = new Set([
+  "lark",
+  "feishu_employee",
+  "dingtalk",
+  "wecom",
+  "wecom_ai_bot",
+  "weixin_oc",
+  "weixin_official_account",
+  "telegram",
+]);
+
+// Same label as the bot management page: its name, or its ID when it has none.
+function botLabel(bot: ChatBot) {
+  return bot.name || bot.bot_id;
+}
+
+function botSidebarItems(bot: ChatBot): BotSidebarItem[] {
+  const botName = botLabel(bot);
+  const platform = tm(
+    `bots.platforms.${KNOWN_BOT_PLATFORMS.has(bot.type) ? bot.type : "other"}`,
+  );
+  return [
+    {
+      sessionId: bot.main_session_id,
+      name: tm("bots.mainSession"),
+      botName,
+      relay: false,
+      platform,
+    },
+    ...bot.sessions.map((session) => ({
+      sessionId: session.session_id,
+      // Unnamed sessions say what kind of chat they are, never an ID.
+      name:
+        session.name ||
+        tm(session.is_group ? "bots.groupChat" : "bots.privateChat", { platform }),
+      botName,
+      relay: true,
+      platform,
+    })),
+  ];
+}
+
+
+const currentBotSession = computed(() => {
+  for (const bot of bots.value) {
+    const item = botSidebarItems(bot).find(
+      (entry) => entry.sessionId === currSessionId.value,
+    );
+    if (item) return item;
+  }
+  return null;
+});
+
+// Bot sessions answer with the bot's own model; the header hides the picker.
+watch(
+  () => Boolean(currentBotSession.value),
+  (botSession) => {
+    chatHeader.botSession = botSession;
+  },
+  { immediate: true },
+);
+
 const sidebarSessions = computed(() => {
   const current = currentSession.value;
+  // Bot sessions are listed only in the Bots group.
   if (
     current &&
     !sessionProject.value &&
+    current.platform_id === "webchat" &&
     !sessions.value.some((session) => session.session_id === current.session_id)
   ) {
     return [current, ...sessions.value];
   }
   return sessions.value;
 });
-const currentSessionTitle = computed(() =>
-  currentSession.value ? sessionTitle(currentSession.value) : "",
-);
+const currentSessionTitle = computed(() => {
+  if (currentBotSession.value) {
+    return `${currentBotSession.value.botName} · ${currentBotSession.value.name}`;
+  }
+  return currentSession.value ? sessionTitle(currentSession.value) : "";
+});
 const selectedProject = computed(
   () =>
     projects.value.find(
@@ -1383,7 +1548,12 @@ onMounted(async () => {
 
   loadingSessions.value = true;
   try {
-    await Promise.all([getSessions(), getProjects(), loadTokenProviders()]);
+    await Promise.all([
+      getSessions(),
+      getProjects(),
+      loadTokenProviders(),
+      loadBots(),
+    ]);
     const sessionId = routeSessionId.value;
     if (sessionId && sessionId !== currSessionId.value) {
       await selectSession(sessionId, false);
@@ -1404,6 +1574,7 @@ onBeforeUnmount(() => {
   }
   chatHeader.CLEAR_CONTEXT();
   cleanupMediaCache();
+  if (botNameTimer !== null) clearTimeout(botNameTimer);
 });
 
 watch(
@@ -1738,6 +1909,44 @@ watch(projectDialogOpen, (open) => {
     savingProject.value = false;
   }
 });
+
+// Names looked up in the background show up on a few spaced re-lists
+// (lookups time out after 15s), instead of waiting for a manual refresh.
+const BOT_NAME_RETRY_MS = 4000;
+const BOT_NAME_RETRIES = 4;
+let botNameRetries = 0;
+let botNameTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function loadBots() {
+  botsError.value = false;
+  if (botNameTimer !== null) {
+    clearTimeout(botNameTimer);
+    botNameTimer = null;
+  }
+  try {
+    const response = await chatApi.listBots();
+    if (response.data.status !== "ok") {
+      throw new Error(response.data.message || "Failed to load bots");
+    }
+    bots.value = response.data.data || [];
+    const pending = bots.value.some((bot) =>
+      bot.sessions.some((session) => session.name_pending),
+    );
+    if (!pending) botNameRetries = 0;
+    else if (botNameRetries < BOT_NAME_RETRIES) {
+      botNameRetries += 1;
+      botNameTimer = setTimeout(() => {
+        botNameTimer = null;
+        void loadBots();
+      }, BOT_NAME_RETRY_MS);
+    }
+  } catch (err) {
+    botsError.value = true;
+    console.error(err);
+  } finally {
+    botsLoaded.value = true;
+  }
+}
 
 async function selectSession(sessionId: string, pushRoute = true) {
   selectedProjectId.value = null;
@@ -2373,6 +2582,9 @@ async function stopCurrentSession() {
   --chat-border: #f2f2f2;
   --chat-muted: rgba(var(--v-theme-on-surface), 0.62);
   --chat-section-label: rgba(var(--v-theme-on-surface), 0.48);
+  /* Level-1 sidebar group band (项目 / 对话 / 机器人). */
+  --chat-group-bg: rgba(var(--v-theme-on-surface), 0.06);
+  --chat-group-text: rgba(var(--v-theme-on-surface), 0.87);
   --chat-content-width: 76%;
   --chat-content-max-width: 760px;
   /* Containing block for right panels positioned inside the chat area. */
@@ -2402,6 +2614,8 @@ async function stopCurrentSession() {
   --chat-page-bg: rgb(var(--v-theme-background));
   --chat-border: rgba(255, 255, 255, 0.1);
   --chat-section-label: rgba(255, 255, 255, 0.5);
+  --chat-group-bg: rgba(255, 255, 255, 0.07);
+  --chat-group-text: rgba(255, 255, 255, 0.9);
 }
 
 .chat-ui.is-dark .chat-sidebar {
@@ -2729,10 +2943,6 @@ async function stopCurrentSession() {
   margin-bottom: 2px;
 }
 
-.sidebar-provider-btn {
-  margin-bottom: 2px;
-}
-
 .new-chat-btn:not(.icon-only),
 .settings-btn:not(.icon-only) {
   padding-inline: 10px;
@@ -2772,39 +2982,39 @@ async function stopCurrentSession() {
   background: var(--chat-session-active-bg);
 }
 
-.sidebar-workspace-btn--active {
-  background: var(--chat-session-active-bg);
-  color: rgb(var(--v-theme-on-surface));
-}
-
 .sidebar-content {
   flex: 1;
   overflow-y: auto;
   padding: 2px 16px 12px;
   display: flex;
   flex-direction: column;
-  gap: 0;
+  gap: 12px;
 }
 
 .sidebar-section {
   flex: 0 0 auto;
 }
 
+/* Level 1: group band. */
 .sidebar-section-header {
-  min-height: 24px;
+  min-height: 32px;
   display: flex;
   align-items: center;
+  margin-bottom: 2px;
   padding: 0 10px;
-  color: var(--chat-section-label);
-  font-size: 12px;
-  font-weight: 500;
+  border-radius: var(--astrbot-radius-navigation);
+  background: var(--chat-group-bg);
+  color: var(--chat-group-text);
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .session-section-toggle {
+  flex: 1;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 36px;
+  min-height: 32px;
   color: inherit;
   font: inherit;
   cursor: pointer;
@@ -2863,6 +3073,111 @@ async function stopCurrentSession() {
 .session-item:hover,
 .session-item:focus-within {
   padding-right: 56px;
+}
+
+/* Level 2: a bot. No band; full-strength text with an icon. */
+.bot-header {
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  margin-top: 2px;
+  color: rgb(var(--v-theme-on-surface));
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.bot-header .session-section-toggle {
+  gap: 8px;
+  padding: 0 10px;
+  border-radius: var(--astrbot-radius-navigation);
+}
+
+.bot-header .session-section-toggle:hover {
+  background: var(--chat-session-active-bg);
+}
+
+.bot-header-icon {
+  flex: 0 0 auto;
+  color: var(--chat-muted);
+}
+
+/* Level 3: a bot's sessions, 12px further in than the bot name. */
+.bot-session-item {
+  padding-left: 46px;
+}
+
+.bot-session-item .session-title {
+  font-size: 13px;
+  font-weight: 400;
+  color: rgba(var(--v-theme-on-surface), 0.7);
+}
+
+/* Guide line under the bot icon ties a bot's sessions to it. */
+.bot-session-item::before {
+  content: "";
+  position: absolute;
+  left: 17.5px;
+  top: -1px;
+  bottom: -1px;
+  width: 1px;
+  background: rgba(var(--v-theme-on-surface), 0.16);
+}
+
+.bot-session-item.active::before {
+  width: 2px;
+  left: 17px;
+  background: rgb(var(--v-theme-primary));
+}
+
+.bot-session-item.active .session-title {
+  color: rgb(var(--v-theme-on-surface));
+  font-weight: 500;
+}
+
+.bot-session-tag {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--chat-muted);
+}
+
+.bot-empty {
+  padding: 4px 10px;
+  font-size: 12px;
+  color: var(--chat-section-label);
+}
+
+/* Same box as the chat input's .input-container; opaque so scrolled
+   messages never show through; neutral text for contrast. */
+.bot-session-notice {
+  position: relative;
+  z-index: 1;
+  width: var(--chat-content-width, 76%);
+  max-width: var(--chat-content-max-width, 760px);
+  margin: 0 auto 8px;
+  padding: 8px 14px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  background: var(--chat-page-bg);
+  font-size: 13px;
+  line-height: 20px;
+  pointer-events: auto;
+}
+
+.bot-session-notice :deep(.v-alert__content) {
+  color: rgba(var(--v-theme-on-surface), 0.87);
+}
+
+.chat-ui:not(.is-dark) .bot-session-notice :deep(.v-alert__prepend) {
+  color: rgba(var(--v-theme-on-surface), 0.7);
+}
+
+/* Same breakpoint as ChatInput, whose narrow .input-area adds the 8px gap. */
+@media (max-width: 768px) {
+  .bot-session-notice {
+    width: calc(100% - 20px);
+    max-width: 100%;
+    margin-bottom: 0;
+  }
 }
 
 .session-title {
@@ -3246,6 +3561,7 @@ kbd {
   }
 
   .messages-list-shell,
+  .bot-session-notice,
   .composer-shell :deep(.input-container) {
     transition:
       width 320ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -3255,6 +3571,7 @@ kbd {
 
 @media (prefers-reduced-motion: reduce) {
   .messages-list-shell,
+  .bot-session-notice,
   .composer-shell :deep(.input-container) {
     transition: none;
   }

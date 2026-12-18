@@ -37,7 +37,7 @@ function canonicalConfig(config) {
 
 function addForm({ validate = async (config) => ({ data: {
   status: "ok", data: { config: canonicalConfig(config) },
-} }) } = {}) {
+} }), nativeAppReady = true } = {}) {
   const calls = [];
   const program = componentScript("../src/components/platform/AddNewPlatform.vue");
   const script = program.statements
@@ -52,6 +52,10 @@ function addForm({ validate = async (config) => ({ data: {
     ConfigProfileDrawer: {}, PlatformRegistrationAction: {}, FeishuEmployeeSettings: {}, UmoSelector: {},
     getPlatformDescription: () => "",
     pluginExtensionApi: {
+      get: async (path) => {
+        calls.push(["account", path]);
+        return { data: { status: "ok", data: { native_app_ready: nativeAppReady } } };
+      },
       post: async (path, config) => {
         calls.push(["validate", path, structuredClone(config)]);
         return validate(config);
@@ -75,6 +79,7 @@ function addForm({ validate = async (config) => ({ data: {
       lark: { id: "custom-lark", type: "lark", enable: false },
     } } } } },
     $route: { path: "/platforms" },
+    $router: { push: async (to) => calls.push(["route", to]) },
     $emit: (...args) => calls.push(["emit", ...args]),
     tm: (key) => key,
   };
@@ -192,22 +197,43 @@ for (const editing of [false, true]) {
   });
 }
 
-test("original Lark creation ignores employee names and leaves its platform setup and ID form unchanged", async () => {
+test("Lark creation uses the connected Feishu app and ignores employee names", async () => {
   for (const name of ["", "Employee name"]) {
     const form = addForm({ validate: () => { throw new Error("Unexpected employee call"); } });
     form.select("feishu_employee");
     form.app.botName = name;
     form.select("lark");
     form.app.botName = "Ignored";
-    form.app.larkCreationMode = "manual";
     assert.equal(form.app.canSave, true);
     await form.app.savePlatform();
     const creation = form.calls.find(([method]) => method === "create");
-    assert.equal(creation[1].id, "custom-lark");
-    assert.deepEqual(creation[1], { id: "custom-lark", type: "lark", enable: false });
+    // No credentials are entered; the backend takes them from the connection.
+    assert.deepEqual(creation[1], {
+      id: "custom-lark", type: "lark", enable: false, feishu_connection: true,
+      name: "identity.feishuBotDefaultName",
+    });
     assert.equal(form.app.platformMetadata, form.app.metadata.platform_group.metadata);
     assert.equal(form.calls.some(([method]) => method === "validate"), false);
   }
+});
+
+test("Lark creation without a usable Feishu connection opens Connect Feishu instead", async () => {
+  const form = addForm({ nativeAppReady: false });
+  form.select("lark");
+  await form.app.savePlatform();
+  assert.equal(form.calls.some(([method]) => method === "create"), false);
+  const route = form.calls.find(([method]) => method === "route");
+  assert.equal(route?.[1].name, "FeishuEmployee");
+});
+
+test("new bots hide build-time hidden platform types but keep Lark", () => {
+  const form = addForm();
+  form.app.metadata.platform_group.metadata.platform.config_template.discord = {
+    id: "discord", type: "discord",
+  };
+  assert.deepEqual(form.app.platformTypeItems.map((item) => item.value), [
+    "feishu_employee", "lark",
+  ]);
 });
 
 test("the shared validator returns other platform configurations by reference without employee calls", async () => {
@@ -294,6 +320,34 @@ test("a successful editor rename saves canonical configuration under the origina
   assert.equal(context.initialRouteSnapshot.value, snapshot);
 });
 
+test("saving a Connect Feishu bot keeps its hidden connection settings", async () => {
+  const program = componentScript("../src/components/platform/PlatformEditor.vue");
+  const save = program.statements.find((node) =>
+    ts.isFunctionDeclaration(node) && node.name?.text === "save").getText(program);
+  const bot = { id: "飞书机器人", type: "lark", name: "飞书机器人", enable: false, feishu_connection: true,
+    app_id: "cli_x", app_secret: "", domain: "https://open.feishu.cn", lark_connection_mode: "socket" };
+  const snapshot = JSON.stringify({ simpleBindings: [] });
+  const calls = [];
+  const context = withValidation({
+    canSave: { value: true }, saving: { value: false }, draft: { value: { ...bot } },
+    originalPlatformId: { value: bot.id },
+    initialRouteSnapshot: { value: snapshot }, currentRouteSnapshot: { value: snapshot },
+    initialConfigSnapshot: { value: "" }, boundSessionSet: { value: new Set() },
+    routesReady: { value: false },
+    pluginExtensionApi: { post: async () => assert.fail("only employees are validated by the plugin") },
+    botApi: { update: async (id, config) => {
+      calls.push([id, config]);
+      return { data: { status: "ok" } };
+    } },
+    showError: (error) => assert.fail(error.message), showSuccess: () => {}, emit: () => {},
+    tm: (key) => key,
+  });
+  vm.runInContext(`${save}\nglobalThis.save = save;`, context);
+  await context.save();
+  for (const key of ["app_id", "domain", "lark_connection_mode", "feishu_connection"])
+    assert.equal(calls[0][1][key], bot[key], key);
+});
+
 test("onboarding validates its independent existing-bot save and uses the canonical response", async () => {
   const program = componentScript("../src/components/onboarding/OnboardingPlatform.vue");
   const save = program.statements.find((node) =>
@@ -371,4 +425,15 @@ test("saving an employee default profile preserves hidden advanced rules and oth
     "employee-1:*:*": "new-profile",
     "other:*:*": "other-profile",
   } }]);
+});
+
+test("a second Feishu bot from the same connection is refused before saving", async () => {
+  const form = addForm();
+  form.app.config_data = { platform: [{ id: "lark", type: "lark", feishu_connection: true }] };
+  form.select("lark");
+  assert.equal(form.app.feishuConnectionBotExists, true);
+  assert.equal(form.app.canSave, false);
+  form.select("feishu_employee");
+  form.app.botName = "助手";
+  assert.equal(form.app.canSave, true);
 });

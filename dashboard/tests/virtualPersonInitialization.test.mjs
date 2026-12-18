@@ -374,10 +374,10 @@ test("the API facade starts with provider_id only and passes the employee choice
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText, facade);
   const signal = new AbortController().signal;
-  await facade.exports.virtualPersonApi.start('model-2', signal);
+  await facade.exports.virtualPersonApi.start('model-2', '3m', signal);
   await facade.exports.virtualPersonApi.useCollected('initialization-1', 'model-1', false, signal);
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
-    ['start', { body: { provider_id: 'model-2' }, signal: {} }],
+    ['start', { body: { provider_id: 'model-2', collection_range: '3m' }, signal: {} }],
     ['useCollected', { path: { task_id: 'initialization-1' }, body: { provider_id: 'model-1', apply_to_employee: false }, signal: {} }],
   ]);
   assert.equal(calls[0][1].signal, signal);
@@ -504,8 +504,8 @@ test("one click starts the selected configured chat model even with memory disab
   const providers = [];
   const model = createVirtualPersonState({
     status: async () => ok(status(null)),
-    start: async (providerId) => {
-      providers.push(providerId);
+    start: async (providerId, collectionRange) => {
+      providers.push(providerId, collectionRange);
       return started.promise;
     },
   });
@@ -515,7 +515,7 @@ test("one click starts the selected configured chat model even with memory disab
 
   const first = model.start();
   const second = model.start();
-  assert.deepEqual(providers, ["model-2"]);
+  assert.deepEqual(providers, ["model-2", "1y"]);
   started.resolve(ok(task({ status: "collecting", provider_id: "model-2", draft: null, can_apply: false })));
   await Promise.all([first, second]);
   assert.equal(model.state.task.provider_id, "model-2");
@@ -1159,11 +1159,12 @@ test("confirming an offline ready restart sends only one start request, with one
   const response = deferred();
   const requests = [];
   let confirmations = 0;
-  const data = status(task({ provider_available: false, can_use_collected: true }));
+  // Re-initializing reuses the time range the replaced run collected.
+  const data = status(task({ provider_available: false, can_use_collected: true, collection_range: '6m' }));
   data.providers = [data.providers[1]];
   const model = createVirtualPersonState({
     status: async () => ok(data),
-    start: async (providerId, signal) => { requests.push(['start', providerId, signal]); return response.promise; },
+    start: async (providerId, collectionRange, signal) => { requests.push(['start', providerId, signal, collectionRange]); return response.promise; },
     cancel: async () => { requests.push(['cancel']); },
     useCollected: async () => { requests.push(['useCollected']); },
   });
@@ -1184,6 +1185,7 @@ test("confirming an offline ready restart sends only one start request, with one
   assert.equal(requests[0][0], 'start');
   assert.equal(requests[0][1], 'model-2');
   assert.ok(requests[0][2] instanceof AbortSignal);
+  assert.equal(requests[0][3], '6m');
   response.resolve(ok(task({ id: 'new-run', status: 'collecting', can_apply: false, draft: null, provider_id: 'model-2', provider_name: 'Another model' })));
   await Promise.all([first, second, third]);
   assert.equal(confirmations, 1);

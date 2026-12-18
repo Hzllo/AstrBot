@@ -96,6 +96,7 @@
     "unknownTemplate": "テンプレートが指定されていません"
   },
   "umoSelector": {
+    "localChat": "ユーザーチャット",
     "group": "グループチャット",
     "private": "個別チャット",
     "employee": {

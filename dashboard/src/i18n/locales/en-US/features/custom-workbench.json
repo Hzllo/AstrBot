@@ -1,0 +1,30 @@
+{
+  "description": "Ask the AI in local user chat to write small apps with a page and scripts. After preview and your consent, saved apps appear here and under New workbench in the chat workbench.",
+  "empty": "No saved apps yet.",
+  "missing": "This app does not exist or was deleted.",
+  "scheduled": "Scheduled: ",
+  "rename": "Rename",
+  "delete": "Delete",
+  "deleteConfirm": "Delete \"{name}\" with all its data and scheduled task?",
+  "name": "Name",
+  "cancel": "Cancel",
+  "save": "Save",
+  "cron": {
+    "daily": "Every day at {time}",
+    "weekly": "Every {day} at {time}",
+    "weekdays": "Weekdays at {time}",
+    "monthly": "Monthly on day {day} at {time}",
+    "hourly": "Every hour",
+    "everyHours": "Every {n} hours",
+    "everyMinutes": "Every {n} minutes",
+    "days": {
+      "0": "Sunday",
+      "1": "Monday",
+      "2": "Tuesday",
+      "3": "Wednesday",
+      "4": "Thursday",
+      "5": "Friday",
+      "6": "Saturday"
+    }
+  }
+}

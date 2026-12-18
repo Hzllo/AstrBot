@@ -1306,6 +1306,21 @@ paths:
           in: query
           schema:
             type: string
+        - name: platform_id
+          in: query
+          description: Only sessions of this platform, such as webchat.
+          schema:
+            type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /api/v1/chat/bots:
+    get:
+      tags: [Chat]
+      summary: List bots with their ChatUI main session and recorded sessions
+      operationId: listChatBots
+      x-astrbot-scope: chat
       responses:
         "200":
           $ref: "#/components/responses/Ok"
@@ -6671,6 +6686,15 @@ components:
           maxLength: 128
           minLength: 1
           title: Provider Id
+        collection_range:
+          type: string
+          enum:
+          - 1m
+          - 3m
+          - 6m
+          - 1y
+          title: Collection Range
+          default: 1y
       additionalProperties: false
       type: object
       required:

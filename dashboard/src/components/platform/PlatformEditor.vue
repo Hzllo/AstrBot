@@ -8,10 +8,16 @@
             {{ platformLabel(draft, tm('identity.employeeDefaultName')) }}
           </div>
           <div class="bot-editor__subtitle">
-            {{ draft.type || platform.type }}
-            <template v-if="runtimeStat?.status">
-              · {{ tm(`runtimeStatus.${runtimeStat.status}`) }}
-            </template>
+            {{
+              typeAndStatus(
+                platformTypeName(
+                  draft.type || platform.type,
+                  platformTemplates,
+                  platformMetadata?.platform?.display_names,
+                ),
+                runtimeStat?.status ? tm(`runtimeStatus.${runtimeStat.status}`) : "",
+              )
+            }}
           </div>
         </div>
       </div>
@@ -76,18 +82,10 @@
               {{ tm("workspace.configDescription") }}
             </p>
           </div>
-          <v-btn
-            size="small"
-            prepend-icon="mdi-book-open-variant"
-            variant="text"
-            @click="openTutorial"
-          >
-            {{ tm("dialog.viewTutorial") }}
-          </v-btn>
         </div>
 
         <v-text-field
-          v-if="draft.type === 'feishu_employee'"
+          v-if="draft.type === 'feishu_employee' || draft.feishu_connection"
           v-model="draft.name"
           name="bot_name"
           :label="tm('identity.nameLabel')"
@@ -439,10 +437,13 @@ import UmoSelector from "@/components/shared/UmoSelector.vue";
 import UmoDisplay from "@/components/shared/UmoDisplay.vue";
 import { ArrowUpRight } from "@lucide/vue";
 import { useModuleI18n } from "@/i18n/composables";
-import { getPlatformIcon, getTutorialLink } from "@/utils/platformUtils";
+import { getPlatformIcon } from "@/utils/platformUtils";
 import {
   hasPlatformTemplate,
   platformLabel,
+  editorPlatformMetadata,
+  platformTypeName,
+  typeAndStatus,
 } from "@/utils/platformTemplates.mjs";
 import FeishuEmployeeSettings from "./FeishuEmployeeSettings.vue";
 
@@ -518,7 +519,7 @@ const platformAvailable = computed(() =>
   hasPlatformTemplate(draft.value, platformTemplates.value),
 );
 const platformMetadata = computed(() =>
-  props.metadata["platform_group"]?.metadata,
+  editorPlatformMetadata(props.metadata["platform_group"]?.metadata, draft.value),
 );
 
 const platformLogoTokens = computed(
@@ -686,6 +687,10 @@ async function initialize(platform, preserveDraft = false) {
   draft.value = template
     ? mergeConfigWithTemplate(platformCopy, template)
     : platformCopy;
+  // The single name field of a connected Feishu bot shows its current name.
+  if (draft.value.feishu_connection && !String(draft.value.name || "").trim()) {
+    draft.value.name = draft.value.id;
+  }
   simpleBindings.value = [];
   savedSessionBindings.value = {};
   advancedRoutes.value = [];
@@ -1083,10 +1088,6 @@ async function save() {
   } finally {
     saving.value = false;
   }
-}
-
-function openTutorial() {
-  window.open(getTutorialLink(draft.value.type), "_blank");
 }
 
 function showSuccess(message) {

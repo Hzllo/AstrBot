@@ -7,7 +7,8 @@
   "identity": {
     "nameLabel": "Bot name",
     "nameHint": "Choose a name to identify this bot. You can change it later.",
-    "employeeDefaultName": "Feishu employee"
+    "employeeDefaultName": "Feishu employee",
+    "feishuBotDefaultName": "Feishu bot"
   },
   "workspace": {
     "listTitle": "Bots",
@@ -80,7 +81,6 @@
     "save": "Save",
     "addPlatform": "Add Platform Adapter",
     "connectTitle": "Connect {name}",
-    "viewTutorial": "View Tutorial",
     "noTemplates": "No platform templates available",
     "idConflict": {
       "title": "ID Conflict Warning",
@@ -89,14 +89,14 @@
     },
     "securityWarning": {
       "title": "Security Warning",
-      "aiocqhttpTokenMissing": "To enhance connection security, it is strongly recommended to set ws_reverse_token. Not setting a token may lead to security risks.",
-      "learnMore": "Learn More"
+      "aiocqhttpTokenMissing": "To enhance connection security, it is strongly recommended to set ws_reverse_token. Not setting a token may lead to security risks."
     },
+    "feishuConnectionBotExists": "A Feishu bot has already been created from the Feishu connection. Each Feishu connection can create only one.",
     "invalidPlatformId": "Platform ID cannot contain ':' or '!'."
   },
   "createDialog": {
     "step1Title": "Choose Platform Category",
-    "step1Hint": "Where do you want to connect the bot? e.g. QQ, WeCom, Feishu, Discord, Telegram.",
+    "step1Hint": "Where do you want to connect the bot? e.g. Feishu, WeCom, DingTalk, Telegram.",
     "platformTypeLabel": "Platform Category",
     "platformTooltips": {
       "qq_official": "QQ's official bot platform. Supports private chats, joining QQ group chats (you only need to be the group owner), Markdown rendering in QQ, and one-click QR setup.",
@@ -242,8 +242,7 @@
     "mode": {
       "title": "Choose setup method",
       "scan": "One-click QR setup",
-      "manual": "Manual setup",
-      "larkManual": "Manual setup (supports self-hosted Feishu)"
+      "manual": "Manual setup"
     },
     "scanTitle": "Scan with Feishu on your phone",
     "status": {

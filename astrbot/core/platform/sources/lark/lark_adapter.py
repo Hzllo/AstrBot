@@ -32,6 +32,7 @@ from astrbot.api.platform import (
 from astrbot.core import sp
 from astrbot.core.platform.astr_message_event import MessageSesion
 from astrbot.core.platform.button_interaction import decode_button_callback_async
+from astrbot.core.platform.sources.lark.shared_app import resolve_bot_credentials
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 from astrbot.core.utils.media_utils import MediaResolver
 from astrbot.core.utils.webhook_utils import log_webhook_info
@@ -60,8 +61,15 @@ class LarkPlatformAdapter(Platform):
     ) -> None:
         super().__init__(platform_config, event_queue)
 
+        self._credential_error = ""
+        if platform_config.get("feishu_connection"):
+            try:
+                platform_config = resolve_bot_credentials(platform_config)
+            except ValueError as exc:
+                # Reported when the bot runs, so it shows as this bot's error.
+                self._credential_error = str(exc)
         self.appid = platform_config["app_id"]
-        self.appsecret = platform_config["app_secret"]
+        self.appsecret = platform_config.get("app_secret", "")
         self.domain = platform_config.get("domain", lark.FEISHU_DOMAIN)
         self.bot_name = "astrbot"
         self.bot_open_id = ""
@@ -914,6 +922,8 @@ class LarkPlatformAdapter(Platform):
             logger.error(f"[Lark Webhook] 处理事件失败: {e}", exc_info=True)
 
     async def run(self) -> None:
+        if self._credential_error:
+            raise RuntimeError(self._credential_error)
         try:
             await self._refresh_bot_info()
         except Exception as e:

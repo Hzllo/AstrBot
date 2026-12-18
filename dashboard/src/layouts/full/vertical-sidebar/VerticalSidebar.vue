@@ -4,7 +4,8 @@ import { useRoute, useRouter } from 'vue-router';
 import { useCustomizerStore } from '../../../stores/customizer';
 import { useMobileDrawerStore } from '@/stores/mobileDrawer';
 import { useI18n } from '@/i18n/composables';
-import sidebarItems, { EXTENSION_GROUP_KEY } from './sidebarItem';
+import sidebarItems, { EXTENSION_GROUP_KEY, customWorkbenchItem } from './sidebarItem';
+import { useCustomWorkbenchApps } from '@/composables/useCustomWorkbenchApps';
 import NavItem from './NavItem.vue';
 import { usePluginSidebarItems } from '@/composables/usePluginSidebarItems';
 import { useDisplay } from 'vuetify';
@@ -21,13 +22,21 @@ const router = useRouter();
 const mobileDrawer = useMobileDrawerStore();
 const commonStore = useCommonStore();
 const { pluginItems, pluginGroups } = usePluginSidebarItems();
+const { apps: customWorkbenchApps, refresh: refreshCustomWorkbenchApps } = useCustomWorkbenchApps();
+void refreshCustomWorkbenchApps();
+// Apps are saved from chat; refresh the menu when navigating.
+watch(() => route.path, () => void refreshCustomWorkbenchApps());
 
 function buildSidebarMenu() {
   // Plugin pages are flattened into the extension group section.
   const tail = groupByPlugin.value
     ? pluginGroups.value
     : (pluginItems.value?.children ?? []);
-  return [...sidebarItems, ...tail];
+  const items = [...sidebarItems];
+  // Saved custom workbench apps sit below Chat in the System group.
+  const chatIndex = items.findIndex((item) => item.to === '/chat');
+  items.splice(chatIndex + 1, 0, customWorkbenchItem(customWorkbenchApps.value));
+  return [...items, ...tail];
 }
 
 // Group plugin views by plugin under the extensions group; off by default.
@@ -127,7 +136,7 @@ watch(openedItems, (val) => {
 }, { deep: true });
 
 // 当插件项变化时（如插件启用/停用），刷新菜单
-watch(pluginItems, () => {
+watch([pluginItems, customWorkbenchApps], () => {
   sidebarMenu.value = buildSidebarMenu();
   openedItems.value = sanitizeOpenedItems(openedItems.value, sidebarMenu.value);
 });

@@ -22,6 +22,11 @@ const MainRoutes = {
   component: () => import('@/layouts/full/FullLayout.vue'),
   children: [
     {
+      name: 'CustomWorkbench',
+      path: '/custom-workbench/:appId?',
+      component: () => import('@/views/CustomWorkbenchPage.vue'),
+    },
+    {
       name: 'FeishuEmployee',
       path: '/feishu-employee',
       component: () => import('@/views/FeishuEmployeePage.vue'),

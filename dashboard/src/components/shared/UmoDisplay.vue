@@ -28,7 +28,7 @@
 
       <div v-if="showPlatform && resolvedPlatform" class="umo-display__meta">
         <PlatformLogo :platform-type="platformType || resolvedPlatform" />
-        <span class="umo-display__platform">{{ resolvedPlatform }}</span>
+        <span class="umo-display__platform">{{ platformLabel }}</span>
         <v-chip
           v-if="
             resolvedMessageType === 'GroupMessage' ||
@@ -163,6 +163,11 @@ export default {
     },
     resolvedPlatform() {
       return this.platform || this.umoParts[0] || "";
+    },
+    platformLabel() {
+      return this.resolvedPlatform === "webchat"
+        ? this.t("core.common.umoSelector.localChat")
+        : this.resolvedPlatform;
     },
     resolvedMessageType() {
       return this.messageType || this.umoParts[1] || "";

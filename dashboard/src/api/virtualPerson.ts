@@ -51,6 +51,8 @@ export interface VirtualPersonDraft {
   evidence: { source_id: string; title: string; url: string | null; created_at: string | null; excerpt: string }[];
 }
 
+export type VirtualPersonCollectionRange = '1m' | '3m' | '6m' | '1y';
+
 export interface VirtualPersonTask {
   id: string;
   status: VirtualPersonTaskStatus;
@@ -72,7 +74,8 @@ export interface VirtualPersonTask {
   can_use_collected: boolean;
   use_collected: boolean;
   apply_to_employee?: boolean;
-  // Frozen one-year collection window; null for tasks created before it existed.
+  collection_range?: VirtualPersonCollectionRange;
+  // Frozen collection window; null for tasks created before it existed.
   window: { start: string; end: string; documents_outside_window: number; documents_undated: number } | null;
   employee_profiles?: string[];
 }
@@ -95,7 +98,7 @@ type Response<T> = Promise<{ data: ApiEnvelope<T> }>;
 
 export interface VirtualPersonApi {
   status(signal?: AbortSignal): Response<VirtualPersonStatus>;
-  start(providerId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
+  start(providerId: string, collectionRange: VirtualPersonCollectionRange, signal?: AbortSignal): Response<VirtualPersonTask>;
   task(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   cancel(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   retry(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;

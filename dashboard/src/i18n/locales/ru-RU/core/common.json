@@ -96,6 +96,7 @@
         "unknownTemplate": "Неизвестный шаблон"
     },
     "umoSelector": {
+    "localChat": "Чат пользователя",
     "group": "Групповой чат",
     "private": "Личный чат",
     "employee": {

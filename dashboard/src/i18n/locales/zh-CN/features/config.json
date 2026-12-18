@@ -17,14 +17,6 @@
     "import": "导入配置",
     "validate": "验证配置"
   },
-  "help": {
-    "documentation": "官方文档",
-    "support": "加群询问",
-    "helpText": "不了解配置？请见 {documentation} 或 {support}。",
-    "helpPrefix": "不了解配置？请见",
-    "helpMiddle": "或",
-    "helpSuffix": "。"
-  },
   "messages": {
     "configApplied": "配置成功应用。如要保存，需再点击右下角保存按钮。",
     "configApplyError": "配置未应用，Json 格式错误。",

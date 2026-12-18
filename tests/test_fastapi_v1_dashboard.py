@@ -1483,7 +1483,7 @@ async def test_conversation_workspace_filters_and_options(
     )
     assert options_response.status_code == 200
     assert options_response.json()["data"]["bots"] == [
-        {"id": "webchat-main", "type": "webchat"}
+        {"id": "webchat-main", "name": "webchat-main", "type": "webchat"}
     ]
 
     list_response = await asgi_client.get(
@@ -2107,10 +2107,11 @@ async def test_v1_provider_update_keeps_dashboard_id_rename_behavior(
 
 
 @pytest.mark.asyncio
-async def test_v1_create_source_provider_strips_reasoning_metadata(
+async def test_v1_create_chat_model_is_rejected_for_tms_managed_models(
     asgi_client: httpx.AsyncClient,
     fake_core_lifecycle,
 ):
+    providers_before = list(fake_core_lifecycle.astrbot_config["provider"])
     response = await asgi_client.post(
         "/api/v1/providers",
         json={
@@ -2119,17 +2120,14 @@ async def test_v1_create_source_provider_strips_reasoning_metadata(
                 "provider_source_id": "openai-source",
                 "model": "gpt-4o-mini",
                 "enable": True,
-                "reasoning": True,
             }
         },
         headers=_jwt_headers(),
     )
 
-    assert response.status_code == 200
-    assert response.json()["status"] == "ok"
-    provider = fake_core_lifecycle.astrbot_config["provider"][-1]
-    assert provider["id"] == "gpt-source-model"
-    assert "reasoning" not in provider
+    assert response.json()["status"] == "error"
+    assert "TMS" in response.json()["message"]
+    assert fake_core_lifecycle.astrbot_config["provider"] == providers_before
 
 
 @pytest.mark.asyncio
@@ -5906,7 +5904,7 @@ async def test_virtual_person_routes_preserve_review_and_job_identity(
         "/api/v1/virtual-person/tasks", headers=headers, json={"provider_id": "work"}
     )
     assert response.json()["data"]["id"] == task_id
-    service.start.assert_awaited_once_with(provider_id="work")
+    service.start.assert_awaited_once_with(provider_id="work", collection_range="1y")
     response = await asgi_client.get(
         f"/api/v1/virtual-person/tasks/{task_id}", headers=headers
     )
@@ -6125,3 +6123,36 @@ async def test_session_auth_rejects_scoped_asset_token(asgi_client, asgi_app):
         asgi_app.state.services.backups.prepare_download(
             filename="sample.zip", token=asset_token, jwt_secret=JWT_SECRET
         )
+
+
+@pytest.mark.asyncio
+async def test_chatui_origin_is_set_only_for_dashboard_login_sessions(
+    asgi_client, asgi_app, fake_db: FakeDb
+):
+    service = asgi_app.state.services.chat
+    origins = []
+
+    async def prepared(_username, data):
+        return {"session_id": "session-1", "message": "hi", **data}
+
+    async def build_chat_stream(_username, _post_data, *, chatui_origin=False):
+        origins.append(chatui_origin)
+
+        async def stream():
+            yield "data: {}\n\n"
+
+        return stream()
+
+    service.prepare_regenerate_message_payload = prepared
+    service.prepare_thread_chat_payload = prepared
+    service.build_chat_stream = build_chat_stream
+    raw_key = "abk_fastapi_v1_chat_origin"
+    fake_db.add_api_key(raw_key, scopes=["chat"])
+    for headers, expected in (({"X-API-Key": raw_key}, False), (_jwt_headers(), True)):
+        for path, body in (
+            ("/api/v1/chat/sessions/session-1/messages/1/regenerate", {}),
+            ("/api/v1/chat/threads/thread-1/messages", {"message": "hi"}),
+        ):
+            response = await asgi_client.post(path, json=body, headers=headers)
+            assert response.status_code == 200, path
+            assert origins.pop() is expected, (path, expected)

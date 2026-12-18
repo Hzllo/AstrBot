@@ -108,68 +108,17 @@
               </v-row>
               <div v-if="!updatingMode">
                 <div class="mt-3" v-if="selectedPlatformConfig">
-                  <div v-if="isLarkPlatform">
-                    <div class="creation-mode-title mt-4 mb-1">
-                      {{ tm("registrationAction.mode.title") }}
-                    </div>
-                    <v-radio-group
-                      v-model="larkCreationMode"
-                      class="creation-mode-group"
-                      hide-details
-                    >
-                      <v-radio
-                        value="scan"
-                        :label="tm('registrationAction.mode.scan')"
-                      ></v-radio>
-                      <v-radio
-                        value="manual"
-                        :label="tm('registrationAction.mode.larkManual')"
-                      ></v-radio>
-                    </v-radio-group>
-
-                    <div
-                      v-if="larkCreationMode === 'scan'"
-                      class="registration-inline mt-3"
-                    >
-                      <v-text-field
-                        :model-value="selectedPlatformConfig.id || ''"
-                        :label="tm('registrationAction.platformIdLabel')"
-                        :error="Boolean(scanPlatformIdError)"
-                        :error-messages="scanPlatformIdError"
-                        variant="outlined"
-                        density="compact"
-                        hide-details="auto"
-                        class="registration-platform-id-field"
-                        @update:model-value="setScanPlatformId"
-                      />
-                      <PlatformRegistrationAction
-                        :platform-config="selectedPlatformConfig"
-                        :active="larkCreationMode === 'scan'"
-                        @created="handlePlatformRegistrationCreated"
-                        @success="showSuccess"
-                        @error="showError"
-                      />
-                    </div>
-
-                    <div v-else-if="larkCreationMode === 'manual'" class="mt-2">
-                      <div class="platform-action-row">
-                        <v-btn
-                          color="info"
-                          variant="tonal"
-                          @click="openTutorial"
-                          class="mt-2"
-                        >
-                          <v-icon start>mdi-book-open-variant</v-icon>
-                          {{ tm("dialog.viewTutorial") }}
-                        </v-btn>
-                      </div>
-                      <AstrBotConfig
-                        :iterable="selectedPlatformConfig"
-                        :metadata="platformMetadata"
-                        metadataKey="platform"
-                      />
-                    </div>
-                  </div>
+                  <!-- Feishu bots use the "连接飞书" app; the backend supplies its credentials. -->
+                  <v-alert
+                    v-if="isLarkPlatform && feishuConnectionBotExists"
+                    type="warning"
+                    variant="tonal"
+                    density="compact"
+                    class="mt-4"
+                  >
+                    {{ tm("dialog.feishuConnectionBotExists") }}
+                  </v-alert>
+                  <template v-else-if="isLarkPlatform" />
 
                   <div v-else-if="isDingtalkPlatform">
                     <div class="creation-mode-title mt-4 mb-1">
@@ -218,17 +167,6 @@
                       v-else-if="dingtalkCreationMode === 'manual'"
                       class="mt-2"
                     >
-                      <div class="platform-action-row">
-                        <v-btn
-                          color="info"
-                          variant="tonal"
-                          @click="openTutorial"
-                          class="mt-2"
-                        >
-                          <v-icon start>mdi-book-open-variant</v-icon>
-                          {{ tm("dialog.viewTutorial") }}
-                        </v-btn>
-                      </div>
                       <AstrBotConfig
                         :iterable="selectedPlatformConfig"
                         :metadata="platformMetadata"
@@ -284,17 +222,6 @@
                       v-else-if="qqOfficialCreationMode === 'manual'"
                       class="mt-2"
                     >
-                      <div class="platform-action-row">
-                        <v-btn
-                          color="info"
-                          variant="tonal"
-                          @click="openTutorial"
-                          class="mt-2"
-                        >
-                          <v-icon start>mdi-book-open-variant</v-icon>
-                          {{ tm("dialog.viewTutorial") }}
-                        </v-btn>
-                      </div>
                       <AstrBotConfig
                         :iterable="selectedPlatformConfig"
                         :metadata="platformMetadata"
@@ -335,17 +262,6 @@
                   />
 
                   <div v-else class="mt-2">
-                    <div class="platform-action-row">
-                      <v-btn
-                        color="info"
-                        variant="tonal"
-                        @click="openTutorial"
-                        class="mt-2"
-                      >
-                        <v-icon start>mdi-book-open-variant</v-icon>
-                        {{ tm("dialog.viewTutorial") }}
-                      </v-btn>
-                    </div>
                     <AstrBotConfig
                       :iterable="selectedPlatformConfig"
                       :metadata="platformMetadata"
@@ -789,13 +705,6 @@
       </v-card-title>
       <v-card-text class="py-4">
         <p>{{ tm("dialog.securityWarning.aiocqhttpTokenMissing") }}</p>
-        <span
-          ><a
-            href="https://docs.astrbot.app/platform/aiocqhttp.html"
-            target="_blank"
-            >{{ tm("dialog.securityWarning.learnMore") }}</a
-          ></span
-        >
       </v-card-text>
       <v-card-actions class="px-4 pb-4">
         <v-spacer></v-spacer>
@@ -829,11 +738,13 @@ import isEqual from "lodash/isEqual.js";
 import {
   createPlatformConfig,
   hasPlatformTemplate,
+  HIDDEN_PLATFORM_TYPES,
   platformLabel,
   platformTypeOptions,
 } from "@/utils/platformTemplates.mjs";
 import {
   botApi,
+  pluginExtensionApi,
   configProfileApi,
   configRouteApi,
   fileApi,
@@ -843,7 +754,6 @@ import { useModuleI18n } from "@/i18n/composables";
 import {
   getPlatformIcon,
   getPlatformDescription,
-  getTutorialLink,
 } from "@/utils/platformUtils";
 import AstrBotConfig from "@/components/shared/AstrBotConfig.vue";
 import AstrBotCoreConfigWrapper from "@/components/config/AstrBotCoreConfigWrapper.vue";
@@ -898,7 +808,6 @@ export default {
       selectedPlatformConfig: null,
       initialPlatformConfigSnapshot: "",
       newPlatformName: "",
-      larkCreationMode: "",
       dingtalkCreationMode: "",
       qqOfficialCreationMode: "",
       scanPlatformIdCustomized: false,
@@ -991,9 +900,11 @@ export default {
       );
     },
     platformTypeItems() {
+      // Only new bots are limited; existing bots of hidden types still load and save.
       return platformTypeOptions(
         this.platformTemplates,
         this.metadata["platform_group"]?.metadata?.platform?.display_names,
+        HIDDEN_PLATFORM_TYPES,
       );
     },
     showDialog: {
@@ -1015,29 +926,21 @@ export default {
         this.metadata["platform_group"]?.metadata?.platform?.logo_tokens || {}
       );
     },
+    // One Feishu connection backs a single native Feishu bot.
+    feishuConnectionBotExists() {
+      return (this.config_data.platform || []).some((bot) => bot?.feishu_connection);
+    },
     canSave() {
       // 基本条件：必须选择平台类型
       if (!this.selectedPlatformType) {
         return false;
       }
+      if (this.isLarkPlatform && this.feishuConnectionBotExists) return false;
 
       if (this.isFeishuEmployeePlatform && !this.botName.trim()) return false;
 
       if (!this.isPlatformIdValid(this.selectedPlatformConfig?.id)) {
         return false;
-      }
-
-      if (this.isLarkPlatform && !this.larkCreationMode) {
-        return false;
-      }
-
-      if (this.isLarkPlatform && this.larkCreationMode === "scan") {
-        if (
-          !this.selectedPlatformConfig?.app_id ||
-          !this.selectedPlatformConfig?.app_secret
-        ) {
-          return false;
-        }
       }
 
       if (this.isDingtalkPlatform && !this.dingtalkCreationMode) {
@@ -1188,13 +1091,11 @@ export default {
           this.newPlatformName,
         );
         this.initialPlatformConfigSnapshot = JSON.stringify(this.selectedPlatformConfig);
-        this.larkCreationMode = "";
         this.dingtalkCreationMode = "";
         this.qqOfficialCreationMode = "";
         this.scanPlatformIdCustomized = false;
       } else {
         this.selectedPlatformConfig = null;
-        this.larkCreationMode = "";
         this.dingtalkCreationMode = "";
         this.qqOfficialCreationMode = "";
         this.scanPlatformIdCustomized = false;
@@ -1284,7 +1185,6 @@ export default {
       this.selectedPlatformConfig = null;
       this.newPlatformName = "";
       this.initialPlatformConfigSnapshot = "";
-      this.larkCreationMode = "";
       this.dingtalkCreationMode = "";
       this.qqOfficialCreationMode = "";
       this.scanPlatformIdCustomized = false;
@@ -1358,10 +1258,6 @@ export default {
       } finally {
         this.newConfigLoading = false;
       }
-    },
-    openTutorial() {
-      const tutorialUrl = getTutorialLink(this.selectedPlatformConfig.type);
-      window.open(tutorialUrl, "_blank");
     },
     openConfigDrawer(configId) {
       const targetId = configId || "default";
@@ -1440,6 +1336,16 @@ export default {
         this.showError(err.response?.data?.message || err.message);
       }
     },
+    async feishuConnectionReady() {
+      try {
+        const response = await pluginExtensionApi.get(
+          "haulbot_feishu_employee/account",
+        );
+        return response.data.status === "ok" && response.data.data?.native_app_ready === true;
+      } catch {
+        return false;
+      }
+    },
     async savePlatform() {
       if (!this.isPlatformIdValid(this.selectedPlatformConfig?.id)) {
         this.loading = false;
@@ -1472,11 +1378,27 @@ export default {
         }
       }
 
+      if (this.isLarkPlatform && !(await this.feishuConnectionReady())) {
+        // Without a usable "连接飞书" connection, go connect first.
+        this.loading = false;
+        this.showDialog = false;
+        await this.$router.push({ name: "FeishuEmployee" });
+        return;
+      }
+
       try {
         const createdPlatformId = this.selectedPlatformConfig.id;
         const connectEmployee = this.isFeishuEmployeePlatform;
         const config = await validateBotConfig(
-          this.selectedPlatformConfig,
+          this.isLarkPlatform
+            ? {
+                ...this.selectedPlatformConfig,
+                feishu_connection: true,
+                name:
+                  String(this.selectedPlatformConfig.name || "").trim() ||
+                  this.tm("identity.feishuBotDefaultName"),
+              }
+            : this.selectedPlatformConfig,
           this.tm("messages.platformUpdateFailed"),
         );
         // 先保存平台配置

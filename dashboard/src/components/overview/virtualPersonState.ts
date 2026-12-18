@@ -1,6 +1,8 @@
 import { reactive } from 'vue';
 import { isAxiosError } from 'axios';
-import type { VirtualPersonApi, VirtualPersonStatus, VirtualPersonTask } from '@/api/virtualPerson';
+import type { VirtualPersonApi, VirtualPersonCollectionRange, VirtualPersonStatus, VirtualPersonTask } from '@/api/virtualPerson';
+
+export const VIRTUAL_PERSON_RANGES: VirtualPersonCollectionRange[] = ['1m', '3m', '6m', '1y'];
 
 type Action = 'start' | 'cancel' | 'retry' | 'apply' | 'useCollected';
 
@@ -58,6 +60,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     data: null as VirtualPersonStatus | null,
     task: null as VirtualPersonTask | null,
     selectedProviderId: '',
+    selectedCollectionRange: '1y' as VirtualPersonCollectionRange,
     applyToEmployee: true,
     personaPrompt: '',
     memoryFactIds: [] as string[],
@@ -144,6 +147,8 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
       const initial = state.data === null;
       state.data = response.data.data;
       acceptTask(state.data.task);
+      // Re-initializing keeps the range the last run used.
+      if (initial && state.task?.collection_range) state.selectedCollectionRange = state.task.collection_range;
       if (state.data.providers.length === 1) {
         state.selectedProviderId = state.data.providers[0].id;
       } else if (initial) {
@@ -214,7 +219,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     if (!state.data?.account.authorized || !provider || state.loading || state.task?.can_apply && !needsConfirmation || virtualPersonRunning(state.task)) return;
     await perform('start', async signal => {
       if (needsConfirmation && !(await confirmDiscard?.())) return null;
-      return signal.aborted ? null : api.start(providerId, signal);
+      return signal.aborted ? null : api.start(providerId, state.selectedCollectionRange, signal);
     });
   }
 

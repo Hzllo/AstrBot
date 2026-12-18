@@ -22,7 +22,7 @@ def _service() -> LiveChatService:
     )
     db = SimpleNamespace(
         get_platform_session_by_id=AsyncMock(
-            return_value=SimpleNamespace(creator="alice")
+            return_value=SimpleNamespace(creator="alice", platform_id="webchat")
         ),
         get_attachment_by_id=AsyncMock(),
     )

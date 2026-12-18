@@ -8,6 +8,12 @@ import {
 import { chatPreferences, type WorkbenchLayout } from "@/utils/chatPreferences";
 import { getStoredDashboardUsername } from "@/utils/chatConfigBinding";
 
+function workbenchPageId(
+  page: Pick<WorkbenchView, "plugin_name" | "name" | "instance">,
+) {
+  return `page:${page.plugin_name}:${page.name}${page.instance ? `:${page.instance}` : ""}`;
+}
+
 /** Keep tabs and dismissed views isolated to the conversation that owns them. */
 export function useChatWorkbench(
   sessionId: Ref<string>,
@@ -52,13 +58,14 @@ export function useChatWorkbench(
         continue;
       const title = typeof tab.title === "string" ? tab.title : "";
       const name = typeof tab.name === "string" ? tab.name : "";
+      const instance = typeof tab.instance === "string" ? tab.instance : "";
       if (tab.launcher && tab.id === "workbench:new") {
         tabs.push({ part: { type: "view", id: tab.id }, launcher: true });
       } else if (
         typeof tab.plugin_name === "string" &&
         tab.plugin_name &&
         name &&
-        tab.id === `page:${tab.plugin_name}:${name}`
+        tab.id === workbenchPageId({ plugin_name: tab.plugin_name, name, instance })
       ) {
         tabs.push({
           part: { type: "view", id: tab.id, title },
@@ -68,6 +75,7 @@ export function useChatWorkbench(
             title,
             display_name: "",
             description: "",
+            ...(instance ? { instance } : {}),
           },
         });
       } else if (!tab.launcher && !tab.plugin_name) {
@@ -115,6 +123,7 @@ export function useChatWorkbench(
               name: tab.page?.name || String(tab.part.name || ""),
               title: String(tab.part.title || ""),
               ...(tab.page ? { plugin_name: tab.page.plugin_name } : {}),
+              ...(tab.page?.instance ? { instance: tab.page.instance } : {}),
               ...(tab.launcher ? { launcher: true } : {}),
             })),
             activeId: current.activeId,
@@ -142,7 +151,7 @@ export function useChatWorkbench(
       open: false,
       seen: new Set(),
     });
-    const id = page ? `page:${page.plugin_name}:${page.name}` : "workbench:new";
+    const id = page ? workbenchPageId(page) : "workbench:new";
     if (!current.tabs.some((tab) => String(tab.part.id) === id)) {
       const tab: WorkbenchTab = {
         part: { type: "view", id, title: page?.title || "" },

@@ -87,7 +87,6 @@
     "fullscreen": "На весь экран",
     "exitFullscreen": "Выход из полноэкранного режима",
     "reply": "Ответить",
-    "providerConfig": "Настройки AI",
     "toolsUsed": "Использованные инструменты",
     "toolCallUsed": "Использован инструмент {name}",
     "pythonCodeAnalysis": "Использован анализ кода Python"
@@ -109,6 +108,30 @@
     "delete": "Удалить ветку",
     "confirmDelete": "Удалить эту ветку? Это действие необратимо.",
     "placeholder": "Спросить об этом фрагменте..."
+  },
+  "bots": {
+    "title": "Боты",
+    "loadFailed": "Не удалось загрузить ботов",
+    "empty": "Ботов пока нет",
+    "mainSession": "Чат пользователя",
+    "localOnly": "Только локально",
+    "unnamedSession": "Сеанс без названия",
+    "privateChat": "Личный чат {platform}",
+    "groupChat": "Групповой чат {platform}",
+    "localNotice": "Только локально: ответы здесь остаются на этом компьютере и никуда не отправляются.",
+    "relayNotice": "Ответы будут отправлены в {platform}: {name}",
+    "modelByBot": "Отвечает моделью, настроенной для бота",
+    "platforms": {
+      "lark": "Feishu",
+      "feishu_employee": "Feishu",
+      "dingtalk": "DingTalk",
+      "wecom": "WeCom",
+      "wecom_ai_bot": "WeCom",
+      "weixin_oc": "WeChat",
+      "weixin_official_account": "официальный аккаунт WeChat",
+      "telegram": "Telegram",
+      "other": "внешнюю платформу"
+    }
   },
   "conversation": {
     "loading": "Загрузка бесед",

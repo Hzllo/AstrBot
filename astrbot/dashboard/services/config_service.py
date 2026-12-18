@@ -27,7 +27,12 @@ from astrbot.core.config.i18n_utils import ConfigMetadataI18n
 from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
 from astrbot.core.db import BaseDatabase
 from astrbot.core.platform.register import platform_cls_map, platform_registry
-from astrbot.core.provider.register import provider_registry
+from astrbot.core.platform.sources.lark.shared_app import (
+    CONNECTION_BOT_EXISTS,
+    CONNECTION_REQUIRED,
+    shared_app,
+)
+from astrbot.core.provider.register import provider_cls_map, provider_registry
 from astrbot.core.star.star import star_registry
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 from astrbot.core.utils.totp import (
@@ -958,10 +963,16 @@ class ConfigDisplayService:
             "config_template"
         ]
         platform_i18n_translations = {}
+        # Both Feishu bot types get a readable type name; lark's template key is
+        # an internal identifier.
         metadata["platform_group"]["metadata"]["platform"]["display_names"] = {
-            platform.name: platform.adapter_display_name or platform.name
+            platform.name: (
+                "飞书（Lark）"
+                if platform.name == "lark"
+                else platform.adapter_display_name or platform.name
+            )
             for platform in platform_registry
-            if platform.name == "feishu_employee"
+            if platform.name in {"feishu_employee", "lark"}
         }
 
         for platform in platform_registry:
@@ -1490,6 +1501,18 @@ class BotConfigService:
         Returns:
             Validated settings, or unchanged settings for other adapter types.
         """
+        if config.get("type") == "lark" and config.get("feishu_connection"):
+            # The secret stays with the connection; the bot keeps only the app ID.
+            # One Feishu connection backs a single native bot.
+            if any(
+                bot.get("feishu_connection") and bot.get("id") != config.get("id")
+                for bot in self.config.get("platform", [])
+            ):
+                raise ValueError(CONNECTION_BOT_EXISTS)
+            credentials = shared_app()
+            if credentials is None:
+                raise ValueError(CONNECTION_REQUIRED)
+            return {**config, "app_id": credentials["app_id"], "app_secret": ""}
         if config.get("type") != "feishu_employee":
             return config
         adapter = platform_cls_map.get("feishu_employee")
@@ -1593,6 +1616,9 @@ class BotConfigService:
         return None
 
 
+TMS_ONLY_CHAT_MODELS = "对话模型由 TMS 统一下发，不能在 HaulBot 中新建提供商或模型。"
+
+
 class ProviderConfigService:
     CAPABILITY_TO_PROVIDER_TYPE = {
         "chat": "chat_completion",
@@ -1680,6 +1706,34 @@ class ProviderConfigService:
             raise ValueError(f"Provider source {source_id} not found")
         return {"provider_source": mask_provider_config(source)}
 
+    def _provider_type_of(self, config: dict) -> str | None:
+        """Resolve what a new provider is: declared type, its source, or its adapter."""
+        if config.get("provider_type"):
+            return str(config["provider_type"])
+        if source_id := config.get("provider_source_id"):
+            # Sources hold chat models unless they declare another type.
+            source = self._find_provider_source(str(source_id)) or {}
+            return source.get("provider_type", "chat_completion")
+        adapter = config.get("type")
+        if meta := provider_cls_map.get(adapter):
+            return meta.provider_type.value
+        templates = CONFIG_METADATA_2["provider_group"]["metadata"]["provider"][
+            "config_template"
+        ]
+        return next(
+            (
+                template.get("provider_type")
+                for template in templates.values()
+                if adapter and template.get("type") == adapter
+            ),
+            None,
+        )
+
+    def _reject_new_chat_model(self, config: dict) -> None:
+        """Reject a user-created chat model; TMS installs its models internally."""
+        if self._provider_type_of(config) == "chat_completion":
+            raise ValueError(TMS_ONLY_CHAT_MODELS)
+
     def _reject_builtin_source(self, *source_ids: object) -> None:
         if any(
             self.provider_manager.is_builtin_provider_source_id(i) for i in source_ids
@@ -1714,6 +1768,8 @@ class ProviderConfigService:
                 await self._reload_providers(affected_providers)
                 return
 
+        if config.get("provider_type", "chat_completion") == "chat_completion":
+            raise ValueError(TMS_ONLY_CHAT_MODELS)
         sources.append(config)
         save_config(self.config, self.config, is_core=True)
         self.provider_manager.provider_sources_config = sources
@@ -2008,6 +2064,7 @@ class ProviderConfigService:
         config = copy.deepcopy(config)
         if source_id:
             config["provider_source_id"] = source_id
+        self._reject_new_chat_model(config)
         self._strip_legacy_reasoning_metadata(config)
         await self.provider_manager.create_provider(config)
 

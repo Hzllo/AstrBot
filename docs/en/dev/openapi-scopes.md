@@ -146,6 +146,7 @@ Use chat capabilities and manage ChatUI sessions and projects.
 | Method | Endpoint | Conditional sensitive sub-scope |
 | --- | --- | --- |
 | `POST` | `/api/v1/chat` | `chat:admin` |
+| `GET` | `/api/v1/chat/bots` | — |
 | `GET` | `/api/v1/chat/configs` | — |
 | `GET` | `/api/v1/chat/projects` | — |
 | `POST` | `/api/v1/chat/projects` | — |

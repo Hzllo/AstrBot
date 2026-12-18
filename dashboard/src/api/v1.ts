@@ -81,8 +81,8 @@ export const virtualPersonApi: VirtualPersonApi = {
   status(signal) {
     return typed<VirtualPersonStatus>(openApiV1.getVirtualPersonStatus({ signal }));
   },
-  start(providerId, signal) {
-    return typed<VirtualPersonTask>(openApiV1.startVirtualPersonTask({ body: { provider_id: providerId }, signal }));
+  start(providerId, collectionRange, signal) {
+    return typed<VirtualPersonTask>(openApiV1.startVirtualPersonTask({ body: { provider_id: providerId, collection_range: collectionRange }, signal }));
   },
   task(taskId, signal) {
     return typed<VirtualPersonTask>(openApiV1.getVirtualPersonTask({ path: { task_id: taskId }, signal }));
@@ -215,6 +215,25 @@ export interface ChatSessionListParams {
   page?: number;
   page_size?: number;
   username?: string;
+  platform_id?: string;
+}
+
+export interface ChatBotSession {
+  session_id: string;
+  umo: string;
+  name: string;
+  is_group: boolean;
+  /** A background name lookup is running; list again shortly for the name. */
+  name_pending?: boolean;
+}
+
+export interface ChatBot {
+  bot_id: string;
+  name: string;
+  type: string;
+  enable: boolean;
+  main_session_id: string;
+  sessions: ChatBotSession[];
 }
 
 export interface ChatHistoryPageParams {
@@ -883,6 +902,9 @@ export const chatApi = {
   unifiedWebSocketUrl(token: string, host = window.location.host) {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${protocol}//${host}/api/v1/unified-chat/ws?token=${encodeURIComponent(token)}`;
+  },
+  listBots() {
+    return typed<ChatBot[]>(openApiV1.listChatBots());
   },
   listSessions(params?: ChatSessionListParams) {
     return typed<any>(
@@ -1833,7 +1855,10 @@ export const personaApi = {
 
 export const conversationApi = {
   filterOptions() {
-    return typed<{ bots: Array<{ id: string; type: string }> }>(
+    return typed<{
+      bots: Array<{ id: string; type: string; name?: string }>;
+      bot_names?: Record<string, string>;
+    }>(
       openApiV1.getConversationFilterOptions(),
     );
   },

@@ -87,7 +87,6 @@
     "fullscreen": "全画面モード",
     "exitFullscreen": "全画面を終了",
     "reply": "引用して返信",
-    "providerConfig": "モデル設定",
     "toolsUsed": "使用したツール",
     "toolCallUsed": "{name} ツールを使用しました",
     "pythonCodeAnalysis": "Python コード分析を使用しました"
@@ -109,6 +108,30 @@
     "delete": "分岐を削除",
     "confirmDelete": "この分岐を削除しますか？この操作は元に戻せません。",
     "placeholder": "この内容についてさらに質問…"
+  },
+  "bots": {
+    "title": "ボット",
+    "loadFailed": "ボット一覧の読み込みに失敗しました",
+    "empty": "ボットはまだありません",
+    "mainSession": "ユーザーチャット",
+    "localOnly": "ローカルのみ",
+    "unnamedSession": "名前のないセッション",
+    "privateChat": "{platform} 個人チャット",
+    "groupChat": "{platform} グループチャット",
+    "localNotice": "ローカルのみ：ここでの返信はこのコンピューターにのみ残り、送信されません。",
+    "relayNotice": "返信は{platform}に送信されます：{name}",
+    "modelByBot": "ボットに設定されたモデルで返信します",
+    "platforms": {
+      "lark": "Feishu",
+      "feishu_employee": "Feishu",
+      "dingtalk": "DingTalk",
+      "wecom": "WeCom",
+      "wecom_ai_bot": "WeCom",
+      "weixin_oc": "WeChat",
+      "weixin_official_account": "WeChat 公式アカウント",
+      "telegram": "Telegram",
+      "other": "外部プラットフォーム"
+    }
   },
   "conversation": {
     "loading": "会話を読み込み中",

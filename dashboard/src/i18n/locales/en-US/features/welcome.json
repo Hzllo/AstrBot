@@ -13,7 +13,7 @@
     "title": "Quick Onboarding",
     "subtitle": "Complete the basics and start using HaulBot.",
     "step2Title": "Configure Platform Bot",
-    "step2Desc": "Connect HaulBot to IM platforms like QQ, Lark, Slack, Telegram, etc.",
+    "step2Desc": "Connect HaulBot to IM platforms like Feishu, WeCom, WeChat, Telegram, etc.",
     "step3Title": "Allow Agent to Use the Computer",
     "step3Desc": "Set whether the Agent can access and use this computer.",
     "step3HelpTitle": "Access Details",
@@ -125,8 +125,8 @@
     "agentAskModel": "Next, configure an AI model. Once saved, you can chat with me directly in this conversation to verify the connection.",
     "agentModelReady": "Model {model} is ready. Send a message below to test responses, or continue to connect a messaging platform.",
     "agentModelUpdated": "Model updated to {model}. You can keep chatting below to test it.",
-    "agentAskPlatform": "You can connect HaulBot to messaging platforms such as QQ, Lark, or Telegram. If you only want Web ChatUI for now, feel free to skip.",
-    "agentAskPlatformAfterModelSkip": "Model setup skipped (model trial unlocks once a model is configured—you can click Configure above anytime). Next, you can connect a messaging platform such as QQ, Lark, or Telegram, or skip for now to use Web ChatUI.",
+    "agentAskPlatform": "You can connect HaulBot to messaging platforms such as Feishu, WeCom, or Telegram. If you only want Web ChatUI for now, feel free to skip.",
+    "agentAskPlatformAfterModelSkip": "Model setup skipped (model trial unlocks once a model is configured—you can click Configure above anytime). Next, you can connect a messaging platform such as Feishu, WeCom, or Telegram, or skip for now to use Web ChatUI.",
     "agentAskLocalEnvironment": "Turn on the option below if you’d like me to organize files, process data in batches, or run scripts.",
     "agentAskDeepSeekTools": "I see you’re using DeepSeek. DeepSeek supports **web search** and **speech to text**, so the HaulBot Agent can find up-to-date information and transcribe incoming voice messages. Would you like to enable both?",
     "agentAllDone": "Initial setup is complete! Select a button below to start using HaulBot.",
@@ -170,6 +170,20 @@
     "connectHint": "Connect your employee account on Connect Feishu first; no bot needs to be created. Collection uses existing authorization and continues when some sources are inaccessible.",
     "manageBots": "View Feishu connection",
     "model": "Analysis model",
+    "modelPlaceholder": "Choose an analysis model",
+    "collectionRange": "Time range",
+    "collectionRanges": {
+      "1m": "1 month",
+      "3m": "3 months",
+      "6m": "6 months",
+      "1y": "1 year"
+    },
+    "collectionSpans": {
+      "1m": "the past month",
+      "3m": "the past 3 months",
+      "6m": "the past 6 months",
+      "1y": "the past year"
+    },
     "noModel": "No model selected",
     "start": "Start initialization",
     "startAgain": "Initialize again",
@@ -251,7 +265,7 @@
       "cancelled": "Future processing cancelled",
       "finishing_collection": "Saving the current page before using collected data",
       "consolidating": "Generating persona and work knowledge base",
-      "TASK_SUPERSEDED": "This run is retired. Use Initialize again to collect within the one-year window"
+      "TASK_SUPERSEDED": "This run is retired. Use Initialize again to collect within the selected time range"
     },
     "outputStates": {
       "pending": "Waiting to apply",
@@ -291,7 +305,7 @@
       "EMPLOYEE_UNAVAILABLE": "Employee connection is unavailable; progress is saved",
       "ACCOUNT_CHANGED": "Connected employee identity changed; check Feishu connection",
       "NO_MATERIALS": "No usable materials were retrieved",
-      "OUTSIDE_WINDOW": "Document outside the one-year window, skipped",
+      "OUTSIDE_WINDOW": "Document outside this run's time range, skipped",
       "DOCUMENT_UNDATED": "Document has no edit or creation time, skipped",
       "INVALID_ANALYSIS": "Model summary lacked valid content or source evidence",
       "ANALYSIS_LIMIT": "Analysis reached a processing limit; retrieved materials are kept",
@@ -389,7 +403,7 @@
       "memory": "Save to Memory Brain"
     },
     "stepDescriptions": {
-      "collection": "Read Feishu messages, documents and meeting notes from the past year",
+      "collection": "Read Feishu messages, documents and meeting notes from {range}",
       "analysis": "Organize materials by topic and extract your work profile and facts",
       "generation": "Save generated results for use by the Feishu employee",
       "memory": "Save facts with lasting value"

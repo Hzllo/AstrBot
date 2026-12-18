@@ -96,6 +96,7 @@
     "unknownTemplate": "未指定模板"
   },
   "umoSelector": {
+    "localChat": "用户聊天",
     "group": "群聊",
     "private": "私聊",
     "employee": {

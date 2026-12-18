@@ -11,6 +11,7 @@ import jaJPConversation from './features/conversation.json';
 import jaJPToolUse from './features/tool-use.json';
 import jaJPProvider from './features/provider.json';
 import jaJPPlatform from './features/platform.json';
+import jaJPCustomWorkbench from './features/custom-workbench.json';
 import jaJPConfig from './features/config.json';
 import jaJPConfigMetadata from './features/config-metadata.json';
 import jaJPConsole from './features/console.json';
@@ -53,6 +54,7 @@ export default {
       tooluse: jaJPToolUse,
       provider: jaJPProvider,
       platform: jaJPPlatform,
+      'custom-workbench': jaJPCustomWorkbench,
       config: jaJPConfig,
       'config-metadata': jaJPConfigMetadata,
       console: jaJPConsole,

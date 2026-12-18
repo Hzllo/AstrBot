@@ -2,6 +2,7 @@
 
 from astrbot.api import star
 from astrbot.api.event import AstrMessageEvent, MessageEventResult
+from astrbot.core.umo_alias import LOCAL_CHAT_NAME, is_local_chat_umo
 
 from ..i18n import translate
 
@@ -25,7 +26,7 @@ class SIDCommand:
             locale,
             umo=sid,
             uid=user_id,
-            platform=umo_platform,
+            platform=LOCAL_CHAT_NAME if is_local_chat_umo(sid) else umo_platform,
             message_type=umo_msg_type,
             session_id=umo_session_id,
         )

@@ -13,7 +13,7 @@
     "title": "クイックガイド",
     "subtitle": "基本設定を完了して HaulBot を使い始めましょう。",
     "step2Title": "プラットフォームボットを設定",
-    "step2Desc": "HaulBot を QQ、Lark、WeCom、Telegram などの IM プラットフォームに接続します。",
+    "step2Desc": "HaulBot を Feishu、WeCom、WeChat、Telegram などの IM プラットフォームに接続します。",
     "step3Title": "エージェントにコンピューターの使用を許可",
     "step3Desc": "エージェントによるこのコンピューターへのアクセスと使用を許可するか設定します。",
     "step3HelpTitle": "エージェントにコンピューターの使用を許可",
@@ -125,8 +125,8 @@
     "agentAskModel": "次に AI モデルを設定します。保存すると、このまま会話して接続と応答をテストできます。",
     "agentModelReady": "モデル {model} の準備ができました。下からメッセージを送って応答を試すか、プラットフォーム接続へ進んでください。",
     "agentModelUpdated": "モデルを {model} に更新しました。下からそのままテスト会話できます。",
-    "agentAskPlatform": "QQ・Lark・Telegram などのメッセージングプラットフォームに接続できます。当面は Web ChatUI のみを使う場合はスキップできます。",
-    "agentAskPlatformAfterModelSkip": "モデル設定をスキップしました（モデルのテストは設定後に利用できます。上の「設定する」からいつでも追加可能です）。次に QQ・Lark・Telegram などのプラットフォームに接続するか、Web ChatUI のみを使う場合はスキップしてください。",
+    "agentAskPlatform": "Feishu・WeCom・Telegram などのメッセージングプラットフォームに接続できます。当面は Web ChatUI のみを使う場合はスキップできます。",
+    "agentAskPlatformAfterModelSkip": "モデル設定をスキップしました（モデルのテストは設定後に利用できます。上の「設定する」からいつでも追加可能です）。次に Feishu・WeCom・Telegram などのプラットフォームに接続するか、Web ChatUI のみを使う場合はスキップしてください。",
     "agentAskLocalEnvironment": "ファイルの整理、データの一括処理、スクリプトの実行を任せたい場合は、下の設定をオンにしてください。",
     "agentAskDeepSeekTools": "DeepSeek をお使いですね。DeepSeek は **ウェブ検索** と **音声認識** に対応しているため、HaulBot エージェントが最新情報を調べたり、受信した音声メッセージを文字に変換したりできます。両方を有効にしますか？",
     "agentAllDone": "基本設定が完了しました！下のボタンから HaulBot を使い始められます。",
@@ -170,6 +170,20 @@
     "connectHint": "先に Feishu 接続ページで従業員アカウントを接続してください。ボットの作成は不要です。既存の認証を使用し、一部の情報を読めなくても他の資料を処理します。",
     "manageBots": "飛書の接続を確認",
     "model": "分析モデル",
+    "modelPlaceholder": "分析モデルを選択",
+    "collectionRange": "期間",
+    "collectionRanges": {
+      "1m": "1 か月",
+      "3m": "3 か月",
+      "6m": "半年",
+      "1y": "1 年"
+    },
+    "collectionSpans": {
+      "1m": "過去 1 か月",
+      "3m": "過去 3 か月",
+      "6m": "過去半年",
+      "1y": "過去 1 年"
+    },
     "noModel": "モデル未選択",
     "start": "初期化を開始",
     "startAgain": "再初期化",
@@ -251,7 +265,7 @@
       "cancelled": "以降の処理を中止しました",
       "finishing_collection": "現在のページを保存してから取得済み資料を処理します",
       "consolidating": "人格と業務ナレッジベースを生成中",
-      "TASK_SUPERSEDED": "この実行は停止済みです。「再初期化」で 1 年の期間を取得し直してください"
+      "TASK_SUPERSEDED": "この実行は停止済みです。「再初期化」で選択した期間を取得し直してください"
     },
     "outputStates": {
       "pending": "適用待ち",
@@ -291,7 +305,7 @@
       "EMPLOYEE_UNAVAILABLE": "社員アカウントに接続できません。進捗は保存済みです",
       "ACCOUNT_CHANGED": "接続した社員が変わりました。飛書の接続を確認してください",
       "NO_MATERIALS": "整理に利用できる資料を取得できませんでした",
-      "OUTSIDE_WINDOW": "1 年の範囲外の文書をスキップしました",
+      "OUTSIDE_WINDOW": "今回の期間外の文書をスキップしました",
       "DOCUMENT_UNDATED": "更新日時も作成日時もない文書をスキップしました",
       "INVALID_ANALYSIS": "モデルの整理結果に有効な内容または根拠が不足しています",
       "ANALYSIS_LIMIT": "整理処理の上限に達しました。取得済み資料は保持されます",
@@ -389,7 +403,7 @@
       "memory": "記憶ブレインへの書き込み"
     },
     "stepDescriptions": {
-      "collection": "過去 1 年の Feishu メッセージ、文書、会議メモを読み取ります",
+      "collection": "{range}の Feishu メッセージ、文書、会議メモを読み取ります",
       "analysis": "資料をテーマ別に整理し、業務上の人物像と事実を抽出します",
       "generation": "生成した結果を保存し、Feishu デジタル社員に適用できます",
       "memory": "長期的に役立つ事実を保存します"

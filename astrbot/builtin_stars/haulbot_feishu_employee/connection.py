@@ -223,6 +223,65 @@ class EmployeeConnection:
         self._notifications: set[asyncio.Task] = set()
         self._closed = False
 
+    @property
+    def native_app_path(self) -> Path:
+        return self.root / "native_app.json"
+
+    def _save_native_app(self, app: dict) -> None:
+        """Keep the scanned app for native Feishu bots; owner-only, never logged."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        path = self.native_app_path
+        temporary = path.with_suffix(".tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump({"app_id": app["app_id"], "app_secret": app["app_secret"]}, file)
+        os.replace(temporary, path)
+
+    def native_app_credentials(self) -> dict | None:
+        """Return the connected app's credentials for native Feishu bots.
+
+        The saved copy is cleared once the connection no longer uses that app
+        (disconnected or bound to another app).
+
+        Returns:
+            ``{"app_id", "app_secret"}``, or None without a usable connection.
+        """
+        try:
+            saved = json.loads(self.native_app_path.read_text(encoding="utf-8"))
+            apps = json.loads(
+                (self.data_dir / "cli" / "config.json").read_text(encoding="utf-8")
+            ).get("apps")
+        except FileNotFoundError:
+            apps, saved = [], None
+        except (OSError, ValueError, AttributeError):
+            return None
+        current = next(
+            (
+                app.get("appId")
+                for app in apps or []
+                if isinstance(app, dict) and app.get("name") == self.profile
+            ),
+            None,
+        )
+        if isinstance(saved, dict) and saved.get("app_id") == current:
+            return {"app_id": saved["app_id"], "app_secret": saved.get("app_secret")}
+        self.native_app_path.unlink(missing_ok=True)
+        return None
+
+    async def _reload_native_bots(self) -> None:
+        """Restart native Feishu bots of the connection so they check the new app."""
+        manager = self.platform_manager
+        for config in tuple(getattr(manager, "platforms_config", ()) or ()):
+            if config.get("type") == "lark" and config.get("feishu_connection"):
+                try:
+                    await manager.reload(config)
+                except Exception as exc:
+                    logger.warning(
+                        "Feishu connection bot reload failed: bot=%s error=%s",
+                        config.get("id"),
+                        type(exc).__name__,
+                    )
+
     async def ensure_started(self):
         """Start one owned worker, including before the first bot is saved.
 
@@ -539,6 +598,32 @@ class EmployeeConnection:
             timeout=45,
         )
 
+    async def target_name(self, kind: str, target_id: str) -> str:
+        """Read one person's or group's name through the authorized employee.
+
+        Args:
+            kind: ``user`` for an open_id, ``group`` for a chat_id.
+            target_id: The Feishu ID.
+
+        Returns:
+            The name, or an empty string when Feishu has none.
+
+        Raises:
+            WorkerError: Not authorized, or the lookup failed.
+        """
+        if (
+            self.worker is None
+            or self._closed
+            or not (self.employee_status.get("account") or {}).get("open_id")
+        ):
+            raise WorkerError(
+                "Feishu employee is not authorized.", code="AUTH_REQUIRED"
+            )
+        result = await self.worker.request(
+            "targets.name", {"kind": kind, "id": target_id}, timeout=10
+        )
+        return str(result.get("name") or "") if isinstance(result, dict) else ""
+
     async def targets(self, kind: str, query: str, page_token: str):
         """Search authorized groups or people by name.
 
@@ -559,6 +644,19 @@ class EmployeeConnection:
                 "page_token": page_token,
             },
         )
+
+    async def tool(self, method: str, params: dict) -> dict:
+        """Read or send in any chat visible to the employee, outside bot routes.
+
+        Args:
+            method: ``messages`` or ``send``.
+            params: One ``chat_id`` or ``user_id`` plus the method's fields.
+
+        Returns:
+            Safe message metadata from the fixed worker method.
+        """
+        await self.ensure_started()
+        return await self.worker.request(f"tool.{method}", params)
 
     async def close(self):
         """Stop the plugin-owned connection, retaining official CLI credentials."""
@@ -694,6 +792,7 @@ class EmployeeConnection:
                         last_error="Unable to finish the connection. Retry to continue.",
                     )
                     return self._authorization_status()
+                await asyncio.to_thread(self._save_native_app, self._pending_app)
                 self._pending_app = None
                 begin_employee_auth = True
             else:
@@ -724,6 +823,7 @@ class EmployeeConnection:
                     )
             result = self._authorization_status()
         if begin_employee_auth:
+            await self._reload_native_bots()
             return await self.auth_start()
         return result
 

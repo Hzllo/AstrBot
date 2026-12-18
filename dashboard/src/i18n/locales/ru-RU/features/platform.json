@@ -7,7 +7,8 @@
   "identity": {
     "nameLabel": "Имя бота",
     "nameHint": "Выберите имя, чтобы различать ботов. Его можно изменить позже.",
-    "employeeDefaultName": "Цифровой сотрудник Feishu"
+    "employeeDefaultName": "Цифровой сотрудник Feishu",
+    "feishuBotDefaultName": "Бот Feishu"
   },
   "workspace": {
     "listTitle": "Боты",
@@ -80,7 +81,6 @@
     "save": "Сохранить",
     "addPlatform": "Создать бота",
     "connectTitle": "Подключение к {name}",
-    "viewTutorial": "Открыть руководство",
     "noTemplates": "Шаблоны не найдены",
     "idConflict": {
       "title": "Конфликт ID",
@@ -89,14 +89,14 @@
     },
     "securityWarning": {
       "title": "Безопасность",
-      "aiocqhttpTokenMissing": "Для защиты соединения крайне рекомендуется установить ws_reverse_token. Работа без токена небезопасна.",
-      "learnMore": "Подробнее"
+      "aiocqhttpTokenMissing": "Для защиты соединения крайне рекомендуется установить ws_reverse_token. Работа без токена небезопасна."
     },
+    "feishuConnectionBotExists": "Бот Feishu уже создан через подключение Feishu. Одно подключение Feishu позволяет создать только одного бота.",
     "invalidPlatformId": "ID платформы не может содержать символы ':' или '!'."
   },
   "createDialog": {
     "step1Title": "Выберите мессенджер",
-    "step1Hint": "Куда вы хотите подключить бота? (QQ, Telegram, Discord, WeChat и др.)",
+    "step1Hint": "Куда вы хотите подключить бота? (Feishu, WeCom, DingTalk, Telegram и др.)",
     "platformTypeLabel": "Платформа",
     "platformTooltips": {
       "qq_official": "Официальная платформа ботов QQ. Поддерживает личные сообщения, добавление в группы QQ (достаточно быть владельцем группы), Markdown в QQ и создание одним сканированием QR-кода.",
@@ -242,8 +242,7 @@
     "mode": {
       "title": "Выберите способ создания",
       "scan": "Создать через QR",
-      "manual": "Создать вручную",
-      "larkManual": "Создать вручную (поддерживает self-hosted Feishu)"
+      "manual": "Создать вручную"
     },
     "scanTitle": "Отсканируйте в мобильном Feishu",
     "status": {

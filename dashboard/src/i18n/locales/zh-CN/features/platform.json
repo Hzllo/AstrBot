@@ -7,7 +7,8 @@
   "identity": {
     "nameLabel": "机器人名称",
     "nameHint": "起一个便于区分的名称，以后可以修改。",
-    "employeeDefaultName": "飞书数字员工"
+    "employeeDefaultName": "飞书数字员工",
+    "feishuBotDefaultName": "飞书机器人"
   },
   "workspace": {
     "listTitle": "机器人",
@@ -80,7 +81,6 @@
     "save": "保存",
     "addPlatform": "创建机器人",
     "connectTitle": "接入 {name}",
-    "viewTutorial": "查看接入教程",
     "noTemplates": "暂无平台模板",
     "idConflict": {
       "title": "ID 冲突警告",
@@ -89,14 +89,14 @@
     },
     "securityWarning": {
       "title": "安全提醒",
-      "aiocqhttpTokenMissing": "为了增强连接安全性，强烈建议您设置 ws_reverse_token。未设置 Token 可能导致安全风险。",
-      "learnMore": "了解更多"
+      "aiocqhttpTokenMissing": "为了增强连接安全性，强烈建议您设置 ws_reverse_token。未设置 Token 可能导致安全风险。"
     },
+    "feishuConnectionBotExists": "已用连接飞书创建过飞书机器人，一个飞书连接只能创建一个。",
     "invalidPlatformId": "平台 ID 不能包含 ':' 或 '!'。"
   },
   "createDialog": {
     "step1Title": "选择消息平台类别",
-    "step1Hint": "想把机器人接入到哪里？如 QQ、企业微信、飞书、Discord、Telegram 等。",
+    "step1Hint": "想把机器人接入到哪里？如飞书、企业微信、钉钉、Telegram 等。",
     "platformTypeLabel": "消息平台类别",
     "platformTooltips": {
       "qq_official": "QQ 官方机器人平台，支持私聊、拉入 QQ 群聊（只需要群主身份），支持 QQ 内 Markdown 渲染。一键扫码创建。",
@@ -242,8 +242,7 @@
     "mode": {
       "title": "选择创建方式",
       "scan": "扫码一键创建",
-      "manual": "手动创建",
-      "larkManual": "手动创建（支持企业自部署飞书平台）"
+      "manual": "手动创建"
     },
     "scanTitle": "请使用手机飞书扫码",
     "status": {

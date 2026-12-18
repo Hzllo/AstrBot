@@ -34,6 +34,8 @@ export interface WorkbenchView {
   title: string;
   description: string;
   i18n?: Record<string, unknown>;
+  /** Saved item a launcher entry opens, such as a custom workbench app. */
+  instance?: string;
 }
 
 export interface WorkbenchTab {

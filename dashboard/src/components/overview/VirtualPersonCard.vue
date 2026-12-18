@@ -43,16 +43,22 @@
               </p>
             </div>
           </li>
-          <li :class="{ 'virtual-person-model-check': state.data.providers.length > 1 }">
+          <li class="virtual-person-model-check">
             <v-icon size="20" :color="selectedProvider ? 'success' : undefined" :class="{ 'virtual-person-warning-text': !selectedProvider }" aria-hidden="true">
               {{ selectedProvider ? 'mdi-check-circle' : 'mdi-alert-circle-outline' }}
             </v-icon>
             <div class="virtual-person-model">
-              <span>{{ t(selectedProvider ? 'modelReady' : 'noModel') }}</span>
-              <span v-if="state.data.providers.length === 1" class="text-medium-emphasis">{{ virtualPersonProviderLabel(state.data.providers[0]) }} {{ t('modelAutoSelected') }}</span>
-              <v-select v-if="state.data.providers.length > 1" v-model="state.selectedProviderId" :items="providerOptions" :label="t('model')" name="provider_id"
-                :disabled="Boolean(state.busy) || state.task?.status === 'applying' || running && Boolean(state.task?.use_collected)"
-                variant="outlined" density="compact" hide-details />
+              <span>
+                {{ t(selectedProvider ? 'modelReady' : 'noModel') }}
+                <span v-if="state.data.providers.length === 1" class="text-medium-emphasis ml-2">{{ virtualPersonProviderLabel(state.data.providers[0]) }} {{ t('modelAutoSelected') }}</span>
+              </span>
+              <div class="virtual-person-selects">
+                <v-select v-if="state.data.providers.length > 1" v-model="state.selectedProviderId" :items="providerOptions" :placeholder="t('modelPlaceholder')" :aria-label="t('model')" name="provider_id"
+                  class="virtual-person-provider" :disabled="Boolean(state.busy) || state.task?.status === 'applying' || running && Boolean(state.task?.use_collected)"
+                  variant="outlined" density="compact" hide-details />
+                <v-select v-model="state.selectedCollectionRange" :items="rangeOptions" :aria-label="t('collectionRange')" name="collection_range"
+                  class="virtual-person-range" :disabled="Boolean(state.busy) || locked" variant="outlined" density="compact" hide-details />
+              </div>
               <p v-if="!selectedProvider" class="text-body-2 virtual-person-warning-text">
                 {{ t('modelHint') }} <router-link to="/providers">{{ t('manageModels') }}</router-link>
               </p>
@@ -79,7 +85,7 @@
 
       <section class="virtual-person-progress-section">
         <h3 class="mb-3">{{ t('progressTitle') }}</h3>
-        <VirtualPersonProgress :task="state.task" :memory-reason="state.task?.outputs.memory.error ? issueText(state.task.outputs.memory.error) : ''" />
+        <VirtualPersonProgress :task="state.task" :collection-range="state.selectedCollectionRange" :memory-reason="state.task?.outputs.memory.error ? issueText(state.task.outputs.memory.error) : ''" />
       </section>
       <p v-if="state.task" class="text-body-2 text-medium-emphasis mt-3">{{ stageLabel }}</p>
       <div class="d-flex align-center flex-wrap ga-3 mt-4">
@@ -223,7 +229,7 @@ import { useTheme } from 'vuetify';
 import { virtualPersonApi } from '@/api/v1';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { askForConfirmation as askForConfirmationDialog, useConfirmDialog } from '@/utils/confirmDialog';
-import { createVirtualPersonState, virtualPersonCanApply, virtualPersonCanRestartDraft, virtualPersonCanRetry, virtualPersonCharacters, virtualPersonCanSkipPersona, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonProviderLabel, virtualPersonRunning } from './virtualPersonState';
+import { VIRTUAL_PERSON_RANGES, createVirtualPersonState, virtualPersonCanApply, virtualPersonCanRestartDraft, virtualPersonCanRetry, virtualPersonCharacters, virtualPersonCanSkipPersona, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonProviderLabel, virtualPersonRunning } from './virtualPersonState';
 import VirtualPersonCuration from './VirtualPersonCuration.vue';
 import VirtualPersonEvidenceMeta from './VirtualPersonEvidenceMeta.vue';
 import VirtualPersonProgress from './VirtualPersonProgress.vue';
@@ -254,6 +260,7 @@ const promptRules = computed(() => [
 const locked = computed(() => running.value || Boolean(state.task?.can_apply && !virtualPersonCanRestartDraft(state.task)));
 const selectedProvider = computed(() => state.data?.providers.find(provider => provider.id === state.selectedProviderId));
 const providerOptions = computed(() => state.data?.providers.map(provider => ({ title: virtualPersonProviderLabel(provider), value: provider.id })) || []);
+const rangeOptions = computed(() => VIRTUAL_PERSON_RANGES.map(value => ({ title: t(`collectionRanges.${value}`), value })));
 const canStart = computed(() => state.data?.account.authorized && selectedProvider.value && !locked.value && !state.busy && !state.loading);
 const canRetry = computed(() => virtualPersonCanRetry(state.task));
 const hasOutputs = computed(() => virtualPersonHasOutputs(state.task));
@@ -319,12 +326,16 @@ async function retryReviewed() {
 }
 
 onMounted(model.load);
+defineExpose({ reload: model.load });
 onUnmounted(model.dispose);
 </script>
 
 <style scoped>
-.virtual-person-card { --virtual-person-warning-color: rgb(var(--v-theme-warning)); margin-block-start: 24px; padding: 24px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 16px; background: rgb(var(--v-theme-surface)); }
+.virtual-person-card { container: virtual-person / inline-size; --virtual-person-warning-color: rgb(var(--v-theme-warning)); margin-block-start: 24px; padding: 24px; border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); border-radius: 16px; background: rgb(var(--v-theme-surface)); }
+/* Light theme status colors one step darker: the theme's #00c853 is under 3:1 on white. */
 .virtual-person-card--light { --virtual-person-warning-color: #8a5a00; }
+/* Icons redeclare theme variables on themselves, so override the class directly. */
+.virtual-person-card--light :deep(.text-success) { color: rgb(27, 127, 59) !important; }
 .virtual-person-warning-text, .virtual-person-warning { color: var(--virtual-person-warning-color); }
 .virtual-person-warning { background: rgba(var(--v-theme-warning), .14); }
 .virtual-person-header, .virtual-person-heading, .virtual-person-title-row { display: flex; align-items: center; gap: 12px; }
@@ -338,14 +349,19 @@ onUnmounted(model.dispose);
 .virtual-person-checks { list-style: none; margin-block-start: 12px; padding: 0; display: grid; gap: 10px; font-size: 14px; }
 .virtual-person-checks li { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: start; gap: 12px; }
 .virtual-person-checks .v-icon { margin-block-start: 1px; }
-.virtual-person-model { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; min-inline-size: 0; }
-.virtual-person-model .v-select { flex: 0 1 360px; min-inline-size: 0; }
-.virtual-person-model p { flex-basis: 100%; }
-.virtual-person-checks .virtual-person-model-check { grid-template-columns: 20px max-content minmax(0, 360px); align-items: center; }
+/* Icon, label, then the model and range selects side by side on one row. */
+.virtual-person-checks .virtual-person-model-check { grid-template-columns: 20px max-content minmax(0, 1fr); align-items: center; column-gap: 12px; }
 .virtual-person-model-check > .v-icon { margin-block-start: 0; }
 .virtual-person-model-check > .virtual-person-model { display: contents; }
-.virtual-person-model-check .v-select { grid-column: 3; }
-.virtual-person-model-check p { grid-column: 2 / -1; contain: inline-size; }
+.virtual-person-selects { grid-column: 3; display: flex; align-items: center; gap: 8px; min-inline-size: 0; }
+.virtual-person-selects .virtual-person-provider { flex: 0 1 240px; min-inline-size: 0; }
+.virtual-person-selects .virtual-person-range { flex: 0 0 140px; }
+.virtual-person-model-check p { grid-column: 2 / -1; margin: 0; contain: inline-size; }
+/* A narrow card moves both selects together under the label. */
+@container virtual-person (max-width: 560px) {
+  .virtual-person-checks .virtual-person-model-check { grid-template-columns: 20px minmax(0, 1fr); row-gap: 8px; }
+  .virtual-person-selects { grid-column: 2; }
+}
 .virtual-person-checks li > div, .virtual-person-output { overflow-wrap: anywhere; }
 .virtual-person-progress-section, .virtual-person-results { border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); padding-block-start: 20px; margin-block-start: 24px; }
 .virtual-person-table-scroll { overflow-x: auto; }
@@ -367,5 +383,5 @@ onUnmounted(model.dispose);
 .virtual-person-example { border-inline-start: 2px solid rgb(var(--v-theme-primary)); padding-inline-start: 14px; white-space: pre-wrap; }
 .virtual-person-evidence { border-block-start: 1px solid rgba(var(--v-border-color), var(--v-border-opacity)); padding-block-start: 14px; overflow-wrap: anywhere; }
 .virtual-person-evidence p { white-space: pre-wrap; }
-@media (max-width: 600px) { .virtual-person-card { padding: 18px; } .virtual-person-header { flex-wrap: wrap; } .virtual-person-outputs, .virtual-person-summary { grid-template-columns: 1fr; gap: 12px; } .virtual-person-table th, .virtual-person-table td { padding-inline: 8px; } .virtual-person-model .v-select { flex-basis: 100%; } .virtual-person-checks .virtual-person-model-check { grid-template-columns: 20px minmax(0, 1fr); } .virtual-person-model-check .v-select { grid-column: 2; } }
+@media (max-width: 600px) { .virtual-person-card { padding: 18px; } .virtual-person-header { flex-wrap: wrap; } .virtual-person-outputs, .virtual-person-summary { grid-template-columns: 1fr; gap: 12px; } .virtual-person-table th, .virtual-person-table td { padding-inline: 8px; } }
 </style>

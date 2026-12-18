@@ -146,6 +146,7 @@ outline: deep
 | 方法 | 接口 | 条件性敏感子权限 |
 | --- | --- | --- |
 | `POST` | `/api/v1/chat` | `chat:admin` |
+| `GET` | `/api/v1/chat/bots` | — |
 | `GET` | `/api/v1/chat/configs` | — |
 | `GET` | `/api/v1/chat/projects` | — |
 | `POST` | `/api/v1/chat/projects` | — |

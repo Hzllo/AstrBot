@@ -32,6 +32,7 @@ def chat_service_instance(monkeypatch, tmp_path):
         return_value=SimpleNamespace(
             session_id="existing-session",
             creator="alice",
+            platform_id="webchat",
         )
     )
     db.create_platform_session = AsyncMock()
@@ -98,6 +99,7 @@ async def test_chat_stream_rejects_session_owned_by_another_user(
     service.db.get_platform_session_by_id.return_value = SimpleNamespace(
         session_id="alice-session",
         creator="alice",
+        platform_id="webchat",
     )
 
     with pytest.raises(ChatServiceError, match="Permission denied"):

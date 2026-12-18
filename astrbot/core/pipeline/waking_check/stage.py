@@ -164,14 +164,16 @@ class WakingCheckStage(Stage):
                     wake_prefix = ""
                     event.is_at_or_wake_command = True
                     break
-            # 检查是否是私聊
+            # 检查是否是私聊; ChatUI input (including a bot's group session there) is addressed to the bot.
             if (
                 not event.is_button_interaction()
                 and event.get_ui_interaction() is None
-                and event.is_private_chat()
                 and (
-                    not self.friend_message_needs_wake_prefix
-                    or event.get_platform_name() == "webchat"
+                    event.get_platform_name() == "webchat"
+                    or (
+                        event.is_private_chat()
+                        and not self.friend_message_needs_wake_prefix
+                    )
                 )
             ):
                 is_wake = True

@@ -70,7 +70,8 @@
                   />
                   <span>
                     {{
-                      known[id]?.platform || t("core.common.list.senderUnknown")
+                      platformLabel(known[id]?.platform) ||
+                      t("core.common.list.senderUnknown")
                     }}
                   </span>
                 </div>
@@ -177,7 +178,7 @@
                         botTypes[sender.platform] || sender.platform
                       "
                     />
-                    <span>{{ sender.platform }}</span>
+                    <span>{{ platformLabel(sender.platform) }}</span>
                   </div>
                   <template #append>
                     <HoverCopyButton :text="sender.sender_id" />
@@ -262,11 +263,18 @@ const { t } = useI18n();
 const dialog = ref(false);
 const draft = ref([]);
 const search = ref("");
+// The local ChatUI platform is shown by what people call it, not its technical ID.
+function platformLabel(platform) {
+  if (platform === "webchat") return t("core.common.umoSelector.localChat");
+  return botNames.value[platform] || platform;
+}
+
 const known = ref({});
 const suggestions = ref([]);
 const loading = ref(false);
 const failed = ref(false);
 const refreshVersion = ref(0);
+const botNames = ref({});
 const botTypes = ref({});
 const page = ref(1);
 const hasMore = ref(false);
@@ -279,8 +287,8 @@ watch(
   { flush: "sync" },
 );
 
+// Selected senders show their bot outside the dialog too, so load bots at once.
 watch(dialog, async (opened, _previous, onCleanup) => {
-  if (!opened) return;
   let active = true;
   onCleanup(() => {
     active = false;
@@ -288,14 +296,15 @@ watch(dialog, async (opened, _previous, onCleanup) => {
   try {
     const response = await conversationApi.filterOptions();
     if (active && response.data.status === "ok") {
-      botTypes.value = Object.fromEntries(
-        (response.data.data?.bots || []).map((bot) => [bot.id, bot.type]),
-      );
+      const bots = response.data.data?.bots || [];
+      botTypes.value = Object.fromEntries(bots.map((bot) => [bot.id, bot.type]));
+      // Names cover every configured bot, also ones without conversations.
+      botNames.value = response.data.data?.bot_names || {};
     }
   } catch {
     // Platform logos are optional; selection remains available without metadata.
   }
-});
+}, { immediate: true });
 
 const canAddSearch = computed(
   () =>

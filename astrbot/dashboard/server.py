@@ -556,7 +556,7 @@ class AstrBotDashboard:
         self._jwt_secret = self.config["dashboard"]["jwt_secret"]
 
     def _build_dashboard_credentials_display(self) -> str:
-        username = self.config["dashboard"].get("username", "astrbot")
+        username = self.config["dashboard"].get("username", "haulbot")
         generated_password = getattr(self.config, "_generated_dashboard_password", None)
         if not generated_password:
             return f"   ➜  Username: {username}\n ✨✨✨\n"

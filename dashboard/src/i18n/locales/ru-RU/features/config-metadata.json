@@ -371,7 +371,7 @@
         },
         "agent_computer_use": {
             "description": "Использование компьютера (Agent Computer Use)",
-            "hint": "Позволяет HaulBot получать доступ к вашему компьютеру или песочнице для выполнения сложных задач. Подробнее: [Среда песочницы Agent](https://docs.astrbot.app/en/use/astrbot-agent-sandbox.html).",
+            "hint": "Позволяет HaulBot получать доступ к вашему компьютеру или песочнице для выполнения сложных задач.",
             "provider_settings": {
                 "computer_use_runtime": {
                     "description": "Среда выполнения (Runtime)",
@@ -527,7 +527,7 @@
         },
         "proactive_capability": {
             "description": "Проактивный агент",
-            "hint": "HaulBot будет просыпаться, выполнять ваши задачи и сообщать о результатах. См. [Проактивный агент](https://docs.astrbot.app/en/use/proactive-agent.html)",
+            "hint": "HaulBot будет просыпаться, выполнять ваши задачи и сообщать о результатах.",
             "provider_settings": {
                 "proactive_capability": {
                     "add_cron_tools": {
@@ -538,7 +538,7 @@
             }
         },
         "truncate_and_compress": {
-            "hint": "[Управление контекстом](https://docs.astrbot.app/en/use/context-compress.html)",
+            "hint": "Как HaulBot управляет рабочей памятью.",
             "description": "Стратегия управления контекстом",
             "agent": {
                 "config": {
@@ -2209,13 +2209,5 @@
                 "hint": "Если включено, Coze управляет историей. Локальный контекст HaulBot будет работать в режиме чтения."
             }
         }
-    },
-    "help": {
-        "documentation": "Официальная документация",
-        "support": "Группа поддержки",
-        "helpText": "Непонятно, как настроить? См. {documentation} или {support}.",
-        "helpPrefix": "Непонятно, как настроить? См.",
-        "helpMiddle": "или",
-        "helpSuffix": "."
     }
 }

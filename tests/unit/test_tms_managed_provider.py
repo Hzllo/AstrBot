@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -306,3 +306,92 @@ def test_mask_and_restore_provider_secrets():
     assert restore_provider_secrets({"api_key": ""}, {"api_key": "abc"}) == {
         "api_key": "abc"
     }
+
+
+def _provider_service(pm):
+    from astrbot.dashboard.services.config_service import ProviderConfigService
+
+    pm.create_provider = AsyncMock()
+    pm.builtin_provider_sources = pm.tms_sources
+    pm.provider_sources_config = []
+    pm.is_builtin_provider_source_id = lambda value: value in tms_managed.TMS_SOURCE_IDS
+    return ProviderConfigService(
+        SimpleNamespace(
+            astrbot_config={
+                "provider": [],
+                "provider_sources": [
+                    {
+                        "id": "own",
+                        "provider_type": "chat_completion",
+                        "key": ["own-key"],
+                    }
+                ],
+            },
+            provider_manager=pm,
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_dashboard_rejects_new_chat_models_but_not_tms(fake_sp, monkeypatch):
+    from astrbot.dashboard.services import config_service
+
+    monkeypatch.setattr(config_service, "save_config", lambda *args, **kwargs: None)
+    pm = _fake_pm()
+    service = _provider_service(pm)
+    for config, source_id in (
+        ({"id": "m", "model": "gpt"}, "own"),
+        ({"id": "m", "provider_source_id": "own", "model": "gpt"}, None),
+        ({"id": "m", "type": "openai_chat_completion"}, None),
+        ({"id": "m", "model": "chat2"}, "tms_managed_chat"),
+    ):
+        with pytest.raises(ValueError, match="TMS 统一下发"):
+            await service.create_provider(config, source_id)
+    with pytest.raises(ValueError, match="TMS 统一下发"):
+        await service.upsert_provider_source("new", {"id": "new", "key": ["k"]})
+    pm.create_provider.assert_not_awaited()
+
+    # Speech and other non-chat providers and edits to an own source still work,
+    # including when only the adapter type says what the provider is.
+    await service.create_provider(
+        {"id": "tts", "type": "edge_tts", "provider_type": "text_to_speech"}
+    )
+    await service.create_provider({"id": "tts2", "type": "edge_tts"})
+    await service.create_provider({"id": "rerank", "type": "vllm_rerank"})
+    assert pm.create_provider.await_count == 3
+    await service.upsert_provider_source("own", {"id": "own", "key": ["****"]})
+    assert service.config["provider_sources"][0]["key"] == ["own-key"]
+
+    # TMS installs its sources and models through its own store, unaffected.
+    await TmsProviderStore(pm).apply(_record())
+    assert "tms_managed/chat" in pm.inst_map
+    pm.builtin_provider_sources = pm.tms_sources
+
+    # Its ID, key and base URL cannot be changed and the key is never sent in clear.
+    with pytest.raises(ValueError, match="managed by HaulBot"):
+        await service.upsert_provider_source(
+            "tms_managed_chat",
+            {"id": "tms_managed_chat", "key": ["x"], "api_base": "https://x"},
+        )
+    with pytest.raises(ValueError, match="managed by HaulBot"):
+        await service.upsert_provider_source("tms_managed_chat", {"id": "renamed"})
+    (source, *_) = service.list_provider_sources()["provider_sources"]
+    assert source["id"] == "tms_managed_chat" and KEY not in str(source)
+    assert KEY not in str(service.get_provider_source("tms_managed_chat"))
+
+
+@pytest.mark.asyncio
+async def test_core_rejects_edits_to_tms_models():
+    from astrbot.core.provider.manager import ProviderManager
+
+    pm = object.__new__(ProviderManager)
+    for call in (
+        pm.update_provider("tms_managed/chat", {"id": "tms_managed/chat"}),
+        pm.update_provider(
+            "own", {"id": "x", "provider_source_id": "tms_managed_chat"}
+        ),
+        pm.create_provider({"id": "tms_managed/new"}),
+        pm.delete_provider(provider_source_id="tms_managed_chat"),
+    ):
+        with pytest.raises(ValueError, match="managed by HaulBot"):
+            await call

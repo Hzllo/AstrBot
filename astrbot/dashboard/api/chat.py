@@ -73,13 +73,28 @@ async def list_workbench_views(
             entry = await pages.serialize_plugin_page(
                 plugin, spec.name, target="chat_workbench_with_launcher"
             )
-            if entry:
+            if not entry:
+                continue
+            view = {
+                **entry,
+                "plugin_name": plugin.name,
+                "display_name": plugin.display_name or plugin.name,
+                "i18n": plugin.i18n or {},
+            }
+            # A plugin may list saved items (such as workbench apps) as entries
+            # of one view; each opens the same view with its own instance.
+            instances = getattr(plugin.star_cls, "workbench_instances", None)
+            if instances is None:
+                views.append(view)
+                continue
+            for item in await instances(spec.name):
                 views.append(
                     {
-                        **entry,
-                        "plugin_name": plugin.name,
-                        "display_name": plugin.display_name or plugin.name,
-                        "i18n": plugin.i18n or {},
+                        **view,
+                        "instance": str(item["instance"]),
+                        "title": str(item["title"]),
+                        "description": "",
+                        "i18n": {},
                     }
                 )
     return ok(views)
@@ -233,6 +248,7 @@ async def run_chat_view_action(
                 post_data,
                 ui_interaction=interaction,
                 ui_plugin_module=record["module"],
+                chatui_origin=auth.via == "jwt",
             )
         except BaseException:
             await asyncio.to_thread(
@@ -361,6 +377,7 @@ async def _send_chat(
     request: Request,
     username: str,
     service: ChatService,
+    chatui_origin: bool,
     payload: dict[str, Any] | None = None,
 ):
     post_data = payload if payload is not None else await _json_or_none(request)
@@ -368,7 +385,9 @@ async def _send_chat(
         return JSONResponse(error("Missing JSON body"))
 
     try:
-        stream = await service.build_chat_stream(username, post_data)
+        stream = await service.build_chat_stream(
+            username, post_data, chatui_origin=chatui_origin
+        )
     except ChatServiceError as exc:
         return JSONResponse(error(str(exc)))
 
@@ -394,6 +413,20 @@ async def transcribe_chat_audio(
         return await _run(lambda: service.transcribe_audio(file, provider_id))
     finally:
         await file.close()
+
+
+@router.get("/chat/bots")
+async def list_chat_bots(
+    request: Request,
+    auth: AuthContext = Depends(require_chat_scope),
+    service: ChatService = Depends(get_service),
+):
+    """List bots with the user's main session and each bot's recorded sessions."""
+    return await _run(
+        lambda: service.list_bot_sessions(
+            auth.username, request.app.state.services.sessions
+        )
+    )
 
 
 @router.get("/chat/sessions/new")
@@ -539,6 +572,7 @@ async def regenerate_chat_message(
         request=request,
         username=auth.username,
         service=service,
+        chatui_origin=auth.via == "jwt",
         payload=chat_payload,
     )
 
@@ -599,6 +633,7 @@ async def send_chat_thread_message(
         request=request,
         username=auth.username,
         service=service,
+        chatui_origin=auth.via == "jwt",
         payload=chat_payload,
     )
 
@@ -609,7 +644,10 @@ async def dashboard_send_chat(
     username: str = Depends(require_dashboard_user),
     service: ChatService = Depends(get_service),
 ):
-    return await _send_chat(request=request, username=username, service=service)
+    # Legacy routes accept only a dashboard login session.
+    return await _send_chat(
+        request=request, username=username, service=service, chatui_origin=True
+    )
 
 
 @legacy_router.get("/new_session")
@@ -733,6 +771,7 @@ async def dashboard_regenerate_message(
         request=request,
         username=username,
         service=service,
+        chatui_origin=True,
         payload=payload,
     )
 
@@ -778,6 +817,7 @@ async def dashboard_send_thread_message(
         request=request,
         username=username,
         service=service,
+        chatui_origin=True,
         payload=payload,
     )
 

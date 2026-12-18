@@ -20,6 +20,7 @@
         />
 
         <v-btn
+          v-if="allowAdd || isSelecting"
           color="primary"
           prepend-icon="mdi-download"
           :loading="loadingModels"
@@ -31,6 +32,7 @@
         </v-btn>
 
         <v-btn
+          v-if="allowAdd || isSelecting"
           color="primary"
           prepend-icon="mdi-pencil-plus"
           variant="text"
@@ -186,9 +188,14 @@
         </div>
       </section>
 
-      <v-divider v-if="!isSelecting || configuredEntries.length"></v-divider>
+      <v-divider
+        v-if="(allowAdd || isSelecting) && (!isSelecting || configuredEntries.length)"
+      ></v-divider>
 
-      <section class="provider-models-section provider-models-section--available">
+      <section
+        v-if="allowAdd || isSelecting"
+        class="provider-models-section provider-models-section--available"
+      >
         <div class="provider-models-section__head">
           <div class="provider-models-section__title">{{ tm('models.available') }}</div>
           <v-chip size="x-small" variant="tonal" label>{{ availableEntries.length }}</v-chip>
@@ -300,6 +307,11 @@ import { computed } from 'vue'
 import { normalizeTextInput } from '@/utils/inputValue'
 
 const props = defineProps({
+  // Chat models are issued by TMS; false hides adding models to a source.
+  allowAdd: {
+    type: Boolean,
+    default: true
+  },
   entries: {
     type: Array,
     default: () => []

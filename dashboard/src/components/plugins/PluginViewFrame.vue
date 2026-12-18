@@ -17,6 +17,8 @@ const props = defineProps({
   viewName: { type: String, required: true },
   target: { type: String, default: "plugin_page" },
   sessionId: { type: String, default: "" },
+  // Saved item this view shows, for views opened once per item.
+  instance: { type: String, default: "" },
 });
 const emit = defineEmits(["metadata"]);
 const { tm } = useModuleI18n("features/extension");
@@ -382,6 +384,7 @@ const sendIframeContext = () => {
       i18n: toPostMessageData(plugin.value.i18n, {}),
       target: props.target,
       sessionId: props.sessionId || null,
+      instance: props.instance || null,
       isDark: theme.global.current.value.dark,
       themeColors: { ...theme.global.current.value.colors },
     },
@@ -656,6 +659,7 @@ onBeforeUnmount(() => {
 
 watch([pluginName, pageName], loadPluginView, { immediate: true });
 watch(() => props.sessionId, sendIframeContext);
+watch(() => props.instance, sendIframeContext);
 watch(locale, () => {
   sendIframeContext();
 });

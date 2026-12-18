@@ -11,6 +11,8 @@ export const useChatHeaderStore = defineStore("chatHeader", {
     projectId: "",
     workspaceFilesOpen: false,
     workbenchWidth: null as number | null,
+    // A bot session uses the bot's configured model, so no model picker is shown.
+    botSession: false,
   }),
 
   actions: {

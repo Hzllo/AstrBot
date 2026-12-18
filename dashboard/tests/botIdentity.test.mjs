@@ -13,7 +13,8 @@ test("bot names change labels without changing IDs or adapter metadata", () => {
   assert.equal(bot.id, "employee-1");
   assert.equal(bot.type, "feishu_employee");
   assert.equal(platformLabel({ id: "telegram-1", type: "telegram" }), "telegram-1");
-  assert.equal(platformLabel({ id: "telegram-1", type: "telegram", name: "Ignored" }), "telegram-1");
+  assert.equal(platformLabel({ id: "telegram-1", type: "telegram", name: "  客服群  " }), "客服群");
+  assert.equal(platformLabel({ id: "lark-1", type: "lark", name: "   " }), "lark-1");
   assert.equal(
     platformLabel({ id: "feishu_employee", type: "feishu_employee" }, "飞书员工"),
     "飞书员工",
