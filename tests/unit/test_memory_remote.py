@@ -558,3 +558,110 @@ async def test_reconnect_refuses_page_and_recall_until_the_new_key_is_verified(
     await cycle
     assert await memory.api("GET", "/api/v1/system/status") == {"user": "tms-7"}
     await memory.close()
+
+
+@pytest.mark.asyncio
+async def test_switching_accounts_mid_cycle_never_uses_the_previous_identity(
+    prefs, remote
+):
+    db = MagicMock()
+    db.insert_preference_or_update = AsyncMock()
+    memory = make_manager(db)
+    memory._client = None
+    blocked, release = asyncio.Event(), asyncio.Event()
+    delivered = []
+
+    async def deliver(identity):
+        delivered.append(identity["ovUserId"])
+        if identity["ovUserId"] == "tms-7":
+            blocked.set()
+            await release.wait()
+            # The previous round must not move delivery state of any identity.
+            await memory._save_delivery("cid", {"cursor": 9, "archives": []})
+
+    memory._deliver = deliver
+    await memory.identity.apply(parse_memory_identity("7", SECTION))
+    runner = asyncio.create_task(memory._run())
+    await asyncio.wait_for(blocked.wait(), 1)
+    assert memory.status()["user_root"] == "viking://user/tms-7"
+
+    # Another employee signs in while the previous round is still running.
+    await memory.identity.apply(
+        parse_memory_identity("8", {**SECTION, "userId": "tms-8", "apiKey": "key-8"})
+    )
+    status = memory.status()
+    assert status["state"] == "no_identity" and status["user_root"] is None
+    with pytest.raises(ValueError):
+        memory.user_root
+    for call in (
+        memory.api("GET", "/api/v1/fs/ls"),
+        memory.api("POST", "/api/v1/content/write", json={}),
+        memory.raw_tool("search", {"query": "q"}),
+    ):
+        with pytest.raises(ValueError, match="unavailable"):
+            await call
+    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
+    event = SimpleNamespace(get_extra=lambda key, default=None: default)
+    await apply_memory(event, req, SimpleNamespace(memory_manager=memory))
+    assert req.extra_user_content_parts == []
+
+    # The old round finishes; its outcome is dropped and the new identity is
+    # handled at once instead of after the next idle interval.
+    remote.user = "tms-8"
+    ready = asyncio.Event()
+    set_state = memory._set_state
+
+    def track(state, error=""):
+        set_state(state, error)
+        if state == "ready":
+            ready.set()
+
+    memory._set_state = track
+    release.set()
+    # Well under the 5-second idle interval: the wake sent mid-round is not lost.
+    await asyncio.wait_for(ready.wait(), 1)
+    assert memory.status()["user_root"] == "viking://user/tms-8"
+    assert delivered[:2] == ["tms-7", "tms-8"]
+    db.insert_preference_or_update.assert_not_awaited()
+    keyed = [r for r in remote.requests if r[1] == "/api/v1/system/status"]
+    assert keyed[-1][3].headers["X-API-Key"] == "key-8"
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+    await memory.close()
+
+
+@pytest.mark.asyncio
+async def test_signing_out_mid_cycle_drops_the_identity_at_once(prefs, remote):
+    memory = make_manager()
+    blocked, release = asyncio.Event(), asyncio.Event()
+
+    async def deliver(identity):
+        blocked.set()
+        await release.wait()
+
+    memory._deliver = deliver
+    await memory.identity.apply(parse_memory_identity("7", SECTION))
+    cycle = asyncio.create_task(memory._cycle())
+    await asyncio.wait_for(blocked.wait(), 1)
+    await memory.identity.clear()
+    assert memory.status()["state"] == "no_identity"
+    assert memory.status()["user_root"] is None
+    release.set()
+    await cycle
+    # The finished round does not mark the signed-out identity ready again.
+    assert memory.status()["state"] == "no_identity"
+    await memory.close()
+
+
+@pytest.mark.asyncio
+async def test_refreshing_display_flags_keeps_the_connection(prefs, remote):
+    memory = make_manager()
+    memory._deliver = AsyncMock()
+    await memory.identity.apply(parse_memory_identity("7", SECTION))
+    await memory._cycle()
+    await memory.identity.apply(
+        parse_memory_identity("7", {**SECTION, "canWithdrawTeam": True})
+    )
+    assert memory.status()["state"] == "ready"
+    assert memory.status()["user_root"] == "viking://user/tms-7"
+    await memory.close()

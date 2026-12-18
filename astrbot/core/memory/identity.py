@@ -100,18 +100,25 @@ class MemoryIdentityStore:
             record: Output of :func:`parse_memory_identity`.
         """
         saved = await self.saved()
-        if saved is not None and all(
+        same = saved is not None and all(
             saved.get(name) == record[name] for name in (*CONNECTION_FIELDS, "version")
-        ):
+        )
+        if same:
             record = {**saved, **{name: record[name] for name in DISPLAY_FIELDS}}
         await sp.global_put(MEMORY_IDENTITY_PREF_KEY, {**record, "fetched_at": _now()})
-        self._wake()
+        self._wake(changed=not same)
 
     async def clear(self) -> None:
         """Forget the key; used on logout and when no identity is available."""
         await sp.global_remove(MEMORY_IDENTITY_PREF_KEY)
-        self._wake()
+        self._wake(changed=True)
 
-    def _wake(self) -> None:
-        if self.manager is not None:
+    def _wake(self, *, changed: bool) -> None:
+        if self.manager is None:
+            return
+        # Runs right after the store is written with no await in between, so no
+        # cycle can read the new record and still act under the old identity.
+        if changed:
+            self.manager.invalidate()
+        else:
             self.manager.wake()

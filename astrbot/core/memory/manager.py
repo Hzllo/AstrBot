@@ -83,6 +83,10 @@ class MemoryManager:
         self._run_id = secrets.token_hex(12)
         self._pending = 0
         self._failed = 0
+        # Bumped whenever the identity changes; a cycle started under an older
+        # generation may finish but never writes its outcome back.
+        self._generation = 0
+        self._round = 0
 
     def status(self) -> dict:
         identity = self._identity or {}
@@ -124,6 +128,24 @@ class MemoryManager:
     def wake(self) -> None:
         """Re-evaluate the identity now instead of at the next cycle."""
         self._wake.set()
+
+    def invalidate(self) -> None:
+        """Drop the current identity at once because another account takes over.
+
+        Page, search, recall and delivery calls are refused from this point until
+        the background cycle verifies the new identity; nothing falls back to the
+        previous key or user root.
+        """
+        self._generation += 1
+        self._identity = None
+        self._stopping = True
+        self._remote_version = None
+        self._pending = self._failed = 0
+        self._set_state("no_identity")
+        self._wake.set()
+
+    def _stale(self) -> bool:
+        return self._round != self._generation
 
     def _set_state(self, state: str, error: str = "") -> None:
         self._state = state
@@ -351,26 +373,32 @@ class MemoryManager:
 
     async def _run(self) -> None:
         while not self._closed:
+            # Clear before the cycle, so a wake that arrives during it runs the
+            # next cycle immediately instead of being lost.
+            self._wake.clear()
             try:
                 await self._cycle()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self._set_state(
-                    "unreachable",
-                    f"Memory service is unreachable ({type(exc).__name__})",
-                )
-                self._next_health = 0.0
+                if not self._stale():
+                    self._set_state(
+                        "unreachable",
+                        f"Memory service is unreachable ({type(exc).__name__})",
+                    )
+                    self._next_health = 0.0
                 logger.warning(
                     "Remote memory unavailable error_type=%s", type(exc).__name__
                 )
-            self._wake.clear()
             with suppress(TimeoutError):
                 async with asyncio.timeout(_CYCLE_SECONDS):
                     await self._wake.wait()
 
     async def _cycle(self) -> None:
+        self._round = self._generation
         identity = await self.identity.saved()
+        if self._stale():
+            return
         if identity is None:
             self._set_state("no_identity")
             if self._http is not None:
@@ -384,14 +412,20 @@ class MemoryManager:
         ):
             # Never reuse a connection with an old key, endpoint or account.
             await self._stop()
+        if self._stale():
+            return
         self._identity = identity
         if self._http is None or time.monotonic() >= self._next_health:
             await self._check_health(identity)
             self._next_health = time.monotonic() + _HEALTH_INTERVAL_SECONDS
+        if self._stale():
+            return
         self._set_state("ready")
         try:
             await self._deliver(identity)
         except Exception as exc:
+            if self._stale():
+                return
             self._error = f"Memory delivery failed ({type(exc).__name__})"
             self._next_health = 0.0
             logger.warning("Memory delivery failed error_type=%s", type(exc).__name__)
@@ -430,9 +464,13 @@ class MemoryManager:
                 raise
             self._client = client
         # Page and recall calls stay refused until the new key is verified and MCP is up.
-        self._stopping = False
+        if not self._stale():
+            self._stopping = False
 
     async def _save_delivery(self, cid: str, state: dict) -> None:
+        if self._stale():
+            # A cursor or receipt of the previous identity must not move.
+            raise RuntimeError("Memory identity changed during delivery")
         await self.db.insert_preference_or_update(
             "haulbot_memory", cid, "delivery", state
         )
@@ -560,7 +598,8 @@ class MemoryManager:
             if archives != state["archives"] or record.value != state:
                 state["archives"] = archives
                 await self._save_delivery(cid, state)
-        self._pending, self._failed = pending, failed
+        if not self._stale():
+            self._pending, self._failed = pending, failed
 
     async def _stop(self) -> None:
         self._stopping = True
