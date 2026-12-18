@@ -756,6 +756,14 @@ async def test_recall_drops_results_when_another_account_is_ready_before_injecti
         "read_result_normal",
         "memory_result_requery",
         "read_result_requery",
+        "summary_tool_end",
+        "read_summary_tool_end",
+        "summary_switch",
+        "read_summary_switch",
+        "summary_no_old",
+        "read_summary_no_old",
+        "summary_normal",
+        "read_summary_normal",
     ],
 )
 async def test_memory_admission_precedes_real_recall_and_model_input(
@@ -765,6 +773,7 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
     import asyncio
     from contextlib import aclosing
 
+    from astrbot.core.agent.context.compressor import LLMSummaryCompressor
     from astrbot.core.agent.context.manager import ContextManager
     from astrbot.core.agent.event_stream import AgentEventStream
     from astrbot.core.agent.message import TextPart
@@ -790,6 +799,8 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
 
     memory = manager(tmp_path, database)
     first_owner = memory.owner
+    compression_phase = "summary_" in phase
+    has_old_round = compression_phase and "no_old" not in phase
     result_phases = {
         "memory_tool_end",
         "read_tool_end",
@@ -799,11 +810,27 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
         "read_result_normal",
         "memory_result_requery",
         "read_result_requery",
+        "summary_tool_end",
+        "read_summary_tool_end",
+        "summary_switch",
+        "read_summary_switch",
+        "summary_no_old",
+        "read_summary_no_old",
+        "summary_normal",
+        "read_summary_normal",
     }
     result_requery = phase in {"memory_result_requery", "read_result_requery"}
-    same_account = phase in {"normal", "memory_result_normal", "read_result_normal"}
+    same_account = phase in {
+        "normal",
+        "memory_result_normal",
+        "read_result_normal",
+        "summary_normal",
+        "read_summary_normal",
+    }
     explicit_operation = "read" if phase.startswith("read_") else "search"
     unique_body = "Only the memory tool knows the blue harbor gate."
+    if compression_phase:
+        unique_body *= 100
     tool_returned = False
     second_identity = {**IDENTITY, "userId": "9", "ovUserId": "tms-9", "apiKey": "k9"}
     if phase == "late_signin":
@@ -842,7 +869,31 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
     memory.commit = AsyncMock(return_value={})
     conv_manager = ConversationManager(database)
     umo = "webchat:FriendMessage:owner"
-    cid = await conv_manager.new_conversation(umo, "webchat")
+    old_round = (
+        [
+            {"role": "user", "content": "Old ordinary question " * 30},
+            {
+                "role": "assistant",
+                "content": "Run old ordinary tool",
+                "tool_calls": [
+                    {
+                        "id": "old-ordinary-call",
+                        "type": "function",
+                        "function": {"name": "unrelated", "arguments": "{}"},
+                    }
+                ],
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "old-ordinary-call",
+                "content": "Old ordinary tool output",
+            },
+            {"role": "assistant", "content": "Old ordinary answer " * 30},
+        ]
+        if has_old_round
+        else None
+    )
+    cid = await conv_manager.new_conversation(umo, "webchat", content=old_round)
     conversation = await database.get_conversation_by_id(cid)
     extras = {}
     trigger = MagicMock(spec=AstrMessageEvent)
@@ -870,6 +921,8 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
         "id": "test-provider",
         "modalities": ["text", "image", "audio", "tool_use"],
     }
+    if compression_phase:
+        provider.provider_config["max_context_tokens"] = 1800
     provider.get_model.return_value = "test-model"
     snapshots = []
 
@@ -959,6 +1012,28 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
     fallback.text_chat_stream = stream
     context.get_provider_by_id.return_value = fallback
     context.get_using_provider_async = AsyncMock(return_value=provider)
+    summary_snapshots = []
+    summary_provider = MagicMock(spec=Provider)
+    summary_provider.provider_config = {
+        "id": "summary-provider",
+        "modalities": ["text", "tool_use"],
+    }
+    summary_provider.get_model.return_value = "summary-model"
+
+    async def summarize(**kwargs):
+        assert tool_returned
+        summary_input = str(kwargs["contexts"])
+        summary_snapshots.append(summary_input)
+        if phase in {"summary_switch", "read_summary_switch"}:
+            await asyncio.sleep(0)
+            switch()
+        # Echo a leaked result so a main-model snapshot would expose it too.
+        leaked = unique_body if unique_body in summary_input else ""
+        return LLMResponse(
+            role="assistant", completion_text="Old ordinary summary. " + leaked
+        )
+
+    summary_provider.text_chat = AsyncMock(side_effect=summarize)
     runtime = MagicMock(spec=AstrAgentRuntime)
     runtime.context = context
     runtime.subagents = None
@@ -1015,7 +1090,15 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
             await asyncio.sleep(0)
             switch()
         if (
-            phase in {"memory_tool_end", "read_tool_end"}
+            phase
+            in {
+                "memory_tool_end",
+                "read_tool_end",
+                "summary_tool_end",
+                "read_summary_tool_end",
+                "summary_no_old",
+                "read_summary_no_old",
+            }
             and kind == hooks.EventType.OnLLMToolRespondEvent
             and args[0].name == f"haulbot_memory_{explicit_operation}"
         ):
@@ -1031,12 +1114,23 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
     async def compression(*args, **kwargs):
         if phase == "compression":
             switch()
-        return None
+        return summary_provider if compression_phase else None
 
     monkeypatch.setattr(providers, "resolve_compression_provider", compression)
     original_process = ContextManager.process
 
+    compression_attempts = []
+
     async def process(*args, **kwargs):
+        if compression_phase and tool_returned:
+            manager, messages = args[:2]
+            assert isinstance(manager.compressor, LLMSummaryCompressor)
+            tokens = manager.token_counter.count_tokens(messages)
+            compression_attempts.append(
+                manager.compressor.should_compress(
+                    messages, tokens, manager.config.max_context_tokens
+                )
+            )
         result = await original_process(*args, **kwargs)
         if phase == "context_process" or (
             phase == "after_memory_wait" and tool_returned
@@ -1151,6 +1245,10 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
         fallback_provider_ids=["fallback-provider"] if phase == "fallback" else [],
         add_cron_tools=False,
         llm_safety_mode=False,
+        context_limit_reached_strategy="llm_compress"
+        if compression_phase
+        else "truncate_by_turns",
+        llm_compress_keep_recent_ratio=0,
     )
     turn = AgentTurn(
         session,
@@ -1163,6 +1261,19 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
     )
     outcome = await session.execute_turn(turn)
     assert outcome.status == TurnStatus.COMPLETED
+    if compression_phase:
+        assert compression_attempts == [True]
+        assert len(summary_snapshots) == int(has_old_round)
+        for summary_input in summary_snapshots:
+            assert "Old ordinary question" in summary_input
+            assert "Old ordinary answer" in summary_input
+            assert "Old ordinary tool output" in summary_input
+            assert "old-ordinary-call" in summary_input
+            assert unique_body not in summary_input
+            assert "private recalled fact" not in summary_input
+            assert "memory-result-call" not in summary_input
+            assert "Ordinary before tool output" not in summary_input
+            assert "Ordinary after tool output" not in summary_input
     assert len(snapshots) == (
         4
         if result_requery
