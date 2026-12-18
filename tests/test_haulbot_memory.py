@@ -748,6 +748,14 @@ async def test_recall_drops_results_when_another_account_is_ready_before_injecti
         "fallback",
         "next_step",
         "requery",
+        "memory_tool_end",
+        "read_tool_end",
+        "ordinary_after_memory",
+        "after_memory_wait",
+        "memory_result_normal",
+        "read_result_normal",
+        "memory_result_requery",
+        "read_result_requery",
     ],
 )
 async def test_memory_admission_precedes_real_recall_and_model_input(
@@ -773,7 +781,7 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
     from astrbot.core.astr_agent_runtime.runtime import AstrAgentRuntime
     from astrbot.core.conversation_mgr import ConversationManager
     from astrbot.core.exceptions import EmptyModelOutputError
-    from astrbot.core.memory.agent import TURN_PERMISSION_EXTRA
+    from astrbot.core.memory.agent import TURN_PERMISSION_EXTRA, TURN_TOOL_CALLS_EXTRA
     from astrbot.core.platform.astr_message_event import AstrMessageEvent
     from astrbot.core.platform.platform_metadata import PlatformMetadata
     from astrbot.core.provider import Provider
@@ -782,6 +790,21 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
 
     memory = manager(tmp_path, database)
     first_owner = memory.owner
+    result_phases = {
+        "memory_tool_end",
+        "read_tool_end",
+        "ordinary_after_memory",
+        "after_memory_wait",
+        "memory_result_normal",
+        "read_result_normal",
+        "memory_result_requery",
+        "read_result_requery",
+    }
+    result_requery = phase in {"memory_result_requery", "read_result_requery"}
+    same_account = phase in {"normal", "memory_result_normal", "read_result_normal"}
+    explicit_operation = "read" if phase.startswith("read_") else "search"
+    unique_body = "Only the memory tool knows the blue harbor gate."
+    tool_returned = False
     second_identity = {**IDENTITY, "userId": "9", "ovUserId": "tms-9", "apiKey": "k9"}
     if phase == "late_signin":
         memory._identity = None
@@ -804,8 +827,12 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
     memory.identity.saved = AsyncMock(side_effect=saved_identity)
 
     async def recall(*args, **kwargs):
+        nonlocal tool_returned
         assert trigger.get_extra("haulbot_memory_admitted") is True
         assert memory.owner == first_owner
+        if args[0] == "read" or args[1].get("query") == "explicit lookup":
+            tool_returned = True
+            return CallToolResult(content=[TextContent(type="text", text=unique_body)])
         return CallToolResult(
             content=[TextContent(type="text", text="private recalled fact")]
         )
@@ -853,8 +880,49 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
                 str(kwargs["contexts"]),
                 tuple(kwargs["func_tool"].names()) if kwargs.get("func_tool") else (),
                 str(kwargs["extra_user_content_parts"]),
+                tuple(
+                    (row["tool_call_id"], str(row["content"]))
+                    for row in kwargs["contexts"]
+                    if row["role"] == "tool"
+                ),
+                tuple(
+                    call["id"]
+                    for row in kwargs["contexts"]
+                    for call in row.get("tool_calls", [])
+                ),
             )
         )
+        if phase in result_phases:
+            if len(snapshots) == 1 or (result_requery and len(snapshots) == 2):
+                return LLMResponse(
+                    role="assistant",
+                    completion_text="Read memory and ordinary tools",
+                    tools_call_name=[
+                        "unrelated",
+                        f"haulbot_memory_{explicit_operation}",
+                        "unrelated",
+                    ],
+                    tools_call_args=[
+                        {"label": "before"},
+                        {"query": "explicit lookup"}
+                        if explicit_operation == "search"
+                        else {"uri": TEAM_URI},
+                        {"label": "after"},
+                    ],
+                    tools_call_ids=[
+                        "ordinary-before-call",
+                        "memory-result-call",
+                        "ordinary-after-call",
+                    ],
+                )
+            if result_requery and len(snapshots) == 3:
+                return LLMResponse(
+                    role="assistant",
+                    completion_text="Use ordinary tool",
+                    tools_call_name=["unrelated"],
+                    tools_call_args=[{}],
+                    tools_call_ids=["requery-call"],
+                )
         if len(snapshots) == 1:
             if phase in {"retry", "fallback", "requery"}:
                 await asyncio.sleep(0)
@@ -946,6 +1014,14 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
         if phase == "agent_begin" and kind == hooks.EventType.OnAgentBeginEvent:
             await asyncio.sleep(0)
             switch()
+        if (
+            phase in {"memory_tool_end", "read_tool_end"}
+            and kind == hooks.EventType.OnLLMToolRespondEvent
+            and args[0].name == f"haulbot_memory_{explicit_operation}"
+        ):
+            assert tool_returned and unique_body in str(args[2])
+            await asyncio.sleep(0)
+            switch()
 
     monkeypatch.setattr(hooks, "call_event_hook", AsyncMock(side_effect=agent_hook))
     monkeypatch.setattr(builder.persona, "apply_persona", AsyncMock())
@@ -962,7 +1038,9 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
 
     async def process(*args, **kwargs):
         result = await original_process(*args, **kwargs)
-        if phase == "context_process":
+        if phase == "context_process" or (
+            phase == "after_memory_wait" and tool_returned
+        ):
             await asyncio.sleep(0)
             switch()
         return result
@@ -972,7 +1050,11 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
 
     async def emit(self, payload):
         result = await original_emit(self, payload)
-        if phase == "request_started" and payload.type == "request.started":
+        if (
+            phase == "request_started" or (result_requery and len(snapshots) == 3)
+        ) and payload.type == "request.started":
+            if result_requery:
+                assert tool_returned
             await asyncio.sleep(0)
             switch()
         return result
@@ -1012,10 +1094,17 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
 
     monkeypatch.setattr(session_module.Metric, "upload", AsyncMock())
 
-    async def unrelated(event):
+    async def unrelated(event, label=None):
+        if phase in result_phases and label == "after":
+            assert tool_returned
+            if phase == "ordinary_after_memory":
+                await asyncio.sleep(0)
+                switch()
         if phase == "next_step":
             await asyncio.sleep(0)
             switch()
+        if label is not None:
+            return f"Ordinary {label} tool output"
         return "Unrelated tool result"
 
     req = ProviderRequest(
@@ -1027,7 +1116,10 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
                 FunctionTool(
                     name="unrelated",
                     description="Unrelated",
-                    parameters={"type": "object"},
+                    parameters={
+                        "type": "object",
+                        "properties": {"label": {"type": "string"}},
+                    },
                     handler=unrelated,
                 )
             ]
@@ -1053,7 +1145,9 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
         tool_call_timeout=60,
         call_request_hook=True,
         streaming_response=streaming,
-        tool_schema_mode="skills_like" if phase == "requery" else "full",
+        tool_schema_mode="skills_like"
+        if phase == "requery" or result_requery
+        else "full",
         fallback_provider_ids=["fallback-provider"] if phase == "fallback" else [],
         add_cron_tools=False,
         llm_safety_mode=False,
@@ -1070,28 +1164,54 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
     outcome = await session.execute_turn(turn)
     assert outcome.status == TurnStatus.COMPLETED
     assert len(snapshots) == (
-        2 if phase in {"retry", "fallback", "next_step", "requery"} else 1
+        4
+        if result_requery
+        else 2
+        if phase in {"retry", "fallback", "next_step", "requery"}
+        or phase in result_phases
+        else 1
     )
-    for index, (model_input, sent_tools, sent_extra) in enumerate(snapshots):
-        expected = phase == "normal" or (
-            index == 0 and phase in {"retry", "fallback", "next_step", "requery"}
+    for index, (
+        model_input,
+        sent_tools,
+        sent_extra,
+        sent_results,
+        sent_calls,
+    ) in enumerate(snapshots):
+        expected = (
+            same_account
+            or (result_requery and index < 3)
+            or (phase in result_phases and index == 0)
+            or (index == 0 and phase in {"retry", "fallback", "next_step", "requery"})
         )
         assert "query" in model_input and "Other temporary context" in model_input
         assert "User quote" in model_input and "User quote" in sent_extra
         assert ("private recalled fact" in model_input) == expected
         assert ("private recalled fact" in sent_extra) == expected
         assert "unrelated" in sent_tools
-        assert ("haulbot_memory_search" in sent_tools) == expected
         assert all(not name.startswith("haulbot_memory_") for name in sent_tools) == (
             not expected
         )
+        if phase in result_phases:
+            has_results = index >= (2 if result_requery else 1)
+            assert (unique_body in model_input) == (has_results and expected)
+            if has_results:
+                results = dict(sent_results)
+                assert results["ordinary-before-call"] == "Ordinary before tool output"
+                assert results["ordinary-after-call"] == "Ordinary after tool output"
+                assert results["memory-result-call"] == (
+                    unique_body
+                    if expected
+                    else "Memory is not available for this conversation."
+                )
+                assert set(results).issubset(sent_calls)
     names = req.func_tool.names()
     assert "unrelated" in names
-    assert ("haulbot_memory_search" in names) == (phase == "normal")
+    assert ("haulbot_memory_search" in names) == same_account
     permission = trigger.get_extra(TURN_PERMISSION_EXTRA)
-    assert permission["allowed"] == (phase == "normal")
+    assert permission["allowed"] == same_account
     assert trigger.get_extra(TURN_OWNER_EXTRA) == (
-        first_owner if phase == "normal" else None
+        first_owner if same_account else None
     )
     rows = await database.conversation_store.events(cid, after_seq=0, limit=1000)
     started = next(row for row in rows if row.type == "turn.started")
@@ -1108,6 +1228,7 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
         "fallback",
         "next_step",
         "requery",
+        *result_phases,
     }
     assert persisted["allowed"] == started_allowed
     assert (persisted["owner"] == first_owner) == started_allowed
@@ -1125,8 +1246,11 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
         "late_signin",
     }:
         memory.raw_tool.assert_not_awaited()
-    if started_allowed and phase != "normal":
+    if started_allowed and not same_account:
         assert any(row.type == "plugin.haulbot_memory.denied" for row in rows)
+    if phase in result_phases:
+        assert trigger.get_extra(TURN_TOOL_CALLS_EXTRA) == {"memory-result-call"}
+        assert (unique_body in str(req.tool_calls_result)) == same_account
     for identity in (IDENTITY, second_identity):
         memory._identity = dict(identity)
         memory._round = memory._generation
@@ -1139,10 +1263,12 @@ async def test_memory_admission_precedes_real_recall_and_model_input(
         memory.add_messages.reset_mock()
         await memory._deliver(identity)
         assert memory.add_messages.await_count == int(
-            phase == "normal" and identity == IDENTITY
+            same_account and identity == IDENTITY
         )
         if memory.add_messages.await_count:
             assert "private recalled fact" not in str(memory.add_messages.await_args)
+            if phase in result_phases:
+                assert unique_body in str(memory.add_messages.await_args)
 
 
 @pytest.mark.asyncio

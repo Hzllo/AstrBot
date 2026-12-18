@@ -12,6 +12,7 @@ from astrbot.core.agent.events import (
     RequestStarted,
     RuntimeErrorInfo,
     RuntimeTokenUsage,
+    ToolStarted,
     TurnUsage,
     UsageUpdated,
 )
@@ -146,6 +147,16 @@ async def execute_native_loop(
                     memory is not None
                     and event.get_extra("haulbot_memory_admitted") is True
                 ):
+                    if isinstance(payload, ToolStarted) and payload.name in {
+                        "haulbot_memory_search",
+                        "haulbot_memory_read",
+                    }:
+                        from astrbot.core.memory.agent import TURN_TOOL_CALLS_EXTRA
+
+                        calls = event.get_extra(TURN_TOOL_CALLS_EXTRA, set())
+                        event.set_extra(
+                            TURN_TOOL_CALLS_EXTRA, calls | {payload.call_id}
+                        )
                     try:
                         await memory.record_tool(memory_writer, payload)
                     except Exception as exc:
