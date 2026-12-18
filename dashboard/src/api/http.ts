@@ -1,9 +1,17 @@
 import axios, {
+  CanceledError,
   type AxiosError,
   type AxiosInstance,
   type InternalAxiosRequestConfig,
 } from 'axios';
 
+declare module 'axios' {
+  interface AxiosRequestConfig {
+    authSession?: string | null;
+  }
+}
+
+const AUTH_SESSION_EVENT = 'haulbot-auth-session';
 const AUTH_HEADER = 'Authorization';
 const LOCALE_HEADER = 'Accept-Language';
 
@@ -13,8 +21,34 @@ let originalFetch: typeof window.fetch | null = null;
 export const httpClient = axios;
 export const apiV1Client = axios.create({ baseURL: '/api/v1' });
 
-function getToken(): string | null {
+export function getAuthSession(): string | null {
   return localStorage.getItem('token');
+}
+
+export function setAuthToken(token: string | null) {
+  if (token === null) localStorage.removeItem('token');
+  else localStorage.setItem('token', token);
+  window.dispatchEvent(new Event(AUTH_SESSION_EVENT));
+}
+
+export function onAuthSessionChange(changed: () => void) {
+  const storageChanged = (event: StorageEvent) => {
+    if (
+      event.storageArea === localStorage &&
+      (event.key === 'token' || event.key === null)
+    ) changed();
+  };
+  window.addEventListener('storage', storageChanged);
+  window.addEventListener(AUTH_SESSION_EVENT, changed);
+  return () => {
+    window.removeEventListener('storage', storageChanged);
+    window.removeEventListener(AUTH_SESSION_EVENT, changed);
+  };
+}
+
+function staleSession(config?: InternalAxiosRequestConfig) {
+  return config?.authSession !== undefined &&
+    config.authSession !== getAuthSession();
 }
 
 function getLocale(): string | null {
@@ -42,7 +76,10 @@ function attachAxiosHeaders(config: InternalAxiosRequestConfig) {
     return config;
   }
 
-  const token = getToken();
+  const token = getAuthSession();
+  if (config.authSession !== undefined && config.authSession !== token)
+    throw new CanceledError('The authenticated session changed.');
+  config.authSession = token;
   if (token) {
     setAxiosHeader(config.headers, AUTH_HEADER, `Bearer ${token}`);
   }
@@ -56,6 +93,8 @@ function attachAxiosHeaders(config: InternalAxiosRequestConfig) {
 }
 
 function normalizeAxiosError(error: AxiosError) {
+  if (staleSession(error.config))
+    return Promise.reject(new CanceledError('The authenticated session changed.'));
   if (error.response?.status === 401) {
     let requestPath = '';
     try {
@@ -98,6 +137,7 @@ function normalizeAxiosError(error: AxiosError) {
         'md5_pwd_hint',
         'password_upgrade_required',
       ].forEach((key) => localStorage.removeItem(key));
+      window.dispatchEvent(new Event(AUTH_SESSION_EVENT));
 
       if (!window.location.hash.startsWith('#/auth/login')) {
         window.location.hash = '/auth/login';
@@ -116,7 +156,11 @@ function normalizeAxiosError(error: AxiosError) {
 
 function installAxiosInterceptors(instance: AxiosInstance) {
   instance.interceptors.request.use(attachAxiosHeaders);
-  instance.interceptors.response.use((response) => response, normalizeAxiosError);
+  instance.interceptors.response.use((response) => {
+    if (staleSession(response.config))
+      throw new CanceledError('The authenticated session changed.');
+    return response;
+  }, normalizeAxiosError);
 }
 
 export function fetchWithAuth(input: RequestInfo | URL, init?: RequestInit) {
@@ -137,7 +181,7 @@ export function fetchWithAuth(input: RequestInfo | URL, init?: RequestInit) {
     return fetchImpl(input, init);
   }
 
-  const token = getToken();
+  const token = getAuthSession();
   const locale = getLocale();
 
   if (!token && !locale) {

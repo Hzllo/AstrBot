@@ -22,6 +22,7 @@ test('logged-in dashboard requests keep credentials on their own origin', async 
     ['token', 'test-dashboard-token'],
     ['astrbot-locale', 'zh-CN']
   ])
+  const events = new EventTarget()
   const requests = []
   const fetchStub = async (input, init) => {
     const headers = new Headers(
@@ -34,6 +35,9 @@ test('logged-in dashboard requests keep credentials on their own origin', async 
     configurable: true,
     writable: true,
     value: {
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      dispatchEvent: events.dispatchEvent.bind(events),
       location: new URL('http://localhost:3000/#/providers'),
       fetch: fetchStub
     }
@@ -173,6 +177,47 @@ test('logged-in dashboard requests keep credentials on their own origin', async 
       )
     }
   )
+  await t.test('an old request cannot acquire the next session credential', async () => {
+    let dispatched = false
+    const request = apiV1Client.post('/memory/file', {}, {
+      authSession: 'test-dashboard-token',
+      adapter: async () => { dispatched = true }
+    })
+    storage.set('token', 'session-b')
+    await assert.rejects(request, { code: 'ERR_CANCELED' })
+    assert.equal(dispatched, false)
+    storage.set('token', 'test-dashboard-token')
+  })
+  await t.test('late success and 401 from an old session leave the new login intact', async () => {
+    for (const unauthorized of [false, true]) {
+      storage.set('token', 'test-dashboard-token')
+      let release
+      let started
+      const ready = new Promise((resolve) => { started = resolve })
+      const request = apiV1Client.get('/memory/files', {
+        adapter: (config) => new Promise((resolve, reject) => {
+          release = () => {
+            if (unauthorized) {
+              const error = new Error('Unauthorized')
+              error.config = config
+              error.response = { status: 401, data: {}, config }
+              reject(error)
+            } else resolve({ status: 200, data: 'old content', config })
+          }
+          started()
+        })
+      })
+      await ready
+      storage.set('token', 'session-b')
+      storage.set('user', 'owner-b')
+      release()
+      await assert.rejects(request, { code: 'ERR_CANCELED' })
+      assert.equal(storage.get('token'), 'session-b')
+      assert.equal(storage.get('user'), 'owner-b')
+      assert.equal(window.location.hash, '#/providers')
+    }
+    storage.set('token', 'test-dashboard-token')
+  })
   await t.test(
     'a 401 from /api/v1/auth/me clears the session and opens the login page',
     async () => {

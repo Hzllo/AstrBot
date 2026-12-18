@@ -300,3 +300,10 @@ async def test_memory_off_in_bootstrap_keeps_normal_chat_without_recall_or_captu
     # Admission rejects memory before creating a delivery cursor.
     assert records == []
     assert source.get_extra("haulbot_memory_permission")["allowed"] is False
+    cid = await host.context.conversation_manager.get_curr_conversation_id(
+        source.unified_msg_origin
+    )
+    assert cid is not None
+    events = await host.database.conversation_store.events(cid)
+    start = next(event for event in events if event.type == "turn.started")
+    assert start.payload["trigger"]["haulbot_memory"]["allowed"] is False

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { getAuthSession } from "@/api/http";
 import {
   memoryApi,
   type MemoryExperience,
@@ -15,6 +16,7 @@ import {
   memoryError,
 } from "./memoryState";
 
+const session = getAuthSession();
 const { tm: t } = useModuleI18n("features/memory");
 const props = defineProps<{ userRoot?: string | null }>();
 const roots = computed(() => memoryRoots(props.userRoot, t));
@@ -33,16 +35,18 @@ const sourceContent = ref("");
 const sourceUri = ref("");
 const sourceLoading = ref(false);
 const sourceError = ref("");
-const listRequest = createMemoryRequest();
-const detailRequest = createMemoryRequest();
-const sourceRequest = createMemoryRequest();
+const listRequest = createMemoryRequest(session);
+const detailRequest = createMemoryRequest(session);
+const sourceRequest = createMemoryRequest(session);
 async function load(append = false) {
   const nextOffset = append ? offset + 50 : 0;
   const signal = listRequest.start();
   loading.value = true;
   error.value = "";
   try {
-    const data = memoryData(await memoryApi.experiences(signal, nextOffset));
+    const data = memoryData(
+      await memoryApi.experiences(signal, nextOffset, session),
+    );
     if (listRequest.current(signal)) {
       items.value = append
         ? appendMemoryPage(items.value, data.items)
@@ -64,7 +68,9 @@ async function select(item: MemoryExperience) {
   detail.value = undefined;
   selected.value = item.uri;
   try {
-    const data = memoryData(await memoryApi.experience(item.uri, signal));
+    const data = memoryData(
+      await memoryApi.experience(item.uri, signal, session),
+    );
     if (detailRequest.current(signal)) detail.value = data;
   } catch (err) {
     if (detailRequest.current(signal))
@@ -81,7 +87,7 @@ async function openSource(uri: string) {
   sourceError.value = "";
   sourceLoading.value = true;
   try {
-    const data = memoryData(await memoryApi.file(uri, signal));
+    const data = memoryData(await memoryApi.file(uri, signal, session));
     if (sourceRequest.current(signal)) sourceContent.value = data.content;
   } catch (err) {
     if (sourceRequest.current(signal))

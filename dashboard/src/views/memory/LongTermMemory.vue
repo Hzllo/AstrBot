@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { getAuthSession, onAuthSessionChange } from "@/api/http";
 import { memoryApi, type MemoryStatus } from "@/api/v1";
 import { useModuleI18n } from "@/i18n/composables";
 import MemoryFiles from "./MemoryFiles.vue";
@@ -12,7 +13,9 @@ const status = ref<MemoryStatus>();
 const loading = ref(true);
 const error = ref("");
 const tab = ref("files");
-const requests = createMemoryRequest();
+let session = getAuthSession();
+let requests = createMemoryRequest(session);
+const generation = ref(0);
 let active = true;
 let timer: ReturnType<typeof setInterval> | undefined;
 const opened = ref(false);
@@ -31,10 +34,28 @@ const stateColor = computed(() =>
     : "secondary",
 );
 
+function resetSession() {
+  requests.cancel();
+  session = getAuthSession();
+  requests = createMemoryRequest(session);
+  generation.value++;
+  opened.value = false;
+  status.value = undefined;
+  error.value = "";
+  loading.value = true;
+}
+const stopSessionWatch = onAuthSessionChange(() => {
+  if (session === getAuthSession()) return;
+  resetSession();
+  if (active) void refresh();
+});
+
 async function refresh() {
+  if (!active) return;
+  if (session !== getAuthSession()) resetSession();
   const signal = requests.start();
   try {
-    const next = memoryData(await memoryApi.status(signal));
+    const next = memoryData(await memoryApi.status(signal, session));
     if (!requests.current(signal)) return;
     status.value = next;
     if (next.state === "ready") opened.value = true;
@@ -53,6 +74,7 @@ onMounted(() => {
 });
 onBeforeUnmount(() => {
   active = false;
+  stopSessionWatch();
   requests.cancel();
   clearInterval(timer);
 });
@@ -125,7 +147,7 @@ onBeforeUnmount(() => {
       <v-tab value="experiences">{{ t("tabs.experiences") }}</v-tab>
     </v-tabs>
     <div v-if="opened" v-show="ready">
-      <KeepAlive
+      <KeepAlive :key="generation + '-' + status?.user_root"
         ><component :is="panel" :user-root="status?.user_root"
       /></KeepAlive>
     </div>

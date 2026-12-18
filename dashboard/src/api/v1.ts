@@ -61,7 +61,7 @@ import {
   type UpdateAccountRequest,
   type UpdateRequest,
 } from './generated/openapi-v1';
-import { apiV1Client, fetchWithAuth, httpClient } from './http';
+import { apiV1Client, fetchWithAuth, getAuthSession, httpClient } from './http';
 import type { VirtualPersonApi, VirtualPersonStatus, VirtualPersonTask } from './virtualPerson';
 
 export type { VirtualPersonApply, VirtualPersonCounts, VirtualPersonDraft, VirtualPersonOutput, VirtualPersonProgress, VirtualPersonProgressCount, VirtualPersonSource, VirtualPersonStatus, VirtualPersonTask } from './virtualPerson';
@@ -2026,31 +2026,31 @@ export interface MemoryRetrievalItem {
 }
 
 export const memoryApi = {
-  status(signal?: AbortSignal) {
-    return typed<MemoryStatus>(openApiV1.getMemoryStatus({ signal }));
+  status(signal?: AbortSignal, authSession = getAuthSession()) {
+    return typed<MemoryStatus>(openApiV1.getMemoryStatus({ signal, authSession }));
   },
-  retrieve(body: MemoryRetrievalInput, signal?: AbortSignal) {
-    return typed<{ mode: MemoryRetrievalInput['mode']; items: MemoryRetrievalItem[]; total: number }>(openApiV1.retrieveMemory({ body, signal }));
+  retrieve(body: MemoryRetrievalInput, signal?: AbortSignal, authSession = getAuthSession()) {
+    return typed<{ mode: MemoryRetrievalInput['mode']; items: MemoryRetrievalItem[]; total: number }>(openApiV1.retrieveMemory({ body, signal, authSession }));
   },
-  files(uri: string, signal?: AbortSignal, offset = 0) {
-    return typed<{ uri: string; items: MemoryFile[]; has_more: boolean }>(openApiV1.listMemoryFiles({ query: { uri, offset, limit: 50 }, signal }));
+  files(uri: string, signal?: AbortSignal, offset = 0, authSession = getAuthSession()) {
+    return typed<{ uri: string; items: MemoryFile[]; has_more: boolean }>(openApiV1.listMemoryFiles({ query: { uri, offset, limit: 50 }, signal, authSession }));
   },
-  file(uri: string, signal?: AbortSignal) {
-    return typed<MemoryFileContent>(openApiV1.readMemoryFile({ query: { uri }, signal }));
+  file(uri: string, signal?: AbortSignal, authSession = getAuthSession()) {
+    return typed<MemoryFileContent>(openApiV1.readMemoryFile({ query: { uri }, signal, authSession }));
   },
-  writeFile(body: MemoryFileWriteInput) {
-    return typed<unknown>(openApiV1.writeMemoryFile({ body }));
+  writeFile(body: MemoryFileWriteInput, signal?: AbortSignal, authSession = getAuthSession()) {
+    return typed<unknown>(openApiV1.writeMemoryFile({ body, signal, authSession }));
   },
-  deleteFile(uri: string) {
-    return typed<unknown>(openApiV1.deleteMemoryFile({ query: { uri } }));
+  deleteFile(uri: string, signal?: AbortSignal, authSession = getAuthSession()) {
+    return typed<unknown>(openApiV1.deleteMemoryFile({ query: { uri }, signal, authSession }));
   },
-  search(query: string, signal?: AbortSignal) {
-    return typed<{ items: MemoryFile[] }>(openApiV1.searchMemory({ body: { query }, signal }));
+  search(query: string, signal?: AbortSignal, authSession = getAuthSession()) {
+    return typed<{ items: MemoryFile[] }>(openApiV1.searchMemory({ body: { query }, signal, authSession }));
   },
-  experiences(signal?: AbortSignal, offset = 0) {
-    return typed<{ items: MemoryExperience[]; has_more: boolean }>(openApiV1.listMemoryExperiences({ query: { offset, limit: 50 }, signal }));
+  experiences(signal?: AbortSignal, offset = 0, authSession = getAuthSession()) {
+    return typed<{ items: MemoryExperience[]; has_more: boolean }>(openApiV1.listMemoryExperiences({ query: { offset, limit: 50 }, signal, authSession }));
   },
-  experience(uri: string, signal?: AbortSignal) {
-    return typed<MemoryExperienceDetail>(openApiV1.readMemoryExperience({ query: { uri }, signal }));
+  experience(uri: string, signal?: AbortSignal, authSession = getAuthSession()) {
+    return typed<MemoryExperienceDetail>(openApiV1.readMemoryExperience({ query: { uri }, signal, authSession }));
   },
 };

@@ -13,7 +13,7 @@ import {
   type AuthAccount,
   type VersionData,
 } from '@/api/v1';
-import { httpClient } from '@/api/http';
+import { getAuthSession, httpClient, setAuthToken } from '@/api/http';
 import { useProviderModelSelection } from '@/composables/useProviderModelSelection';
 
 export const useAuthStore = defineStore("auth", {
@@ -34,7 +34,7 @@ export const useAuthStore = defineStore("auth", {
         ? { notice: data.provider_notice, reason: data.provider_reason ?? null }
         : null;
       localStorage.setItem('user', this.username);
-      localStorage.setItem('token', data.token);
+      setAuthToken(data.token);
       useProviderModelSelection();
       const customizer = useCustomizerStore();
       const preferences = chatPreferences().global;
@@ -213,15 +213,17 @@ export const useAuthStore = defineStore("auth", {
       return this.account;
     },
     async logout() {
+      const session = getAuthSession();
       // The server clears TMS-issued providers only for an authenticated session.
       await authApi.logout().catch(() => undefined);
+      if (session !== getAuthSession()) return;
       this.username = '';
       this.account = null;
       useProviderModelSelection().resetSelection();
       useCustomizerStore().chatNavigationInSidebar = false;
       try {
         localStorage.removeItem('user');
-        localStorage.removeItem('token');
+        setAuthToken(null);
         localStorage.removeItem('change_pwd_hint');
         localStorage.removeItem('md5_pwd_hint');
         localStorage.removeItem('password_upgrade_required');

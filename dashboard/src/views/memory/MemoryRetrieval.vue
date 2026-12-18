@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from "vue";
+import { getAuthSession } from "@/api/http";
 import {
   memoryApi,
   type MemoryRetrievalInput,
@@ -15,6 +16,7 @@ import {
   memoryRoots,
 } from "./memoryState";
 
+const session = getAuthSession();
 const { tm: t } = useModuleI18n("features/memory");
 const props = defineProps<{ userRoot?: string | null }>();
 const roots = computed(() => memoryRoots(props.userRoot, t));
@@ -35,8 +37,8 @@ const contentUri = ref("");
 const content = ref("");
 const contentLoading = ref(false);
 const contentError = ref("");
-const requests = createMemoryRequest();
-const contentRequest = createMemoryRequest();
+const requests = createMemoryRequest(session);
+const contentRequest = createMemoryRequest(session);
 const contextOptions = computed(() =>
   ["all", "memory", "resource"].map((value) => ({
     value,
@@ -77,6 +79,7 @@ async function retrieve() {
           limit: count,
         },
         signal,
+        session,
       ),
     );
     if (requests.current(signal)) {
@@ -99,7 +102,7 @@ async function openContent(item: MemoryRetrievalItem) {
   contentError.value = "";
   contentLoading.value = true;
   try {
-    const data = memoryData(await memoryApi.file(item.uri, signal));
+    const data = memoryData(await memoryApi.file(item.uri, signal, session));
     if (contentRequest.current(signal)) content.value = data.content;
   } catch (err) {
     if (contentRequest.current(signal))

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
 import { useTheme } from "vuetify";
+import { getAuthSession, onAuthSessionChange } from "@/api/http";
 import { memoryApi, type MemoryFile } from "@/api/v1";
 import { useModuleI18n } from "@/i18n/composables";
 import { askForConfirmation, useConfirmDialog } from "@/utils/confirmDialog";
@@ -44,12 +45,40 @@ const editorLoadFailed = ref(false);
 const revision = ref<string>();
 const editable = ref(true);
 const isNew = ref(false);
-const listRequest = createMemoryRequest();
-const fileRequest = createMemoryRequest();
+const session = getAuthSession();
+const listRequest = createMemoryRequest(session);
+const fileRequest = createMemoryRequest(session);
+const mutationRequest = createMemoryRequest(session);
 let active = true;
 const dirty = computed(() => content.value !== original.value);
 
+function reset() {
+  listRequest.cancel();
+  fileRequest.cancel();
+  mutationRequest.cancel();
+  items.value = [];
+  content.value = original.value = fileUri.value = query.value = "";
+  dialog.value = busy.value = loading.value = editorLoading.value = false;
+  editable.value = false;
+  revision.value = undefined;
+  isNew.value = editorLoadFailed.value = false;
+  error.value = editorError.value = notice.value = "";
+  uri.value = "viking://";
+  path.value = show(uri.value);
+  hasMore.value = searching.value = false;
+  offset = 0;
+}
+function currentSession() {
+  if (active && session === getAuthSession()) return true;
+  reset();
+  return false;
+}
+const stopSessionWatch = onAuthSessionChange(() => {
+  currentSession();
+});
+
 async function load(target = uri.value, search = false, append = false) {
+  if (!currentSession()) return;
   const nextOffset = append ? offset + 50 : 0;
   const signal = listRequest.start();
   loading.value = true;
@@ -58,8 +87,8 @@ async function load(target = uri.value, search = false, append = false) {
   try {
     const data = memoryData(
       await (search
-        ? memoryApi.search((query.value || "").trim(), signal)
-        : memoryApi.files(target, signal, nextOffset)),
+        ? memoryApi.search((query.value || "").trim(), signal, session)
+        : memoryApi.files(target, signal, nextOffset, session)),
     );
     if (!listRequest.current(signal)) return;
     items.value = append
@@ -82,6 +111,7 @@ async function load(target = uri.value, search = false, append = false) {
   }
 }
 async function openFile(item: MemoryFile) {
+  if (!currentSession()) return;
   if (item.is_dir) {
     void load(item.uri);
     return;
@@ -98,7 +128,7 @@ async function openFile(item: MemoryFile) {
   revision.value = undefined;
   editorLoading.value = true;
   try {
-    const data = memoryData(await memoryApi.file(item.uri, signal));
+    const data = memoryData(await memoryApi.file(item.uri, signal, session));
     if (fileRequest.current(signal)) {
       content.value = data.content;
       original.value = data.content;
@@ -115,6 +145,7 @@ async function openFile(item: MemoryFile) {
   }
 }
 function newFile() {
+  if (!currentSession()) return;
   fileRequest.cancel();
   isNew.value = true;
   editable.value = true;
@@ -140,49 +171,66 @@ async function closeEditor() {
   dialog.value = false;
 }
 async function save() {
+  if (!currentSession()) return;
   if (!editable.value || editorLoadFailed.value || busy.value) return;
   if (!fileUri.value.trim()) {
     editorError.value = t("required");
     return;
   }
+  const signal = mutationRequest.start();
   busy.value = true;
   editorError.value = "";
   try {
     memoryData(
-      await memoryApi.writeFile({
-        uri: memoryPathUri(fileUri.value.trim(), roots.value),
-        content: content.value,
-        expected_revision: revision.value,
-      }),
+      await memoryApi.writeFile(
+        {
+          uri: memoryPathUri(fileUri.value.trim(), roots.value),
+          content: content.value,
+          expected_revision: revision.value,
+        },
+        signal,
+        session,
+      ),
     );
-    if (!active) return;
+    if (!currentSession() || !mutationRequest.current(signal)) return;
     original.value = content.value;
     dialog.value = false;
     await load();
-    notice.value = t("files.saved");
+    if (currentSession() && mutationRequest.current(signal))
+      notice.value = t("files.saved");
   } catch (err) {
-    if (active) editorError.value = memoryError(err, t("requestFailed"));
+    if (currentSession() && mutationRequest.current(signal))
+      editorError.value = memoryError(err, t("requestFailed"));
   } finally {
-    if (active) busy.value = false;
+    if (currentSession() && mutationRequest.current(signal)) busy.value = false;
   }
 }
 async function remove(item: MemoryFile) {
+  if (
+    !currentSession() ||
+    busy.value ||
+    roots.value.some(([root]) => root === item.uri)
+  )
+    return;
+  const signal = mutationRequest.start();
   if (
     !(await askForConfirmation(
       t("files.deleteConfirm", { name: item.name }),
       confirm,
     )) ||
-    !active
+    !currentSession() ||
+    !mutationRequest.current(signal)
   )
     return;
   busy.value = true;
   try {
-    memoryData(await memoryApi.deleteFile(item.uri));
-    if (active) await load();
+    memoryData(await memoryApi.deleteFile(item.uri, signal, session));
+    if (currentSession() && mutationRequest.current(signal)) await load();
   } catch (err) {
-    if (active) error.value = memoryError(err, t("requestFailed"));
+    if (currentSession() && mutationRequest.current(signal))
+      error.value = memoryError(err, t("requestFailed"));
   } finally {
-    if (active) busy.value = false;
+    if (currentSession() && mutationRequest.current(signal)) busy.value = false;
   }
 }
 function search() {
@@ -196,12 +244,15 @@ onMounted(() => void load());
 // Another signed-in account never sees the previous account's listing.
 watch(
   () => props.userRoot,
-  () => void load("viking://"),
+  () => {
+    reset();
+    void load("viking://");
+  },
 );
 onBeforeUnmount(() => {
   active = false;
-  listRequest.cancel();
-  fileRequest.cancel();
+  stopSessionWatch();
+  reset();
 });
 </script>
 
@@ -300,7 +351,7 @@ onBeforeUnmount(() => {
         :disabled="busy"
         @click="openFile(item)"
       >
-        <template #append>
+        <template v-if="!roots.some(([root]) => root === item.uri)" #append>
           <v-btn
             :aria-label="t('files.delete', { name: item.name })"
             icon="mdi-delete-outline"

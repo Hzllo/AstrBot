@@ -18,7 +18,7 @@ const compiled = ts.transpileModule(stateSource, {
 const context = {
   exports: {},
   AbortController,
-  require: () => ({ isAxiosError: (error) => Boolean(error?.isAxiosError) }),
+  require: () => ({ isAxiosError: (error) => Boolean(error?.isAxiosError), getAuthSession: () => "fixture-token" }),
 };
 vm.runInNewContext(compiled, context);
 const {
@@ -131,6 +131,9 @@ function fileEditorSave({ editable = true, fail = false } = {}) {
   );
   const calls = [];
   const scope = {
+    currentSession: () => true,
+    mutationRequest: createMemoryRequest(),
+    session: "fixture-token",
     editable: { value: editable },
     editorLoadFailed: { value: false },
     busy: { value: false },
@@ -271,7 +274,7 @@ test("filesystem uses standard listing and resets when the account changes", () 
     new URL("../src/views/memory/MemoryFiles.vue", import.meta.url),
     "utf8",
   );
-  assert.match(page, /memoryApi\.files\(target, signal, nextOffset\)/);
+  assert.match(page, /memoryApi\.files\(target, signal, nextOffset, session\)/);
   assert.match(page, /watch\(\s*\(\) => props\.userRoot/);
   assert.doesNotMatch(page, /teamEntries|withdrawTeamEntry|canWithdraw/);
 });

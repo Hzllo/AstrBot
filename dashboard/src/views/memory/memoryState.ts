@@ -1,4 +1,5 @@
 import { isAxiosError } from "axios";
+import { getAuthSession } from "@/api/http";
 import type { ApiEnvelope } from "@/api/v1";
 
 export function memoryData<T>(response: { data: ApiEnvelope<T> }): T {
@@ -12,16 +13,21 @@ export function memoryError(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message || fallback : fallback;
 }
 
-export function createMemoryRequest() {
+export function createMemoryRequest(session = getAuthSession()) {
   let active: AbortController | undefined;
   return {
     start() {
       active?.abort();
       active = new AbortController();
+      if (session !== getAuthSession()) active.abort();
       return active.signal;
     },
     current(signal: AbortSignal) {
-      return active?.signal === signal && !signal.aborted;
+      return (
+        session === getAuthSession() &&
+        active?.signal === signal &&
+        !signal.aborted
+      );
     },
     cancel() {
       active?.abort();

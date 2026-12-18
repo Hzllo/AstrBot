@@ -1,0 +1,384 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+import ts from "typescript";
+import * as vue from "vue";
+import { parse } from "vue/compiler-sfc";
+
+const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
+const storage = new Map([["token", "session-a"]]);
+const events = new EventTarget();
+globalThis.localStorage = {
+  getItem: (key) => storage.get(key) ?? null,
+  setItem: (key, value) => storage.set(key, value),
+  removeItem: (key) => storage.delete(key),
+};
+globalThis.window = {
+  location: new URL("http://localhost:3000/#/memory"),
+  fetch: async () => Response.json({}),
+  addEventListener: events.addEventListener.bind(events),
+  removeEventListener: events.removeEventListener.bind(events),
+  dispatchEvent: events.dispatchEvent.bind(events),
+};
+const auth = await import("../src/api/http.ts");
+auth.setupHttpClient();
+
+function execute(source, modules, bindings = {}) {
+  const exports = {};
+  vm.runInNewContext(
+    ts.transpileModule(source, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+      },
+    }).outputText,
+    {
+      exports,
+      AbortController,
+      console,
+      ...bindings,
+      require: (name) => {
+        assert.ok(name in modules, `unexpected import ${name}`);
+        return modules[name];
+      },
+    },
+  );
+  return exports;
+}
+const state = execute(read("../src/views/memory/memoryState.ts"), {
+  axios: await import("axios"),
+  "@/api/http": auth,
+});
+const deferred = () => {
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+};
+function notifyOtherTab(token = "session-b") {
+  storage.set("token", token);
+  const event = new Event("storage");
+  Object.assign(event, { key: "token", storageArea: localStorage });
+  window.dispatchEvent(event);
+}
+
+function fixture(view = "MemoryFiles", adapter, confirm = async () => true) {
+  storage.set("token", "session-a");
+  const calls = [];
+  const endpoints = {
+    getMemoryStatus: ["get", "/status"],
+    listMemoryFiles: ["get", "/files"],
+    readMemoryFile: ["get", "/file"],
+    writeMemoryFile: ["put", "/file"],
+    deleteMemoryFile: ["delete", "/file"],
+    searchMemory: ["post", "/search"],
+  };
+  const openApiV1 = Object.fromEntries(
+    Object.entries(endpoints).map(([name, [method, path]]) => [
+      name,
+      (options) =>
+        auth.apiV1Client.request({
+          ...options,
+          method,
+          url: `/memory${path}`,
+          data: options.body,
+          params: options.query,
+          adapter: async (config) => {
+            calls.push(config);
+            const data = adapter
+              ? await adapter(config)
+              : path === "/files"
+              ? { items: [], has_more: false }
+              : {};
+            return {
+              data: { status: "ok", data },
+              status: 200,
+              statusText: "OK",
+              headers: {},
+              config,
+            };
+          },
+        }),
+    ]),
+  );
+  const ast = ts.createSourceFile(
+    "v1.ts",
+    read("../src/api/v1.ts"),
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const declaration = ast.statements.find(
+    (node) =>
+      ts.isVariableStatement(node) &&
+      node.declarationList.declarations.some(
+        (item) => item.name.getText(ast) === "memoryApi",
+      ),
+  );
+  const { memoryApi } = execute(
+    declaration.getText(ast),
+    {},
+    {
+      openApiV1,
+      typed: (result) => result,
+      getAuthSession: auth.getAuthSession,
+    },
+  );
+  const unmount = [];
+  const mounted = [];
+  const props = vue.reactive({ userRoot: "viking://user/a" });
+  const descriptor = parse(read(`../src/views/memory/${view}.vue`)).descriptor;
+  const expose =
+    view === "MemoryFiles"
+      ? "load, openFile, newFile, save, remove, content, original, fileUri, items, dialog, busy, revision, editable, editorError, notice, roots"
+      : "refresh, status, opened, generation";
+  const result = execute(
+    `${descriptor.scriptSetup.content}\nexports.fixture = {${expose}};`,
+    {
+      vue: {
+        ...vue,
+        onMounted: (callback) => mounted.push(callback),
+        onBeforeUnmount: (callback) => unmount.push(callback),
+        watch: (...args) => {
+          const stop = vue.watch(...args);
+          unmount.push(stop);
+          return stop;
+        },
+      },
+      "vue-router": { onBeforeRouteLeave: () => {} },
+      vuetify: { useTheme: () => ({ current: vue.ref({ dark: false }) }) },
+      "@/api/http": auth,
+      "@/api/v1": { memoryApi },
+      "@/i18n/composables": { useModuleI18n: () => ({ tm: (key) => key }) },
+      "@/utils/confirmDialog": {
+        useConfirmDialog: () => ({}),
+        askForConfirmation: confirm,
+      },
+      "./memoryState": state,
+      "./MemoryFiles.vue": {},
+      "./MemoryExperiences.vue": {},
+      "./MemoryRetrieval.vue": {},
+    },
+    { defineProps: () => props, setInterval: () => 1, clearInterval: () => {} },
+  );
+  return {
+    ...result.fixture,
+    calls,
+    props,
+    dispose: () => unmount.forEach((callback) => callback()),
+  };
+}
+const file = {
+  uri: "viking://resources/example.md",
+  name: "example.md",
+  is_dir: false,
+};
+function draft(view) {
+  view.newFile();
+  view.fileUri.value = file.uri;
+  view.content.value = "private draft from A";
+}
+
+test("an old draft cannot save with B before the storage event arrives", async (t) => {
+  const view = fixture();
+  t.after(view.dispose);
+  draft(view);
+  storage.set("token", "session-b");
+  await view.save();
+  assert.equal(view.calls.length, 0);
+  assert.equal(view.content.value, "");
+  assert.equal(view.original.value, "");
+  assert.equal(view.fileUri.value, "");
+  assert.equal(view.dialog.value, false);
+});
+
+test("storage and same-tab login notifications clear content and cancel a delayed read", async (t) => {
+  for (const notify of [
+    () => notifyOtherTab(),
+    () => auth.setAuthToken("session-b"),
+  ]) {
+    const pending = deferred();
+    const started = deferred();
+    const view = fixture("MemoryFiles", async () => {
+      started.resolve();
+      return pending.promise;
+    });
+    t.after(view.dispose);
+    const read = view.openFile(file);
+    await started.promise;
+    const signal = view.calls[0].signal;
+    notify();
+    assert.equal(signal.aborted, true);
+    assert.equal(view.dialog.value, false);
+    pending.resolve({
+      content: "old private body",
+      editable: true,
+      revision: "old",
+    });
+    await read;
+    assert.equal(view.content.value, "");
+    assert.equal(view.revision.value, undefined);
+    view.dispose();
+  }
+});
+
+test("a delayed read is discarded even before the storage event arrives", async (t) => {
+  const pending = deferred();
+  const started = deferred();
+  const view = fixture("MemoryFiles", async () => {
+    started.resolve();
+    return pending.promise;
+  });
+  t.after(view.dispose);
+  const read = view.openFile(file);
+  await started.promise;
+  storage.set("token", "session-b");
+  pending.resolve({
+    content: "old private body",
+    editable: true,
+    revision: "old",
+  });
+  await read;
+  assert.equal(view.content.value, "");
+  assert.equal(view.revision.value, undefined);
+});
+
+test("a pending delete confirmation cannot delete after a session switch", async (t) => {
+  for (const notify of [
+    () => storage.set("token", "session-b"),
+    () => notifyOtherTab(),
+  ]) {
+    const confirmation = deferred();
+    const view = fixture("MemoryFiles", undefined, () => confirmation.promise);
+    t.after(view.dispose);
+    const deleting = view.remove(file);
+    notify();
+    confirmation.resolve(true);
+    await deleting;
+    assert.equal(view.calls.length, 0);
+    assert.equal(view.busy.value, false);
+    view.dispose();
+  }
+});
+
+test("the credential interceptor rejects a switch between save and dispatch", async (t) => {
+  const view = fixture();
+  t.after(view.dispose);
+  draft(view);
+  const saving = view.save();
+  storage.set("token", "session-b");
+  await saving;
+  assert.equal(view.calls.length, 0);
+  assert.equal(view.content.value, "");
+  assert.equal(view.notice.value, "");
+});
+
+test("a late mutation response cannot mark an old draft saved or reload for B", async (t) => {
+  const pending = deferred();
+  const started = deferred();
+  const old = fixture("MemoryFiles", async () => {
+    started.resolve();
+    return pending.promise;
+  });
+  t.after(old.dispose);
+  draft(old);
+  const saving = old.save();
+  await started.promise;
+  notifyOtherTab();
+  pending.resolve({});
+  await saving;
+  assert.equal(old.calls.length, 1);
+  assert.equal(old.calls[0].headers.get("Authorization"), "Bearer session-a");
+  assert.equal(old.notice.value, "");
+  assert.equal(old.content.value, "");
+});
+
+test("normal reads, saves and confirmed deletes retain the same session and roots cannot be deleted", async (t) => {
+  let confirmations = 0;
+  const view = fixture(
+    "MemoryFiles",
+    async (config) =>
+      config.url.endsWith("/files")
+        ? { items: [], has_more: false }
+        : { content: "body", editable: true, revision: "revision-a" },
+    async () => {
+      confirmations++;
+      return true;
+    },
+  );
+  t.after(view.dispose);
+  await view.openFile(file);
+  assert.equal(view.content.value, "body");
+  view.content.value = "updated";
+  await view.save();
+  const put = view.calls.find((call) => call.method === "put");
+  assert.equal(JSON.parse(put.data).expected_revision, "revision-a");
+  assert.equal(view.notice.value, "files.saved");
+  await view.remove({ ...file, uri: "viking://resources" });
+  assert.equal(confirmations, 0);
+  assert.equal(
+    view.calls.some((call) => call.method === "delete"),
+    false,
+  );
+  await view.remove(file);
+  assert.equal(confirmations, 1);
+  assert.equal(view.calls.filter((call) => call.method === "delete").length, 1);
+  assert.ok(
+    view.calls.every(
+      (call) => call.headers.get("Authorization") === "Bearer session-a",
+    ),
+  );
+});
+
+test("a changed memory root clears a draft and invalidates its pending confirmation", async (t) => {
+  const confirmation = deferred();
+  const view = fixture("MemoryFiles", undefined, () => confirmation.promise);
+  t.after(view.dispose);
+  draft(view);
+  const deleting = view.remove(file);
+  view.props.userRoot = "viking://user/b";
+  await vue.nextTick();
+  assert.equal(view.content.value, "");
+  assert.equal(view.dialog.value, false);
+  confirmation.resolve(true);
+  await deleting;
+  assert.equal(
+    view.calls.some((call) => call.method === "delete"),
+    false,
+  );
+});
+
+test("polling before a notification resets the cached panels and discards old status responses", async (t) => {
+  const pending = deferred();
+  const started = deferred();
+  let count = 0;
+  const view = fixture("LongTermMemory", async () => {
+    if (++count === 1) return { state: "ready", user_root: "viking://user/a" };
+    if (count === 2) {
+      started.resolve();
+      return pending.promise;
+    }
+    return { state: "ready", user_root: "viking://user/b" };
+  });
+  t.after(view.dispose);
+  await view.refresh();
+  assert.equal(view.opened.value, true);
+  const old = view.refresh();
+  await started.promise;
+  storage.set("token", "session-b");
+  const next = view.refresh();
+  assert.equal(view.opened.value, false);
+  assert.equal(view.status.value, undefined);
+  assert.equal(view.generation.value, 1);
+  await next;
+  pending.resolve({ state: "ready", user_root: "viking://user/a" });
+  await old;
+  assert.equal(view.status.value.user_root, "viking://user/b");
+  assert.equal(
+    view.calls.at(-1).headers.get("Authorization"),
+    "Bearer session-b",
+  );
+  notifyOtherTab("session-b");
+  assert.equal(view.generation.value, 1);
+});
