@@ -30,6 +30,7 @@ const {
   teamMemorySignIn,
   canWithdrawTeamEntry,
   teamWithdrawFailure,
+  memoryAlertClass,
   memoryPathUri,
   memoryRoots,
 } = context.exports;
@@ -427,12 +428,19 @@ test("team list alerts stay readable on light surfaces and can be closed", () =>
     new URL("../src/views/memory/MemoryFiles.vue", import.meta.url),
     "utf8",
   );
-  assert.equal((page.match(/class="mb-4 memory-alert"/g) || []).length, 3);
+  // Light styling follows the theme's dark flag, never a theme class name.
+  assert.equal((page.match(/:class="alertClass"/g) || []).length, 3);
+  assert.match(page, /memoryAlertClass\(theme\.current\.value\.dark\)/);
+  assert.doesNotMatch(page, /\.v-theme--/);
+  assert.equal(memoryAlertClass(false), "mb-4 memory-alert--light");
+  assert.equal(memoryAlertClass(true), "mb-4");
+  // The sign-in action uses on-surface text instead of low-contrast primary tonal.
+  assert.match(page, /variant="outlined"\s+@click="useAuthStore\(\)\.logout\(\)"/);
   assert.match(page, /closable\s+@click:close="error = ''"/);
   assert.match(page, /closable\s+@click:close="notice = ''"/);
   assert.match(
     page,
-    /\.v-theme--light \.memory-alert :deep\(\.v-alert__content\) \{\s*color: rgba\(var\(--v-theme-on-surface\), 0\.87\)/,
+    /\.memory-alert--light :deep\(\.v-alert__content\) \{\s*color: rgba\(var\(--v-theme-on-surface\), 0\.87\)/,
   );
   assert.match(page, /icon="mdi-delete-outline"\s+variant="text"\s+density="comfortable"/);
 });

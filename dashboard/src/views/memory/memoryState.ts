@@ -81,6 +81,14 @@ export function teamWithdrawFailure(
   return undefined;
 }
 
+/**
+ * Class of the team list alerts. Light surfaces get on-surface text and icons,
+ * decided from the theme's dark flag rather than a theme class name.
+ */
+export function memoryAlertClass(dark: boolean): string {
+  return dark ? "mb-4" : "mb-4 memory-alert--light";
+}
+
 /** Display prefixes for the visible roots and the top level, as [original URI, label]. */
 export function memoryRoots(
   userRoot: string | null | undefined,

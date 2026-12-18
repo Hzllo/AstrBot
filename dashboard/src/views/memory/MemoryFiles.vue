@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { onBeforeRouteLeave } from "vue-router";
+import { useTheme } from "vuetify";
 import { memoryApi, type MemoryFile, type MemoryTeamEntry } from "@/api/v1";
 import { useI18n, useModuleI18n } from "@/i18n/composables";
 import { useAuthStore } from "@/stores/auth";
@@ -14,6 +15,7 @@ import {
   createMemoryRequest,
   isTeamMemory,
   memoryData,
+  memoryAlertClass,
   memoryError,
   TEAM_MEMORY_ROOT,
   teamMemorySignIn,
@@ -22,6 +24,8 @@ import {
 
 const { tm: t } = useModuleI18n("features/memory");
 const { locale } = useI18n();
+const theme = useTheme();
+const alertClass = computed(() => memoryAlertClass(theme.current.value.dark));
 const confirm = useConfirmDialog();
 const props = defineProps<{ userRoot?: string | null }>();
 const roots = computed(() => memoryRoots(props.userRoot, t));
@@ -355,7 +359,7 @@ onBeforeUnmount(() => {
       v-if="error"
       type="error"
       variant="tonal"
-      class="mb-4 memory-alert"
+      :class="alertClass"
       role="alert"
       closable
       @click:close="error = ''"
@@ -365,7 +369,7 @@ onBeforeUnmount(() => {
       v-if="teamSignIn"
       type="info"
       variant="tonal"
-      class="mb-4 memory-alert"
+      :class="alertClass"
       role="status"
     >
       <div class="d-flex flex-wrap align-center ga-3">
@@ -377,8 +381,7 @@ onBeforeUnmount(() => {
         <v-spacer />
         <v-btn
           v-if="teamSignIn === 'relogin'"
-          variant="tonal"
-          color="primary"
+          variant="outlined"
           @click="useAuthStore().logout()"
           >{{ t("files.teamReloginAction") }}</v-btn
         >
@@ -388,7 +391,7 @@ onBeforeUnmount(() => {
       v-if="notice"
       type="success"
       variant="tonal"
-      class="mb-4 memory-alert"
+      :class="alertClass"
       role="status"
       closable
       @click:close="notice = ''"
@@ -527,11 +530,11 @@ onBeforeUnmount(() => {
 /* Tonal alerts use the status color for text, which fails contrast on light
    surfaces. Keep the tinted background (it follows the root color) and give the
    text and icons on-surface colors. */
-.v-theme--light .memory-alert :deep(.v-alert__content) {
+.memory-alert--light :deep(.v-alert__content) {
   color: rgba(var(--v-theme-on-surface), 0.87);
 }
-.v-theme--light .memory-alert :deep(.v-alert__prepend),
-.v-theme--light .memory-alert :deep(.v-alert__close) {
+.memory-alert--light :deep(.v-alert__prepend),
+.memory-alert--light :deep(.v-alert__close) {
   color: rgba(var(--v-theme-on-surface), 0.7);
 }
 .memory-file-list :deep(.v-list-item) {
