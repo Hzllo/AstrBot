@@ -31,23 +31,30 @@ _FRAGMENT = re.compile(
     r"<memory(?=[\s/>])([^>]*?)(?: />|>\n.*?\n</memory>)\n?", re.DOTALL
 )
 _FRAGMENT_URI = re.compile(r'\buri="([^"]*)"')
-_SHARED_RESOURCES = "viking://resources"
 _TEAM_ROOT = "viking://resources/team"
+NO_CONTEXT = "No matching context found."
 
 
-def _recallable(attrs: str) -> bool:
-    """Whether a fragment is in recall scope, as on the memory page.
+def _recall_roots(manager) -> tuple[str, ...]:
+    """Roots recall may return: the employee's own memories, resources and
+    experience (skills), and team knowledge; everything else is dropped."""
+    try:
+        root = manager.user_root
+    except ValueError:
+        return (_TEAM_ROOT,)
+    return (f"{root}/memories", f"{root}/resources", f"{root}/skills", _TEAM_ROOT)
 
-    Account-wide resources outside the team directory are excluded. A fragment
-    without a URI cannot be placed, so it is excluded too.
+
+def _recallable(attrs: str, roots: tuple[str, ...]) -> bool:
+    """Whether a fragment's URI is one of ``roots`` or below it.
+
+    A fragment without a URI cannot be placed, so it is excluded.
     """
     found = _FRAGMENT_URI.search(attrs)
     if found is None:
         return False
     uri = found.group(1)
-    if uri != _SHARED_RESOURCES and not uri.startswith(_SHARED_RESOURCES + "/"):
-        return True
-    return uri == _TEAM_ROOT or uri.startswith(_TEAM_ROOT + "/")
+    return any(uri == root or uri.startswith(root + "/") for root in roots)
 
 
 def _tokens(text: str) -> int:
@@ -134,13 +141,21 @@ class MemoryTool(FunctionTool):
                 "max_tokens": RECALL_MAX_TOKENS,
             },
         )
-        return await with_team_bodies(manager, result, timeout=20)
+        result = await with_team_bodies(manager, result, timeout=20)
+        if not any(
+            getattr(part, "type", None) != "text" or part.text.strip()
+            for part in result.content
+        ):
+            # Everything was out of scope; answer as the service does for no hits.
+            return NO_CONTEXT
+        return result
 
 
 async def with_team_bodies(manager, result, *, timeout: float):
     """Scope recall like the memory page and add team entry bodies within budget.
 
-    Account-wide resources outside the team directory are removed. Only published team entries the search already returned for this user are
+    Only the employee's own memories, resources and experience and team
+    knowledge are kept. Only published team entries the search already returned for this user are
     read, with the same user's key. Other resources keep their default tier.
 
     Args:
@@ -154,9 +169,10 @@ async def with_team_bodies(manager, result, *, timeout: float):
     parts = [part for part in result.content if getattr(part, "type", None) == "text"]
     # Scope first, so the token budget below counts only what is actually recalled
     # and dropped shared resources leave room for team entry bodies.
+    roots = _recall_roots(manager)
     for part in parts:
         part.text = _FRAGMENT.sub(
-            lambda match: match.group(0) if _recallable(match.group(1)) else "",
+            lambda match: match.group(0) if _recallable(match.group(1), roots) else "",
             part.text,
         ).rstrip("\n")
     uris = list(

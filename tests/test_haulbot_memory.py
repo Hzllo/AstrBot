@@ -511,6 +511,8 @@ async def test_recall_keeps_only_my_memory_my_resources_and_team_knowledge(tmp_p
         ' score="0.90" detail="abstract">\nPersonal fact\n</memory>',
         '<memory uri="viking://user/tms-1/resources/doc.md" type="resources"'
         ' score="0.85" detail="abstract">\nMy document\n</memory>',
+        '<memory uri="viking://user/tms-1/skills/x" type="skills"'
+        ' score="0.82" detail="abstract">\nMy experience\n</memory>',
         f'<memory uri="{TEAM_URI}" type="resources" score="0.80" detail="uri" />',
     ]
     dropped = [
@@ -521,9 +523,19 @@ async def test_recall_keeps_only_my_memory_my_resources_and_team_knowledge(tmp_p
         '<memory uri="viking://resources" type="resources" score="0.50"'
         ' detail="overview">\nAccount overview\n</memory>',
         '<memory type="resources" score="0.40" detail="abstract">\nNo URI\n</memory>',
+        '<memory uri="viking://agent/skills/x" type="skills" score="0.39"'
+        ' detail="abstract">\nShared skill\n</memory>',
+        '<memory uri="viking://user/tms-1/peers/x" type="entities" score="0.38"'
+        ' detail="abstract">\nPeer note\n</memory>',
+        '<memory uri="viking://user/tms-2/memories/x" type="entities" score="0.37"'
+        ' detail="abstract">\nSomeone else\n</memory>',
     ]
+    # Interleave so filtering must work fragment by fragment.
     text = "\n".join(
-        [dropped[0], kept[0], dropped[1], kept[1], dropped[2], kept[2], dropped[3]]
+        fragment
+        for pair in zip(dropped, kept + [""] * len(dropped), strict=False)
+        for fragment in pair
+        if fragment
     )
 
     async def call(name, arguments, timeout):
@@ -550,7 +562,8 @@ async def test_recall_keeps_only_my_memory_my_resources_and_team_knowledge(tmp_p
             )
             result = await MemoryTool("search").call(context, query="q")
             recalled = result.content[0].text
-        for fragment in kept[:2]:
+        # My memory, my resources and my own experience stay as they were.
+        for fragment in kept[:3]:
             assert fragment in recalled
         # The team entry is kept and still receives its body.
         assert (
@@ -563,6 +576,9 @@ async def test_recall_keeps_only_my_memory_my_resources_and_team_knowledge(tmp_p
             "Look-alike folder",
             "Account overview",
             "No URI",
+            "Shared skill",
+            "Peer note",
+            "Someone else",
         ):
             assert marker not in recalled
 
@@ -583,3 +599,28 @@ async def test_recall_without_team_hits_is_still_scoped(tmp_path):
     await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
     # Nothing left in scope, so nothing is injected.
     assert req.extra_user_content_parts == []
+
+
+@pytest.mark.asyncio
+async def test_memory_search_tool_reports_no_context_when_all_is_out_of_scope(
+    tmp_path,
+):
+    memory = manager(tmp_path)
+    shared = (
+        '<memory uri="viking://agent/skills/x" type="skills" score="0.9"'
+        ' detail="abstract">\nShared skill\n</memory>'
+    )
+    memory._client = SimpleNamespace(
+        call_tool_with_reconnect=AsyncMock(
+            return_value=CallToolResult(content=[TextContent(type="text", text=shared)])
+        )
+    )
+    context = SimpleNamespace(
+        context=SimpleNamespace(
+            event=None, context=SimpleNamespace(memory_manager=memory)
+        )
+    )
+    assert (
+        await MemoryTool("search").call(context, query="q")
+        == "No matching context found."
+    )
