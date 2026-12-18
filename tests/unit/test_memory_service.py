@@ -3,12 +3,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
+import jwt
 import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 from astrbot.core.memory.manager import MemoryOperationError
-from astrbot.dashboard.api.memory import get_service, router
+from astrbot.dashboard.api.memory import get_service, memory_session, router
 from astrbot.dashboard.responses import ApiError
 from astrbot.dashboard.services.memory_service import MemoryService
 from astrbot.dashboard.services.tools_service import ToolsService, ToolsServiceError
@@ -86,6 +87,74 @@ async def test_memory_management_requires_existing_dashboard_login():
         response = await client.get("/api/v1/memory/status")
         assert response.status_code == 401
         fake.status.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tms_user_id", ["7", "8", None])
+@pytest.mark.parametrize(
+    "method,path,parameters,operation",
+    [
+        ("GET", "/files", {}, "files"),
+        ("GET", "/file", {"params": {"uri": f"{ROOT}/memories/a.md"}}, "file"),
+        (
+            "PUT",
+            "/file",
+            {"json": {"uri": f"{ROOT}/memories/a.md", "content": "x"}},
+            "write",
+        ),
+        ("DELETE", "/file", {"params": {"uri": f"{ROOT}/memories/a.md"}}, "delete"),
+        ("POST", "/search", {"json": {"query": "q"}}, "search"),
+        ("POST", "/retrieval", {"json": {"query": "q"}}, "retrieve"),
+        ("GET", "/experiences", {}, "experiences"),
+        ("GET", "/experience", {"params": {"uri": f"{ROOT}/skills/x"}}, "experience"),
+    ],
+)
+async def test_personal_memory_routes_require_the_jwt_accounts_memory_identity(
+    tms_user_id, method, path, parameters, operation
+):
+    app = FastAPI()
+    app.state.jwt_secret = "test-dashboard-memory-secret-key-32"
+    service, api = service_with()
+    service.manager.tms_user_id = "7"
+    call = AsyncMock(return_value={})
+    setattr(service, operation, call)
+    service.status = AsyncMock(return_value={"state": "ready"})
+    app.state.services = SimpleNamespace(
+        auth=SimpleNamespace(config={"dashboard": {"local_login_enable": True}})
+    )
+    app.dependency_overrides[get_service] = lambda: service
+
+    @app.exception_handler(ApiError)
+    async def api_error(request, exc):
+        return JSONResponse(
+            {"status": "error", "message": exc.message}, status_code=exc.status_code
+        )
+
+    app.include_router(router, prefix="/api/v1")
+    claims = {"username": "owner", "auth_source": "password"}
+    if tms_user_id is not None:
+        claims.update(auth_source="tms", tms_user_id=tms_user_id)
+    token = jwt.encode(claims, app.state.jwt_secret, algorithm="HS256")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        headers={"Authorization": f"Bearer {token}"},
+    ) as client:
+        response = await client.request(method, "/api/v1/memory" + path, **parameters)
+        if tms_user_id == "8":
+            assert response.status_code == 503
+            assert response.json() == {
+                "status": "error",
+                "message": "Long-term memory is unavailable.",
+            }
+            assert "set-cookie" not in response.headers
+            call.assert_not_awaited()
+            # The same JWT continues to authenticate after the unavailable reply.
+            assert (await client.get("/api/v1/memory/status")).status_code == 200
+        else:
+            assert response.status_code == 200
+            call.assert_awaited_once()
+    api.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -345,6 +414,7 @@ async def test_native_error_codes_preserve_http_semantics_without_raw_details(
     app.add_exception_handler(MemoryOperationError, memory_operation_error_handler)
     app.include_router(router, prefix="/api/v1")
     app.dependency_overrides[require_dashboard_user] = lambda: {"username": "owner"}
+    app.dependency_overrides[memory_session] = lambda: None
     app.dependency_overrides[get_service] = lambda: SimpleNamespace(
         file=AsyncMock(side_effect=MemoryOperationError(code))
     )

@@ -138,7 +138,9 @@ async def test_admitted_turn_records_consent_and_owning_account_before_start(
     ] == 7
 
 
-EVENT = SimpleNamespace(get_extra=lambda key, default=None: default)
+def memory_event(extras=None):
+    values = dict(extras or {})
+    return SimpleNamespace(get_extra=values.get, set_extra=values.__setitem__)
 
 
 @pytest.mark.asyncio
@@ -152,11 +154,7 @@ async def test_recall_query_uses_the_prompt_unless_the_event_extends_it(
             return_value=CallToolResult(content=[TextContent(type="text", text="")])
         )
     )
-    event = SimpleNamespace(
-        get_extra=lambda key, default=None: (
-            extension if key == RETRIEVAL_QUERY_EXTRA else default
-        )
-    )
+    event = memory_event({RETRIEVAL_QUERY_EXTRA: extension})
     req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
     await apply_memory(event, req, SimpleNamespace(memory_manager=memory))
     call = memory._client.call_tool_with_reconnect.await_args
@@ -176,7 +174,10 @@ async def test_recalled_context_is_temporary_and_keeps_selected_tools(tmp_path):
     )
     tools = ToolSet(tools=[MemoryTool(op) for op in ("search", "read", "remember")])
     req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=tools)
-    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
+    trigger = memory_event()
+    await apply_memory(trigger, req, SimpleNamespace(memory_manager=memory))
+    assert trigger.get_extra(TURN_OWNER_EXTRA) == memory.owner
+    assert memory.tms_user_id == "1"
     assert req.extra_user_content_parts[0]._no_save
     assert "reference data" in req.extra_user_content_parts[0].text
     assert req.func_tool.names() == [
@@ -199,7 +200,7 @@ async def test_unready_memory_skips_recall_and_tool_calls(tmp_path, state):
     memory._client = client
     tools = ToolSet(tools=[MemoryTool(op) for op in ("search", "read", "remember")])
     req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=tools)
-    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
+    await apply_memory(memory_event(), req, SimpleNamespace(memory_manager=memory))
     assert not req.extra_user_content_parts and req.func_tool.empty()
     context = SimpleNamespace(
         context=SimpleNamespace(
@@ -224,7 +225,7 @@ async def test_recall_failure_keeps_the_request_usable(tmp_path):
         call_tool_with_reconnect=AsyncMock(side_effect=RuntimeError("Fixture failure"))
     )
     req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
-    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
+    await apply_memory(memory_event(), req, SimpleNamespace(memory_manager=memory))
     assert req.prompt == "query" and req.extra_user_content_parts == []
 
 
@@ -432,7 +433,7 @@ async def test_recall_reads_bodies_only_for_team_entries(tmp_path):
     memory = manager(tmp_path)
     memory._client = recall_client("# 示例仓库预约规则\n来源人数：2\n<memory uri=x>")
     req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
-    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
+    await apply_memory(memory_event(), req, SimpleNamespace(memory_manager=memory))
 
     reads = [
         call.args[1]
@@ -455,7 +456,7 @@ async def test_team_bodies_stay_within_the_recall_token_budget(tmp_path):
     memory = manager(tmp_path)
     memory._client = recall_client("规则" * 1200)
     req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
-    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
+    await apply_memory(memory_event(), req, SimpleNamespace(memory_manager=memory))
     text = req.extra_user_content_parts[0].text
     assert (
         f'<memory uri="{TEAM_URI}" type="resources" score="0.80" detail="uri" />'
@@ -470,7 +471,7 @@ async def test_failed_team_body_reads_keep_the_original_recall(tmp_path, error):
     memory = manager(tmp_path)
     memory._client = recall_client("", read_error=error)
     req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
-    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
+    await apply_memory(memory_event(), req, SimpleNamespace(memory_manager=memory))
     assert SCOPED in req.extra_user_content_parts[0].text
 
 
@@ -493,7 +494,7 @@ async def test_slow_team_body_reads_respect_the_recall_deadline(tmp_path, monkey
     )
     req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
     started = asyncio.get_running_loop().time()
-    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
+    await apply_memory(memory_event(), req, SimpleNamespace(memory_manager=memory))
     assert asyncio.get_running_loop().time() - started < 1
     assert SCOPED in req.extra_user_content_parts[0].text
     # A cancelled body read never trips the memory circuit breaker.
@@ -561,7 +562,9 @@ async def test_recall_keeps_only_my_memory_my_resources_and_team_knowledge(tmp_p
             req = SimpleNamespace(
                 prompt="query", extra_user_content_parts=[], func_tool=None
             )
-            await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
+            await apply_memory(
+                memory_event(), req, SimpleNamespace(memory_manager=memory)
+            )
             recalled = req.extra_user_content_parts[0].text
         else:
             context = SimpleNamespace(
@@ -605,7 +608,7 @@ async def test_recall_without_team_hits_is_still_scoped(tmp_path):
         )
     )
     req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
-    await apply_memory(EVENT, req, SimpleNamespace(memory_manager=memory))
+    await apply_memory(memory_event(), req, SimpleNamespace(memory_manager=memory))
     # Nothing left in scope, so nothing is injected.
     assert req.extra_user_content_parts == []
 
@@ -686,3 +689,115 @@ async def test_a_turn_started_by_another_account_cannot_use_the_new_memory(tmp_p
     assert await MemoryTool("search").call(context, query="q") != (
         "Memory is not available for this conversation."
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admitted", [True, False])
+async def test_native_admission_replaces_the_recalled_owner_or_denies_memory(
+    tmp_path, monkeypatch, admitted
+):
+    from astrbot.core.agent.runtime import TurnResult
+    from astrbot.core.astr_agent_runtime import session as session_module
+
+    memory = manager(tmp_path)
+    memory.capture_permission = AsyncMock(
+        return_value={"allowed": True, "owner": memory.owner},
+        side_effect=None if admitted else RuntimeError("Admission unavailable"),
+    )
+    memory.raw_tool = AsyncMock(
+        return_value=CallToolResult(content=[TextContent(type="text", text="")])
+    )
+    memory.ingest = AsyncMock()
+    trigger = memory_event({TURN_OWNER_EXTRA: "owner-before-admission"})
+    trigger.is_stopped = lambda: False
+    trigger.trace = MagicMock()
+    runtime = SimpleNamespace(
+        context=SimpleNamespace(memory_manager=memory), _active_main={}
+    )
+    session = session_module.NativeAgentSession(runtime, "cid", "umo")
+    runner = MagicMock()
+    runner.streaming = False
+    runner.run_context.context._output_turn = None
+    writer = SimpleNamespace(start_turn=AsyncMock())
+    req = SimpleNamespace(
+        prompt="query", system_prompt="", func_tool=None, extra_user_content_parts=[]
+    )
+    session._build_config = MagicMock(return_value=SimpleNamespace(max_steps=1))
+    session._prepare_turn = AsyncMock(
+        return_value=SimpleNamespace(
+            agent_runner=runner,
+            provider_request=req,
+            provider=SimpleNamespace(
+                provider_config={"id": "test-provider"}, get_model=lambda: "test-model"
+            ),
+            conversation_events=writer,
+        )
+    )
+    session._finish_turn = AsyncMock()
+    turn = SimpleNamespace(
+        input=SimpleNamespace(event=trigger, permissions=None, send_to_user=True),
+        emit=MagicMock(),
+    )
+    monkeypatch.setattr(
+        session_module, "execute_native_loop", AsyncMock(return_value=TurnResult())
+    )
+    await session.execute_turn(turn)
+    assert trigger.get_extra(TURN_OWNER_EXTRA) == (memory.owner if admitted else None)
+    if admitted:
+        assert trigger.get_extra("haulbot_memory_admitted") is True
+        assert (
+            writer.start_turn.await_args.args[0]["haulbot_memory"]["owner"]
+            == memory.owner
+        )
+        return
+
+    context = SimpleNamespace(
+        context=SimpleNamespace(event=trigger, context=runtime.context)
+    )
+    for operation, arguments in [
+        ("search", {"query": "q"}),
+        ("read", {"uri": "viking://user/tms-1/memories/a.md"}),
+        ("remember", {"content": "A preference"}),
+    ]:
+        assert await MemoryTool(operation).call(context, **arguments) == (
+            "Memory is not available for this conversation."
+        )
+    req.func_tool = ToolSet(
+        tools=[MemoryTool(op) for op in ("search", "read", "remember")]
+    )
+    await apply_memory(trigger, req, runtime.context)
+    assert req.extra_user_content_parts == [] and req.func_tool.empty()
+    memory.raw_tool.assert_not_awaited()
+    memory.ingest.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch_during", ["search", "read"])
+async def test_recall_drops_results_when_another_account_is_ready_before_injection(
+    tmp_path, switch_during
+):
+    memory = manager(tmp_path)
+    previous = memory.owner
+
+    async def call(name, arguments, timeout):
+        if name == switch_during:
+            memory.invalidate()
+            memory._identity = {**IDENTITY, "userId": "9", "ovUserId": "tms-9"}
+            memory._stopping = False
+            memory._state = "ready"
+        text = RECALLED if name == "search" else "Team body"
+        return CallToolResult(content=[TextContent(type="text", text=text)])
+
+    memory._client = SimpleNamespace(
+        call_tool_with_reconnect=AsyncMock(side_effect=call)
+    )
+    trigger = memory_event()
+    tools = ToolSet(tools=[MemoryTool(op) for op in ("search", "read", "remember")])
+    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=tools)
+    await apply_memory(trigger, req, SimpleNamespace(memory_manager=memory))
+    assert trigger.get_extra(TURN_OWNER_EXTRA) == previous
+    assert memory.status()["state"] == "ready" and memory.owner != previous
+    assert [
+        call.args[0] for call in memory._client.call_tool_with_reconnect.await_args_list
+    ] == ["search", "read"]
+    assert req.extra_user_content_parts == [] and req.func_tool.empty()

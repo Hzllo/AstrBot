@@ -38,6 +38,19 @@ TURN_OWNER_EXTRA = "haulbot_memory_owner"
 _UNSET = object()
 
 
+def _remove_memory_tools(req: ProviderRequest) -> None:
+    if req.func_tool:
+        for operation in ("search", "read", "remember"):
+            req.func_tool.remove_tool(f"haulbot_memory_{operation}")
+
+
+def _still_owner(manager: MemoryManager, owner: str) -> bool:
+    try:
+        return manager.status()["state"] == "ready" and manager.owner == owner
+    except ValueError:
+        return False
+
+
 def _same_owner(event, manager) -> bool:
     """Whether a turn may use the current connection.
 
@@ -49,6 +62,8 @@ def _same_owner(event, manager) -> bool:
     recorded = get_extra(TURN_OWNER_EXTRA, _UNSET) if get_extra else _UNSET
     if recorded is _UNSET:
         return True
+    if recorded is None:
+        return False
     try:
         return recorded == manager.owner
     except ValueError:
@@ -86,6 +101,7 @@ def _tokens(text: str) -> int:
 
 
 if TYPE_CHECKING:
+    from astrbot.core.memory.manager import MemoryManager
     from astrbot.core.platform.astr_message_event import AstrMessageEvent
     from astrbot.core.provider.entities import ProviderRequest
     from astrbot.core.star.context import Context
@@ -272,10 +288,12 @@ async def apply_memory(
         or manager.status()["state"] != "ready"
         or not _same_owner(event, manager)
     ):
-        if req.func_tool:
-            for operation in ("search", "read", "remember"):
-                req.func_tool.remove_tool(f"haulbot_memory_{operation}")
+        _remove_memory_tools(req)
         return
+    owner = manager.owner
+    if event.get_extra(TURN_OWNER_EXTRA, _UNSET) is _UNSET:
+        # Bind the turn before admission records it; admission overwrites this.
+        event.set_extra(TURN_OWNER_EXTRA, owner)
     if not req.prompt:
         return
     try:
@@ -300,6 +318,10 @@ async def apply_memory(
             for part in result.content
             if getattr(part, "type", None) == "text"
         )
+        # The account may have switched while recall was in flight.
+        if not _still_owner(manager, owner) or not _same_owner(event, manager):
+            _remove_memory_tools(req)
+            return
         if text.strip():
             req.extra_user_content_parts.append(
                 TextPart(

@@ -87,6 +87,18 @@ class MemoryService:
             raise ApiError("Hidden memory paths are unavailable.", status_code=403)
         return uri
 
+    def require_session(self, tms_user_id: str | None) -> None:
+        """Refuse personal memory calls of a session whose TMS account is not the
+        current memory identity; local emergency sessions keep their behavior.
+
+        Raises:
+            ApiError: 503, the same as an unavailable memory service.
+        """
+        if not tms_user_id:
+            return
+        if getattr(self.manager, "tms_user_id", None) != tms_user_id:
+            raise ApiError("Long-term memory is unavailable.", status_code=503)
+
     @staticmethod
     def _is_team(uri: str) -> bool:
         return uri == TEAM_ROOT or uri.startswith(TEAM_ROOT + "/")

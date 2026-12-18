@@ -102,6 +102,11 @@ class MemoryManager:
         }
 
     @property
+    def tms_user_id(self) -> str | None:
+        """TMS user of the current identity, or None when there is none."""
+        return (self._identity or {}).get("userId")
+
+    @property
     def user_root(self) -> str:
         """The current OpenViking user's namespace, such as ``viking://user/tms-1``."""
         identity = self._identity

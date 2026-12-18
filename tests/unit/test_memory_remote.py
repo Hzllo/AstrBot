@@ -347,7 +347,13 @@ def ready_manager(client):
     memory = make_manager()
     memory._state = "ready"
     memory._http = MagicMock()
-    memory._identity = {"userId": "7", "ovUserId": "tms-7", "apiKey": "k"}
+    memory._identity = {
+        "userId": "7",
+        "ovUserId": "tms-7",
+        "apiKey": "k",
+        "endpoint": "https://memory.test",
+        "account": "test",
+    }
     memory._client = client
     return memory
 
@@ -364,7 +370,8 @@ async def test_slow_recall_is_released_and_repeated_failures_open_the_breaker(
     client = SimpleNamespace(call_tool_with_reconnect=AsyncMock(side_effect=slow))
     memory = ready_manager(client)
     monkeypatch.setattr(agent_module, "RECALL_TIMEOUT_SECONDS", 0.05)
-    event = SimpleNamespace(get_extra=lambda key, default=None: default)
+    extras = {}
+    event = SimpleNamespace(get_extra=extras.get, set_extra=extras.__setitem__)
     for _ in range(3):
         req = SimpleNamespace(
             prompt="query", extra_user_content_parts=[], func_tool=None

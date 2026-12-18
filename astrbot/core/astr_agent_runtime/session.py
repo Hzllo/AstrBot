@@ -149,6 +149,8 @@ class NativeAgentSession(AgentSession):
                         trigger["source_id"] = event.source_id
                 memory = getattr(self.runtime.context, "memory_manager", None)
                 if memory is not None and self.is_main:
+                    from astrbot.core.memory.agent import TURN_OWNER_EXTRA
+
                     try:
                         permission = await memory.capture_permission(
                             writer, prompt=req.prompt
@@ -159,10 +161,10 @@ class NativeAgentSession(AgentSession):
                         )
                         # Memory tools of this turn only serve the account that
                         # owned it when it started, even after a sign-in switch.
-                        from astrbot.core.memory.agent import TURN_OWNER_EXTRA
-
                         event.set_extra(TURN_OWNER_EXTRA, permission["owner"])
                     except Exception as exc:
+                        # Without an admitted owner the turn gets no memory.
+                        event.set_extra(TURN_OWNER_EXTRA, None)
                         logger.warning(
                             "Memory admission unavailable error_type=%s",
                             type(exc).__name__,
