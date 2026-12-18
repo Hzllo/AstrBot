@@ -126,7 +126,7 @@ async def test_admitted_turn_records_consent_and_owning_account_before_start(
     memory = manager(tmp_path, database)
     memory.identity.saved = AsyncMock(return_value=identity)
     writer = SimpleNamespace(cid="cid", head_seq=7)
-    permission = await memory.capture_permission(writer)
+    permission = await memory.capture_permission(writer, owner=memory.owner)
     assert permission == {
         "allowed": allowed,
         "owner": identity and delivery_owner(identity),
@@ -655,7 +655,8 @@ async def test_a_turn_started_by_another_account_cannot_use_the_new_memory(tmp_p
     assert memory.owner != previous
     extras = {TURN_OWNER_EXTRA: previous, "turn": True}
     trigger = SimpleNamespace(
-        get_extra=lambda key, default=None: extras.get(key, default),
+        get_extra=extras.get,
+        set_extra=extras.__setitem__,
         unified_msg_origin="webchat:FriendMessage:a",
         message_obj=SimpleNamespace(message_id="m"),
     )
@@ -692,86 +693,6 @@ async def test_a_turn_started_by_another_account_cannot_use_the_new_memory(tmp_p
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("admitted", [True, False])
-async def test_native_admission_replaces_the_recalled_owner_or_denies_memory(
-    tmp_path, monkeypatch, admitted
-):
-    from astrbot.core.agent.runtime import TurnResult
-    from astrbot.core.astr_agent_runtime import session as session_module
-
-    memory = manager(tmp_path)
-    memory.capture_permission = AsyncMock(
-        return_value={"allowed": True, "owner": memory.owner},
-        side_effect=None if admitted else RuntimeError("Admission unavailable"),
-    )
-    memory.raw_tool = AsyncMock(
-        return_value=CallToolResult(content=[TextContent(type="text", text="")])
-    )
-    memory.ingest = AsyncMock()
-    trigger = memory_event({TURN_OWNER_EXTRA: "owner-before-admission"})
-    trigger.is_stopped = lambda: False
-    trigger.trace = MagicMock()
-    runtime = SimpleNamespace(
-        context=SimpleNamespace(memory_manager=memory), _active_main={}
-    )
-    session = session_module.NativeAgentSession(runtime, "cid", "umo")
-    runner = MagicMock()
-    runner.streaming = False
-    runner.run_context.context._output_turn = None
-    writer = SimpleNamespace(start_turn=AsyncMock())
-    req = SimpleNamespace(
-        prompt="query", system_prompt="", func_tool=None, extra_user_content_parts=[]
-    )
-    session._build_config = MagicMock(return_value=SimpleNamespace(max_steps=1))
-    session._prepare_turn = AsyncMock(
-        return_value=SimpleNamespace(
-            agent_runner=runner,
-            provider_request=req,
-            provider=SimpleNamespace(
-                provider_config={"id": "test-provider"}, get_model=lambda: "test-model"
-            ),
-            conversation_events=writer,
-        )
-    )
-    session._finish_turn = AsyncMock()
-    turn = SimpleNamespace(
-        input=SimpleNamespace(event=trigger, permissions=None, send_to_user=True),
-        emit=MagicMock(),
-    )
-    monkeypatch.setattr(
-        session_module, "execute_native_loop", AsyncMock(return_value=TurnResult())
-    )
-    await session.execute_turn(turn)
-    assert trigger.get_extra(TURN_OWNER_EXTRA) == (memory.owner if admitted else None)
-    if admitted:
-        assert trigger.get_extra("haulbot_memory_admitted") is True
-        assert (
-            writer.start_turn.await_args.args[0]["haulbot_memory"]["owner"]
-            == memory.owner
-        )
-        return
-
-    context = SimpleNamespace(
-        context=SimpleNamespace(event=trigger, context=runtime.context)
-    )
-    for operation, arguments in [
-        ("search", {"query": "q"}),
-        ("read", {"uri": "viking://user/tms-1/memories/a.md"}),
-        ("remember", {"content": "A preference"}),
-    ]:
-        assert await MemoryTool(operation).call(context, **arguments) == (
-            "Memory is not available for this conversation."
-        )
-    req.func_tool = ToolSet(
-        tools=[MemoryTool(op) for op in ("search", "read", "remember")]
-    )
-    await apply_memory(trigger, req, runtime.context)
-    assert req.extra_user_content_parts == [] and req.func_tool.empty()
-    memory.raw_tool.assert_not_awaited()
-    memory.ingest.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("switch_during", ["search", "read"])
 async def test_recall_drops_results_when_another_account_is_ready_before_injection(
     tmp_path, switch_during
@@ -795,9 +716,311 @@ async def test_recall_drops_results_when_another_account_is_ready_before_injecti
     tools = ToolSet(tools=[MemoryTool(op) for op in ("search", "read", "remember")])
     req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=tools)
     await apply_memory(trigger, req, SimpleNamespace(memory_manager=memory))
-    assert trigger.get_extra(TURN_OWNER_EXTRA) == previous
+    assert trigger.get_extra(TURN_OWNER_EXTRA) is None
     assert memory.status()["state"] == "ready" and memory.owner != previous
     assert [
         call.args[0] for call in memory._client.call_tool_with_reconnect.await_args_list
     ] == ["search", "read"]
     assert req.extra_user_content_parts == [] and req.func_tool.empty()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "phase",
+    [
+        "normal",
+        "history",
+        "writer",
+        "hook",
+        "admission",
+        "preference",
+        "admission_error",
+        "compression",
+        "assembly",
+        "start",
+        "late_signin",
+    ],
+)
+async def test_memory_admission_precedes_real_recall_and_model_input(
+    tmp_path, database, monkeypatch, phase
+):
+    """Run the real session, builder, runner and journal with fake remote services."""
+    import asyncio
+
+    from astrbot.core.agent.message import TextPart
+    from astrbot.core.agent.runtime import AgentPermissions, AgentTurn, TurnStatus
+    from astrbot.core.agent.tool import FunctionTool
+    from astrbot.core.astr_agent_runtime import hooks
+    from astrbot.core.astr_agent_runtime.main_agent import builder, providers
+    from astrbot.core.astr_agent_runtime.main_agent.config import MainAgentBuildConfig
+    from astrbot.core.astr_agent_runtime.main_session import (
+        MainAgentInput,
+        MainAgentSession,
+    )
+    from astrbot.core.astr_agent_runtime.runtime import AstrAgentRuntime
+    from astrbot.core.conversation_mgr import ConversationManager
+    from astrbot.core.memory.agent import TURN_PERMISSION_EXTRA
+    from astrbot.core.platform.astr_message_event import AstrMessageEvent
+    from astrbot.core.platform.platform_metadata import PlatformMetadata
+    from astrbot.core.provider import Provider
+    from astrbot.core.provider.entities import LLMResponse, ProviderRequest
+    from astrbot.core.star.context import Context
+
+    memory = manager(tmp_path, database)
+    first_owner = memory.owner
+    second_identity = {**IDENTITY, "userId": "9", "ovUserId": "tms-9", "apiKey": "k9"}
+    if phase == "late_signin":
+        memory._identity = None
+        memory._state = "no_identity"
+
+    def switch():
+        memory.invalidate()
+        memory._identity = dict(second_identity)
+        memory._state = "ready"
+        memory._stopping = False
+
+    async def saved_identity():
+        await asyncio.sleep(0)
+        if phase == "admission":
+            switch()
+        if phase == "admission_error":
+            raise RuntimeError("Admission unavailable")
+        return dict(memory._identity) if memory._identity else None
+
+    memory.identity.saved = AsyncMock(side_effect=saved_identity)
+
+    async def recall(*args, **kwargs):
+        assert trigger.get_extra("haulbot_memory_admitted") is True
+        assert memory.owner == first_owner
+        return CallToolResult(
+            content=[TextContent(type="text", text="private recalled fact")]
+        )
+
+    memory.raw_tool = AsyncMock(side_effect=recall)
+    memory.add_messages = AsyncMock()
+    memory.commit = AsyncMock(return_value={})
+    conv_manager = ConversationManager(database)
+    umo = "webchat:FriendMessage:owner"
+    cid = await conv_manager.new_conversation(umo, "webchat")
+    conversation = await database.get_conversation_by_id(cid)
+    extras = {}
+    trigger = MagicMock(spec=AstrMessageEvent)
+    trigger.get_extra.side_effect = extras.get
+    trigger.set_extra.side_effect = extras.__setitem__
+    trigger.is_stopped.return_value = False
+    trigger.unified_msg_origin = umo
+    trigger.get_platform_name.return_value = "webchat"
+    trigger.get_platform_id.return_value = "webchat"
+    trigger.message_obj = SimpleNamespace(message=[], message_id="message")
+    trigger.platform_meta = PlatformMetadata(
+        id="webchat",
+        name="webchat",
+        description="Test",
+        support_proactive_message=False,
+    )
+    trigger.plugins_name = None
+    trigger.trace = MagicMock()
+    context = MagicMock(spec=Context)
+    context.memory_manager = memory
+    context.conversation_manager = conv_manager
+    context.get_config.return_value = {}
+    provider = MagicMock(spec=Provider)
+    provider.provider_config = {
+        "id": "test-provider",
+        "modalities": ["text", "image", "audio", "tool_use"],
+    }
+    provider.get_model.return_value = "test-model"
+    provider.text_chat = AsyncMock(
+        return_value=LLMResponse(role="assistant", completion_text="Ordinary reply")
+    )
+    context.get_using_provider_async = AsyncMock(return_value=provider)
+    runtime = MagicMock(spec=AstrAgentRuntime)
+    runtime.context = context
+    runtime.subagents = None
+    runtime._active_main = {}
+
+    original_read = database.conversation_store.read_for_execution
+
+    async def read(*args, **kwargs):
+        result = await original_read(*args, **kwargs)
+        if phase == "history":
+            switch()
+        return result
+
+    monkeypatch.setattr(database.conversation_store, "read_for_execution", read)
+    original_preference = database.get_preference
+
+    async def preference(*args, **kwargs):
+        result = await original_preference(*args, **kwargs)
+        if phase == "preference" and args[0] == "haulbot_memory":
+            switch()
+        return result
+
+    monkeypatch.setattr(database, "get_preference", preference)
+    original_create = conv_manager.create_event_writer
+
+    async def create_writer(*args, **kwargs):
+        writer = await original_create(*args, **kwargs)
+        if phase in {"writer", "late_signin"}:
+            switch()
+        original_start = writer.start_turn
+
+        async def start(*args, **kwargs):
+            result = await original_start(*args, **kwargs)
+            if phase == "start":
+                switch()
+            return result
+
+        monkeypatch.setattr(writer, "start_turn", start)
+        return writer
+
+    monkeypatch.setattr(conv_manager, "create_event_writer", create_writer)
+
+    async def request_hook(*args, **kwargs):
+        if phase == "normal":
+            req.prompt = "query from hook"
+        if phase == "hook":
+            switch()
+        return False
+
+    monkeypatch.setattr(builder, "call_event_hook", AsyncMock(side_effect=request_hook))
+    monkeypatch.setattr(hooks, "call_event_hook", AsyncMock())
+    monkeypatch.setattr(builder.persona, "apply_persona", AsyncMock())
+    monkeypatch.setattr(builder.workspace, "apply_workspace_instructions", AsyncMock())
+    monkeypatch.setattr(builder.knowledge_base, "apply_knowledge_base", AsyncMock())
+
+    async def compression(*args, **kwargs):
+        if phase == "compression":
+            switch()
+        return None
+
+    monkeypatch.setattr(providers, "resolve_compression_provider", compression)
+    from astrbot.core.astr_agent_runtime import session as session_module
+
+    monkeypatch.setattr(session_module.Metric, "upload", AsyncMock())
+    req = ProviderRequest(
+        prompt="query",
+        conversation=conv_manager.to_legacy_conversation(conversation),
+        func_tool=ToolSet(
+            tools=[MemoryTool(op) for op in ("search", "read", "remember")]
+            + [
+                FunctionTool(
+                    name="unrelated",
+                    description="Unrelated",
+                    parameters={"type": "object"},
+                )
+            ]
+        ),
+        extra_user_content_parts=[
+            TextPart(text="Other temporary context").mark_as_temp()
+        ],
+    )
+    original_assemble = req.assemble_context
+
+    async def assemble():
+        result = await original_assemble()
+        if phase == "assembly":
+            switch()
+        return result
+
+    monkeypatch.setattr(req, "assemble_context", assemble)
+    session = MainAgentSession(runtime, cid, umo)
+    config = MainAgentBuildConfig(
+        tool_call_timeout=60,
+        call_request_hook=True,
+        streaming_response=False,
+        add_cron_tools=False,
+        llm_safety_mode=False,
+    )
+    turn = AgentTurn(
+        session,
+        MainAgentInput(
+            event=trigger,
+            permissions=AgentPermissions(),
+            request=req,
+            build_config=config,
+        ),
+    )
+    outcome = await session.execute_turn(turn)
+    assert outcome.status == TurnStatus.COMPLETED
+    provider.text_chat.assert_awaited_once()
+    model_input = str(provider.text_chat.await_args.kwargs)
+    assert "query" in model_input and "Other temporary context" in model_input
+    assert ("private recalled fact" in model_input) == (phase == "normal")
+    names = req.func_tool.names()
+    assert "unrelated" in names
+    assert ("haulbot_memory_search" in names) == (phase == "normal")
+    permission = trigger.get_extra(TURN_PERMISSION_EXTRA)
+    assert permission["allowed"] == (phase == "normal")
+    assert trigger.get_extra(TURN_OWNER_EXTRA) == (
+        first_owner if phase == "normal" else None
+    )
+    rows = await database.conversation_store.events(cid, after_seq=0, limit=1000)
+    started = next(row for row in rows if row.type == "turn.started")
+    persisted = started.payload["trigger"]["haulbot_memory"]
+    assert persisted["owner"] != delivery_owner(second_identity)
+    assert persisted["allowed"] == (phase in {"normal", "start"})
+    assert (persisted["owner"] == first_owner) == (phase in {"normal", "start"})
+    if persisted["allowed"]:
+        assert persisted["input"] == req.prompt
+    else:
+        assert "input" not in persisted
+    if phase in {
+        "history",
+        "writer",
+        "hook",
+        "admission",
+        "preference",
+        "admission_error",
+        "late_signin",
+    }:
+        memory.raw_tool.assert_not_awaited()
+    if phase == "start":
+        assert any(row.type == "plugin.haulbot_memory.denied" for row in rows)
+    for identity in (IDENTITY, second_identity):
+        memory._identity = dict(identity)
+        memory._round = memory._generation
+        await database.insert_preference_or_update(
+            "haulbot_memory",
+            cid,
+            "delivery",
+            {"cursor": 0, "archives": [], "owner": delivery_owner(identity)},
+        )
+        memory.add_messages.reset_mock()
+        await memory._deliver(identity)
+        assert memory.add_messages.await_count == int(
+            phase == "normal" and identity == IDENTITY
+        )
+        if memory.add_messages.await_count:
+            assert "private recalled fact" not in str(memory.add_messages.await_args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "operation,phase", [("search", "search"), ("search", "read"), ("read", "read")]
+)
+async def test_explicit_memory_search_drops_team_bodies_on_a_signin_switch(
+    tmp_path, operation, phase
+):
+    memory = manager(tmp_path)
+    trigger = memory_event({TURN_OWNER_EXTRA: memory.owner})
+
+    async def call(name, arguments, timeout):
+        if name == phase:
+            memory._identity = {**IDENTITY, "userId": "9", "ovUserId": "tms-9"}
+        text = RECALLED if name == "search" else "Private team body"
+        return CallToolResult(content=[TextContent(type="text", text=text)])
+
+    memory._client = SimpleNamespace(
+        call_tool_with_reconnect=AsyncMock(side_effect=call)
+    )
+    context = SimpleNamespace(
+        context=SimpleNamespace(
+            event=trigger, context=SimpleNamespace(memory_manager=memory)
+        )
+    )
+    arguments = {"query": "q"} if operation == "search" else {"uri": TEAM_URI}
+    assert await MemoryTool(operation).call(context, **arguments) == (
+        "Memory is not available for this conversation."
+    )
+    assert trigger.get_extra(TURN_OWNER_EXTRA) is None

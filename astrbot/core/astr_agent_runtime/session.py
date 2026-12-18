@@ -20,6 +20,11 @@ from astrbot.core.agent.runtime import (
     TurnStatus,
 )
 from astrbot.core.astr_agent_runtime.main_agent.config import MainAgentBuildConfig
+from astrbot.core.memory.agent import (
+    TURN_PERMISSION_EXTRA,
+    check_memory,
+    pin_memory_owner,
+)
 from astrbot.core.message.mention_render import follow_up_text
 from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
 from astrbot.core.utils.active_event_registry import active_event_registry
@@ -98,6 +103,8 @@ class NativeAgentSession(AgentSession):
             or active_event_registry.get_background_stop_signal(event).is_set()
         ):
             raise asyncio.CancelledError()
+        if self.is_main:
+            pin_memory_owner(event, self.runtime.context)
         config = self._build_config(turn)
         result = await self._prepare_turn(turn, config)
         if result is None:
@@ -147,32 +154,21 @@ class NativeAgentSession(AgentSession):
                     trigger.update(kind=event.source)
                     if event.source_id is not None:
                         trigger["source_id"] = event.source_id
-                memory = getattr(self.runtime.context, "memory_manager", None)
-                if memory is not None and self.is_main:
-                    from astrbot.core.memory.agent import TURN_OWNER_EXTRA
-
-                    try:
-                        permission = await memory.capture_permission(
-                            writer, prompt=req.prompt
-                        )
-                        trigger["haulbot_memory"] = permission
-                        event.set_extra(
-                            "haulbot_memory_admitted", permission["allowed"]
-                        )
-                        # Memory tools of this turn only serve the account that
-                        # owned it when it started, even after a sign-in switch.
-                        event.set_extra(TURN_OWNER_EXTRA, permission["owner"])
-                    except Exception as exc:
-                        # Without an admitted owner the turn gets no memory.
-                        event.set_extra(TURN_OWNER_EXTRA, None)
-                        logger.warning(
-                            "Memory admission unavailable error_type=%s",
-                            type(exc).__name__,
-                        )
+                if self.is_main:
+                    check_memory(
+                        event, req, self.runtime.context, runner.run_context.messages
+                    )
+                    permission = event.get_extra(TURN_PERMISSION_EXTRA)
+                    if permission is not None:
+                        trigger["haulbot_memory"] = dict(permission)
                 turn_id = event.get_extra("turn_id")
                 await writer.start_turn(
                     trigger, event_id=turn_id if isinstance(turn_id, str) else None
                 )
+                if self.is_main:
+                    check_memory(
+                        event, req, self.runtime.context, runner.run_context.messages
+                    )
             if isinstance(event, AgentWakeupEvent) and event.tool_result is not None:
                 tool_name, tool_result = event.tool_result
                 text, images = await runner.prepare_tool_result(
@@ -294,6 +290,20 @@ class NativeAgentSession(AgentSession):
                 if event.is_stopped() or turn.cancellation_requested:
                     journal_status = TurnStatus.CANCELLED
                 try:
+                    if (
+                        self.is_main
+                        and writer.turn_id is not None
+                        and not check_memory(
+                            event,
+                            req,
+                            self.runtime.context,
+                            runner.run_context.messages,
+                        )
+                    ):
+                        # The immutable start may have committed before a sign-in.
+                        await writer.append(
+                            "plugin.haulbot_memory.denied", {"turn_id": writer.turn_id}
+                        )
                     await writer.finish_turn(journal_status.value)
                 except Exception as exc:
                     if journal_status == TurnStatus.COMPLETED:

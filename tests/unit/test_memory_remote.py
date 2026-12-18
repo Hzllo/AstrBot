@@ -608,7 +608,8 @@ async def test_switching_accounts_mid_cycle_never_uses_the_previous_identity(
         with pytest.raises(ValueError, match="unavailable"):
             await call
     req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=None)
-    event = SimpleNamespace(get_extra=lambda key, default=None: default)
+    extras = {}
+    event = SimpleNamespace(get_extra=extras.get, set_extra=extras.__setitem__)
     await apply_memory(event, req, SimpleNamespace(memory_manager=memory))
     assert req.extra_user_content_parts == []
 

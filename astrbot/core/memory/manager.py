@@ -159,23 +159,35 @@ class MemoryManager:
             tool.active = state == "ready"
 
     async def capture_permission(
-        self, writer: ConversationEventWriter, *, prompt: str | None = None
+        self,
+        writer: ConversationEventWriter | None,
+        *,
+        owner: str | None,
+        prompt: str | None = None,
     ) -> dict:
         """Snapshot memory consent for a turn admitted by Core's existing pipeline."""
-        cid = writer.cid
-        record = await self.db.get_preference("haulbot_memory", cid, "delivery")
-        if record is None:
-            await self.db.insert_preference_or_update(
-                "haulbot_memory",
-                cid,
-                "delivery",
-                {"cursor": writer.head_seq, "archives": []},
-            )
+        if writer is not None:
+            cid = writer.cid
+            record = await self.db.get_preference("haulbot_memory", cid, "delivery")
+            if record is None:
+                await self.db.insert_preference_or_update(
+                    "haulbot_memory",
+                    cid,
+                    "delivery",
+                    {"cursor": writer.head_seq, "archives": []},
+                )
         identity = await self.identity.saved()
+        allowed = (
+            owner is not None
+            and identity is not None
+            and delivery_owner(identity) == owner
+            and self._state == "ready"
+            and self.owner == owner
+        )
         permission = {
-            "allowed": identity is not None,
+            "allowed": allowed,
             # Only the connection that owned the turn may ever receive it.
-            "owner": delivery_owner(identity) if identity else None,
+            "owner": owner if allowed else None,
             "version": 2,
             "run_id": self._run_id,
         }
@@ -530,6 +542,11 @@ class MemoryManager:
                 for event in events
                 if event.type == "turn.finished"
             }
+            denied_ids = {
+                (event.payload or {}).get("turn_id")
+                for event in events
+                if event.type == "plugin.haulbot_memory.denied"
+            }
             open_turns = set()
             group = []
             for source in events:
@@ -565,6 +582,7 @@ class MemoryManager:
                     if (
                         permission.get("allowed") is True
                         and permission.get("owner") == owner
+                        and turn_id not in denied_ids
                     ):
                         messages.extend(
                             event_messages(

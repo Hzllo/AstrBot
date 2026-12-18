@@ -2876,8 +2876,8 @@ class TestBuildMainAgent:
     ):
         """Test building main agent with existing ProviderRequest."""
         existing_req = ProviderRequest(prompt="Existing prompt")
-        mock_event.get_extra.side_effect = lambda k: (
-            existing_req if k == "provider_request" else None
+        mock_event.get_extra.side_effect = lambda k, default=None: (
+            existing_req if k == "provider_request" else default
         )
 
         with (
