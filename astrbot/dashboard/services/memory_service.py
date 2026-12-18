@@ -16,7 +16,6 @@ from astrbot.dashboard.services.auth_service import (
     data_base_url,
 )
 
-SHARED_RESOURCES = "viking://resources"
 # Published by the data service's team-memory compiler; nothing else writes here.
 TEAM_ROOT = "viking://resources/team"
 _TEAM_ENTRY_URI = re.compile(
@@ -66,7 +65,8 @@ class MemoryService:
             root = self.manager.user_root
         except ValueError as exc:
             raise ApiError("Long-term memory is unavailable.", status_code=503) from exc
-        return f"{root}/memories", f"{root}/resources", SHARED_RESOURCES
+        # The account-wide resources outside the team directory are not shown.
+        return f"{root}/memories", f"{root}/resources", TEAM_ROOT
 
     def _uri(self, uri: str, *, read_source: bool = False) -> str:
         uri = uri.rstrip("/")
@@ -140,11 +140,11 @@ class MemoryService:
     async def retrieve(self, payload: dict) -> dict:
         if not payload["query"].strip():
             raise ApiError("A retrieval query is required.")
-        memories, resources, shared = self._roots()
+        memories, resources, team = self._roots()
         roots = {
-            "all": [memories, resources, shared],
+            "all": [memories, resources, team],
             "memory": [memories],
-            "resource": [resources, shared],
+            "resource": [resources, team],
         }[payload["context_type"]]
         if payload.get("uri"):
             uri = self._uri(payload["uri"])
@@ -175,14 +175,13 @@ class MemoryService:
 
     async def files(self, uri: str, *, offset: int = 0, limit: int = 50) -> dict:
         if uri.rstrip("/") in {"viking://~", "viking:", "viking://"}:
-            memories, resources, shared = self._roots()
+            memories, resources, team = self._roots()
             return {
                 "uri": "viking://",
                 "items": [
                     {"uri": memories, "name": "memories", "is_dir": True},
                     {"uri": resources, "name": "~/resources", "is_dir": True},
-                    {"uri": TEAM_ROOT, "name": "team", "is_dir": True},
-                    {"uri": shared, "name": "resources", "is_dir": True},
+                    {"uri": team, "name": "team", "is_dir": True},
                 ],
                 "has_more": False,
             }

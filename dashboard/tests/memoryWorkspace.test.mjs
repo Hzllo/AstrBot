@@ -214,10 +214,8 @@ test("memory paths show root labels and convert back to the original URI", () =>
     ["viking://user/tms-7/memories", "roots.memories"],
     ["viking://user/tms-7/memories/a/b.md", "roots.memories/a/b.md"],
     ["viking://user/tms-7/resources/doc.md", "roots.resources/doc.md"],
-    ["viking://resources", "roots.shared"],
     ["viking://resources/team", "roots.team"],
     ["viking://resources/team/x.md", "roots.team/x.md"],
-    ["viking://resources/teamwork/x.md", "roots.shared/teamwork/x.md"],
     [
       "viking://user/tms-7/sessions/s1/messages.jsonl",
       "roots.sessions/s1/messages.jsonl",
@@ -234,6 +232,9 @@ test("memory paths show root labels and convert back to the original URI", () =>
     "viking://user/tms-7/privacy/key",
     "viking://user/tms-8/memories/a.md",
     "viking://resourcesX/a",
+    // The removed shared-resources root has no label of its own any more.
+    "viking://resources",
+    "viking://resources/teamwork/x.md",
   ])
     assert.equal(displayMemoryPath(uri, roots), uri);
   // The top-level label converts only as a whole.
@@ -247,7 +248,7 @@ test("memory paths show root labels and convert back to the original URI", () =>
     memoryRoots(undefined, (key) => key)
       .map(([uri]) => uri)
       .join(),
-    "viking://resources/team,viking://resources,viking://",
+    "viking://resources/team,viking://",
   );
 });
 

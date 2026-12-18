@@ -14,6 +14,7 @@ from astrbot.dashboard.services.memory_service import MemoryService
 from astrbot.dashboard.services.tools_service import ToolsService, ToolsServiceError
 
 ROOT = "viking://user/tms-7"
+TEAM_ENTRY = "viking://resources/team/cases/id/entry.md"
 
 
 def service_with(api=None):
@@ -31,6 +32,10 @@ def service_with(api=None):
         f"{ROOT}/memories/../privacy/key",
         f"{ROOT}/memories/%2e%2e/privacy/key",
         f"{ROOT}/memories/.hidden",
+        # Account-wide resources other than the team directory are not visible.
+        "viking://resources",
+        "viking://resources/kb/a.md",
+        "viking://resources/teamwork/a.md",
         "viking://resources//team/cases/id/entry.md",
         f"{ROOT}/memories//a.md",
         f"{ROOT}/sessions/hb-1/messages.jsonl",
@@ -116,7 +121,6 @@ async def test_root_lists_the_current_users_roots():
         f"{ROOT}/memories",
         f"{ROOT}/resources",
         "viking://resources/team",
-        "viking://resources",
     ]
 
 
@@ -239,15 +243,19 @@ async def test_retrieval_uses_official_search_within_the_current_user():
                 {"uri": f"{ROOT}/memories/a.md", "abstract": "concise", "score": 0.9},
                 {"uri": "viking://user/tms-8/memories/b.md", "score": 1.0},
             ],
-            "resources": [{"uri": "viking://resources/c.md", "score": 0.5}],
+            "resources": [
+                {"uri": TEAM_ENTRY, "score": 0.5},
+                {"uri": "viking://resources/c.md", "score": 0.6},
+            ],
         }
     )
     service, api = service_with(api)
     query = {"mode": "search", "query": "reports", "context_type": "all", "limit": 10}
     result = await service.retrieve(query)
+    # Account-wide resources outside the team directory are never shown.
     assert [item["uri"] for item in result["items"]] == [
         f"{ROOT}/memories/a.md",
-        "viking://resources/c.md",
+        TEAM_ENTRY,
     ]
     assert result["items"][0]["context_type"] == "memory"
     assert result["items"][1]["context_type"] == "resource"
@@ -259,7 +267,7 @@ async def test_retrieval_uses_official_search_within_the_current_user():
             "target_uri": [
                 f"{ROOT}/memories",
                 f"{ROOT}/resources",
-                "viking://resources",
+                "viking://resources/team",
             ],
             "limit": 10,
         },
@@ -272,12 +280,15 @@ async def test_retrieval_uses_official_search_within_the_current_user():
 
 @pytest.mark.asyncio
 async def test_file_search_uses_official_find():
-    api = AsyncMock(return_value={"resources": [{"uri": "viking://resources/c.md"}]})
+    api = AsyncMock(
+        return_value={
+            "resources": [{"uri": "viking://resources/c.md"}, {"uri": TEAM_ENTRY}]
+        }
+    )
     service, api = service_with(api)
     result = await service.search("delivery")
-    assert result["items"] == [
-        {"uri": "viking://resources/c.md", "name": "c.md", "is_dir": False}
-    ]
+    assert result["items"] == [{"uri": TEAM_ENTRY, "name": "entry.md", "is_dir": False}]
+    assert "viking://resources" not in api.await_args.kwargs["json"]["target_uri"]
     assert api.await_args.args[1] == "/api/v1/search/find"
 
 

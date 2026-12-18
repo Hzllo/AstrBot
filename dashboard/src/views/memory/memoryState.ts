@@ -96,7 +96,6 @@ export function memoryRoots(
 ): [string, string][] {
   const roots: [string, string][] = [
     [TEAM_MEMORY_ROOT, t("roots.team")],
-    ["viking://resources", t("roots.shared")],
     ["viking://", t("roots.all")],
   ];
   if (userRoot)

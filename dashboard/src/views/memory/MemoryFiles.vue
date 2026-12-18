@@ -179,8 +179,8 @@ function newFile() {
   editable.value = true;
   revision.value = undefined;
   fileUri.value = `${show(
-    uri.value === "viking://"
-      ? "viking://resources"
+    uri.value === "viking://" && props.userRoot
+      ? `${props.userRoot}/resources`
       : uri.value.replace(/\/$/, ""),
   )}/`;
   content.value = "";
