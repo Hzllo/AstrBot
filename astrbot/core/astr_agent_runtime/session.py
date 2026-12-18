@@ -157,6 +157,11 @@ class NativeAgentSession(AgentSession):
                         event.set_extra(
                             "haulbot_memory_admitted", permission["allowed"]
                         )
+                        # Memory tools of this turn only serve the account that
+                        # owned it when it started, even after a sign-in switch.
+                        from astrbot.core.memory.agent import TURN_OWNER_EXTRA
+
+                        event.set_extra(TURN_OWNER_EXTRA, permission["owner"])
                     except Exception as exc:
                         logger.warning(
                             "Memory admission unavailable error_type=%s",

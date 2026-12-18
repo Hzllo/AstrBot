@@ -33,6 +33,26 @@ _FRAGMENT = re.compile(
 _FRAGMENT_URI = re.compile(r'\buri="([^"]*)"')
 _TEAM_ROOT = "viking://resources/team"
 NO_CONTEXT = "No matching context found."
+# Event extra holding the memory owner recorded when the turn started.
+TURN_OWNER_EXTRA = "haulbot_memory_owner"
+_UNSET = object()
+
+
+def _same_owner(event, manager) -> bool:
+    """Whether a turn may use the current connection.
+
+    A turn that started under another account (or under no account) never reads
+    or writes the memory of whoever signed in since; turns without a recorded
+    owner, such as tool calls outside the main agent, are not restricted here.
+    """
+    get_extra = getattr(event, "get_extra", None)
+    recorded = get_extra(TURN_OWNER_EXTRA, _UNSET) if get_extra else _UNSET
+    if recorded is _UNSET:
+        return True
+    try:
+        return recorded == manager.owner
+    except ValueError:
+        return False
 
 
 def _recall_roots(manager) -> tuple[str, ...]:
@@ -103,7 +123,11 @@ class MemoryTool(FunctionTool):
     async def call(self, context, **arguments):
         event = context.context.event
         manager = getattr(context.context.context, "memory_manager", None)
-        if manager is None or manager.status()["state"] != "ready":
+        if (
+            manager is None
+            or manager.status()["state"] != "ready"
+            or not _same_owner(event, manager)
+        ):
             return "Memory is not available for this conversation."
         if self.operation == "remember":
             text = str(arguments["content"])
@@ -243,7 +267,11 @@ async def apply_memory(
         context: Services holding the memory manager.
     """
     manager = getattr(context, "memory_manager", None)
-    if manager is None or manager.status()["state"] != "ready":
+    if (
+        manager is None
+        or manager.status()["state"] != "ready"
+        or not _same_owner(event, manager)
+    ):
         if req.func_tool:
             for operation in ("search", "read", "remember"):
                 req.func_tool.remove_tool(f"haulbot_memory_{operation}")

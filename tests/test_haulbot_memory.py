@@ -11,7 +11,12 @@ import pytest
 from mcp.types import CallToolResult, TextContent
 
 from astrbot.core.agent.tool import ToolSet
-from astrbot.core.memory.agent import RECALL_TIMEOUT_SECONDS, MemoryTool, apply_memory
+from astrbot.core.memory.agent import (
+    RECALL_TIMEOUT_SECONDS,
+    TURN_OWNER_EXTRA,
+    MemoryTool,
+    apply_memory,
+)
 from astrbot.core.memory.capture import event_messages, redact, source_session_id
 from astrbot.core.memory.identity import delivery_owner
 from astrbot.core.memory.manager import MemoryManager
@@ -248,6 +253,10 @@ async def test_admitted_feishu_conversation_can_call_memory_tools(
     trigger.get_group_id.return_value = "authorized-group"
     trigger.message_obj.message_id = "source-message"
     trigger.unified_msg_origin = "feishu_employee:GroupMessage:authorized-group"
+    # The turn started under the connection that is still current.
+    trigger.get_extra.side_effect = lambda key, default=None: (
+        memory.owner if key == TURN_OWNER_EXTRA else default
+    )
     context = SimpleNamespace(
         context=SimpleNamespace(
             event=trigger, context=SimpleNamespace(memory_manager=memory)
@@ -623,4 +632,57 @@ async def test_memory_search_tool_reports_no_context_when_all_is_out_of_scope(
     assert (
         await MemoryTool("search").call(context, query="q")
         == "No matching context found."
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_turn_started_by_another_account_cannot_use_the_new_memory(tmp_path):
+    memory = manager(tmp_path)
+    previous = memory.owner
+    client = SimpleNamespace(
+        call_tool_with_reconnect=AsyncMock(
+            return_value=CallToolResult(content=[TextContent(type="text", text="x")])
+        )
+    )
+    memory._client = client
+    memory.ingest = AsyncMock()
+    # The turn was admitted for the first employee; another one signs in and the
+    # new connection becomes ready before the turn calls its memory tools.
+    memory._identity = {**IDENTITY, "userId": "9", "ovUserId": "tms-9", "apiKey": "k9"}
+    assert memory.owner != previous
+    extras = {TURN_OWNER_EXTRA: previous, "turn": True}
+    trigger = SimpleNamespace(
+        get_extra=lambda key, default=None: extras.get(key, default),
+        unified_msg_origin="webchat:FriendMessage:a",
+        message_obj=SimpleNamespace(message_id="m"),
+    )
+    context = SimpleNamespace(
+        context=SimpleNamespace(
+            event=trigger, context=SimpleNamespace(memory_manager=memory)
+        )
+    )
+    for operation, arguments in [
+        ("search", {"query": "q"}),
+        ("read", {"uri": "viking://user/tms-9/memories/a.md"}),
+        ("remember", {"content": "A preference"}),
+    ]:
+        assert await MemoryTool(operation).call(context, **arguments) == (
+            "Memory is not available for this conversation."
+        )
+    tools = ToolSet(tools=[MemoryTool(op) for op in ("search", "read", "remember")])
+    req = SimpleNamespace(prompt="query", extra_user_content_parts=[], func_tool=tools)
+    await apply_memory(trigger, req, SimpleNamespace(memory_manager=memory))
+    assert req.extra_user_content_parts == [] and req.func_tool.empty()
+    client.call_tool_with_reconnect.assert_not_awaited()
+    memory.ingest.assert_not_awaited()
+
+    # A turn admitted without any account is also refused once one signs in.
+    extras[TURN_OWNER_EXTRA] = None
+    assert await MemoryTool("search").call(context, query="q") == (
+        "Memory is not available for this conversation."
+    )
+    # The current account's own turn still works.
+    extras[TURN_OWNER_EXTRA] = memory.owner
+    assert await MemoryTool("search").call(context, query="q") != (
+        "Memory is not available for this conversation."
     )
