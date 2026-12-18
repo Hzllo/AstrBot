@@ -25,6 +25,29 @@ _TEAM_FRAGMENT = re.compile(
     re.DOTALL,
 )
 _ENVELOPE_TAG = re.compile(r"<(/?)memory(?=[\s/>])", re.IGNORECASE)
+# Any rendered fragment, with its trailing separator. Bodies cannot close the
+# envelope early because the service escapes "<memory" and "</memory" in them.
+_FRAGMENT = re.compile(
+    r"<memory(?=[\s/>])([^>]*?)(?: />|>\n.*?\n</memory>)\n?", re.DOTALL
+)
+_FRAGMENT_URI = re.compile(r'\buri="([^"]*)"')
+_SHARED_RESOURCES = "viking://resources"
+_TEAM_ROOT = "viking://resources/team"
+
+
+def _recallable(attrs: str) -> bool:
+    """Whether a fragment is in recall scope, as on the memory page.
+
+    Account-wide resources outside the team directory are excluded. A fragment
+    without a URI cannot be placed, so it is excluded too.
+    """
+    found = _FRAGMENT_URI.search(attrs)
+    if found is None:
+        return False
+    uri = found.group(1)
+    if uri != _SHARED_RESOURCES and not uri.startswith(_SHARED_RESOURCES + "/"):
+        return True
+    return uri == _TEAM_ROOT or uri.startswith(_TEAM_ROOT + "/")
 
 
 def _tokens(text: str) -> int:
@@ -115,9 +138,9 @@ class MemoryTool(FunctionTool):
 
 
 async def with_team_bodies(manager, result, *, timeout: float):
-    """Replace URI-only team entry hits with their body, within the recall budget.
+    """Scope recall like the memory page and add team entry bodies within budget.
 
-    Only published team entries the search already returned for this user are
+    Account-wide resources outside the team directory are removed. Only published team entries the search already returned for this user are
     read, with the same user's key. Other resources keep their default tier.
 
     Args:
@@ -129,6 +152,13 @@ async def with_team_bodies(manager, result, *, timeout: float):
         The result, with text parts expanded where the budget allows.
     """
     parts = [part for part in result.content if getattr(part, "type", None) == "text"]
+    # Scope first, so the token budget below counts only what is actually recalled
+    # and dropped shared resources leave room for team entry bodies.
+    for part in parts:
+        part.text = _FRAGMENT.sub(
+            lambda match: match.group(0) if _recallable(match.group(1)) else "",
+            part.text,
+        ).rstrip("\n")
     uris = list(
         dict.fromkeys(
             match.group(1)
