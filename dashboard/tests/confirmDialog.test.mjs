@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
-import { createSSRApp, h, ref, shallowRef, nextTick } from "vue";
+import { createSSRApp, h, ref, shallowRef, nextTick, markRaw } from "vue";
 import { focusChild } from "vuetify/lib/util/helpers.mjs";
 import { parse } from "vue/compiler-sfc";
 import { renderToString } from "vue/server-renderer";
@@ -325,7 +325,7 @@ function focusTarget({
   hidden = false,
   inert = false,
 } = {}) {
-  return {
+  return markRaw({
     isConnected: connected,
     offsetParent: hidden ? null : {},
     matches: () => disabled,
@@ -337,7 +337,7 @@ function focusTarget({
       this.options = options;
       document.activeElement = this;
     },
-  };
+  });
 }
 
 test("Tab and Shift+Tab cycle both ways through the real framework focus helper", async (t) => {
