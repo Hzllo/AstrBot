@@ -117,17 +117,27 @@ function render(html, data, theme, trial = null) {
     return keys.length === Object.keys(actual).length &&
       keys.every(key => Object.hasOwn(actual, key) && sameInput(actual[key], expected[key]));
   }
+  let waiting;
   async function checkLegacyPage() {
     for (const button of trial.buttons) {
       if (tested.has(button)) continue;
       const controls = Array.from(document.querySelectorAll("button,input[type=button],input[type=submit],[role=button]"))
-        .filter(node => !node.disabled && node.getClientRects().length);
+        .filter(node => node.getClientRects().length);
       const label = trial.labels[button];
       const matches = controls.filter(node => node.id === button || node.dataset.button === button ||
         node.dataset.action === button || (label && (node.innerText || node.value || "").trim() === label));
       if (matches.length !== 1) throw new Error("无法唯一定位原页面按钮：" + button);
-      matches[0].click();
-      await new Promise(resolve => setTimeout(resolve, 0));
+      const control = matches[0];
+      if (!control.disabled && control.getAttribute?.("aria-disabled") !== "true") {
+        control.click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      if (!failed && !tested.has(button)) {
+        parent.postMessage({ channel: "${CHANNEL}", generation: ${generation}, token: ${json(linkToken)},
+          type: "trial-input", button }, "*");
+        await new Promise(resolve => { waiting = { button, resolve }; });
+        waiting = null;
+      }
       if (failed) return;
     }
   }
@@ -135,6 +145,7 @@ function render(html, data, theme, trial = null) {
     if (!trial) { if (error) console.error(error); return; }
     if (failed) return;
     failed = Boolean(error);
+    if (failed) waiting?.resolve();
     parent.postMessage({ channel: "${CHANNEL}", generation: ${generation}, token: ${json(linkToken)},
       type: "page-trial", ok: !failed, error: error ? String(error.message || error).slice(0, 500) : "" }, "*");
   }
@@ -222,6 +233,7 @@ function render(html, data, theme, trial = null) {
           return Promise.reject(error);
         }
         tested.add(button);
+        if (waiting?.button === button) waiting.resolve();
         return Promise.resolve(step.output);
       }
       return new Promise((resolve, reject) => {
@@ -653,6 +665,20 @@ async function runButton(message) {
 window.addEventListener("message", async (event) => {
   const message = event.data || {};
   if (event.source !== frame.contentWindow || message.channel !== CHANNEL || message.generation !== generation) return;
+  if (message.type === "trial-input") {
+    if (message.token !== linkToken || event.origin !== "null" || !pageCheck || pageCheck.ok !== undefined ||
+        !preview?.data.legacy_page) return;
+    const button = preview.data.manifest.buttons.find(item => item.id === message.button);
+    const sample = preview.data.trial.buttons.find(item => item.button === message.button);
+    if (!button || !sample) return;
+    const check = pageCheck;
+    clearTimeout(check.timer);
+    check.timer = setTimeout(() => {
+      if (check === pageCheck && check.ok === undefined) reportPage(false, "等待页面操作超时");
+    }, 120000);
+    show("info", "等待试跑“" + (button.label || button.id) + "”，样例参数 " + JSON.stringify(sample.args));
+    return;
+  }
   if (message.type === "page-trial") {
     if (message.token === linkToken && event.origin === "null" && typeof message.ok === "boolean")
       await reportPage(message.ok, String(message.error || "").slice(0, 500));

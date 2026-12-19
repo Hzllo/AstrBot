@@ -650,13 +650,17 @@ function sandboxRuntime(data = [], trial = null) {
   });
   return {
     window, sent, document, activation, navigated,
-    async initialize() {
+    async initialize(interact) {
       body.getClientRects = () => [{}];
       body.querySelectorAll = () => [];
       const result = documentEvents.get("DOMContentLoaded")();
       await new Promise(resolve => setImmediate(resolve));
-      while (timers.length) {
-        timers.shift()();
+      while (timers.length || interact) {
+        if (timers.length) timers.shift()();
+        else {
+          await interact();
+          interact = null;
+        }
         await new Promise(resolve => setImmediate(resolve));
       }
       await result;
@@ -742,7 +746,7 @@ test("blank pages, failed data callbacks and untested buttons report failure", a
   }
 });
 
-test("an unchanged legacy page exercises the original workflow button without onTrial", async () => {
+test("legacy workflow without onTrial waits for selection before checking the actual booking input", async () => {
   const { context, data, renders } = draftView();
   data.legacy_page = true;
   data.manifest.buttons[0].label = "预约";
@@ -750,17 +754,34 @@ test("an unchanged legacy page exercises the original workflow button without on
   data.trial.buttons = [{ button: "book", args: { id: 17 }, ok: true, output: "simulated" }];
   context.displayDraft({ revision: 1, data });
   assert.equal(renders[0][0], data.html);
-  const runtime = sandboxRuntime(renders[0][1], renders[0][3]);
-  const body = runtime.document.body;
-  body.innerText = "预约";
-  runtime.document.querySelectorAll = () => [{
-    dataset: {}, innerText: "预约", getClientRects: () => [{}],
-    async click() { body.innerText = await runtime.window.haulbot.run("book", { id: 17 }); },
-  }];
-  await runtime.initialize();
-  assert.equal(body.innerText, "simulated");
-  assert.equal(runtime.sent.length, 1);
-  assert.equal(runtime.sent[0].ok, true, runtime.sent[0].error);
+  for (const disabled of [true, false]) {
+    const runtime = sandboxRuntime(renders[0][1], renders[0][3]);
+    const body = runtime.document.body;
+    body.innerText = "预约";
+    const box = { value: "17", checked: false, click() { this.checked = true; book.disabled = false; } };
+    const book = {
+      disabled, dataset: {}, innerText: "预约", getClientRects: () => [{}],
+      async click() {
+        assert.equal(this.disabled, false);
+        if (!box.checked) return;
+        body.innerText = await runtime.window.haulbot.run("book", { id: Number(box.value) });
+      },
+    };
+    runtime.document.querySelectorAll = () => [book];
+    await runtime.initialize(async () => {
+      assert.equal(runtime.sent.length, 1);
+      assert.equal(runtime.sent[0].type, "trial-input");
+      assert.equal(runtime.sent[0].button, "book");
+      assert.equal(book.disabled, disabled);
+      box.click();
+      assert.equal(book.disabled, false);
+      await book.click();
+    });
+    assert.equal(body.innerText, "simulated");
+    assert.equal(runtime.sent.length, 2);
+    assert.equal(runtime.sent[1].type, "page-trial");
+    assert.equal(runtime.sent[1].ok, true, runtime.sent[1].error);
+  }
 });
 
 test("wrong or missing arguments fail even if the page catches the error", async () => {
