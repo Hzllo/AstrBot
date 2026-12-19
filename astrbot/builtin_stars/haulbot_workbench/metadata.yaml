@@ -8,4 +8,5 @@ views:
   - name: app
     target: chat_workbench_with_launcher
     title: 自定义工作台
+    actions: [simulate, save]
     description: 打开保存的自定义工作台应用

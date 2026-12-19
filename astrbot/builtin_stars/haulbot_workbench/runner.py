@@ -34,6 +34,22 @@ KNOWN_WRITE_TOOLS = {"feishu_send_message"}
 # Tools of this plugin are for the chat model, never for app scripts.
 BLOCKED_TOOLS_PREFIX = "workbench_"
 
+CALL_JSON = '''
+def call_json(name, **args):
+    """Read an object or array, including tools returning JSON as text."""
+    value = _post("/tool", {"name": name, "args": args, "structured": True})
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError as exc:
+            raise ValueError(f"{name} 返回的文本不是有效 JSON：{exc}") from exc
+    if not isinstance(value, (dict, list)):
+        raise ValueError(f"{name} 需返回 JSON 对象或数组，实际为 {type(value).__name__}")
+    if isinstance(value, dict) and "items" in value and not isinstance(value["items"], list):
+        raise ValueError(f"{name} 的 items 需是数组")
+    return value
+'''
+
 HELPER = '''"""HaulBot app helper: call confirmed HaulBot tools and this app's data."""
 
 import json
@@ -80,7 +96,7 @@ def read_args():
     """Return the JSON arguments of this run."""
     raw = os.environ.get("HAULBOT_APP_ARGS") or "{}"
     return json.loads(raw)
-'''
+''' + CALL_JSON
 
 
 ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR")
@@ -153,6 +169,7 @@ async def call_tool(
     run_id: str,
     *,
     allow_write: bool = False,
+    structured: bool = False,
 ):
     """Run one HaulBot tool for an app script, if its manifest and run allow it.
 
@@ -181,6 +198,11 @@ async def call_tool(
         result = await tool.call(
             SimpleNamespace(tool_call_timeout=TOOL_TIMEOUT), **args
         )
+        if structured:
+            if getattr(result, "isError", False):
+                raise AppError(f"工具 {name} 返回执行错误。")
+            if getattr(result, "structuredContent", None) is not None:
+                return result.structuredContent
         return "\n".join(
             getattr(part, "text", "") for part in getattr(result, "content", []) or []
         )
@@ -268,6 +290,7 @@ class AppRunner:
                 body.get("args") or {},
                 run_id,
                 allow_write=run_id in self._write_runs,
+                structured=body.get("structured") is True,
             )
 
         return await self._respond(request, action)
