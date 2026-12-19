@@ -73,6 +73,8 @@ def _post(path, body):
     except urllib.error.HTTPError as error:
         result = json.loads(error.read().decode() or "{}")
     if not result.get("ok"):
+        if body.get("structured") is True:
+            raise ValueError(result.get("error") or "JSON 工具调用失败")
         raise RuntimeError(result.get("error") or "HaulBot call failed")
     return result.get("result")
 
@@ -224,7 +226,9 @@ class AppRunner:
         self.store = store
         self.tool_manager = tool_manager
         self.tokens: dict[str, tuple[str, str]] = {}
-        self._appended_runs: set[str] = set()
+        self._pending_records: dict[str, list[dict]] = {}
+        self._run_errors: dict[str, str] = {}
+        self._pending_bytes: dict[str, int] = {}
         self._write_runs: set[str] = set()
         self._prepare_runs: set[str] = set()
         self._site: web.TCPSite | None = None
@@ -283,15 +287,37 @@ class AppRunner:
         async def action(app_id, run_id, body):
             if run_id in self._prepare_runs:
                 raise AppError("流程规则脚本不能调用工具，只能处理本次输入。")
-            return await call_tool(
-                self.tool_manager,
-                await asyncio.to_thread(self.store.get, app_id),
-                str(body.get("name") or ""),
-                body.get("args") or {},
-                run_id,
-                allow_write=run_id in self._write_runs,
-                structured=body.get("structured") is True,
-            )
+            structured = body.get("structured") is True
+            name = str(body.get("name") or "")
+            try:
+                result = await call_tool(
+                    self.tool_manager,
+                    await asyncio.to_thread(self.store.get, app_id),
+                    name,
+                    body.get("args") or {},
+                    run_id,
+                    allow_write=run_id in self._write_runs,
+                    structured=structured,
+                )
+                if structured:
+                    if isinstance(result, str):
+                        result = json.loads(result)
+                    if not isinstance(result, (dict, list)):
+                        raise ValueError
+                    if isinstance(result, dict) and "items" in result and not isinstance(
+                        result["items"], list
+                    ):
+                        raise ValueError
+                    json.dumps(result, allow_nan=False)
+            except Exception as exc:
+                if not structured:
+                    raise
+                # A script may catch the exception and emit an empty fallback.
+                message = f"工具 {name} 的 JSON 结果无效。"
+                if run_id in self._pending_records:
+                    self._run_errors.setdefault(run_id, message)
+                raise AppError(message) from exc
+            return result
 
         return await self._respond(request, action)
 
@@ -299,7 +325,8 @@ class AppRunner:
         async def action(app_id, run_id, _body):
             if run_id in self._prepare_runs:
                 raise AppError("流程规则脚本不能读取历史，只能处理本次输入。")
-            return await asyncio.to_thread(self.store.read_data, app_id)
+            history = await asyncio.to_thread(self.store.read_data, app_id)
+            return history + self._pending_records.get(run_id, [])
 
         return await self._respond(
             request,
@@ -310,7 +337,15 @@ class AppRunner:
         async def action(app_id, run_id, body):
             if run_id in self._prepare_runs:
                 raise AppError("流程规则脚本不能追加历史。")
-            self._appended_runs.add(run_id)
+            if run_id in self._pending_records:
+                record = self.store.data_record(body.get("value"), body.get("date"))
+                self._pending_bytes[run_id] += len(json.dumps(record).encode())
+                if self._pending_bytes[run_id] > MAX_OUTPUT:
+                    message = "单次运行的历史记录超过 1 MB。"
+                    self._run_errors.setdefault(run_id, message)
+                    raise AppError(message)
+                self._pending_records[run_id].append(record)
+                return record
             return await asyncio.to_thread(
                 self.store.append_data, app_id, body.get("value"), body.get("date")
             )
@@ -380,6 +415,8 @@ class AppRunner:
             "PYTHONNOUSERSITE": "1",
         }
         try:
+            self._pending_records[run_id] = []
+            self._pending_bytes[run_id] = 0
 
             def prepare_files():
                 if sources is not None:
@@ -431,10 +468,13 @@ class AppRunner:
             self.tokens.pop(token, None)
             self._write_runs.discard(run_id)
             self._prepare_runs.discard(run_id)
-            appended = run_id in self._appended_runs
-            self._appended_runs.discard(run_id)
+            records = self._pending_records.pop(run_id)
+            self._pending_bytes.pop(run_id)
+            run_error = self._run_errors.pop(run_id, None)
             if temporary is not None:
                 await asyncio.to_thread(temporary.cleanup)
+        if run_error:
+            return {"ok": False, "output": None, "error": run_error}
         text = stdout.decode("utf-8", "replace").strip()
         if process.returncode != 0:
             tail = stderr.decode("utf-8", "replace").strip()
@@ -458,7 +498,9 @@ class AppRunner:
                 }
             output = last_line
         # A script that appended its own records is not recorded twice.
-        if output is not None and not appended and not prepare:
+        if records:
+            await asyncio.to_thread(self.store.append_records, app_id, records)
+        elif output is not None and not prepare:
             await asyncio.to_thread(self.store.append_data, app_id, output)
         return {"ok": True, "output": output, "error": ""}
 

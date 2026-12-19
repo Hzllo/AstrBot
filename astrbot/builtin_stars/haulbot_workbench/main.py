@@ -15,7 +15,7 @@ from astrbot.core.workspace import API_KEY_USERNAME_PREFIX
 
 from .flow import FlowRunner, digest
 from .runner import AppRunner
-from .store import AppError, AppStore, normalize_manifest
+from .store import SCRIPT_FILE, AppError, AppStore, normalize_manifest
 from .trial import run_trial
 
 PLUGIN = "haulbot_workbench"
@@ -140,6 +140,8 @@ class Main(star.Star):
     ) -> str | ViewResult:
         """创建或修改工作台草稿并自动试跑。首次传完整页面、脚本、按钮和样例。检查 trial 中的真实脚本输出及错误，失败立即修后重试，绝不先保存测试。只修脚本时传同名或原 app_id 和变化的脚本。通过后用户在预览中点一次确认保存，不再询问。页面用 window.haulbot.data 读取 [{date,at,value}]，onData(cb) 监听更新，run(buttonId,args) 执行按钮。刷新和模拟写回执要分别展示，不能把回执当刷新数据。页面不能直接联网。订单场景用含仓库资料的 24 条样例，核对字段展示、筛选、勾选、模拟预约和结果。工具返回文本 JSON 时用 haulbot_app.call_json，解析失败报错，禁止转空列表。
 
+        交互页面必须注册 window.haulbot.onTrial(async () => { ... })，等待样例渲染，检查 DOM 中的字段和实际行数，执行筛选、勾选、点击模拟按钮并等待异步结果回显后再返回。有按钮必须通过点击实际调用 haulbot.run；断言失败 throw new Error("具体原因")。每次预览后必须用返回的 draft_id 调用 workbench_trial_result，pending 时继续查询，失败修复重试。取得页面和脚本全部通过的结果前，禁止声称成功或询问保存。
+
         Args:
             title(string): 应用名，新建后保持同名。
             html(string): 完整页面，可含内联 JS 和 CSS，省略保留。
@@ -181,6 +183,8 @@ class Main(star.Star):
     ) -> str | ViewResult:
         """准备工作台保存预览。行为与 workbench_preview_app 相同，修改后自动重试整份草稿，仅读写样例。模型不能确认保存。出错按 trial 修复脚本再试，严禁先保存测试。通过后由用户在预览里检查清单和源码并点一次保存，不重复问。脚本将以当前用户身份在本机运行，明确标记写按钮、工具和定时影响。脚本用 haulbot_app.call_tool(name, **args) 或 call_json(name, **args) 解析文本 JSON，解析错误直接抛出。read_args() 读按钮参数，read_data() 读历史，append_data(value,date=None) 追加数据，或打印一行 JSON。不得在脚本内写凭据。
 
+        交互页面必须注册 window.haulbot.onTrial(async () => { ... })，等待样例渲染，检查 DOM 中的字段和实际行数，执行筛选、勾选、点击模拟按钮并等待异步结果回显后再返回。有按钮必须通过点击实际调用 haulbot.run；断言失败 throw new Error("具体原因")。每次预览后必须用返回的 draft_id 调用 workbench_trial_result，pending 时继续查询，失败修复重试。取得页面和脚本全部通过的结果前，禁止声称成功或询问保存。
+
         跨应用流程通过 workflows 按按钮 id 声明。只引用 workbench_list_apps 中已保存的原动作，不复制目标源码。每步声明 alias、app_id、action_id、prepare_script、input_mapping（字段来源说明）、output_schema（JSON Schema）、join_key（本次输出关联键，或 input.字段）、rules、receipt_field（实际回执业务编号路径，可空）和可选 ai。prepare_script 是 D 自有 Python，read_args() 得到 {args, snapshots}，snapshots 为本次成功动作按步骤别名、业务项键索引的输出，不含历史。脚本打印 {"items":[{"item_key":"业务项键","input":{},"decision":"satisfied|unsatisfied|unknown","reason":"规则依据"}]}。同一步每项只能出现一次，按规则硬筛、排序且唯一选取后才标 satisfied，不能唯一确定则 unknown，不满足则 unsatisfied。首步可查询列表，宿主按 join_key 归并输出供后续脚本关联；后续不可新增或复活已停止的业务项。规则脚本不能调用工具或读写历史。ai={"enabled":true,"fields":["备注字段"],"criterion":"固定判据","chat_provider_id":"已配置模型ID"}，宿主只将每项 input 的声明字段交给 llm_generate，不给模型动作工具；未知、异常、缺依据均阻断。enabled=false 时零模型调用。下游每次写入仍须页面单独确认，启动 confirmed 不授权下游。流程不经聊天直跑或定时入口执行。
 
         跨应用草稿用 samples.snapshots 按步骤别名提供模拟快照。仅试跑规则脚本，不执行目标及模型。保存前会核对所引用动作定义，定义变化需重新试跑。
@@ -214,6 +218,8 @@ class Main(star.Star):
             async with lock:
                 draft = self._drafts.get(key, waiting)
                 draft.pop("draft_id", None)
+                if "ready" in draft:
+                    draft["ready"].set()
                 if app_id:
                     saved = await asyncio.to_thread(self.store.get, app_id)
                     if draft.get("version") != saved["updated_at"]:
@@ -251,8 +257,17 @@ class Main(star.Star):
                 }
                 if not isinstance(draft["html"], str) or not draft["html"].strip():
                     raise AppError("页面 HTML 不能为空。")
+                # A corrected filename cannot replace an invalid key by merging.
+                invalid = [
+                    file for file in draft["scripts"]
+                    if not isinstance(file, str) or not SCRIPT_FILE.fullmatch(file)
+                ]
+                for file in invalid:
+                    del draft["scripts"][file]
                 # Keep the complete draft even on a script syntax error.
                 self._drafts[key] = draft = _snapshot(draft)
+                if invalid:
+                    raise AppError("脚本文件名只能用字母、数字、下划线或横线，扩展名为 .py。")
                 try:
                     manifest = await asyncio.to_thread(self._manifest, draft, app_id)
                 except AppError:
@@ -267,14 +282,15 @@ class Main(star.Star):
                     "script_sources": draft["scripts"],
                     "draft_id": uuid.uuid4().hex,
                     "trial": trial,
+                    "page_trial": None,
                 }
                 pending = {
                     "saved": False,
+                    "draft_id": data["draft_id"],
                     "manifest": manifest,
                     "trial": trial,
-                    "next": "检查样例结果与页面字段，用户可在预览确认一次，无须再问。"
-                    if trial["ok"]
-                    else "请按错误修复并重新试跑，不要询问保存。",
+                    "next": "必须用此 draft_id 调用 workbench_trial_result 查询页面试跑。"
+                    "等待中继续查，失败修复再试，通过前不能报告成功或要求保存。",
                 }
                 view = event.view_result(
                     name="app",
@@ -283,7 +299,11 @@ class Main(star.Star):
                     text=json.dumps(pending, ensure_ascii=False),
                 )
                 draft.update(
-                    draft_id=data["draft_id"], manifest=manifest, passed=trial["ok"]
+                    draft_id=data["draft_id"],
+                    manifest=manifest,
+                    error="" if trial["ok"] else trial["error"] or "脚本试跑失败。",
+                    page_trial=None,
+                    ready=asyncio.Event(),
                 )
                 return view
         except AppError as exc:
@@ -294,6 +314,52 @@ class Main(star.Star):
             self._app_save_lock = asyncio.Lock()
             self._drafts = {}
         return self._app_save_lock
+
+    def _draft_key(self, owner: str, token: str) -> tuple | None:
+        return next(
+            (
+                key
+                for key, draft in self._drafts.items()
+                if key[0] == owner and token and token == draft.get("draft_id")
+            ),
+            None,
+        )
+
+    @filter.llm_tool(name="workbench_trial_result")
+    async def workbench_trial_result(
+        self, event: AstrMessageEvent, draft_id: str
+    ) -> str:
+        """预览后必须查询本版脚本、按钮和页面试跑结果。pending 为 true 时稍后再查，出错修复重试。只有 ok 为 true 才能告知用户可在预览确认保存一次。
+
+        Args:
+            draft_id(string): 本次预览返回的草稿编号。
+        """
+        if not is_local_chat_event(event):
+            return LOCAL_ONLY
+        owner = getattr(event, "unified_msg_origin", "local")
+        async with self._draft_lock():
+            key = self._draft_key(owner, draft_id)
+            draft = self._drafts.get(key)
+        if draft and not draft["error"] and draft["page_trial"] is None:
+            try:
+                await asyncio.wait_for(draft["ready"].wait(), 2)
+            except TimeoutError:
+                pass
+        async with self._draft_lock():
+            if not draft or self._draft_key(owner, draft_id) != key:
+                page, error = None, "草稿已过期或已保存，请重新预览。"
+            else:
+                page, error = draft["page_trial"], draft["error"]
+            return json.dumps(
+                {
+                    "draft_id": draft_id,
+                    "ok": not error and page is not None and page["ok"],
+                    "pending": not error and page is None,
+                    "page_trial": page,
+                    "error": error,
+                },
+                ensure_ascii=False,
+            )
 
     def _manifest(self, draft: dict, app_id: str) -> dict:
         manifest = normalize_manifest(
@@ -325,33 +391,51 @@ class Main(star.Star):
         data = dict(interaction.view.data)
         payload = interaction.data
         save = interaction.action_id == "save"
+        page = interaction.action_id == "page_trial"
         owner = getattr(event, "unified_msg_origin", "local")
+        token = data.get("draft_id")
+        if interaction.action_id == "sync":
+            if is_local_chat_event(event) and token and payload == {"draft_id": token}:
+                yield event.view_result(data=data)
+            return
+        draft = None
         try:
             if not is_local_chat_event(event):
                 raise AppError(LOCAL_ONLY)
             if not isinstance(payload, dict):
                 raise AppError("操作参数需为对象。")
             async with self._draft_lock():
-                token = data.get("draft_id")
-                key = next(
-                    (
-                        key
-                        for key, draft in self._drafts.items()
-                        if key[0] == owner and token and token == draft.get("draft_id")
-                    ),
-                    None,
-                )
+                key = self._draft_key(owner, token)
                 if key is None:
                     raise AppError("草稿已过期或已保存，请重新预览。")
                 draft = self._drafts[key]
-                if save:
+                if page:
+                    if (
+                        payload.get("draft_id") != token
+                        or set(payload) != {"draft_id", "ok", "error"}
+                        or not isinstance(payload["ok"], bool)
+                        or not isinstance(payload["error"], str)
+                        or (payload["ok"] and payload["error"])
+                    ):
+                        raise AppError("页面试跑回执与本版草稿不匹配。")
+                    if not payload["ok"]:
+                        error = payload["error"].strip()[:1500] or "页面试跑失败。"
+                        draft["error"] = draft["error"] or error
+                    data["page_trial"] = draft["page_trial"] = {
+                        "ok": not draft["error"],
+                        "error": draft["error"],
+                    }
+                    draft["ready"].set()
+                elif save:
                     if (
                         set(payload) != {"confirmed"}
                         or payload["confirmed"] is not True
                     ):
                         raise AppError("请在预览中确认保存。")
-                    if not draft["passed"]:
+                    if draft["error"]:
                         raise AppError("请修复试跑错误后重新预览。")
+                    if not draft["page_trial"] or not draft["page_trial"]["ok"]:
+                        raise AppError("页面试跑尚未通过，暂不能保存。")
                     app_id = key[1]
                     if app_id:
                         saved = await asyncio.to_thread(self.store.get, app_id)
@@ -389,7 +473,8 @@ class Main(star.Star):
                         draft["manifest"], draft, button, args, history
                     )
                     if not result["ok"]:
-                        draft["passed"] = False
+                        draft["error"] = result["error"] or "按钮模拟失败。"
+                        draft["ready"].set()
                     data["last_action"] = {
                         "button": button,
                         "ok": result["ok"],
@@ -403,7 +488,12 @@ class Main(star.Star):
         except AppError as exc:
             if save:
                 data["save_error"] = str(exc)
+            elif page:
+                data["page_trial"] = {"ok": False, "error": str(exc)}
             else:
+                if draft:
+                    draft["error"] = str(exc)
+                    draft["ready"].set()
                 data["last_action"] = {
                     "button": payload.get("button")
                     if isinstance(payload, dict)

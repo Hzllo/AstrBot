@@ -9,6 +9,10 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
+from apscheduler.triggers.cron import CronTrigger
+
+from astrbot.core.cron.manager import _normalize_crontab_day_of_week
+
 APP_ID = re.compile(r"^[a-f0-9]{32}$")
 SCRIPT_FILE = re.compile(r"^[A-Za-z0-9_-]{1,64}\.py$")
 ITEM_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -147,7 +151,14 @@ def normalize_manifest(
         cron = str(schedule.get("cron") or "").strip()
         if not cron or len(cron) > 100:
             raise AppError("定时更新需填写 cron 表达式，如 0 18 * * *。")
-        args = schedule.get("args") or {}
+        try:
+            minute, hour, day, month, weekday = cron.split()
+            CronTrigger.from_crontab(
+                " ".join((minute, hour, day, month, _normalize_crontab_day_of_week(weekday)))
+            )
+        except (TypeError, ValueError) as exc:
+            raise AppError("定时更新的 cron 表达式无效。") from exc
+        args = schedule.get("args", {})
         if not isinstance(args, dict):
             raise AppError("定时参数需是对象。")
         normalized_schedule = {"script": schedule["script"], "cron": cron, "args": args}
@@ -263,8 +274,8 @@ class AppStore:
                 continue
         return records
 
-    def append_data(self, app_id: str, value: object, date: str | None = None) -> dict:
-        """Append one dated record; earlier records are never rewritten."""
+    @staticmethod
+    def data_record(value: object, date: str | None = None) -> dict:
         record = {
             "date": str(date or datetime.now().date().isoformat())[:32],
             "at": _now(),
@@ -273,8 +284,17 @@ class AppStore:
         line = json.dumps(record, ensure_ascii=False)
         if len(line.encode()) > MAX_RECORD:
             raise AppError("单条数据超过 256 KB。")
+        return record
+
+    def append_records(self, app_id: str, records: list[dict]) -> None:
         with (self._dir(app_id) / "data.jsonl").open("a", encoding="utf-8") as file:
-            file.write(line + "\n")
+            for record in records:
+                file.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def append_data(self, app_id: str, value: object, date: str | None = None) -> dict:
+        """Append one dated record; earlier records are never rewritten."""
+        record = self.data_record(value, date)
+        self.append_records(app_id, [record])
         return record
 
     def delete(self, app_id: str) -> dict:

@@ -107,8 +107,21 @@ async def draft_action(plugin, preview, action="save", **payload):
     return updated["data"]
 
 
+async def page_result(plugin, preview, error=""):
+    return await draft_action(
+        plugin,
+        preview,
+        "page_trial",
+        draft_id=preview["data"]["draft_id"],
+        ok=not error,
+        error=error,
+    )
+
+
 async def confirm(plugin, preview):
-    updated = await draft_action(plugin, preview, confirmed=True)
+    passed = await page_result(plugin, preview)
+    assert passed["page_trial"]["ok"]
+    updated = await draft_action(plugin, {"data": passed}, confirmed=True)
     assert "saved" in updated, updated.get("save_error")
     return updated["saved"]["id"]
 
@@ -262,7 +275,7 @@ async def test_draft_fix_retries_full_version_and_preserves_original_until_save(
         event(True), name=previous["name"], app_id=app_id, scripts={"collect.py": COLLECT}
     )
     data = fixed["data"]
-    assert data["trial"]["ok"] and len(data["trial"]["steps"]) == 2
+    assert data["trial"]["ok"] and len(data["trial"]["steps"]) == 3
     assert data["html"] == plugin.store.html(app_id)
     assert data["script_sources"] == {"collect.py": COLLECT, "report.py": REPORT}
     for key in ("tools", "buttons", "schedule"):
@@ -276,6 +289,118 @@ async def test_draft_fix_retries_full_version_and_preserves_original_until_save(
     assert len(plugin.jobs) == 1
     assert (await draft_action(plugin, fixed, confirmed=True))["save_error"]
     assert len(plugin.jobs) == 1
+
+
+@pytest.mark.asyncio
+async def test_draft_page_trial_same_version_failure_reaches_agent_and_blocks_save(plugin):
+    previous = await plugin.workbench_preview_app(event(True), "预约", "<p>old</p>")
+    current = await plugin.workbench_preview_app(event(True), "预约", "<p>new</p>")
+    draft_id = current["data"]["draft_id"]
+    assert current["data"]["page_trial"] is None
+    assert (await draft_action(plugin, current, confirmed=True))["save_error"]
+    await draft_action(
+        plugin, current, "page_trial", draft_id=previous["data"]["draft_id"],
+        ok=True, error="",
+    )
+    assert (await draft_action(plugin, current, confirmed=True))["save_error"]
+    failed = await page_result(plugin, current, "仓库字段为空")
+    assert not failed["page_trial"]["ok"]
+    synced = await draft_action(plugin, {"data": failed}, "sync", draft_id=draft_id)
+    assert synced["page_trial"] == failed["page_trial"]
+    status = json.loads(await plugin.workbench_trial_result(event(True), draft_id))
+    assert not status["ok"] and not status["pending"]
+    assert "仓库字段为空" in status["error"]
+    again = await page_result(plugin, {"data": synced})
+    assert not again["page_trial"]["ok"]
+    assert (await draft_action(plugin, {"data": again}, confirmed=True))["save_error"]
+    assert plugin.store.all() == []
+
+
+@pytest.mark.asyncio
+async def test_draft_schedule_uses_own_args_and_rejects_invalid_cron(plugin):
+    script = "import json, haulbot_app\nprint(json.dumps(haulbot_app.read_args()))"
+    schedule = {"script": "read.py", "cron": "0 9 * * *", "args": {"n": 2}}
+    preview = await plugin.workbench_preview_app(
+        event(True), "日报", "<p>Daily</p>", scripts={"read.py": script},
+        buttons=[{"id": "refresh", "script": "read.py"}], schedule=schedule,
+        samples={"args": {"refresh": {"n": 1}, "@schedule": {"n": 3}}},
+    )
+    steps = preview["data"]["trial"]["steps"]
+    assert [(step["button"], step["output"]) for step in steps] == [
+        ("refresh", {"n": 1}), ("@schedule", {"n": 2}),
+    ]
+    app_id = await confirm(plugin, preview)
+    before = plugin.store.get(app_id)
+    error = await plugin.workbench_preview_app(
+        event(True), "日报", app_id=app_id, schedule={**schedule, "cron": "invalid"}
+    )
+    assert isinstance(error, str) and "cron" in error.lower()
+    assert plugin.store.get(app_id) == before
+    assert len(plugin.jobs) == 1
+    plugin.context.cron_manager.delete_job.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_draft_script_name_repair_preserves_page_and_other_scripts(plugin):
+    result = await plugin.workbench_preview_app(
+        event(True), "预约", "<p>Booking</p>",
+        scripts={"../bad.py": REPORT, "keep.py": REPORT},
+        buttons=[{"id": "refresh", "script": "fixed.py"}],
+    )
+    assert isinstance(result, str)
+    fixed = await plugin.workbench_preview_app(
+        event(True), "预约", scripts={"fixed.py": REPORT}
+    )
+    assert fixed["data"]["html"] == "<p>Booking</p>"
+    assert fixed["data"]["script_sources"] == {"keep.py": REPORT, "fixed.py": REPORT}
+    assert fixed["data"]["trial"]["ok"]
+
+
+@pytest.mark.asyncio
+async def test_draft_runtime_caught_json_error_discards_fallback(plugin, monkeypatch):
+    runner = plugin.runner
+    app_id = json.loads(await save(plugin))["app_id"]
+    handler = AsyncMock(return_value="invalid JSON")
+    plugin.tools.tools["feishu_read_messages"].handler = handler
+
+    async def spawn(*command, env, **options):
+        headers = {"Authorization": "Bearer " + env["HAULBOT_APP_TOKEN"]}
+
+        def request(**body):
+            return SimpleNamespace(headers=headers, json=AsyncMock(return_value=body))
+
+        # Simulate a script catching call_json failure and recording a false zero.
+        failed = await runner._handle_tool(
+            request(name="feishu_read_messages", structured=True)
+        )
+        assert not json.loads(failed.body)["ok"]
+        await runner._handle_append(request(value=[]))
+        stdout, stderr = asyncio.StreamReader(), asyncio.StreamReader()
+        stdout.feed_data(b"[]\n")
+        stdout.feed_eof()
+        stderr.feed_eof()
+        return SimpleNamespace(
+            stdout=stdout, stderr=stderr, returncode=0, wait=AsyncMock(return_value=0)
+        )
+
+    monkeypatch.setattr(runner, "_ensure_server", AsyncMock())
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    result = await runner.run_script(app_id, "collect.py")
+    handler.assert_awaited_once()
+    assert not result["ok"] and "JSON" in result["error"]
+    assert plugin.store.read_data(app_id) == []
+    assert not runner.tokens
+
+
+@pytest.mark.asyncio
+async def test_draft_error_locates_script_without_echoing_stderr(plugin):
+    result = await plugin.workbench_preview_app(
+        event(True), "脚本定位", "<p>Preview</p>",
+        scripts={"bad.py": "import sys\nprint('raw-marker', file=sys.stderr)\n1/0\n"},
+    )
+    error = result["data"]["trial"]["error"]
+    assert "bad.py" in error and "第 3 行" in error and "ZeroDivisionError" in error
+    assert "raw-marker" not in error and "Traceback" not in error
 
 
 @pytest.mark.parametrize(
@@ -481,11 +606,12 @@ async def test_waiting_missing_confirmation_keeps_flow_context_after_other_call_
     )
     count = len(plugin.store.all())
     omitted = {key: value for key, value in arguments.items() if key != "workflows"}
+    passed = await page_result(plugin, preview)
     saved, waiting = await asyncio.gather(
-        confirm(plugin, preview),
+        draft_action(plugin, {"data": passed}, confirmed=True),
         plugin.workbench_save_app(event(True), user_confirmed=True, **omitted),
     )
-    assert plugin.store.get(saved)["workflows"]
+    assert plugin.store.get(saved["saved"]["id"])["workflows"]
     assert isinstance(waiting, dict) and waiting["data"]["manifest"]["workflows"]
     assert len(plugin.store.all()) == count + 1
     assert all(
@@ -1008,11 +1134,13 @@ async def test_flow_real_chat_preview_and_changed_confirmation_reopens_view(plug
     stale = await plugin.workbench_save_app(
         event(True), user_confirmed=False, **altered
     )
+    passed = await page_result(plugin, stale)
     plugin.store.update(
         flow.c,
         buttons=[{**plugin.store.get(flow.c)["buttons"][0], "label": "Changed action"}],
     )
-    assert (await draft_action(plugin, stale, confirmed=True))["save_error"]
+    rejected = await draft_action(plugin, {"data": passed}, confirmed=True)
+    assert "引用动作" in rejected["save_error"]
     reopened = await plugin.workbench_save_app(
         event(True), user_confirmed=True, **altered
     )

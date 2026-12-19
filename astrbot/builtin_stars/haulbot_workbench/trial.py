@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -123,12 +124,31 @@ def _execute(scripts: dict, script: str, sample: dict) -> tuple[object, list]:
             output_limit=MAX_OUTPUT,
         )
         if result.returncode:
-            raise AppError(
-                result.stderr.decode("utf-8", "replace")
-                .replace(tmp, ".")
-                .strip()[-1500:]
-                or f"试跑退出码 {result.returncode}"
+            trace = result.stderr.decode("utf-8", "replace")
+            locations = re.findall(
+                r'File "(?:.*[/\\])?([A-Za-z0-9_-]+\.py)", line (\d{1,8})', trace
             )
+            where = next(
+                (f"{file} 第 {line} 行" for file, line in reversed(locations) if file in scripts),
+                script,
+            )
+            reason = f"退出码 {result.returncode}"
+            for line in reversed(trace.splitlines()):
+                kind = line.partition(":")[0]
+                if kind in {
+                    "ValueError", "TypeError", "KeyError", "AttributeError",
+                    "IndexError", "NameError", "PermissionError", "AssertionError",
+                    "RuntimeError", "ZeroDivisionError", "ImportError",
+                    "ModuleNotFoundError", "SyntaxError", "FileNotFoundError",
+                    "json.decoder.JSONDecodeError", "TimeoutError",
+                }:
+                    reason = kind
+                    break
+            if "JSON" in trace:
+                reason += "，请检查 JSON 格式与字段类型"
+            elif "samples.tools" in trace:
+                reason += "，请补充 samples.tools 样例"
+            raise AppError(f"{where} {reason}")
         if result.stdout_limited:
             raise AppError("试跑输出超过 1 MB。")
         output, records = json.loads(result.stdout)
@@ -160,7 +180,7 @@ async def run_trial(
             error = "按钮不在草稿清单中。"
     else:
         schedule = manifest.get("schedule")
-        if schedule and not any(b["script"] == schedule["script"] for b in buttons):
+        if schedule:
             buttons.append({"id": "@schedule", "write": True, **schedule})
         if not buttons:
             buttons = [{"id": file, "script": file, "write": False} for file in scripts]
@@ -172,10 +192,12 @@ async def run_trial(
                 isinstance(samples.get(key, {}), dict) for key in ("args", "tools")
             ):
                 raise AppError("samples.tools 和 samples.args 需是对象。")
-            inputs = (
-                args if args is not None
-                else samples.get("args", {}).get(item["id"], item.get("args", {}))
-            )
+            if item["id"] == "@schedule":
+                inputs = item["args"]
+            elif args is not None:
+                inputs = args
+            else:
+                inputs = samples.get("args", {}).get(item["id"], {})
             if not isinstance(inputs, dict):
                 raise AppError("按钮样例参数需是对象。")
             sample = {
@@ -190,8 +212,10 @@ async def run_trial(
                 _execute, scripts, item["script"], sample
             )
             history.extend(records)
-        except (OSError, RuntimeError, ValueError, TypeError) as exc:
+        except AppError as exc:
             error = f"{item['script']} 试跑失败：{exc}"
+        except (OSError, RuntimeError, ValueError, TypeError) as exc:
+            error = f"{item['script']} 试跑失败：{type(exc).__name__}"
         steps.append(
             {"button": item["id"], "ok": not error, "output": output, "error": error}
         )
