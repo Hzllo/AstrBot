@@ -225,6 +225,40 @@ test("a failed page check cannot be replaced by a late success", async () => {
   assert.equal(context.notice, "warehouse missing");
 });
 
+test("a late page failure waits for the success request and overrides its snapshot", async () => {
+  for (const rejected of [false, true]) {
+    const { context, data, root } = draftView();
+    context.displayDraft({ revision: 1, data });
+    const reports = [];
+    const original = context.bridge.view.action;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    let active = false;
+    context.bridge.view.action = async (name, input) => {
+      assert.equal(active, false);
+      active = true;
+      reports.push([name, input.ok, context.preview.revision]);
+      try {
+        if (input.ok) {
+          await gate;
+          if (rejected) throw new Error("lost response");
+        }
+        await original(name, input);
+        assert.equal(root.querySelector("button"), null);
+      } finally { active = false; }
+    };
+    const first = context.reportPage(true, "");
+    const second = context.reportPage(false, "late error");
+    assert.equal(reports.length, 1);
+    release();
+    await Promise.all([first, second]);
+    assert.deepEqual(reports, [["page_trial", true, 1], ["page_trial", false, rejected ? 1 : 2]]);
+    assert.equal(context.preview.data.page_trial.ok, false);
+    assert.equal(context.notice, "late error");
+    assert.equal(root.querySelector("button"), null);
+  }
+});
+
 test("rejected simulation restores controls, unknown outcome requires explicit sync without replay", async () => {
   const { context, data, root, calls } = draftView();
   context.displayDraft({ revision: 1, data });
@@ -621,7 +655,10 @@ function sandboxRuntime(data = [], trial = null) {
       body.querySelectorAll = () => [];
       const result = documentEvents.get("DOMContentLoaded")();
       await new Promise(resolve => setImmediate(resolve));
-      while (timers.length) timers.shift()();
+      while (timers.length) {
+        timers.shift()();
+        await new Promise(resolve => setImmediate(resolve));
+      }
       await result;
     },
     get scriptRemoved() { return scriptRemoved; },
@@ -705,10 +742,47 @@ test("blank pages, failed data callbacks and untested buttons report failure", a
   }
 });
 
+test("an unchanged legacy page exercises the original workflow button without onTrial", async () => {
+  const { context, data, renders } = draftView();
+  data.legacy_page = true;
+  data.manifest.buttons[0].label = "预约";
+  data.trial.steps = [{ button: "book:first", ok: true }, { button: "book:last", ok: true }];
+  data.trial.buttons = [{ button: "book", args: { id: 17 }, ok: true, output: "simulated" }];
+  context.displayDraft({ revision: 1, data });
+  assert.equal(renders[0][0], data.html);
+  const runtime = sandboxRuntime(renders[0][1], renders[0][3]);
+  const body = runtime.document.body;
+  body.innerText = "预约";
+  runtime.document.querySelectorAll = () => [{
+    dataset: {}, innerText: "预约", getClientRects: () => [{}],
+    async click() { body.innerText = await runtime.window.haulbot.run("book", { id: 17 }); },
+  }];
+  await runtime.initialize();
+  assert.equal(body.innerText, "simulated");
+  assert.equal(runtime.sent.length, 1);
+  assert.equal(runtime.sent[0].ok, true, runtime.sent[0].error);
+});
+
+test("wrong or missing arguments fail even if the page catches the error", async () => {
+  for (const args of [{ id: 18 }, undefined, { id: "17" }, { id: 17, extra: true }]) {
+    const runtime = sandboxRuntime([], {
+      buttons: ["book"], receipts: [{ button: "book", args: { id: 17 }, ok: true, output: "Booked 17" }],
+    });
+    runtime.document.body.innerText = "17";
+    runtime.window.haulbot.onTrial(async () => {
+      await runtime.window.haulbot.run("book", args).catch(() => {});
+    });
+    await runtime.initialize();
+    assert.equal(runtime.sent.length, 1);
+    assert.equal(runtime.sent[0].ok, false);
+    assert.match(runtime.sent[0].error, /参数/);
+  }
+});
+
 test("24 sample orders render warehouses, filter, select and show a simulated booking receipt", async () => {
   const orders = Array.from({ length: 24 }, (_, id) => ({ id, warehouse: "Warehouse " + id }));
   const runtime = sandboxRuntime([{ value: orders }], {
-    buttons: ["book"], steps: [{ button: "book", ok: true, output: "Booked 17 (sample)" }],
+    buttons: ["book"], receipts: [{ button: "book", args: { id: 17 }, ok: true, output: "Booked 17 (sample)" }],
   });
   const { haulbot } = runtime.window;
   const table = new Node("table"), search = new Node("input"), book = new Node("button"), output = new Node("output");

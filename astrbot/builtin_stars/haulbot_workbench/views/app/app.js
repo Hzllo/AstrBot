@@ -108,6 +108,29 @@ function render(html, data, theme, trial = null) {
   const trial = ${json(trial)};
   let checking = Boolean(trial), failed = false, check;
   const tested = new Set();
+  function sameInput(actual, expected) {
+    if (actual === expected) return true;
+    if (!actual || !expected || typeof actual !== "object" || typeof expected !== "object" ||
+        Array.isArray(actual) !== Array.isArray(expected)) return false;
+    if (Array.isArray(expected) && actual.length !== expected.length) return false;
+    const keys = Object.keys(expected);
+    return keys.length === Object.keys(actual).length &&
+      keys.every(key => Object.hasOwn(actual, key) && sameInput(actual[key], expected[key]));
+  }
+  async function checkLegacyPage() {
+    for (const button of trial.buttons) {
+      if (tested.has(button)) continue;
+      const controls = Array.from(document.querySelectorAll("button,input[type=button],input[type=submit],[role=button]"))
+        .filter(node => !node.disabled && node.getClientRects().length);
+      const label = trial.labels[button];
+      const matches = controls.filter(node => node.id === button || node.dataset.button === button ||
+        node.dataset.action === button || (label && (node.innerText || node.value || "").trim() === label));
+      if (matches.length !== 1) throw new Error("无法唯一定位原页面按钮：" + button);
+      matches[0].click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (failed) return;
+    }
+  }
   function report(error) {
     if (!trial) { if (error) console.error(error); return; }
     if (failed) return;
@@ -192,8 +215,12 @@ function render(html, data, theme, trial = null) {
     onTrial(callback) { check = callback; },
     run(button, args) {
       if (checking) {
-        const step = trial.steps.find(item => item.button === button);
-        if (!step?.ok) return Promise.reject(new Error("缺少按钮试跑结果：" + button));
+        const step = trial.receipts.find(item => item.button === button);
+        if (step?.ok !== true || !sameInput(args === undefined ? {} : args, step.args)) {
+          const error = new Error(step?.ok ? "按钮参数与试跑输入不一致：" + button : "缺少按钮试跑结果：" + button);
+          report(error);
+          return Promise.reject(error);
+        }
         tested.add(button);
         return Promise.resolve(step.output);
       }
@@ -214,9 +241,11 @@ function render(html, data, theme, trial = null) {
     try {
       await Promise.all(listeners.map(callback => callback(window.haulbot.data)));
       if (!trial) return;
-      if (trial.buttons.length && typeof check !== "function") throw new Error("缺少按钮交互试跑回调");
-      tested.clear();
-      if (check) await check();
+      if (typeof check === "function") {
+        tested.clear();
+        await check();
+      } else if (trial.legacy) await checkLegacyPage();
+      else if (trial.buttons.length) throw new Error("缺少按钮交互试跑回调");
       for (const button of trial.buttons) {
         if (!tested.has(button)) throw new Error("页面未试跑按钮：" + button);
       }
@@ -453,14 +482,21 @@ async function reportPage(ok, error) {
   clearTimeout(check.timer);
   check.ok = ok;
   check.error = ok ? "" : error || "页面试跑失败";
-  const before = preview;
   if (!ok) displayDraft(preview);
+  // The view bridge permits only one action at a time. Invalidate locally
+  // before waiting for a late success, then publish the failure at its revision.
+  if (check.reporting) await check.reporting.catch(() => undefined);
+  if (check !== pageCheck) return;
+  const before = preview;
   try {
-    await bridge.view.action("page_trial", { draft_id: before.data.draft_id, ok, error: check.error });
-    if (check === pageCheck && !(preview.revision > before.revision))
+    check.reporting = bridge.view.action("page_trial", { draft_id: before.data.draft_id, ok, error: check.error });
+    await check.reporting;
+    if (check === pageCheck && check.ok === ok && !(preview.revision > before.revision))
       offerSync(check, "未收到页面试跑回执。");
   } catch (failure) {
-    if (check === pageCheck) offerSync(check, check.error || failure.message);
+    if (check === pageCheck && check.ok === ok) offerSync(check, check.error || failure.message);
+  } finally {
+    check.reporting = null;
   }
 }
 
@@ -513,8 +549,11 @@ function displayDraft(snapshot) {
   }
   if (changed) {
     frame.hidden = Boolean(trial && !passed);
-    const test = passed && data.draft_id && !data.saved && !error
-      ? { steps: trial.steps, buttons: (data.manifest?.buttons || []).map(item => item.id) } : null;
+    const buttons = data.manifest?.buttons || [];
+    const test = passed && data.draft_id && !data.saved && !error ? {
+      receipts: trial.buttons || [], buttons: buttons.map(item => item.id),
+      legacy: data.legacy_page === true, labels: Object.fromEntries(buttons.map(item => [item.id, item.label])),
+    } : null;
     if (test) {
       const check = pageCheck = {};
       check.timer = setTimeout(() => {
