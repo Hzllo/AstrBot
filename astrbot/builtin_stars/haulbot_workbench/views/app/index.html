@@ -10,7 +10,11 @@
       #notice { display: none; padding: 8px 12px; }
       #notice.error { display: block; background: color-mix(in srgb, var(--astrbot-color-error, #f44336) 14%, transparent); color: var(--astrbot-color-text, inherit); border-left: 3px solid var(--astrbot-color-error, #f44336); }
       #notice.info { display: block; background: color-mix(in srgb, var(--astrbot-color-primary, #3c96ca) 12%, transparent); color: var(--astrbot-color-text, inherit); }
-      #page { flex: 1; width: 100%; border: 0; background: #fff; }
+      body, #page { background: var(--astrbot-color-background, Canvas); color: var(--astrbot-color-text, CanvasText); }
+      #page { flex: 1; width: 100%; border: 0; }
+      #save-preview { max-height: 32%; overflow: auto; overflow-wrap: anywhere; }
+      #save-preview button { background: var(--astrbot-color-primary, Highlight); color: var(--astrbot-color-on-primary, HighlightText); border: 0; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
+      #save-preview button:disabled { opacity: .6; cursor: default; }
       #confirm { display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); align-items: center; justify-content: center; }
       #confirm.open { display: flex; }
       #confirm > div { background: var(--astrbot-color-surface, #fff); color: var(--astrbot-color-text, inherit); padding: 20px 24px; border-radius: 12px; max-width: 400px; border: 1px solid var(--astrbot-color-border, #d0d0d0); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24); }

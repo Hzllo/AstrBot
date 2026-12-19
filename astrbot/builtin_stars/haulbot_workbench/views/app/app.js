@@ -9,6 +9,9 @@ const notice = document.getElementById("notice");
 const CHANNEL = "haulbot-app";
 let app = null; // { id, buttons, workflows? } for a saved app, null in a preview
 let instance = null;
+let preview = null;
+let saving = false;
+let saveAttempted = false;
 let busy = false;
 const uncertainActions = new Set();
 let generation = 0;
@@ -25,7 +28,68 @@ function json(value) {
   return JSON.stringify(value).replace(/</g, "\\u003c");
 }
 
-function render(html, data) {
+// Runs inside the opaque iframe. Translate neutral legacy colors once, then
+// change only the palette so filters, selections and pending actions survive.
+function installTheme(initial) {
+  const root = document.documentElement;
+  function apply({ dark, colors }) {
+    root.dataset.theme = dark ? "dark" : "light";
+    root.style.colorScheme = root.dataset.theme;
+    for (const [key, value] of Object.entries(colors)) {
+      root.style.setProperty("--astrbot-color-" + key, value);
+    }
+  }
+  apply(initial);
+  function adapt(style) {
+    for (const key of ["background-color", "color", "border-top-color", "border-bottom-color", "border-left-color", "border-right-color"]) {
+      const value = style.getPropertyValue(key);
+      const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(value);
+      const channels = rgb ? rgb.slice(1).map(Number) : value === "white" ? [255] : value === "black" ? [0] : null;
+      if (!channels || Math.max(...channels) - Math.min(...channels) > 42) continue;
+      const level = Math.max(...channels);
+      let token;
+      if (key.startsWith("border")) token = "border";
+      else if (key === "color") token = level < 100 ? "text" : level < 200 ? "text-secondary" : null;
+      else if (level >= 200) token = "surface";
+      if (token) style.setProperty(key, "var(--astrbot-color-" + token + ")", style.getPropertyPriority(key));
+    }
+  }
+  function rules(list) {
+    for (const rule of list) {
+      if (rule.style) adapt(rule.style);
+      if (rule.cssRules) rules(rule.cssRules);
+    }
+  }
+  function scan(node) {
+    if (node.nodeType !== 1) return;
+    if (node.tagName === "STYLE" && node.sheet) rules(node.sheet.cssRules);
+    if (node.hasAttribute("style")) adapt(node.style);
+    for (const child of node.querySelectorAll("[style],style")) {
+      if (child.tagName === "STYLE" && child.sheet) rules(child.sheet.cssRules);
+      if (child.style) adapt(child.style);
+    }
+  }
+  document.addEventListener("DOMContentLoaded", () => {
+    scan(root);
+    new MutationObserver(records => {
+      for (const record of records) {
+        if (record.type === "attributes") adapt(record.target.style);
+        else for (const node of record.addedNodes) scan(node);
+      }
+    }).observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
+  }, { once: true });
+  return apply;
+}
+
+function hostTheme() {
+  const colors = {};
+  for (const name of ["background", "surface", "text", "text-secondary", "border", "primary", "on-primary"]) {
+    colors[name] = document.documentElement.style.getPropertyValue("--astrbot-color-" + name);
+  }
+  return { dark: document.documentElement.dataset.theme === "dark", colors };
+}
+
+function render(html, data, theme, draft = false) {
   generation += 1;
   lastLink = 0;
   linkToken = crypto.randomUUID?.() ||
@@ -35,6 +99,7 @@ function render(html, data) {
   const runtime = `<script>(() => {
   // Hide the per-render click token before any generated page script runs.
   document.currentScript?.remove();
+  const applyTheme = (${installTheme.toString()})(${json(theme || { dark: false, colors: {} })});
   let linkId = 0;
   function openLink(event, anchor) {
     if (!anchor || event.defaultPrevented || (event.type === "click" ? event.button !== 0 : event.button !== 1)) return;
@@ -112,10 +177,17 @@ function render(html, data) {
       });
     },
   };
+  if (${draft}) document.addEventListener("DOMContentLoaded", () => {
+    for (const callback of listeners) {
+      try { callback(window.haulbot.data); } catch (error) { console.error(error); }
+    }
+  }, { once: true });
   window.addEventListener("message", (event) => {
     const message = event.data || {};
     if (event.source !== parent || message.channel !== "${CHANNEL}" || message.generation !== ${generation}) return;
-    if (message.type === "data") {
+    if (message.type === "theme") {
+      applyTheme(message.theme);
+    } else if (message.type === "data") {
       window.haulbot.data = message.data;
       for (const callback of listeners) { try { callback(message.data); } catch (error) { console.error(error); } }
     } else if (message.type === "focus" && message.id === seq && pending.has(message.id)) {
@@ -130,7 +202,13 @@ function render(html, data) {
 })();<\/script>`;
   // No network or local endpoints from the page itself; data comes from the host.
   const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:">`;
-  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8">${policy}${runtime}</head><body>${html}</body></html>`;
+  const base = `<style>
+    html:root, html:root body { background-color: var(--astrbot-color-background) !important; color: var(--astrbot-color-text) !important; }
+    :where(input, select, textarea, option) { background-color: var(--astrbot-color-surface); color: var(--astrbot-color-text); border-color: var(--astrbot-color-border); }
+    :root :is(button, input[type=submit], input[type=button]):not(:disabled) { background-color: var(--astrbot-color-primary); color: var(--astrbot-color-on-primary); }
+    ::placeholder { color: var(--astrbot-color-text-secondary); }
+  </style>`;
+  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8">${policy}${base}${runtime}</head><body>${html}</body></html>`;
 }
 
 function reply(message) {
@@ -284,8 +362,81 @@ function confirmAction(text, action, args, returnFocus) {
   });
 }
 
+function trialPassed(trial) {
+  return trial?.ok === true && !trial.error && Array.isArray(trial.data) &&
+    Array.isArray(trial.steps) && trial.steps.every(step => step?.ok === true);
+}
+
+function displayDraft(snapshot) {
+  const { data } = snapshot;
+  const changed = !preview || preview.data.draft_id !== data.draft_id || preview.data.html !== data.html;
+  preview = snapshot;
+  if (changed) saveAttempted = false;
+  renderPreview(data);
+  const root = document.getElementById("save-preview");
+  const trial = data.trial;
+  const last = data.last_action;
+  const passed = trialPassed(trial);
+  const error = data.save_error || (last && !last.ok && (last.error || "模拟操作失败。")) ||
+    (trial && !passed && (trial.error || trial.steps?.find?.(step => step?.error)?.error || "试跑结果无效，请修正后重新试跑。"));
+  if (error) show("error", error);
+  else if (data.saved) show("info", "已保存到自定义工作台：" + data.saved.name);
+  else show("info", passed ? "草稿试跑通过 · 写入均为模拟，未启动定时任务。" : "静态预览 · 请先生成完整草稿并试跑。");
+  if (trial) {
+    root.hidden = false;
+    const heading = root.querySelector("h2");
+    if (heading) heading.textContent = passed ? "草稿试跑结果" : "草稿试跑失败";
+    if (last) detail(root, "模拟操作 · " + last.button, last.ok ? last.output : last.error);
+    detail(root, trial.mode === "sample" ? "样例数据试跑明细" : "试跑明细", trial.steps);
+    if (passed && data.draft_id && data.manifest && !data.saved && !error && !saveAttempted) {
+      const save = element("button", "", "确认保存");
+      save.type = "button";
+      save.onclick = async (event) => {
+        if (!event.isTrusted || preview !== snapshot || saving || busy || saveAttempted) return;
+        saving = saveAttempted = save.disabled = true;
+        show("info", "正在保存已试跑的草稿…");
+        try {
+          await bridge.view.action("save", { confirmed: true });
+          if (preview.data.draft_id === data.draft_id && !preview.data.saved && !preview.data.save_error)
+            show("error", "未收到保存回执，请核对工作台。");
+        } catch (error) {
+          if (preview.data.draft_id === data.draft_id) show("error", error.message);
+        } finally {
+          saving = false;
+        }
+      };
+      root.prepend(save);
+    }
+  }
+  if (changed) {
+    frame.hidden = Boolean(trial && !passed);
+    render(frame.hidden ? "" : String(data.html || ""), last?.data ?? trial?.data ?? [], hostTheme(), passed);
+  }
+}
+
+async function simulate(message) {
+  const before = preview;
+  const data = before?.data;
+  if (data?.last_action?.ok === false) throw new Error(data.last_action.error || "请修正草稿后重新试跑。");
+  if (!data?.draft_id || !trialPassed(data.trial) || data.saved || data.save_error || saving || saveAttempted)
+    throw new Error("当前草稿不可试跑。");
+  if (!data.manifest?.buttons?.some(button => button.id === message.button))
+    throw new Error("按钮不在草稿清单中。");
+  const args = message.args && typeof message.args === "object" && !Array.isArray(message.args) ? message.args : {};
+  const save = document.getElementById("save-preview").querySelector("button");
+  if (save) save.disabled = true;
+  await bridge.view.action("simulate", { button: message.button, args });
+  const last = preview.data.last_action;
+  if (preview.data.draft_id !== data.draft_id || !(preview.revision > before.revision) || last?.button !== message.button)
+    throw new Error("未收到本次模拟操作的回执。");
+  if (last.ok !== true) throw new Error(last.error || "模拟操作失败。");
+  if (Array.isArray(last.data)) reply({ type: "data", data: last.data });
+  show("info", "模拟完成，未执行正式写入。");
+  return last.output;
+}
+
 async function runButton(message) {
-  if (!app) throw new Error("预览中不能执行按钮，保存到自定义工作台后可用。");
+  if (!app) return simulate(message);
   const button = app.buttons.find((item) => item.id === message.button);
   if (!button) throw new Error("按钮不在应用清单中。");
   const actionKey = `${app.id}/${button.id}`;
@@ -366,8 +517,10 @@ window.addEventListener("message", async (event) => {
     const result = await runButton(message);
     if (pageGeneration === generation) reply({ type: "result", id: message.id, ok: true, result });
   } catch (error) {
-    show("error", error.message);
-    if (pageGeneration === generation) reply({ type: "result", id: message.id, ok: false, error: error.message });
+    if (pageGeneration === generation) {
+      show("error", error.message);
+      reply({ type: "result", id: message.id, ok: false, error: error.message });
+    }
   } finally {
     busy = false;
   }
@@ -380,19 +533,18 @@ async function load(appId) {
     if (instance !== appId) return;
     app = result.app;
     show("", "");
-    render(result.html, result.data);
+    render(result.html, result.data, hostTheme());
   } catch (error) {
     if (instance === appId) show("error", error.message || "应用加载失败。");
   }
 }
 
 const context = await bridge.ready();
+const updateTheme = () => reply({ type: "theme", theme: hostTheme() });
+frame.addEventListener("load", updateTheme);
+bridge.onContext(updateTheme);
 if (context.view) {
-  show("info", "预览：保存到自定义工作台后，按钮和定时更新才会生效。");
-  bridge.view.subscribe(({ data }) => {
-    renderPreview(data);
-    render(String(data?.html || ""), []);
-  });
+  bridge.view.subscribe(displayDraft);
 } else {
   bridge.onContext((next) => {
     if (next.instance && next.instance !== instance) load(next.instance);

@@ -132,12 +132,13 @@ test("terminal, lost, repeated and mismatched responses never cause a retry", as
 class Node {
   constructor(tag = "div") { this.tag = tag; this.children = []; this.dataset = {}; this.className = ""; this.text = ""; this.isConnected = true; }
   append(...nodes) { this.children.push(...nodes); }
+  prepend(...nodes) { this.children.unshift(...nodes); }
   replaceChildren(...nodes) { this.children = nodes; this.text = ""; }
   set textContent(value) { this.text = String(value); this.children = []; }
   get textContent() { return this.text + this.children.map((node) => node.textContent).join(" "); }
   set innerHTML(_value) { throw new Error("Unsafe HTML rendering"); }
   get lastElementChild() { return this.children.at(-1); }
-  querySelector(selector) { return this.all().find((node) => node.className.split(" ").includes(selector.slice(1))) || null; }
+  querySelector(selector) { return this.all().find((node) => selector.startsWith(".") ? node.className.split(" ").includes(selector.slice(1)) : node.tag === selector) || null; }
   all() { return this.children.flatMap((node) => [node, ...node.all()]); }
   contains(node) { return this === node || this.all().includes(node); }
 }
@@ -162,8 +163,63 @@ function presentation() {
   const functions = app.slice(app.indexOf("function element("), app.indexOf("async function runButton("));
   const context = vm.createContext({ document });
   vm.runInContext(functions, context);
-  return { ...context, nodes };
+  return { ...context, nodes, context };
 }
+
+function draftView() {
+  const { context, nodes } = presentation();
+  const calls = [], renders = [], replies = [];
+  const data = {
+    html: "<p>筛选</p>", draft_id: "private", manifest: { buttons: [{ id: "book", write: true }] },
+    trial: { mode: "sample", ok: true, steps: [{ button: "book", ok: true }],
+      data: [{ value: { orders: 24, warehouse: "A" } }] },
+  };
+  Object.assign(context, {
+    preview: null, saving: false, busy: false, saveAttempted: false,
+    frame: nodes.get("page"), render: (...args) => renders.push(args), hostTheme: () => ({}),
+    reply: message => replies.push(message), show: (_, text) => { context.notice = text; },
+    bridge: { view: { action: async (action, input) => {
+      calls.push([action, input]);
+      const update = action === "save" ? { saved: { id: "app", name: "订单" } }
+        : { last_action: { button: input.button, ok: true, output: "模拟预约", data: [{ value: 25 }] } };
+      context.displayDraft({ revision: context.preview.revision + 1, data: { ...data, ...update } });
+    } } },
+  });
+  return { context, data, calls, renders, replies, root: nodes.get("save-preview") };
+}
+
+test("sample data and simulated writes stay in the draft until a trusted single save", async () => {
+  const { context, data, calls, renders, replies, root } = draftView();
+  context.displayDraft({ revision: 1, data });
+  assert.deepEqual(renders[0][1], data.trial.data);
+  assert.doesNotMatch(JSON.stringify(renders), /private/);
+  await assert.rejects(context.simulate({ button: "save" }), /清单/);
+  assert.equal(calls.length, 0);
+  const args = { warehouse: "A" };
+  assert.equal(await context.simulate({ button: "book", args }), "模拟预约");
+  assert.equal(renders.length, 1);
+  assert.equal(replies[0].data[0].value, 25);
+  const save = root.querySelector("button");
+  await save.onclick({ isTrusted: false });
+  assert.equal(calls.length, 1);
+  await Promise.all([save.onclick({ isTrusted: true }), save.onclick({ isTrusted: true })]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ["simulate", { button: "book", args }], ["save", { confirmed: true }],
+  ]);
+  assert.match(context.notice, /已保存/);
+  assert.equal(root.querySelector("button"), null);
+});
+
+test("trial errors cannot become empty results or enable save", async () => {
+  const { context, data, root, calls } = draftView();
+  data.trial = { ok: false, error: "订单解析失败", data: [] };
+  context.displayDraft({ revision: 1, data });
+  assert.match(context.notice, /订单解析失败/);
+  assert.equal(context.frame.hidden, true);
+  assert.equal(root.querySelector("button"), null);
+  await assert.rejects(context.simulate({ button: "book" }), /不可试跑/);
+  assert.equal(calls.length, 0);
+});
 
 test("cumulative steps replace prior steps and final results use actual receipts and business ids", () => {
   const { renderRun, nodes } = presentation();
@@ -500,7 +556,7 @@ function sandboxRuntime() {
       if (entry.capture === capture) entry.handler(event);
     }
   }
-  const body = eventTarget({}), root = eventTarget({});
+  const body = eventTarget({}), root = eventTarget({ dataset: {}, style: { setProperty(key, value) { this[key] = value; } } });
   let active = body, focused = true, scriptRemoved = false;
   const document = eventTarget({
     body, documentElement: root,
@@ -577,6 +633,45 @@ function sandboxRuntime() {
     },
   };
 }
+
+test("legacy inline and stylesheet neutrals use theme tokens without changing layout or accent colors", () => {
+  const app = readFileSync(new URL("app.js", viewDir), "utf8");
+  const style = props => ({
+    ...props, getPropertyValue(key) { return this[key] || ""; },
+    setProperty(key, value) { this[key] = value; }, getPropertyPriority() { return ""; },
+  });
+  const card = style({ "background-color": "white", width: "240px", color: "rgb(31, 41, 55)" });
+  const field = style({ "border-left-color": "rgb(219, 220, 222)", color: "rgb(0, 120, 240)" });
+  const root = {
+    nodeType: 1, dataset: {}, style: style({}), hasAttribute: () => false,
+    querySelectorAll: () => [{ style: card }, { tagName: "STYLE", sheet: { cssRules: [{ style: field }] } }],
+  };
+  vm.runInNewContext(app.slice(app.indexOf("function installTheme("), app.indexOf("function hostTheme(")) +
+    "\ninstallTheme({dark:true, colors:{}});", {
+    document: { documentElement: root, addEventListener: (_, callback) => callback() },
+    MutationObserver: class { observe() {} },
+  });
+  assert.equal(card["background-color"], "var(--astrbot-color-surface)");
+  assert.equal(card.color, "var(--astrbot-color-text)");
+  assert.equal(card.width, "240px");
+  assert.equal(field["border-left-color"], "var(--astrbot-color-border)");
+  assert.equal(field.color, "rgb(0, 120, 240)");
+});
+
+test("theme changes preserve page data and ignore messages from other windows", () => {
+  const runtime = sandboxRuntime();
+  const root = runtime.document.documentElement;
+  const data = runtime.window.haulbot.data;
+  const theme = { dark: true, colors: { background: "#1a1a1a", surface: "#242424" } };
+  runtime.deliver("theme", 0, { theme }, {});
+  assert.equal(root.dataset.theme, "light");
+  runtime.deliver("theme", 0, { theme });
+  assert.equal(root.style.colorScheme, "dark");
+  assert.equal(root.style["--astrbot-color-surface"], "#242424");
+  runtime.deliver("theme", 0, { theme: { dark: false, colors: { background: "#ffffff" } } });
+  assert.equal(root.style["--astrbot-color-background"], "#ffffff");
+  assert.equal(runtime.window.haulbot.data, data);
+});
 
 test("existing page anchors open only from trusted primary, keyboard or middle clicks", () => {
   const runtime = sandboxRuntime();
