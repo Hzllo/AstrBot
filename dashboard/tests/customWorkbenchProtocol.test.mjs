@@ -175,14 +175,16 @@ function draftView() {
       data: [{ value: { orders: 24, warehouse: "A" } }] },
   };
   Object.assign(context, {
-    preview: null, saving: false, busy: false, saveAttempted: false,
+    preview: null, pageCheck: null, saving: false, busy: false, saveAttempted: false,
+    setTimeout() {}, clearTimeout() {},
     frame: nodes.get("page"), render: (...args) => renders.push(args), hostTheme: () => ({}),
     reply: message => replies.push(message), show: (_, text) => { context.notice = text; },
     bridge: { view: { action: async (action, input) => {
       calls.push([action, input]);
-      const update = action === "save" ? { saved: { id: "app", name: "订单" } }
+      const update = action === "page_trial" ? { page_trial: { ok: input.ok, error: input.error } }
+        : action === "sync" ? {} : action === "save" ? { saved: { id: "app", name: "订单" } }
         : { last_action: { button: input.button, ok: true, output: "模拟预约", data: [{ value: 25 }] } };
-      context.displayDraft({ revision: context.preview.revision + 1, data: { ...data, ...update } });
+      context.displayDraft({ revision: context.preview.revision + 1, data: { ...context.preview.data, ...update } });
     } } },
   });
   return { context, data, calls, renders, replies, root: nodes.get("save-preview") };
@@ -193,6 +195,9 @@ test("sample data and simulated writes stay in the draft until a trusted single 
   context.displayDraft({ revision: 1, data });
   assert.deepEqual(renders[0][1], data.trial.data);
   assert.doesNotMatch(JSON.stringify(renders), /private/);
+  assert.equal(root.querySelector("button"), null);
+  await context.reportPage(true, "");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.shift())), ["page_trial", { draft_id: "private", ok: true, error: "" }]);
   await assert.rejects(context.simulate({ button: "save" }), /清单/);
   assert.equal(calls.length, 0);
   const args = { warehouse: "A" };
@@ -208,6 +213,36 @@ test("sample data and simulated writes stay in the draft until a trusted single 
   ]);
   assert.match(context.notice, /已保存/);
   assert.equal(root.querySelector("button"), null);
+});
+
+test("a failed page check cannot be replaced by a late success", async () => {
+  const { context, data, root, calls } = draftView();
+  context.displayDraft({ revision: 1, data });
+  await context.reportPage(false, "warehouse missing");
+  await context.reportPage(true, "");
+  assert.equal(calls.length, 1);
+  assert.equal(root.querySelector("button"), null);
+  assert.equal(context.notice, "warehouse missing");
+});
+
+test("rejected simulation restores controls, unknown outcome requires explicit sync without replay", async () => {
+  const { context, data, root, calls } = draftView();
+  context.displayDraft({ revision: 1, data });
+  await context.reportPage(true, "");
+  const action = context.bridge.view.action;
+  for (const code of ["INVALID_INPUT", "ACTION_OUTCOME_UNKNOWN"]) {
+    context.bridge.view.action = async () => { throw Object.assign(new Error(code), { code }); };
+    await assert.rejects(context.simulate({ button: "book" }), { code });
+    const button = root.querySelector("button");
+    if (code === "INVALID_INPUT") assert.equal(button.disabled, false);
+    else {
+      assert.equal(button.textContent, "重新同步");
+      context.bridge.view.action = action;
+      await button.onclick({ isTrusted: true });
+      assert.equal(root.querySelector("button").textContent, "确认保存");
+      assert.deepEqual(calls.map(([name]) => name), ["page_trial", "sync"]);
+    }
+  }
 });
 
 test("trial errors cannot become empty results or enable save", async () => {
@@ -525,10 +560,11 @@ test("1124 Escape and repeated confirmation events settle once and restore focus
 });
 
 // Exercise only the generated sandbox runtime, without loading the host app.
-function sandboxRuntime() {
+function sandboxRuntime(data = [], trial = null) {
   const app = readFileSync(new URL("app.js", viewDir), "utf8");
   const frame = {};
-  vm.runInNewContext(app.slice(app.indexOf("function json("), app.indexOf("function reply(")) + '\nrender("", []);', {
+  vm.runInNewContext(app.slice(app.indexOf("function json("), app.indexOf("function reply(")) + '\nrender("", data, undefined, trial);', {
+    data, trial,
     frame, generation: 0, CHANNEL: "haulbot-app",
     crypto: { randomUUID: () => "inner-click-token" },
   });
@@ -580,6 +616,14 @@ function sandboxRuntime() {
   });
   return {
     window, sent, document, activation, navigated,
+    async initialize() {
+      body.getClientRects = () => [{}];
+      body.querySelectorAll = () => [];
+      const result = documentEvents.get("DOMContentLoaded")();
+      await new Promise(resolve => setImmediate(resolve));
+      while (timers.length) timers.shift()();
+      await result;
+    },
     get scriptRemoved() { return scriptRemoved; },
     click(href, fields = {}) {
       const anchor = eventTarget({ getAttribute: () => href, hasAttribute: () => fields.download === true });
@@ -634,13 +678,82 @@ function sandboxRuntime() {
   };
 }
 
+test("preview and saved pages receive initial data once, including late subscriptions", async () => {
+  for (const trial of [null, { buttons: [], steps: [] }]) {
+    const runtime = sandboxRuntime([{ value: 24 }], trial);
+    runtime.document.body.innerText = "Orders";
+    const seen = [];
+    const listener = rows => seen.push(rows[0].value);
+    runtime.window.haulbot.onData(listener);
+    runtime.window.haulbot.onData(listener);
+    await runtime.initialize();
+    runtime.window.haulbot.onData(rows => seen.push(rows[0].value + 1));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(seen, [24, 25]);
+    assert.equal(runtime.sent.length, trial ? 1 : 0);
+  }
+});
+
+test("blank pages, failed data callbacks and untested buttons report failure", async () => {
+  for (const cause of ["blank", "parse", "button"]) {
+    const runtime = sandboxRuntime([], { buttons: cause === "button" ? ["book"] : [], steps: [] });
+    runtime.document.body.innerText = cause === "blank" ? "" : "Orders";
+    if (cause === "parse") runtime.window.haulbot.onData(async () => { throw new Error("warehouse parse failed"); });
+    await runtime.initialize();
+    assert.equal(runtime.sent[0].ok, false);
+    assert.match(runtime.sent[0].error, /没有可见内容|warehouse parse failed|缺少按钮交互试跑回调/);
+  }
+});
+
+test("24 sample orders render warehouses, filter, select and show a simulated booking receipt", async () => {
+  const orders = Array.from({ length: 24 }, (_, id) => ({ id, warehouse: "Warehouse " + id }));
+  const runtime = sandboxRuntime([{ value: orders }], {
+    buttons: ["book"], steps: [{ button: "book", ok: true, output: "Booked 17 (sample)" }],
+  });
+  const { haulbot } = runtime.window;
+  const table = new Node("table"), search = new Node("input"), book = new Node("button"), output = new Node("output");
+  const page = new Node("main");
+  page.append(search, table, book, output);
+  Object.defineProperty(runtime.document.body, "innerText", { get: () => page.textContent });
+  haulbot.onData(([{ value }]) => {
+    search.oninput = () => table.replaceChildren(...value.filter(order => order.warehouse.includes(search.value)).map(order => {
+      const row = new Node("tr"), box = new Node("input"), cell = new Node("td");
+      box.type = "checkbox";
+      box.value = order.id;
+      cell.textContent = order.warehouse;
+      row.append(box, cell);
+      return row;
+    }));
+    search.value = "";
+    search.oninput();
+    book.onclick = async () => {
+      const selected = table.all().find(node => node.checked);
+      output.textContent = await haulbot.run("book", { id: selected.value });
+    };
+  });
+  haulbot.onTrial(async () => {
+    assert.equal(table.children.length, 24);
+    for (const order of orders) assert.equal(table.children[order.id].children[1].textContent, order.warehouse);
+    search.value = "Warehouse 17";
+    search.oninput();
+    assert.equal(table.children.length, 1);
+    table.children[0].children[0].checked = true;
+    await book.onclick();
+    assert.equal(output.textContent, "Booked 17 (sample)");
+  });
+  await runtime.initialize();
+  assert.equal(runtime.sent.length, 1);
+  assert.equal(runtime.sent[0].type, "page-trial");
+  assert.equal(runtime.sent[0].ok, true, runtime.sent[0].error);
+});
+
 test("legacy inline and stylesheet neutrals use theme tokens without changing layout or accent colors", () => {
   const app = readFileSync(new URL("app.js", viewDir), "utf8");
   const style = props => ({
     ...props, getPropertyValue(key) { return this[key] || ""; },
     setProperty(key, value) { this[key] = value; }, getPropertyPriority() { return ""; },
   });
-  const card = style({ "background-color": "white", width: "240px", color: "rgb(31, 41, 55)" });
+  const card = style({ "background-color": "var(--card)", width: "240px", color: "rgb(34, 34, 34)" });
   const field = style({ "border-left-color": "rgb(219, 220, 222)", color: "rgb(0, 120, 240)" });
   const root = {
     nodeType: 1, dataset: {}, style: style({}), hasAttribute: () => false,
@@ -649,6 +762,7 @@ test("legacy inline and stylesheet neutrals use theme tokens without changing la
   vm.runInNewContext(app.slice(app.indexOf("function installTheme("), app.indexOf("function hostTheme(")) +
     "\ninstallTheme({dark:true, colors:{}});", {
     document: { documentElement: root, addEventListener: (_, callback) => callback() },
+    getComputedStyle: () => style({ "--card": "#fff" }),
     MutationObserver: class { observe() {} },
   });
   assert.equal(card["background-color"], "var(--astrbot-color-surface)");

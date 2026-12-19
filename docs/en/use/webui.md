@@ -40,7 +40,11 @@ Old log, trace, conversation, and statistics URLs still redirect to the correspo
 
 ## Custom workbench {#custom-workbench}
 
-In local user chat, including sessions in the sidebar Bots group, ask the AI to write a small app with a page and scripts, such as a daily summary of a bot's group and private chats, or the number of unbooked orders in the last 3 days with a one-click booking button. The AI first previews the page in the chat workbench, then lists the manifest for you to confirm: its scripts, which button runs which script, which buttons write, which HaulBot tools the scripts call, and whether and how often it runs on a schedule. It saves only after you agree. Sessions on external platforms such as Feishu cannot create or save apps.
+In a local user chat, including sessions in the sidebar Bots group, ask the AI to create a small app with a page and scripts. External chats such as Feishu cannot create or save apps.
+
+1. Open the draft preview in the chat workbench. The AI tests the scripts and page with sample data by default. Preview writes such as bookings and messages are simulated. They do not append to saved history or start scheduled tasks. Both previews and saved pages follow the main interface’s light or dark theme.
+2. Check the page and trial results. For example, verify warehouse names, filter and select orders, then simulate a booking and check the receipt. Ask the AI to fix and retest the draft if the page is blank, fields are missing or an error appears. If the outcome is unknown, select **重新同步** (Resync) to retrieve the latest state without repeating the action.
+3. Once the current scripts and page pass, review the scripts, button actions, writes, tools and schedule. Select **确认保存** (Confirm save) once to save the tested version. Closing an unsaved preview leaves the original app unchanged.
 
 Saved apps appear under **System → Custom workbench** and under **+ → New workbench** in the chat workbench, where you can rename or delete them; deleting removes the page, scripts, all data and the scheduled task. Pages run in a sandbox without network or local access. Scripts run on this computer, may call only the HaulBot tools listed in the manifest, and append dated data while keeping history. Write buttons ask for confirmation first. Scheduled apps appear in **Future tasks** and run their script directly, without the model.
 

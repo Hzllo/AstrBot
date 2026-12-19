@@ -12,6 +12,7 @@ let instance = null;
 let preview = null;
 let saving = false;
 let saveAttempted = false;
+let pageCheck = null;
 let busy = false;
 const uncertainActions = new Set();
 let generation = 0;
@@ -43,6 +44,11 @@ function installTheme(initial) {
   function adapt(style) {
     for (const key of ["background-color", "color", "border-top-color", "border-bottom-color", "border-left-color", "border-right-color"]) {
       const value = style.getPropertyValue(key);
+      if (key === "background-color" && value.startsWith("var(")) {
+        const color = getComputedStyle(document.documentElement).getPropertyValue(value.slice(4).split(/[,)]/)[0].trim()).trim();
+        if (/^(white|#fff(?:fff)?|#f[0-9a-f]f[0-9a-f]f[0-9a-f])$/i.test(color))
+          style.setProperty(key, "var(--astrbot-color-surface)", style.getPropertyPriority(key));
+      }
       const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(value);
       const channels = rgb ? rgb.slice(1).map(Number) : value === "white" ? [255] : value === "black" ? [0] : null;
       if (!channels || Math.max(...channels) - Math.min(...channels) > 42) continue;
@@ -89,7 +95,7 @@ function hostTheme() {
   return { dark: document.documentElement.dataset.theme === "dark", colors };
 }
 
-function render(html, data, theme, draft = false) {
+function render(html, data, theme, trial = null) {
   generation += 1;
   lastLink = 0;
   linkToken = crypto.randomUUID?.() ||
@@ -99,6 +105,20 @@ function render(html, data, theme, draft = false) {
   const runtime = `<script>(() => {
   // Hide the per-render click token before any generated page script runs.
   document.currentScript?.remove();
+  const trial = ${json(trial)};
+  let checking = Boolean(trial), failed = false, check;
+  const tested = new Set();
+  function report(error) {
+    if (!trial) { if (error) console.error(error); return; }
+    if (failed) return;
+    failed = Boolean(error);
+    parent.postMessage({ channel: "${CHANNEL}", generation: ${generation}, token: ${json(linkToken)},
+      type: "page-trial", ok: !failed, error: error ? String(error.message || error).slice(0, 500) : "" }, "*");
+  }
+  if (trial) {
+    window.addEventListener("error", event => report(new Error(event.message || "页面脚本错误")));
+    window.addEventListener("unhandledrejection", event => report(event.reason || new Error("页面异步处理失败")));
+  }
   const applyTheme = (${installTheme.toString()})(${json(theme || { dark: false, colors: {} })});
   let linkId = 0;
   function openLink(event, anchor) {
@@ -164,8 +184,19 @@ function render(html, data, theme, draft = false) {
   }
   window.haulbot = {
     data: ${json(data)},
-    onData(callback) { listeners.push(callback); },
+    onData(callback) {
+      if (listeners.includes(callback)) return;
+      listeners.push(callback);
+      if (initialized) Promise.resolve().then(() => callback(window.haulbot.data)).catch(report);
+    },
+    onTrial(callback) { check = callback; },
     run(button, args) {
+      if (checking) {
+        const step = trial.steps.find(item => item.button === button);
+        if (!step?.ok) return Promise.reject(new Error("缺少按钮试跑结果：" + button));
+        tested.add(button);
+        return Promise.resolve(step.output);
+      }
       return new Promise((resolve, reject) => {
         const id = ++seq;
         clearReturn();
@@ -177,10 +208,26 @@ function render(html, data, theme, draft = false) {
       });
     },
   };
-  if (${draft}) document.addEventListener("DOMContentLoaded", () => {
-    for (const callback of listeners) {
-      try { callback(window.haulbot.data); } catch (error) { console.error(error); }
-    }
+  let initialized = false;
+  document.addEventListener("DOMContentLoaded", async () => {
+    initialized = true;
+    try {
+      await Promise.all(listeners.map(callback => callback(window.haulbot.data)));
+      if (!trial) return;
+      if (trial.buttons.length && typeof check !== "function") throw new Error("缺少按钮交互试跑回调");
+      tested.clear();
+      if (check) await check();
+      for (const button of trial.buttons) {
+        if (!tested.has(button)) throw new Error("页面未试跑按钮：" + button);
+      }
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const body = document.body;
+      if (!body.getClientRects().length || (!body.innerText.trim() &&
+          !Array.from(body.querySelectorAll("input,select,textarea,canvas,img,svg")).some(node => node.getClientRects().length)))
+        throw new Error("页面没有可见内容");
+      checking = false;
+      report();
+    } catch (error) { report(error || new Error("页面初始化失败")); }
   }, { once: true });
   window.addEventListener("message", (event) => {
     const message = event.data || {};
@@ -189,7 +236,7 @@ function render(html, data, theme, draft = false) {
       applyTheme(message.theme);
     } else if (message.type === "data") {
       window.haulbot.data = message.data;
-      for (const callback of listeners) { try { callback(message.data); } catch (error) { console.error(error); } }
+      for (const callback of listeners) Promise.resolve().then(() => callback(message.data)).catch(report);
     } else if (message.type === "focus" && message.id === seq && pending.has(message.id)) {
       clearReturn(); returning = pending.get(message.id); restore(returning);
     } else if (message.type === "result" && pending.has(message.id)) {
@@ -367,20 +414,76 @@ function trialPassed(trial) {
     Array.isArray(trial.steps) && trial.steps.every(step => step?.ok === true);
 }
 
+function readyToSave(data) {
+  return pageCheck?.ok === true && !pageCheck.unknown && data.page_trial?.ok === true;
+}
+
+function offerSync(check, reason) {
+  if (check !== pageCheck) return;
+  check.unknown = true;
+  displayDraft(preview);
+  show("error", reason);
+  const sync = element("button", "", "重新同步");
+  sync.type = "button";
+  sync.onclick = async event => {
+    if (!event.isTrusted || sync.disabled || check !== pageCheck || busy || saving) return;
+    sync.disabled = true;
+    const before = preview;
+    try {
+      await bridge.view.action("sync", { draft_id: before.data.draft_id });
+    } catch (error) {
+      if (preview === before) show("error", error.message);
+    }
+    if (check !== pageCheck) return;
+    if (preview.revision > before.revision && preview.data.page_trial) {
+      check.unknown = false;
+      displayDraft(preview);
+      if (Array.isArray(preview.data.last_action?.data)) reply({ type: "data", data: preview.data.last_action.data });
+    } else {
+      sync.disabled = false;
+      show("error", "没有可用的试跑回执，请重新预览。");
+    }
+  };
+  document.getElementById("save-preview").prepend(sync);
+}
+
+async function reportPage(ok, error) {
+  const check = pageCheck;
+  if (!check || check.ok === false || (ok && check.ok === true)) return;
+  clearTimeout(check.timer);
+  check.ok = ok;
+  check.error = ok ? "" : error || "页面试跑失败";
+  const before = preview;
+  if (!ok) displayDraft(preview);
+  try {
+    await bridge.view.action("page_trial", { draft_id: before.data.draft_id, ok, error: check.error });
+    if (check === pageCheck && !(preview.revision > before.revision))
+      offerSync(check, "未收到页面试跑回执。");
+  } catch (failure) {
+    if (check === pageCheck) offerSync(check, check.error || failure.message);
+  }
+}
+
 function displayDraft(snapshot) {
   const { data } = snapshot;
   const changed = !preview || preview.data.draft_id !== data.draft_id || preview.data.html !== data.html;
   preview = snapshot;
-  if (changed) saveAttempted = false;
+  if (changed) {
+    clearTimeout(pageCheck?.timer);
+    pageCheck = null;
+    saveAttempted = false;
+  }
   renderPreview(data);
   const root = document.getElementById("save-preview");
   const trial = data.trial;
   const last = data.last_action;
   const passed = trialPassed(trial);
-  const error = data.save_error || (last && !last.ok && (last.error || "模拟操作失败。")) ||
+  const error = data.save_error || pageCheck?.error || (data.page_trial?.ok === false && (data.page_trial.error || "页面试跑失败")) ||
+    (last && !last.ok && (last.error || "模拟操作失败。")) ||
     (trial && !passed && (trial.error || trial.steps?.find?.(step => step?.error)?.error || "试跑结果无效，请修正后重新试跑。"));
   if (error) show("error", error);
   else if (data.saved) show("info", "已保存到自定义工作台：" + data.saved.name);
+  else if (passed && !readyToSave(data)) show("info", "正在检查草稿页面…");
   else show("info", passed ? "草稿试跑通过 · 写入均为模拟，未启动定时任务。" : "静态预览 · 请先生成完整草稿并试跑。");
   if (trial) {
     root.hidden = false;
@@ -388,11 +491,11 @@ function displayDraft(snapshot) {
     if (heading) heading.textContent = passed ? "草稿试跑结果" : "草稿试跑失败";
     if (last) detail(root, "模拟操作 · " + last.button, last.ok ? last.output : last.error);
     detail(root, trial.mode === "sample" ? "样例数据试跑明细" : "试跑明细", trial.steps);
-    if (passed && data.draft_id && data.manifest && !data.saved && !error && !saveAttempted) {
+    if (passed && readyToSave(data) && data.draft_id && data.manifest && !data.saved && !error && !saveAttempted) {
       const save = element("button", "", "确认保存");
       save.type = "button";
       save.onclick = async (event) => {
-        if (!event.isTrusted || preview !== snapshot || saving || busy || saveAttempted) return;
+        if (!event.isTrusted || save.disabled || !readyToSave(data) || preview !== snapshot || saving || busy || saveAttempted) return;
         saving = saveAttempted = save.disabled = true;
         show("info", "正在保存已试跑的草稿…");
         try {
@@ -410,7 +513,15 @@ function displayDraft(snapshot) {
   }
   if (changed) {
     frame.hidden = Boolean(trial && !passed);
-    render(frame.hidden ? "" : String(data.html || ""), last?.data ?? trial?.data ?? [], hostTheme(), passed);
+    const test = passed && data.draft_id && !data.saved && !error
+      ? { steps: trial.steps, buttons: (data.manifest?.buttons || []).map(item => item.id) } : null;
+    if (test) {
+      const check = pageCheck = {};
+      check.timer = setTimeout(() => {
+        if (check === pageCheck && check.ok === undefined) reportPage(false, "页面试跑超时");
+      }, 15000);
+    }
+    render(frame.hidden ? "" : String(data.html || ""), last?.data ?? trial?.data ?? [], hostTheme(), test);
   }
 }
 
@@ -418,17 +529,28 @@ async function simulate(message) {
   const before = preview;
   const data = before?.data;
   if (data?.last_action?.ok === false) throw new Error(data.last_action.error || "请修正草稿后重新试跑。");
-  if (!data?.draft_id || !trialPassed(data.trial) || data.saved || data.save_error || saving || saveAttempted)
+  if (!data?.draft_id || !trialPassed(data.trial) || !readyToSave(data) || data.saved || data.save_error || saving || saveAttempted)
     throw new Error("当前草稿不可试跑。");
   if (!data.manifest?.buttons?.some(button => button.id === message.button))
     throw new Error("按钮不在草稿清单中。");
   const args = message.args && typeof message.args === "object" && !Array.isArray(message.args) ? message.args : {};
   const save = document.getElementById("save-preview").querySelector("button");
   if (save) save.disabled = true;
-  await bridge.view.action("simulate", { button: message.button, args });
+  const check = pageCheck;
+  try {
+    await bridge.view.action("simulate", { button: message.button, args });
+    if (check !== pageCheck) throw new Error("草稿已变化。");
+    if (!(preview.revision > before.revision) || preview.data.last_action?.button !== message.button)
+      throw new Error("未收到本次模拟操作的回执。");
+  } catch (error) {
+    if (check === pageCheck) {
+      if (["INVALID_INPUT", "UNSUPPORTED_CAPABILITY", "ACTION_IN_PROGRESS"].includes(error.code)) {
+        if (save) save.disabled = false;
+      } else offerSync(check, error.message);
+    }
+    throw error;
+  }
   const last = preview.data.last_action;
-  if (preview.data.draft_id !== data.draft_id || !(preview.revision > before.revision) || last?.button !== message.button)
-    throw new Error("未收到本次模拟操作的回执。");
   if (last.ok !== true) throw new Error(last.error || "模拟操作失败。");
   if (Array.isArray(last.data)) reply({ type: "data", data: last.data });
   show("info", "模拟完成，未执行正式写入。");
@@ -492,6 +614,11 @@ async function runButton(message) {
 window.addEventListener("message", async (event) => {
   const message = event.data || {};
   if (event.source !== frame.contentWindow || message.channel !== CHANNEL || message.generation !== generation) return;
+  if (message.type === "page-trial") {
+    if (message.token === linkToken && event.origin === "null" && typeof message.ok === "boolean")
+      await reportPage(message.ok, String(message.error || "").slice(0, 500));
+    return;
+  }
   if (message.type === "open-link") {
     if (message.token !== linkToken || event.origin !== "null" || !navigator.userActivation?.isActive ||
         !Number.isSafeInteger(message.id) || message.id <= lastLink || typeof message.href !== "string") return;
