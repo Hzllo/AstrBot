@@ -6,11 +6,13 @@ from pathlib import Path
 
 from astrbot.api import logger, star
 from astrbot.api.event import AstrMessageEvent, filter
+from astrbot.api.interactive_ui import ViewResult
 from astrbot.api.web import error_response, json_response, request
 from astrbot.core.platform.astr_message_event import is_local_chat_event
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 from astrbot.core.workspace import API_KEY_USERNAME_PREFIX
 
+from .flow import FlowRunner, digest
 from .runner import AppRunner
 from .store import AppError, AppStore, normalize_manifest
 
@@ -49,7 +51,14 @@ class Main(star.Star):
                 )
 
     async def terminate(self):
+        if hasattr(self, "_flow_runner"):
+            self._flow_runner.runs.clear()
         await self.runner.close()
+
+    def _flows(self) -> FlowRunner:
+        if not hasattr(self, "_flow_runner"):
+            self._flow_runner = FlowRunner(self.store, self.runner, self.context)
+        return self._flow_runner
 
     async def workbench_instances(self, view_name: str) -> list[dict]:
         """Saved apps listed as entries of the workbench "+" launcher."""
@@ -95,10 +104,19 @@ class Main(star.Star):
         tools=None,
         schedule=None,
         app_id: str = "",
-    ) -> str:
+        workflows=None,
+    ) -> str | ViewResult:
         """把小应用保存到“自定义工作台”，或在传入 app_id 时更新已保存的应用（保留历史数据）。保存前必须先在聊天里把清单逐条列给用户：有哪些脚本、页面上哪个按钮调哪个脚本、哪些按钮是写操作（会对外产生影响）、脚本要调用哪些 HaulBot 工具（哪些是写类工具，如 feishu_send_message）、是否定时及频率，并附上每个脚本的完整源码（每个脚本用 <details><summary>文件名</summary> 包住代码块默认折叠，用户可展开查看）；用户明确同意后，才用 user_confirmed=true 调用。不要自行决定保存。先用 user_confirmed=false 调用，会校验清单并返回待确认的清单和脚本源码，照此列给用户。脚本以当前用户身份在本机运行，用户确认保存就是对脚本的授权。写类工具只能由页面上的写操作按钮经用户确认后执行，或由保存时确认过的定时任务执行。
 
         脚本一律写 .py，不要写 .sh（Windows 运行不了），由 HaulBot 自带 Python 在本机运行（macOS 和 Windows 都要能跑）。只用 Python 标准库、haulbot_app 和 HaulBot 安装包里本来就有的包，不要 import 需要另装的第三方包；文件路径用 pathlib 拼接，不写死 / 或 \\ 分隔符，也不用 macOS 或 Windows 专用路径。保存时会检查每个脚本的语法和导入，不通过会返回文件、行号和原因，按提示改好再保存。脚本里 `import haulbot_app`：haulbot_app.call_tool(工具名, **参数) 调用清单里登记的 HaulBot 工具（如 feishu_read_messages、feishu_search_targets、已接的 MCP 工具），haulbot_app.read_data() 读本应用全部历史数据，haulbot_app.append_data(value, date=None) 按日期追加一条数据（不覆盖历史），haulbot_app.read_args() 读按钮或定时传入的参数。脚本也可以在最后一行打印一个 JSON，作为一条数据追加。脚本里不要写任何账号、令牌或密钥。
+
+        跨应用流程通过 workflows 按按钮 id 声明。只引用 workbench_list_apps 中已保存的原动作，不复制目标源码。每步声明 alias、app_id、action_id、prepare_script、input_mapping（字段来源说明）、output_schema（JSON Schema）、join_key（本次输出关联键，或 input.字段）、rules、receipt_field（实际回执业务编号路径，可空）和可选 ai。prepare_script 是 D 自有 Python，read_args() 得到 {args, snapshots}，snapshots 为本次成功动作按步骤别名、业务项键索引的输出，不含历史。脚本打印 {"items":[{"item_key":"业务项键","input":{},"decision":"satisfied|unsatisfied|unknown","reason":"规则依据"}]}。同一步每项只能出现一次，按规则硬筛、排序且唯一选取后才标 satisfied，不能唯一确定则 unknown，不满足则 unsatisfied。首步可查询列表，宿主按 join_key 归并输出供后续脚本关联；后续不可新增或复活已停止的业务项。规则脚本不能调用工具或读写历史。ai={"enabled":true,"fields":["备注字段"],"criterion":"固定判据","chat_provider_id":"已配置模型ID"}，宿主只将每项 input 的声明字段交给 llm_generate，不给模型动作工具；未知、异常、缺依据均阻断。enabled=false 时零模型调用。下游每次写入仍须页面单独确认，启动 confirmed 不授权下游。流程不经聊天直跑或定时入口执行。
+
+        保存流程必须先 user_confirmed=false；返回 manifest.workflows 含宿主解析的 write 和 definition_hash，和 script_sources 一同展示，用户明确同意后用完全相同内容保存。目标定义变化需重新预览确认。
+
+        同一会话的新建草稿按应用名称区分，更新草稿按 app_id 区分；独立普通应用使用独立名称。流程草稿校验失败仍保留流程上下文，漏传或清空 workflows 必须重新预览，不能降为普通应用保存。
+
+        同一业务项有多候选时，items 每项使用 {"item_key":"1","candidates":[{"candidate_key":"候选键","input":{"原动作参数":"仅显式映射"},"ai_input":{"备注":"仅用于判断"},"sort_values":{"quote":10},"decision":"satisfied|unsatisfied|unknown","reason":"硬筛依据"}]}。宿主先按每个候选的硬筛结论排除不满足者，再仅用 ai.fields 从 ai_input 取字段逐一判断；未知、异常、缺依据整项转人工。步骤 sort=[{"field":"quote","direction":"asc"}] 只从合格候选的 sort_values 排序，平局待处理，无排序且多候选也待处理。单候选仍可直接写 input/decision/reason，可另带 ai_input。AI 资料与排序值不注入实际动作参数，只有胜者 input 能进入确认框和 C；每项最多执行原动作一次。宿主保留 rule 和 ai 各自依据为 judgments，同时汇入 reason。
 
         Args:
             name(string): 应用名称。
@@ -109,11 +127,65 @@ class Main(star.Star):
             tools(array[object]): 脚本可调用的 HaulBot 工具，[{"name": "feishu_read_messages", "write": false}]；会对外写入的工具 write 设为 true。
             schedule(object): 定时更新，{"script": "collect.py", "cron": "0 18 * * *", "args": {}}；不需要就不传。
             app_id(string): 更新已有应用时填写其 ID。
+            workflows(object): 按按钮 id 索引的流程，如 {"run":{"steps":[{"alias":"A","app_id":"已保存应用ID","action_id":"query","prepare_script":"prepare.py","input_mapping":"args.filters -> input.filters","output_schema":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},"join_key":"id","rules":"过滤无效项","receipt_field":"","ai":null}]}}。
         """
         if not is_local_chat_event(event):
             return LOCAL_ONLY
+        if not hasattr(self, "_app_save_lock"):
+            self._app_save_lock = asyncio.Lock()
+            self._flow_previews = {}
+            self._flow_drafts = {}
+        owner = getattr(event, "unified_msg_origin", "local")
+        preview_key = (owner, app_id or ("new", str(name).strip()))
+        waiting_draft = self._flow_drafts.get(preview_key)
+        visible_preview = self._flow_previews.get(preview_key)
+        await self._app_save_lock.acquire()
         try:
+            previous = self._flow_previews.get(preview_key)
+            # A queued request cannot consume a preview published after it arrived.
+            if previous is visible_preview:
+                self._flow_previews.pop(preview_key, None)
+            else:
+                previous = None
+            draft = self._flow_drafts.get(preview_key) or waiting_draft
+            if draft is not None:
+                self._flow_drafts[preview_key] = draft
+            flow_definitions = _json_arg(workflows, {})
+            if not isinstance(flow_definitions, dict):
+                raise AppError("workflows 需是以按钮 id 为键的对象。")
+            if draft is None and flow_definitions:
+                draft = {"manifest": {}, "script_sources": {}}
+                self._flow_drafts[preview_key] = draft
+            retained = draft["manifest"].get("workflows", {}) if draft else {}
+            if not flow_definitions and app_id and not retained:
+                retained = (await asyncio.to_thread(self.store.get, app_id)).get(
+                    "workflows", {}
+                )
+            missing_flow = not flow_definitions and bool(retained)
+            if not flow_definitions and draft is not None and not retained:
+                raise AppError(
+                    "此草稿已声明流程，请重新提供完整 workflows 并预览确认。"
+                )
+            if missing_flow:
+                flow_definitions = retained
             script_sources = _json_arg(scripts, {})
+            if missing_flow and scripts is None:
+                if draft:
+                    script_sources = draft["script_sources"]
+                else:
+                    saved = await asyncio.to_thread(self.store.get, app_id)
+                    script_sources = {
+                        name: await asyncio.to_thread(
+                            self.store.script_path(app_id, name).read_text, "utf-8"
+                        )
+                        for name in saved["scripts"]
+                    }
+            if flow_definitions and (draft is None or not retained):
+                draft = {
+                    "manifest": {"workflows": flow_definitions},
+                    "script_sources": script_sources,
+                }
+                self._flow_drafts[preview_key] = draft
             manifest = normalize_manifest(
                 name=name,
                 scripts=script_sources,
@@ -121,18 +193,67 @@ class Main(star.Star):
                 tools=_json_arg(tools, []),
                 schedule=_json_arg(schedule, None),
             )
-            if user_confirmed is not True:
+            if flow_definitions:
+                manifest["workflows"] = await asyncio.to_thread(
+                    self._flows().normalize,
+                    manifest,
+                    script_sources,
+                    flow_definitions,
+                    app_id,
+                )
+                manifest["workflow_sources_hash"] = digest(script_sources)
+                if manifest["schedule"] and manifest["schedule"]["script"] in {
+                    step["prepare_script"]
+                    for flow in manifest["workflows"].values()
+                    for step in flow["steps"]
+                }:
+                    raise AppError("流程规则脚本不能作为定时任务运行。")
+            preview_matches = True
+            if flow_definitions:
+                approval = digest(
+                    {"manifest": manifest, "html": html, "scripts": script_sources}
+                )
+                preview_matches = (
+                    not missing_flow
+                    and previous is not None
+                    and previous[1] == approval
+                )
+            if user_confirmed is not True or not preview_matches:
                 # The user approves the scripts themselves, not only their names.
-                return json.dumps(
-                    {
-                        "saved": False,
-                        "next": "把下面的清单和每个脚本的完整源码（默认折叠）列给用户，"
-                        "用户明确同意后再以 user_confirmed=true 保存。",
+                pending = {
+                    "saved": False,
+                    "next": "把下面的清单和每个脚本的完整源码（默认折叠）列给用户，"
+                    "用户明确同意后再以 user_confirmed=true 保存。",
+                    "manifest": manifest,
+                    "script_sources": script_sources,
+                }
+                if flow_definitions:
+                    preview_data = {
+                        "title": name,
+                        "html": html,
                         "manifest": manifest,
                         "script_sources": script_sources,
-                    },
-                    ensure_ascii=False,
-                )
+                    }
+                    if (
+                        len(json.dumps(preview_data, ensure_ascii=False).encode())
+                        > 1024 * 1024
+                    ):
+                        raise AppError(
+                            "保存预览超过 1 MB，请减少页面或脚本内容后重试。"
+                        )
+                    view = event.view_result(
+                        name="app",
+                        title=name,
+                        data=preview_data,
+                        text=json.dumps(pending, ensure_ascii=False),
+                    )
+                    self._flow_previews[preview_key] = (object(), approval)
+                    self._flow_drafts[preview_key] = {
+                        "manifest": manifest,
+                        "script_sources": script_sources,
+                    }
+                    return view
+                return json.dumps(pending, ensure_ascii=False)
             record = await asyncio.to_thread(
                 self.store.save,
                 {**manifest, "origin": "chatui"},
@@ -141,8 +262,11 @@ class Main(star.Star):
                 app_id=app_id or None,
             )
             record = await self._apply_schedule(record)
+            self._flow_drafts.pop(preview_key, None)
         except AppError as exc:
             return str(exc)
+        finally:
+            self._app_save_lock.release()
         return json.dumps(
             {"app_id": record["id"], "name": record["name"], "saved": True},
             ensure_ascii=False,
@@ -281,17 +405,42 @@ class Main(star.Star):
     async def run_action(self, app_id: str):
         async def action():
             body = await request.json(default={})
+            if not isinstance(body, dict):
+                raise AppError("请求体需是 JSON 对象。")
+            if "run_id" in body or "cursor" in body:
+                if set(body) - {"run_id", "cursor", "confirm"}:
+                    raise AppError(
+                        "续跑只能提交运行凭据和确认决定，不能替换动作或参数。"
+                    )
+                result = await self._flows().resume(
+                    app_id,
+                    body.get("run_id"),
+                    body.get("cursor"),
+                    request.username,
+                    body.get("confirm"),
+                )
+                return {
+                    **result,
+                    "data": await asyncio.to_thread(self.store.read_data, app_id),
+                }
             return await self.press_button(
                 app_id,
                 str(body.get("button") or ""),
                 body.get("args") or {},
                 confirmed=body.get("confirmed") is True,
+                user=request.username,
             )
 
         return await self._respond(action)
 
     async def press_button(
-        self, app_id: str, button_id: str, args: dict, *, confirmed: bool
+        self,
+        app_id: str,
+        button_id: str,
+        args: dict,
+        *,
+        confirmed: bool,
+        user: str = "local",
     ) -> dict:
         """Run the script of a page button registered in the app's manifest.
 
@@ -307,10 +456,16 @@ class Main(star.Star):
         )
         if button is None:
             raise AppError("按钮不在应用清单中。")
-        if button["write"] and not confirmed:
-            raise AppError(f"需要先确认：{button['confirm']}")
         if not isinstance(args, dict):
             raise AppError("按钮参数需是对象。")
+        if button_id in manifest.get("workflows", {}):
+            result = await self._flows().start(app_id, button_id, args, user)
+            return {
+                **result,
+                "data": await asyncio.to_thread(self.store.read_data, app_id),
+            }
+        if button["write"] and not confirmed:
+            raise AppError(f"需要先确认：{button['confirm']}")
         # Write tools run only after the user confirmed a write button.
         result = await self.runner.run_script(
             app_id, button["script"], args, allow_write=button["write"] and confirmed

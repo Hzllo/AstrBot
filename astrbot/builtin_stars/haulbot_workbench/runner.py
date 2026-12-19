@@ -15,6 +15,8 @@ import secrets
 import subprocess
 import sys
 from collections.abc import Awaitable, Callable
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from aiohttp import web
@@ -22,7 +24,7 @@ from aiohttp import web
 from astrbot import logger
 from astrbot.core.platform.astr_message_event import CHATUI_ORIGIN_EXTRA
 
-from .store import AppError, AppStore
+from .store import SCRIPT_FILE, AppError, AppStore
 
 SCRIPT_TIMEOUT = 120
 MAX_OUTPUT = 1024 * 1024
@@ -171,7 +173,7 @@ async def call_tool(
     if allowed[name]["write"] and not allow_write:
         raise AppError(f"工具 {name} 会对外写入，需要从写操作按钮确认后执行。")
     tool = tool_manager.get_func(name)
-    if tool is None:
+    if tool is None or not getattr(tool, "active", True):
         raise AppError(f"工具 {name} 当前不可用。")
     if not isinstance(args, dict):
         raise AppError("工具参数需是对象。")
@@ -202,6 +204,7 @@ class AppRunner:
         self.tokens: dict[str, tuple[str, str]] = {}
         self._appended_runs: set[str] = set()
         self._write_runs: set[str] = set()
+        self._prepare_runs: set[str] = set()
         self._site: web.TCPSite | None = None
         self._runner: web.AppRunner | None = None
         self._lock = asyncio.Lock()
@@ -256,6 +259,8 @@ class AppRunner:
 
     async def _handle_tool(self, request: web.Request):
         async def action(app_id, run_id, body):
+            if run_id in self._prepare_runs:
+                raise AppError("流程规则脚本不能调用工具，只能处理本次输入。")
             return await call_tool(
                 self.tool_manager,
                 await asyncio.to_thread(self.store.get, app_id),
@@ -268,13 +273,20 @@ class AppRunner:
         return await self._respond(request, action)
 
     async def _handle_read(self, request: web.Request):
+        async def action(app_id, run_id, _body):
+            if run_id in self._prepare_runs:
+                raise AppError("流程规则脚本不能读取历史，只能处理本次输入。")
+            return await asyncio.to_thread(self.store.read_data, app_id)
+
         return await self._respond(
             request,
-            lambda app_id, _run, _body: asyncio.to_thread(self.store.read_data, app_id),
+            action,
         )
 
     async def _handle_append(self, request: web.Request):
         async def action(app_id, run_id, body):
+            if run_id in self._prepare_runs:
+                raise AppError("流程规则脚本不能追加历史。")
             self._appended_runs.add(run_id)
             return await asyncio.to_thread(
                 self.store.append_data, app_id, body.get("value"), body.get("date")
@@ -295,6 +307,9 @@ class AppRunner:
         args: dict | None = None,
         *,
         allow_write: bool = False,
+        strict_json: bool = False,
+        prepare: bool = False,
+        sources: dict[str, str] | None = None,
     ) -> dict:
         """Run one registered script of an app; its JSON output is appended as data.
 
@@ -304,33 +319,59 @@ class AppRunner:
         Args:
             allow_write: Whether the run may call write tools; only a confirmed
                 write button or a confirmed schedule passes True.
+            strict_json: Reject non-JSON or non-finite output for flow actions.
+            prepare: Deny host tools/history and avoid recording rule output.
+            sources: Verified sources of all registered scripts, pinned for a flow.
 
         Returns:
             ``{"ok", "output", "error"}`` with the parsed output when valid JSON.
         """
         path = await asyncio.to_thread(self.store.script_path, app_id, script)
         app_dir = await asyncio.to_thread(self.store.app_dir, app_id)
-        command = [sys.executable, str(path)]
         await self._ensure_server()
-        await asyncio.to_thread(
-            (app_dir / "haulbot_app.py").write_text, HELPER, "utf-8"
+        temporary = (
+            await asyncio.to_thread(TemporaryDirectory, prefix="haulbot-flow-")
+            if sources is not None
+            else None
         )
+        module_dir = Path(temporary.name) if temporary else app_dir
+        if sources is not None:
+            sources = dict(sources)
+            path = module_dir / "scripts" / script
+        command = [sys.executable, str(path)]
         token, run_id = secrets.token_urlsafe(32), secrets.token_hex(8)
         self.tokens[token] = (app_id, run_id)
         if allow_write:
             self._write_runs.add(run_id)
+        if prepare:
+            self._prepare_runs.add(run_id)
         env = {
             **script_environment(),
             "HAULBOT_APP_ENDPOINT": self.endpoint,
             "HAULBOT_APP_TOKEN": token,
             "HAULBOT_APP_ID": app_id,
             "HAULBOT_APP_ARGS": json.dumps(args or {}, ensure_ascii=False),
-            "PYTHONPATH": str(app_dir),
+            "PYTHONPATH": str(module_dir),
             "PYTHONIOENCODING": "utf-8",
             "PYTHONUTF8": "1",
             "PYTHONNOUSERSITE": "1",
         }
         try:
+
+            def prepare_files():
+                if sources is not None:
+                    if script not in sources or any(
+                        not SCRIPT_FILE.fullmatch(name) for name in sources
+                    ):
+                        raise AppError("校验的脚本快照不完整，需重新确认。")
+                    scripts_dir = module_dir / "scripts"
+                    scripts_dir.mkdir()
+                    for name, source in sources.items():
+                        (scripts_dir / name).write_text(source, encoding="utf-8")
+                (module_dir / "haulbot_app.py").write_text(HELPER, encoding="utf-8")
+
+            # Imports resolve beside the entry script in the same verified snapshot.
+            await asyncio.to_thread(prepare_files)
             process = await asyncio.create_subprocess_exec(
                 *command,
                 cwd=str(app_dir),
@@ -358,11 +399,19 @@ class AppRunner:
                     "output": None,
                     "error": f"脚本超过 {SCRIPT_TIMEOUT} 秒未完成。",
                 }
+            except asyncio.CancelledError:
+                if process.returncode is None:
+                    process.kill()
+                await process.wait()
+                raise
         finally:
             self.tokens.pop(token, None)
             self._write_runs.discard(run_id)
+            self._prepare_runs.discard(run_id)
             appended = run_id in self._appended_runs
             self._appended_runs.discard(run_id)
+            if temporary is not None:
+                await asyncio.to_thread(temporary.cleanup)
         text = stdout.decode("utf-8", "replace").strip()
         if process.returncode != 0:
             tail = stderr.decode("utf-8", "replace").strip()
@@ -375,10 +424,18 @@ class AppRunner:
         last_line = text.splitlines()[-1] if text else ""
         try:
             output = json.loads(last_line) if last_line else None
+            if strict_json:
+                json.dumps(output, allow_nan=False)
         except ValueError:
+            if strict_json:
+                return {
+                    "ok": False,
+                    "output": None,
+                    "error": "脚本本次未显式返回合法 JSON。",
+                }
             output = last_line
         # A script that appended its own records is not recorded twice.
-        if output is not None and not appended:
+        if output is not None and not appended and not prepare:
             await asyncio.to_thread(self.store.append_data, app_id, output)
         return {"ok": True, "output": output, "error": ""}
 

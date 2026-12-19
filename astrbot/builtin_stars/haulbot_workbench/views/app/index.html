@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <title>自定义工作台</title>
+    <link rel="stylesheet" href="./workbench-run.css" />
     <style>
       html, body { height: 100%; margin: 0; }
       body { display: flex; flex-direction: column; font: 13px system-ui, sans-serif; color: var(--astrbot-color-on-surface, inherit); }
@@ -21,11 +22,17 @@
   </head>
   <body>
     <div id="notice" role="status"></div>
+    <section id="save-preview" hidden aria-label="保存前确认"></section>
+    <section id="run" class="wb-run" hidden aria-live="polite" aria-label="本次运行"></section>
     <iframe id="page" title="页面" sandbox="allow-scripts"></iframe>
-    <div id="confirm" role="dialog" aria-modal="true">
+    <div id="confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
       <div>
-        <h2>确认执行写操作</h2>
-        <p id="confirm-text"></p>
+        <h2 id="confirm-title">确认执行写操作</h2>
+        <div id="confirm-body" class="wb-run-confirm" tabindex="0" role="region" aria-label="写操作说明与实际参数">
+          <p id="confirm-text"></p>
+          <p id="confirm-action"></p>
+          <pre id="confirm-args"></pre>
+        </div>
         <div style="text-align: right; padding: 0; background: none">
           <button type="button" id="confirm-cancel">取消</button>
           <button type="button" id="confirm-ok" class="primary">确认执行</button>

@@ -1574,7 +1574,6 @@ onBeforeUnmount(() => {
   }
   chatHeader.CLEAR_CONTEXT();
   cleanupMediaCache();
-  if (botNameTimer !== null) clearTimeout(botNameTimer);
 });
 
 watch(
@@ -1916,35 +1915,64 @@ const BOT_NAME_RETRY_MS = 4000;
 const BOT_NAME_RETRIES = 4;
 let botNameRetries = 0;
 let botNameTimer: ReturnType<typeof setTimeout> | null = null;
+let botLoadRequest = 0;
+let botLoadRunning = false;
+let botLoadDisposed = false;
+
+// Chat stays mounted while bot management changes its configuration.
+watch(() => props.active, (active) => {
+  if (active) void loadBots();
+});
+
+onBeforeUnmount(() => {
+  botLoadDisposed = true;
+  if (botNameTimer !== null) clearTimeout(botNameTimer);
+  botNameTimer = null;
+});
 
 async function loadBots() {
-  botsError.value = false;
+  if (botLoadDisposed) return;
+  botLoadRequest += 1;
   if (botNameTimer !== null) {
     clearTimeout(botNameTimer);
     botNameTimer = null;
   }
+  // Coalesce refreshes into one follow-up read without applying the older result.
+  if (botLoadRunning) return;
+  botLoadRunning = true;
   try {
-    const response = await chatApi.listBots();
-    if (response.data.status !== "ok") {
-      throw new Error(response.data.message || "Failed to load bots");
+    while (!botLoadDisposed) {
+      const request = botLoadRequest;
+      botsError.value = false;
+      try {
+        const response = await chatApi.listBots();
+        if (botLoadDisposed || request !== botLoadRequest) continue;
+        if (response.data.status !== "ok") {
+          throw new Error(response.data.message || "Failed to load bots");
+        }
+        bots.value = response.data.data || [];
+        const pending = bots.value.some((bot) =>
+          bot.sessions.some((session) => session.name_pending),
+        );
+        if (!pending) botNameRetries = 0;
+        else if (botNameRetries < BOT_NAME_RETRIES) {
+          botNameRetries += 1;
+          botNameTimer = setTimeout(() => {
+            botNameTimer = null;
+            void loadBots();
+          }, BOT_NAME_RETRY_MS);
+        }
+      } catch (err) {
+        if (botLoadDisposed || request !== botLoadRequest) continue;
+        botsError.value = true;
+        console.error(err);
+      } finally {
+        if (!botLoadDisposed && request === botLoadRequest) botsLoaded.value = true;
+      }
+      break;
     }
-    bots.value = response.data.data || [];
-    const pending = bots.value.some((bot) =>
-      bot.sessions.some((session) => session.name_pending),
-    );
-    if (!pending) botNameRetries = 0;
-    else if (botNameRetries < BOT_NAME_RETRIES) {
-      botNameRetries += 1;
-      botNameTimer = setTimeout(() => {
-        botNameTimer = null;
-        void loadBots();
-      }, BOT_NAME_RETRY_MS);
-    }
-  } catch (err) {
-    botsError.value = true;
-    console.error(err);
   } finally {
-    botsLoaded.value = true;
+    botLoadRunning = false;
   }
 }
 

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import vm from "node:vm";
 
 const viewDir = new URL("../../astrbot/builtin_stars/haulbot_workbench/views/app/", import.meta.url);
 const source = readFileSync(new URL("protocol.js", viewDir), "utf8");
-const { parseApp, parseButtonResult } = await import(
+const { parseApp, parseButtonResult, continueRun } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
 );
 const frame = readFileSync(new URL("../src/components/plugins/PluginViewFrame.vue", import.meta.url), "utf8");
@@ -50,6 +51,625 @@ test("button results keep ok, output and refreshed data from the bridge result",
 test("the view shell uses the shared parsers for both bridge calls", () => {
   const app = readFileSync(new URL("app.js", viewDir), "utf8");
   assert.match(app, /parseApp\(appId, await bridge\.apiGet/);
-  assert.match(app, /parseButtonResult\(\s*await bridge\.apiPost/);
+  assert.match(app, /parseButtonResult\(\s*await post/);
   assert.doesNotMatch(app, /response\?\.data \?\? response/);
+  assert.match(app, /return result\.output/);
+  const runButton = app.slice(app.indexOf("async function runButton("), app.indexOf('window.addEventListener("message", async'));
+  assert.doesNotMatch(runButton, /return result;|\.\.\.message|\.\.\.result/);
+});
+
+const event = { step: "A", item_key: "i1", input: { id: "i1" }, status: "running", output: null, reason: "资料齐全", next: "C" };
+const flow = (overrides = {}) => ({
+  kind: "workbench_flow", ok: true, data: [], run_id: "r1", ...event,
+  error: "", next: null, events: [event], items: [{ item_key: "i1", status: overrides.status || "running", reason: "资料齐全" }],
+  summary: { success: 0, skipped: 0, pending: 0 }, ...overrides,
+});
+const confirmation = {
+  type: "confirm", cursor: "private-cursor", app_id: "target-app", action_id: "book",
+  label: "预约", confirm: "确认预约？", input: { id: "i1" },
+};
+
+test("only a trusted business envelope can drive a flow, never ordinary output", () => {
+  const parsed = parseButtonResult({ ok: true, output: flow({ next: confirmation }), data: [] });
+  assert.equal(parsed.kind, undefined);
+  assert.equal(parsed.output.next.cursor, "private-cursor");
+  assert.equal(parseButtonResult(flow()).kind, "workbench_flow");
+  assert.throws(() => parseButtonResult({ status: "ok", data: flow() }), /结果无效/);
+  assert.throws(() => parseButtonResult(flow({ next: { type: "redirect", cursor: "x" } })), /去向无效/);
+  assert.throws(() => parseButtonResult(flow({ status: "unknown" })), /运行结果无效/);
+  assert.throws(() => parseButtonResult(flow({ next: { ...confirmation, input: undefined, action_id: "" } })), /去向无效/);
+});
+
+for (const decision of [true, false]) {
+  test(`confirmation ${decision} consumes one cursor and posts only trusted continuation fields`, async () => {
+    const posted = [], shown = [];
+    let prompts = 0;
+    const first = parseButtonResult(flow({ next: { type: "continue", cursor: "read-cursor" } }));
+    const final = flow({ status: decision ? "success" : "skipped", output: decision ? { number: "X1" } : null });
+    const result = await continueRun(first, {
+      post: async (body) => {
+        posted.push(body);
+        return posted.length === 1 ? flow({ status: "confirm", next: confirmation }) : final;
+      },
+      confirm: async ({ next }) => {
+        prompts += 1;
+        assert.deepEqual(next.input, { id: "i1" });
+        assert.equal(next.app_id, "target-app");
+        return decision;
+      },
+      onStep: (result) => shown.push(result),
+    });
+    assert.deepEqual(posted, [
+      { run_id: "r1", cursor: "read-cursor" },
+      { run_id: "r1", cursor: "private-cursor", confirm: decision },
+    ]);
+    assert.equal(prompts, 1);
+    assert.equal(shown.length, 3);
+    assert.equal(result.output, final.output);
+  });
+}
+
+test("terminal, lost, repeated and mismatched responses never cause a retry", async () => {
+  let posts = 0;
+  const options = {
+    onStep() {}, confirm: async () => true,
+    post: async () => { posts += 1; throw new Error("disconnected"); },
+  };
+  await continueRun(parseButtonResult(flow()), options);
+  assert.equal(posts, 0);
+  const first = parseButtonResult(flow({ next: confirmation }));
+  await assert.rejects(continueRun(first, options), /disconnected/);
+  assert.equal(posts, 1);
+  posts = 0;
+  await assert.rejects(continueRun(first, { ...options, post: async () => { posts += 1; return first; } }), /重复/);
+  assert.equal(posts, 1);
+  posts = 0;
+  await assert.rejects(continueRun(first, { ...options, post: async () => { posts += 1; return flow({ run_id: "other-run" }); } }), /标识不一致/);
+  assert.equal(posts, 1);
+});
+
+// A small DOM double exercises presentation functions only, without running an app.
+class Node {
+  constructor(tag = "div") { this.tag = tag; this.children = []; this.dataset = {}; this.className = ""; this.text = ""; this.isConnected = true; }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = nodes; this.text = ""; }
+  set textContent(value) { this.text = String(value); this.children = []; }
+  get textContent() { return this.text + this.children.map((node) => node.textContent).join(" "); }
+  set innerHTML(_value) { throw new Error("Unsafe HTML rendering"); }
+  get lastElementChild() { return this.children.at(-1); }
+  querySelector(selector) { return this.all().find((node) => node.className.split(" ").includes(selector.slice(1))) || null; }
+  all() { return this.children.flatMap((node) => [node, ...node.all()]); }
+  contains(node) { return this === node || this.all().includes(node); }
+}
+
+function presentation() {
+  const nodes = new Map(["page", "run", "save-preview", "confirm", "confirm-body", "confirm-text", "confirm-action", "confirm-args", "confirm-ok", "confirm-cancel"].map((id) => [id, new Node()]));
+  let activeElement = null;
+  for (const [id, node] of nodes) {
+    node.id = id;
+    node.focus = () => { activeElement = node; };
+    node.classList = { add() {}, remove() {} };
+  }
+  nodes.get("confirm").append(nodes.get("confirm-body"), nodes.get("confirm-cancel"), nodes.get("confirm-ok"));
+  nodes.get("confirm-body").append(nodes.get("confirm-text"), nodes.get("confirm-action"), nodes.get("confirm-args"));
+  const document = {
+    createElement: (tag) => new Node(tag),
+    getElementById: (id) => nodes.get(id),
+    get activeElement() { return activeElement; },
+    hasFocus: () => true,
+  };
+  const app = readFileSync(new URL("app.js", viewDir), "utf8");
+  const functions = app.slice(app.indexOf("function element("), app.indexOf("async function runButton("));
+  const context = vm.createContext({ document });
+  vm.runInContext(functions, context);
+  return { ...context, nodes };
+}
+
+test("cumulative steps replace prior steps and final results use actual receipts and business ids", () => {
+  const { renderRun, nodes } = presentation();
+  const result = flow({
+    events: [event, { ...event, step: "C", status: "success", reason: "<img src=x onerror=alert(1)>" }],
+    items: [
+      { item_key: "i1", status: "success", output: { number: "X1" }, business_id: "X1", reason: "已预约" },
+      { item_key: "i2", status: "skipped", reason: "用户取消" },
+      { item_key: "i3", status: "pending", reason: "资料缺失" },
+    ],
+    summary: { success: 1, skipped: 1, pending: 1 },
+  });
+  renderRun(result);
+  renderRun(result);
+  const root = nodes.get("run");
+  assert.equal(root.all().filter((node) => node.className === "wb-run-step").length, 2);
+  assert.deepEqual(root.all().filter((node) => node.className === "wb-run-result").map((node) => node.dataset.status), ["success", "skipped", "pending"]);
+  assert.match(root.textContent, /业务号：X1/);
+  assert.match(root.textContent, /资料缺失/);
+  assert.match(root.textContent, /<img src=x onerror=alert\(1\)>/);
+  assert.match(root.textContent, /成功 1 · 跳过 1 · 待处理 1/);
+  assert.equal(root.all().some((node) => node.tag === "img"), false);
+});
+
+test("save preview renders ordered references, host write flags, mappings and full source as text", () => {
+  const { renderPreview, nodes } = presentation();
+  const source = "print('<script>untrusted</script>')";
+  renderPreview({ manifest: { workflows: { run: { steps: [
+    { alias: "A", app_id: "d1", action_id: "query", write: false, input_mapping: "args.filters", output_schema: { type: "array" }, join_key: "id", rules: ["first", "second"], ai: { criterion: "资料齐全" }, prepare_script: "prepare.py", receipt_field: "number" },
+    { alias: "C", app_id: "d2", action_id: "book", write: true },
+  ] } } }, script_sources: { "prepare.py": source } });
+  const text = nodes.get("save-preview").textContent;
+  for (const content of ["只读", "写操作", "args.filters", "array", "join_key", "first", "second", "资料齐全", source]) assert.ok(text.includes(content));
+  assert.ok(text.indexOf("d1") < text.indexOf("d2"));
+  renderPreview({ html: "<p>old preview</p>" });
+  assert.equal(nodes.get("save-preview").hidden, true);
+});
+
+test("original confirmation buttons show actual parameters and settle once on cancel", async () => {
+  const { confirmAction, nodes } = presentation();
+  const promise = confirmAction("确认？", "预约（D / book）", { order: "<X1>" });
+  const cancel = nodes.get("confirm-cancel").onclick;
+  const accept = nodes.get("confirm-ok").onclick;
+  cancel();
+  accept();
+  assert.equal(await promise, false);
+  assert.equal(nodes.get("confirm-ok").onclick, null);
+  assert.match(nodes.get("confirm-action").textContent, /D \/ book/);
+  assert.match(nodes.get("confirm-args").textContent, /<X1>/);
+  const html = readFileSync(new URL("index.html", viewDir), "utf8");
+  assert.match(html, /href="\.\/workbench-run\.css"/);
+  assert.match(html, /class="wb-run-confirm"/);
+});
+
+function actionUnit(savedApp, post, confirm = async () => true) {
+  const view = presentation();
+  const context = vm.createContext({
+    app: savedApp, instance: savedApp.id, generation: 0,
+    uncertainActions: new Set(),
+    document: view.document, frame: view.nodes.get("page"),
+    bridge: { apiPost: post }, parseButtonResult, continueRun,
+    renderRun: view.renderRun, showUncertain: view.showUncertain,
+    confirmAction: confirm, show() {}, reply() {},
+  });
+  const app = readFileSync(new URL("app.js", viewDir), "utf8");
+  vm.runInContext(app.slice(app.indexOf("async function runButton("), app.indexOf('window.addEventListener("message", async')), context);
+  return context;
+}
+
+test("1120 read failures allow reuse despite page-supplied write or confirmation flags", async () => {
+  let posts = 0;
+  const action = actionUnit({ id: "D", buttons: [{ id: "read", write: false }] }, async (_endpoint, body) => {
+    assert.equal(body.confirmed, false);
+    posts += 1;
+    if (posts === 1) throw new Error("read disconnected");
+    return { ok: true, output: "read again", data: [] };
+  });
+  const message = { button: "read", args: {}, write: true, confirmed: true, confirm: true };
+  await assert.rejects(action.runButton(message), /read disconnected/);
+  assert.equal(action.uncertainActions.size, 0);
+  assert.equal(await action.runButton(message), "read again");
+  assert.equal(posts, 2);
+});
+
+test("1120 lost ordinary writes block only that app action and never resend", async () => {
+  let posts = 0, prompts = 0;
+  const buttons = [{ id: "write", write: true }, { id: "read", write: false }];
+  const action = actionUnit({ id: "D", buttons }, async () => {
+    posts += 1;
+    if (posts === 1) throw new Error("write disconnected");
+    return { ok: true, output: "other action", data: [] };
+  }, async () => { prompts += 1; return true; });
+  await assert.rejects(action.runButton({ button: "write" }), /状态未知/);
+  assert.equal(posts, 1);
+  await assert.rejects(action.runButton({ button: "write" }), /状态未知/);
+  assert.equal(posts, 1);
+  assert.equal(prompts, 1);
+  assert.equal(await action.runButton({ button: "read" }), "other action");
+  action.app = { id: "other-app", buttons };
+  action.instance = "other-app";
+  assert.equal(await action.runButton({ button: "write" }), "other action");
+  assert.equal(posts, 3);
+});
+
+test("1120 workflow metadata comes from the host and startup cannot write", async () => {
+  const workflows = { run: { steps: [{ write: true }] } };
+  const saved = parseApp("D", {
+    app: { buttons: [{ id: "run", write: true }], workflows }, html: "", data: [],
+  });
+  assert.equal(saved.app.workflows, workflows);
+  let posts = 0;
+  const action = actionUnit(saved.app, async () => { posts += 1; throw new Error("start disconnected"); });
+  await assert.rejects(action.runButton({ button: "run" }), /start disconnected/);
+  await assert.rejects(action.runButton({ button: "run" }), /start disconnected/);
+  assert.equal(action.uncertainActions.size, 0);
+  assert.equal(posts, 2);
+});
+
+for (const decision of [false, true]) {
+  test(`1120 flow confirmation ${decision} protects only runs that may have written`, async () => {
+    let posts = 0, prompts = 0;
+    const saved = { id: "D", buttons: [{ id: "run", write: false }, { id: "read", write: false }], workflows: { run: {} } };
+    const action = actionUnit(saved, async (_endpoint, body) => {
+      posts += 1;
+      if (body.button === "read") return { ok: true, output: "unaffected", data: [] };
+      if (body.button) return flow({ next: confirmation });
+      assert.equal(body.confirm, decision);
+      throw new Error("continuation disconnected");
+    }, async () => { prompts += 1; return decision; });
+    await assert.rejects(action.runButton({ button: "run" }), decision ? /状态未知/ : /continuation disconnected/);
+    assert.equal(action.uncertainActions.size, decision ? 1 : 0);
+    assert.equal(posts, 2);
+    assert.equal(await action.runButton({ button: "read" }), "unaffected");
+    if (decision) {
+      await assert.rejects(action.runButton({ button: "run" }), /状态未知/);
+      assert.equal(posts, 3);
+      assert.equal(prompts, 1);
+    } else {
+      await assert.rejects(action.runButton({ button: "run" }), /continuation disconnected/);
+      assert.equal(posts, 5);
+      assert.equal(prompts, 2);
+    }
+  });
+}
+
+test("1120 a read continuation before any write does not lock a workflow", async () => {
+  let posts = 0;
+  const action = actionUnit({ id: "D", buttons: [{ id: "run", write: false }], workflows: { run: {} } }, async (_endpoint, body) => {
+    posts += 1;
+    if (body.button) return flow({ next: { type: "continue", cursor: "read-cursor" } });
+    throw new Error("read disconnected");
+  });
+  await assert.rejects(action.runButton({ button: "run" }), /read disconnected/);
+  await assert.rejects(action.runButton({ button: "run" }), /read disconnected/);
+  assert.equal(posts, 4);
+  assert.equal(action.uncertainActions.size, 0);
+});
+
+test("1120 a flow that already wrote remains protected after a later interruption", async () => {
+  let posts = 0;
+  const action = actionUnit({ id: "D", buttons: [{ id: "run", write: false }], workflows: { run: {} } }, async () => {
+    posts += 1;
+    if (posts === 1) return flow({ next: confirmation });
+    if (posts === 2) return flow({ status: "success", next: { type: "continue", cursor: "later-read" } });
+    throw new Error("later read disconnected");
+  });
+  await assert.rejects(action.runButton({ button: "run" }), /状态未知/);
+  await assert.rejects(action.runButton({ button: "run" }), /状态未知/);
+  assert.equal(posts, 3);
+});
+
+test("1120 cancelling the original write confirmation sends nothing and allows later use", async () => {
+  let decision = false, posts = 0;
+  const action = actionUnit({ id: "D", buttons: [{ id: "write", write: true }] }, async () => {
+    posts += 1;
+    return { ok: true, output: "written", data: [] };
+  }, async () => decision);
+  await assert.rejects(action.runButton({ button: "write" }), /已取消/);
+  assert.equal(posts, 0);
+  assert.equal(action.uncertainActions.size, 0);
+  decision = true;
+  assert.equal(await action.runButton({ button: "write" }), "written");
+  assert.equal(posts, 1);
+});
+
+test("1120 flow cursor duplicate protection remains after write confirmation", async () => {
+  let posts = 0, prompts = 0;
+  const action = actionUnit({ id: "D", buttons: [{ id: "run", write: false }], workflows: { run: {} } }, async () => {
+    posts += 1;
+    return flow({ next: confirmation });
+  }, async () => { prompts += 1; return true; });
+  await assert.rejects(action.runButton({ button: "run" }), /重复/);
+  assert.equal(posts, 2);
+  assert.equal(prompts, 1);
+  await assert.rejects(action.runButton({ button: "run" }), /状态未知/);
+  assert.equal(posts, 2);
+});
+
+test("1120 step sort preview preserves array priority, field, direction and safe text", () => {
+  const { renderPreview, nodes } = presentation();
+  const sort = [{ field: "quote", direction: "asc" }, { field: "<eta>", direction: "desc" }];
+  renderPreview({ manifest: { workflows: { run: { steps: [{ alias: "B", app_id: "target", action_id: "query", write: false, sort }] } } } });
+  const root = nodes.get("save-preview");
+  const text = root.textContent;
+  const first = "排序优先级 1 · field: quote · direction: asc";
+  const second = "排序优先级 2 · field: <eta> · direction: desc";
+  assert.ok(text.includes(first));
+  assert.ok(text.includes(second));
+  assert.ok(text.indexOf(first) < text.indexOf(second));
+  assert.equal(root.all().some((node) => node.tag === "eta"), false);
+  assert.deepEqual(sort.map((rule) => rule.field), ["quote", "<eta>"]);
+});
+
+test("1124 confirmation body is named and focusable with title and buttons outside", () => {
+  const html = readFileSync(new URL("index.html", viewDir), "utf8");
+  const match = html.match(/<div([^>]*class="wb-run-confirm"[^>]*)>([\s\S]*?)<\/div>/);
+  assert.ok(match);
+  assert.match(match[1], /id="confirm-body"/);
+  assert.match(match[1], /tabindex="0"/);
+  assert.match(match[1], /role="region"/);
+  assert.match(match[1], /aria-label="[^"]+"/);
+  for (const id of ["confirm-text", "confirm-action", "confirm-args"]) assert.ok(match[2].includes(`id="${id}"`));
+  assert.doesNotMatch(match[2], /<h2|<button|tabindex/);
+  assert.ok(html.indexOf('id="confirm-title"') < match.index);
+  assert.ok(html.indexOf('id="confirm-cancel"') > match.index + match[0].length);
+  assert.ok(html.indexOf('id="confirm-ok"') > match.index + match[0].length);
+});
+
+test("1124 Tab and Shift Tab cycle body, cancel and confirm in both directions", async () => {
+  const { confirmAction, nodes, document } = presentation();
+  const previous = nodes.get("save-preview");
+  previous.focus();
+  const pending = confirmAction("确认？", "预约", { id: "example" });
+  const dialog = nodes.get("confirm");
+  assert.equal(document.activeElement, nodes.get("confirm-cancel"));
+  for (const [shiftKey, expected] of [
+    [false, "confirm-ok"], [false, "confirm-body"], [false, "confirm-cancel"],
+    [true, "confirm-body"], [true, "confirm-ok"], [true, "confirm-cancel"],
+  ]) {
+    let prevented = false;
+    dialog.onkeydown({ key: "Tab", shiftKey, preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.equal(document.activeElement, nodes.get(expected));
+  }
+  nodes.get("confirm-cancel").onclick();
+  assert.equal(await pending, false);
+  assert.equal(document.activeElement, previous);
+});
+
+test("1124 long confirmation retains native scrolling keys and resets scroll on every opening", async () => {
+  const { confirmAction, nodes, document } = presentation();
+  const body = nodes.get("confirm-body");
+  const dialog = nodes.get("confirm");
+  const description = "说明".repeat(99);
+  const args = { rows: Array.from({ length: 100 }, (_, index) => `example-${index}`), end: "END-OF-PARAMETERS" };
+  assert.equal(description.length, 198);
+  for (let opening = 0; opening < 2; opening += 1) {
+    body.scrollTop = 700;
+    body.scrollLeft = 30;
+    const pending = confirmAction(description, "实际动作", args);
+    assert.equal(body.scrollTop, 0);
+    assert.equal(body.scrollLeft, 0);
+    assert.equal(nodes.get("confirm-text").textContent, description);
+    assert.match(nodes.get("confirm-args").textContent, /END-OF-PARAMETERS/);
+    body.focus();
+    body.scrollTop = 120;
+    for (const key of ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " ", "Enter"]) {
+      let prevented = false;
+      dialog.onkeydown({ key, preventDefault() { prevented = true; } });
+      assert.equal(prevented, false, `${key} should retain browser behavior`);
+      assert.equal(document.activeElement, body);
+      assert.equal(body.scrollTop, 120);
+    }
+    nodes.get("confirm-cancel").onclick();
+    assert.equal(await pending, false);
+  }
+});
+
+test("1124 Escape and repeated confirmation events settle once and restore focus", async () => {
+  for (const accept of [false, true]) {
+    const { confirmAction, nodes, document } = presentation();
+    const previous = nodes.get("save-preview");
+    previous.focus();
+    const pending = confirmAction("说明", "实际动作", {});
+    const dialog = nodes.get("confirm");
+    const cancel = nodes.get("confirm-cancel").onclick;
+    const confirm = nodes.get("confirm-ok").onclick;
+    if (accept) confirm();
+    else {
+      nodes.get("confirm-body").focus();
+      let prevented = false;
+      dialog.onkeydown({ key: "Escape", preventDefault() { prevented = true; } });
+      assert.equal(prevented, true);
+    }
+    cancel();
+    confirm();
+    assert.equal(await pending, accept);
+    assert.equal(document.activeElement, previous);
+    assert.equal(dialog.onkeydown, null);
+    assert.equal(nodes.get("confirm-cancel").onclick, null);
+    assert.equal(nodes.get("confirm-ok").onclick, null);
+  }
+});
+
+// Exercise only the generated sandbox runtime, without loading the host app.
+function sandboxRuntime() {
+  const app = readFileSync(new URL("app.js", viewDir), "utf8");
+  const frame = {};
+  vm.runInNewContext(app.slice(app.indexOf("function json("), app.indexOf("function reply(")) + '\nrender("", []);', {
+    frame, generation: 0, CHANNEL: "haulbot-app",
+  });
+  const script = frame.srcdoc.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const sent = [], frames = [], observers = [];
+  const documentEvents = new Map(), windowEvents = new Map();
+  const body = {}, root = {};
+  let active = body, focused = true;
+  const document = {
+    body, documentElement: root,
+    get activeElement() { return active; },
+    hasFocus: () => focused,
+    addEventListener: (name, handler) => documentEvents.set(name, handler),
+  };
+  const parent = { postMessage: (message) => sent.push(message) };
+  const window = { addEventListener: (name, handler) => windowEvents.set(name, handler) };
+  vm.runInNewContext(script, {
+    window, document, parent,
+    requestAnimationFrame: (handler) => frames.push(handler),
+    MutationObserver: class {
+      constructor(handler) { this.handler = handler; observers.push(this); }
+      observe() { this.active = true; }
+      disconnect() { this.active = false; }
+    },
+  });
+  return {
+    window, sent, document,
+    button() {
+      const node = {
+        isConnected: true, disabled: false, visible: true, inert: false, calls: 0,
+        getClientRects() { return this.visible ? [{}] : []; },
+        matches() { return this.disabled; },
+        closest() { return this.inert ? {} : null; },
+        focus() {
+          if (this.disabled || !this.isConnected) return;
+          this.calls += 1; active = this;
+          documentEvents.get("focusin")({ target: this });
+        },
+      };
+      return node;
+    },
+    returnToBody() { active = body; },
+    pointerOnBody() { documentEvents.get("pointerdown")(); active = body; },
+    blur() { focused = false; windowEvents.get("blur")(); },
+    mutate() { for (const observer of observers) if (observer.active) observer.handler(); },
+    flushFrames() { while (frames.length) frames.shift()(); },
+    deliver(type, id, fields = {}, source = parent) {
+      windowEvents.get("message")({ source, data: { channel: "haulbot-app", generation: 1, type, id, ...fields } });
+    },
+  };
+}
+
+for (const exit of ["Escape", "cancel", "confirm"]) {
+  test(`1126 ${exit} closes once and requests return to the recorded inner trigger`, async () => {
+    const view = presentation();
+    const previous = view.nodes.get("page");
+    previous.focus();
+    let returns = 0;
+    const pending = view.confirmAction("说明", "动作", {}, (origin) => { assert.equal(origin, previous); returns += 1; origin.focus(); });
+    const cancel = view.nodes.get("confirm-cancel").onclick;
+    const confirm = view.nodes.get("confirm-ok").onclick;
+    if (exit === "Escape") view.nodes.get("confirm").onkeydown({ key: "Escape", preventDefault() {} });
+    else if (exit === "cancel") cancel();
+    else confirm();
+    cancel(); confirm();
+    assert.equal(await pending, exit === "confirm");
+    assert.equal(returns, 1);
+    assert.equal(view.document.activeElement, previous);
+
+    const runtime = sandboxRuntime();
+    const trigger = runtime.button();
+    trigger.focus();
+    const result = runtime.window.haulbot.run("run", {}).catch((error) => error.message);
+    runtime.returnToBody();
+    runtime.deliver("focus", 1);
+    assert.equal(runtime.document.activeElement, trigger);
+    runtime.deliver("result", 1, { ok: exit === "confirm", result: "receipt", error: "cancelled" });
+    await result;
+    runtime.flushFrames();
+    assert.equal(runtime.document.activeElement, trigger);
+    assert.equal(runtime.sent.length, 1);
+    if (exit === "Escape") {
+      const reopened = runtime.window.haulbot.run("run", {});
+      assert.equal(runtime.sent.at(-1).id, 2);
+      runtime.deliver("result", 2, { ok: true, result: "reopened" });
+      assert.equal(await reopened, "reopened");
+    }
+  });
+}
+
+test("1126 disabled trigger restores after asynchronous reply handlers reenable it", async () => {
+  for (const delayed of [false, true]) {
+    const runtime = sandboxRuntime();
+    const trigger = runtime.button();
+    trigger.focus();
+    trigger.disabled = true;
+    runtime.returnToBody();
+    const pending = runtime.window.haulbot.run("run", {}).finally(() => { if (!delayed) trigger.disabled = false; });
+    runtime.deliver("focus", 1);
+    assert.equal(runtime.document.activeElement, runtime.document.body);
+    runtime.deliver("result", 1, { ok: true, result: "receipt" });
+    await pending;
+    runtime.flushFrames();
+    if (delayed) {
+      assert.equal(runtime.document.activeElement, runtime.document.body);
+      trigger.disabled = false;
+    }
+    runtime.mutate(); runtime.flushFrames();
+    assert.equal(runtime.document.activeElement, trigger);
+    assert.equal(runtime.sent.length, 1);
+  }
+});
+
+test("1126 removed, hidden or inert trigger never restores or resends", async () => {
+  for (const unavailable of ["removed", "hidden", "inert"]) {
+    const runtime = sandboxRuntime(), trigger = runtime.button();
+    trigger.focus();
+    const pending = runtime.window.haulbot.run("run", {});
+    runtime.returnToBody();
+    if (unavailable === "removed") trigger.isConnected = false;
+    if (unavailable === "hidden") trigger.visible = false;
+    if (unavailable === "inert") trigger.inert = true;
+    runtime.deliver("focus", 1);
+    runtime.deliver("result", 1, { ok: true });
+    await pending;
+    runtime.flushFrames();
+    assert.equal(trigger.calls, 1);
+    assert.equal(runtime.sent.length, 1);
+  }
+});
+
+test("1126 late replies do not steal a new focus, background click or departed page", async () => {
+  for (const change of ["new-focus", "pointer", "blur"]) {
+    const runtime = sandboxRuntime(), trigger = runtime.button(), other = runtime.button();
+    trigger.focus();
+    const pending = runtime.window.haulbot.run("run", {});
+    runtime.returnToBody(); runtime.deliver("focus", 1);
+    if (change === "new-focus") other.focus();
+    if (change === "pointer") runtime.pointerOnBody();
+    if (change === "blur") runtime.blur();
+    const expected = runtime.document.activeElement, calls = trigger.calls;
+    runtime.deliver("result", 1, { ok: true });
+    await pending;
+    runtime.flushFrames();
+    runtime.deliver("focus", 1);
+    assert.equal(runtime.document.activeElement, expected);
+    assert.equal(trigger.calls, calls);
+  }
+});
+
+test("1126 outdated calls, generations and non-parent messages cannot reclaim focus", async () => {
+  const runtime = sandboxRuntime(), first = runtime.button(), second = runtime.button();
+  first.focus();
+  const old = runtime.window.haulbot.run("run", {});
+  second.focus();
+  const current = runtime.window.haulbot.run("run", {});
+  runtime.returnToBody();
+  runtime.deliver("focus", 2, {}, {});
+  runtime.deliver("focus", 2, { generation: 0 });
+  runtime.deliver("focus", 1);
+  assert.equal(runtime.document.activeElement, runtime.document.body);
+  runtime.deliver("focus", 2);
+  assert.equal(runtime.document.activeElement, second);
+  runtime.deliver("result", 1, { ok: true });
+  await old;
+  runtime.deliver("result", 2, { ok: true });
+  await current;
+  runtime.flushFrames();
+  assert.equal(runtime.document.activeElement, second);
+  assert.equal(first.calls, 1);
+  assert.equal(runtime.sent.length, 2);
+});
+
+test("1126 host return callbacks ignore switched pages and preserve new outer focus", async () => {
+  let restore;
+  const action = actionUnit({ id: "D", buttons: [{ id: "write", write: true }] }, async () => { throw new Error("must not send"); },
+    async (_text, _action, _args, callback) => { restore = callback; return false; });
+  await assert.rejects(action.runButton({ id: 1, button: "write" }), /已取消/);
+  let focused = 0;
+  const origin = { focus() { focused += 1; } };
+  action.generation = 1;
+  restore(origin);
+  action.generation = 0; action.instance = "other-app";
+  restore(origin);
+  assert.equal(focused, 0);
+  action.instance = "D";
+  const messages = [];
+  action.reply = (message) => messages.push(message);
+  restore(action.frame);
+  assert.deepEqual(JSON.parse(JSON.stringify(messages)), [{ type: "focus", id: 1 }]);
+  const view = presentation();
+  view.nodes.get("page").focus();
+  let returns = 0;
+  const pending = view.confirmAction("说明", "动作", {}, () => { returns += 1; });
+  const other = view.nodes.get("save-preview");
+  other.focus();
+  view.nodes.get("confirm-cancel").onclick();
+  assert.equal(await pending, false);
+  assert.equal(returns, 0);
+  assert.equal(view.document.activeElement, other);
 });
