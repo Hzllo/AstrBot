@@ -688,16 +688,6 @@ class EmployeeConnection:
             raise WorkerError("Employee binding changed.", code="ACCOUNT_CHANGED")
         return identity
 
-    async def cli_execute(self, turn, args: dict) -> dict:
-        """Forward official argv/stdin once, discarding results from stale identities."""
-        identity = await self.cli_identity(turn)
-        if self._closed or not turn.current():
-            raise WorkerError("Owner session expired.", code="AUTH_REQUIRED")
-        result = await self.worker.request("feishu.cli", args, timeout=180)
-        if identity != await self.cli_identity(turn):
-            raise WorkerError("Employee binding changed.", code="ACCOUNT_CHANGED")
-        return result
-
     async def close(self):
         """Stop the plugin-owned connection, retaining official CLI credentials."""
         if self._closed:

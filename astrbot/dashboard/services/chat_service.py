@@ -1615,16 +1615,8 @@ class ChatService:
 
         message_id = str(uuid.uuid4())
         turn_id = post_data.get("_turn_id") or new_event_id()
-        if (
-            feishu_turn is not None
-            and chatui_origin
-            and ui_interaction is None
-            and not post_data.get("_skip_user_history")
-            and not post_data.get("_turn_id")
-        ):
+        if feishu_turn is not None:
             feishu_turn = feishu_turn.bind(webchat_conv_id, message_id)
-        else:
-            feishu_turn = None
         skip_user_history = bool(post_data.get("_skip_user_history"))
         saved_user_record = None
 

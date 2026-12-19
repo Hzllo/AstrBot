@@ -190,7 +190,6 @@ class _FeishuTurn:
     def __init__(self, service, session: tuple, generation: int):
         self._service, self._session, self._generation = service, session, generation
         self.conversation = self.turn_id = ""
-        self.created = time.monotonic()
 
     def __repr__(self):
         return "<private owner turn>"
@@ -198,16 +197,11 @@ class _FeishuTurn:
     def __reduce__(self):
         raise TypeError("Owner turn handles cannot be serialized.")
 
-    @property
-    def session_epoch(self) -> str:
-        return self._session[0]
-
     def current(self) -> bool:
         return (
             self._service._identity_generation == self._generation
-            and self._service._feishu_session == self._session
+            and self._service._feishu_session in (None, self._session)
             and self._session[2] > time.time()
-            and time.monotonic() - self.created < 300
         )
 
     def bind(self, conversation: str, turn_id: str):
@@ -238,8 +232,9 @@ class AuthService:
         self._identity_generation = 0
         self._feishu_session: tuple | None = None
 
-    def feishu_turn(self, verified_claims: dict):
+    async def feishu_turn(self, verified_claims: dict):
         """Capture a route-verified JWT without passing claims to the Agent."""
+        generation = self._identity_generation
         session = (
             verified_claims.get("sid"),
             verified_claims.get("username"),
@@ -247,11 +242,23 @@ class AuthService:
         )
         if (
             not session[0]
-            or session != self._feishu_session
+            or not isinstance(session[2], (int, float))
             or session[2] <= time.time()
         ):
             return None
-        return _FeishuTurn(self, session, self._identity_generation)
+        if self._feishu_session is None:
+            # A restarted Core has no in-memory login. Never revive a revoked one.
+            if generation or session[1] != self.config["dashboard"]["username"]:
+                return None
+            snapshot = await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None)
+            if verified_claims.get("auth_source") == "tms":
+                user_id = verified_claims.get("tms_user_id")
+                if not user_id or not isinstance(snapshot, dict) or snapshot.get("userId") != user_id:
+                    return None
+            elif snapshot is not None or not is_local_login_enabled(self.config):
+                return None
+        turn = _FeishuTurn(self, session, generation)
+        return turn if turn.current() else None
 
     def _activate_feishu_session(self, token: str) -> None:
         claims = jwt.decode(

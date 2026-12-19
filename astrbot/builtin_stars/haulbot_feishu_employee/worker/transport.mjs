@@ -246,6 +246,18 @@ export class FeishuWorker {
     return { data };
   }
 
+  toolFailure(detail, processCode) {
+    const kind = initializationFailure(detail, processCode);
+    if (kind === "SOURCE_UNAVAILABLE" || /permission[ _-]denied/i.test(detail))
+      return fail("RESOURCE_DENIED", "Employee resource access denied");
+    if (kind === "AUTH_REQUIRED" || /9999166\d/.test(detail)) {
+      this.currentStatus = "unauthorized";
+      this.running = false;
+      return fail("AUTH_REQUIRED", "Employee authorization is unavailable");
+    }
+    return fail(processCode || "CLI_FAILED", "Employee CLI command failed");
+  }
+
   async cli(
     args,
     {
@@ -255,6 +267,7 @@ export class FeishuWorker {
       initialization = false,
       // Best-effort reads: a failure must not mark the employee unauthorized.
       keepStatus = false,
+      tool = false,
       raw = false,
       passthrough = false,
     } = {},
@@ -293,6 +306,7 @@ export class FeishuWorker {
           return { stdout: redactCliOutput(error.stdout), stderr: redactCliOutput(error.stderr), exit_code: error.exitCode };
         throw fail(error.code || "CLI_FAILED", "The CLI did not provide a complete process result");
       }
+      if (tool) throw this.toolFailure(detail, error.code);
       if (
         initialization &&
         initializationFailure(detail, error.code) !== "AUTH_REQUIRED"
@@ -329,9 +343,9 @@ export class FeishuWorker {
       throw fail("CLI_INVALID_JSON", "Feishu CLI returned invalid JSON");
     }
     if (result.ok === false) {
-      const code = initialization
-        ? initializationFailure(JSON.stringify(result.error || {}))
-        : "CLI_FAILED";
+      const detail = JSON.stringify(result.error || {});
+      if (tool) throw this.toolFailure(detail);
+      const code = initialization ? initializationFailure(detail) : "CLI_FAILED";
       if (code === "AUTH_REQUIRED" && !keepStatus) {
         this.currentStatus = "unauthorized";
         this.running = false;
@@ -594,6 +608,8 @@ export class FeishuWorker {
     this.account = account;
     this.state.set("binding", this.account);
     if (this.missingScopes.length) {
+      // Checking one tool's identity must not shut down an active listener.
+      if (!requireScopes && this.running) return this.status();
       this.running = false;
       this.currentStatus = "unauthorized";
       this.lastError = `Required employee permissions have not been granted: ${this.missingScopes.join(
@@ -684,15 +700,7 @@ export class FeishuWorker {
       );
     if (kind === "user" && !query.trim())
       return { items: [], has_more: false, page_token: "" };
-    await this.checkAccount({ requireScopes: false });
-    if (!this.account)
-      throw fail(
-        "AUTH_REQUIRED",
-        "Authorize the employee before searching targets",
-      );
-    const scope = kind === "group" ? "im:chat:read" : "contact:user:search";
-    if (!this.scope.includes(scope))
-      throw fail("MISSING_SCOPE", `Grant ${scope} to search employee targets`);
+    await this.toolAccount();
     let args;
     if (kind === "user")
       args = ["contact", "+search-user", "--query", query.trim()];
@@ -709,7 +717,7 @@ export class FeishuWorker {
     else args = ["im", "+chat-list", "--types", "group"];
     args.push("--as", "user", "--page-size", "30", "--format", "json");
     if (token) args.push("--page-token", token);
-    const result = await this.cli(args, { user: true });
+    const result = await this.cli(args, { user: true, tool: true });
     const data = result.data;
     const rows = kind === "group" ? data?.chats : data?.users;
     if (!Array.isArray(rows))
@@ -757,7 +765,8 @@ export class FeishuWorker {
 
   // Owner-requested chat tools: any chat the employee can see, not bot routes.
   async toolAccount() {
-    await this.checkAccount();
+    // The background bot's full scope set is not required by individual CLI calls.
+    await this.checkAccount({ requireScopes: false });
     if (!this.account)
       throw fail("AUTH_REQUIRED", "Authorize the employee before using chats");
   }
@@ -780,7 +789,7 @@ export class FeishuWorker {
     args.push("--page-size", String(limit), "--no-reactions");
     args.push("--format", "json");
     if (token) args.push("--page-token", token);
-    const { data } = await this.cli(args, { user: true });
+    const { data } = await this.cli(args, { user: true, tool: true });
     if (!Array.isArray(data?.messages))
       throw fail("CLI_INVALID_RESPONSE", "Feishu did not return chat messages");
     const items = data.messages
@@ -876,7 +885,7 @@ export class FeishuWorker {
               "--format",
               "json",
             ],
-            { user: true, input: payload.text },
+            { user: true, tool: true, input: payload.text },
           );
           const id = result.data?.message_id;
           if (!id)
@@ -1839,14 +1848,8 @@ export class FeishuWorker {
       case "initialization.collect":
         return collectInitializationPage(this, params);
       case "auth.status": {
-        if (this.authTask) return { ...this.status(), app_id: this.config?.app_id || null, binding: this.bindingStatus() };
-        try {
-          await this.checkAccount();
-          return { ...this.status(), app_id: this.config?.app_id || null, binding: this.bindingStatus() };
-        } catch (error) {
-          if (error.code !== "MISSING_SCOPE") throw error;
-          return { ...this.status(), app_id: this.config?.app_id || null, binding: this.bindingStatus() };
-        }
+        if (!this.authTask) await this.checkAccount({ requireScopes: false });
+        return { ...this.status(), app_id: this.config?.app_id || null, binding: this.bindingStatus() };
       }
       case "auth.start":
         return this.authorize(params);

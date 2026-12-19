@@ -749,7 +749,7 @@ test("removing A cancels only A while stale owners cannot send or complete B's w
   assert.equal(calls.filter((args) => args.includes("owned-B")).length, 1);
 });
 
-test("verified partial grants expose safe group and people search only with the required permission", async (t) => {
+test("verified partial grants defer group and people search permissions to the CLI", async (t) => {
   const s = await session(t, {
     scopes: "im:chat:read",
     groups: [
@@ -783,12 +783,6 @@ test("verified partial grants expose safe group and people search only with the 
     has_more: false,
     page_token: "",
   });
-  assert.equal(
-    (await s.request("targets.search", { kind: "user", query: "Alex" })).error
-      .code,
-    "MISSING_SCOPE",
-  );
-  await s.update({ scopes: "contact:user:search" });
   const people = await s.request("targets.search", {
     kind: "user",
     query: "Alex",

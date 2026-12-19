@@ -9,23 +9,21 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.provider import ProviderRequest
 from astrbot.api.web import error_response, json_response, request
 from astrbot.core.agent.message import TextPart
-from astrbot.core.platform.astr_message_event import is_local_chat_event
 from astrbot.core.platform.register import unregister_platform_adapters_by_module
 from astrbot.core.platform.sources.lark.shared_app import set_shared_app_provider
-from astrbot.core.platform.sources.webchat.webchat_event import WebChatMessageEvent
 
 from .adapter import TYPE, register_adapter
 from .connection import EmployeeConnection, normalize_bot_config
 from .worker_client import WorkerError
 
-WEBCHAT_ONLY = "该能力仅在本机 HaulBot 聊天中可用"
+SESSION_REQUIRED = "当前请求没有有效的 HaulBot 登录会话，请确认登录状态。"
 NOT_AUTHORIZED = "飞书员工账号未授权或授权已失效，请先在「连接飞书」中扫码授权后再试。"
 TOOL_ERRORS = {
     "AUTH_REQUIRED": NOT_AUTHORIZED,
     "IDENTITY_MISMATCH": NOT_AUTHORIZED,
     "ACCOUNT_CHANGED": NOT_AUTHORIZED,
     "NOT_CONFIGURED": NOT_AUTHORIZED,
-    "MISSING_SCOPE": "飞书员工账号缺少所需权限，请在「连接飞书」中重新扫码授权后再试。",
+    "RESOURCE_DENIED": "飞书拒绝了本次访问，请检查当前账号的操作权限及资源分享范围。",
     "INVALID_TARGET": "请只指定一个群（oc_ 开头）或一个联系人（ou_ 开头），可先用查人查群工具获取。",
     "INVALID_REQUEST": "参数无效：请检查查找类型、名称长度、条数（1-50）或翻页标记。",
     "INVALID_SEND": "消息内容不能为空，且不能超过长度上限。",
@@ -102,63 +100,43 @@ class Main(star.Star):
             )
 
     @staticmethod
-    def _local_chat(event: AstrMessageEvent) -> bool:
-        # Tools of a reserved plugin bypass per-bot plugin selection; limit them to
-        # input the owner typed in the local ChatUI, whatever the event's platform.
-        return (
-            is_local_chat_event(event)
-            and event.get_platform_name() != "haulbot_workbench"
-        )
-
-    @staticmethod
     def _cli_turn(event):
+        from astrbot.dashboard.services.auth_service import _FeishuTurn
+
         turn = event.get_extra("feishu_turn")
         if (
-            not isinstance(event, WebChatMessageEvent)
-            or not Main._local_chat(event)
-            or turn is None
-            or not callable(getattr(turn, "current", None))
+            not isinstance(turn, _FeishuTurn)
+            or not turn.turn_id
             or not turn.current()
             or turn.turn_id != event.message_obj.message_id
             or turn.conversation != event.get_extra("view_session_id")
         ):
-            raise ValueError(WEBCHAT_ONLY)
+            raise ValueError(SESSION_REQUIRED)
         return turn
 
     @filter.llm_tool(name="feishu_cli")
     async def feishu_cli(
         self, event: AstrMessageEvent, argv: list[str], stdin: str = ""
     ) -> str:
-        """以绑定员工身份直调随包飞书 CLI。先查同版官方帮助和技能，按本人请求选择参数；直接读取官方 stdout、stderr、exit_code 和业务结果。由官方 CLI 处理原生授权、权限与确认，不增加宿主确认步骤。指定应用使用原应用消息通路，不用员工兜底。仅本人本机聊天，失败或未知结果不自动重试、不切换通道。不能传 Shell、程序路径、凭据或覆盖独立配置。整理文档须说明来源及实际读取范围。文档缺权可在原员工连接页由本人重新扫码，仍需应用开通及资源分享。
+        """以已绑定员工身份调用随包飞书 CLI，按官方帮助和技能选择命令与参数。依据 stdout、stderr、exit_code 和官方业务回执判断结果，遵循官方授权与确认。指定应用使用原应用通路。失败或结果未知不自动重发。不要传 Shell、程序路径、凭据或覆盖独立配置。
 
         Args:
             argv(array[string]): 官方子命令参数数组，不含程序名或 Shell。
             stdin(string): 官方命令需要的内存文本输入，原样传入，不加换行。
         """
-        try:
-            turn = self._cli_turn(event)
-        except ValueError:
-            return WEBCHAT_ONLY
-        connection = getattr(self, "connection", None)
-        if connection is None or connection._closed:
-            return TOOL_ERRORS["WORKER_FAILED"]
-        try:
-            result = await connection.cli_execute(
-                turn, {"argv": argv, **({"stdin": stdin} if stdin else {})}
-            )
-            if self._cli_turn(event) is not turn:
-                raise ValueError("Owner turn changed.")
-            return json.dumps(result, ensure_ascii=False)
-        except asyncio.CancelledError:
-            raise
-        except (WorkerError, TimeoutError, OSError, ValueError):
-            return "飞书未返回可确认的结果，请核对官方状态；不要自动重试或更换通道。"
+        return await self._employee_tool(
+            event,
+            lambda connection: connection.worker.request(
+                "feishu.cli", {"argv": argv, **({"stdin": stdin} if stdin else {})}, timeout=180
+            ),
+            cli=True,
+        )
 
-    async def _employee_tool(self, event: AstrMessageEvent, call, *, send=False) -> str:
+    async def _employee_tool(self, event: AstrMessageEvent, call, *, send=False, cli=False) -> str:
         try:
             turn = self._cli_turn(event)
         except ValueError:
-            return WEBCHAT_ONLY
+            return SESSION_REQUIRED
         connection = getattr(self, "connection", None)
         if connection is None or connection._closed:
             return TOOL_ERRORS["WORKER_FAILED"]
@@ -173,17 +151,17 @@ class Main(star.Star):
                 raise WorkerError("Employee binding changed.", code="ACCOUNT_CHANGED")
             if self._cli_turn(event) is not turn:
                 raise ValueError("Owner turn changed.")
-        except WorkerError as exc:
+        except (WorkerError, TimeoutError, OSError, ValueError) as exc:
+            if cli:
+                return "飞书未返回可确认的结果，请核对官方状态；不要自动重试或更换通道。"
+            if not isinstance(exc, WorkerError):
+                return TOOL_ERRORS["DELIVERY_UNCERTAIN"] if send else TOOL_FAILED
             if send and (
                 exc.code in UNCERTAIN_SEND_CODES
                 or isinstance(exc.__cause__, (TimeoutError, ConnectionError))
             ):
                 return TOOL_ERRORS["DELIVERY_UNCERTAIN"]
             return TOOL_ERRORS.get(exc.code, TOOL_FAILED)
-        except TimeoutError:
-            return TOOL_ERRORS["DELIVERY_UNCERTAIN"] if send else TOOL_FAILED
-        except (ValueError, OSError):
-            return TOOL_ERRORS["DELIVERY_UNCERTAIN"] if send else TOOL_FAILED
         if send and not (isinstance(result, dict) and result.get("message_id")):
             return TOOL_ERRORS["DELIVERY_UNCERTAIN"]
         return json.dumps(result, ensure_ascii=False)
@@ -238,15 +216,13 @@ class Main(star.Star):
     async def feishu_send_message(
         self, event: AstrMessageEvent, text: str, chat_id: str = "", user_id: str = ""
     ) -> str:
-        """以飞书员工本人身份给一个群或一个联系人发送一条文本消息。只有用户在当前对话里明确要求发送时才可调用，不要自行决定发送；一次只发给一个对象，不发附件。发送后必须在回复里告诉用户发给了谁、发了什么。
+        """按用户请求以飞书员工身份给一个群或一个联系人发送一条文本消息。
 
         Args:
             text(string): 要发送的文本内容。
             chat_id(string): 群聊 ID（oc_ 开头），与 user_id 二选一。
             user_id(string): 联系人 ID（ou_ 开头），与 chat_id 二选一。
         """
-        if not self._local_chat(event):
-            return WEBCHAT_ONLY
         # One user turn re-sending the same text to the same target is one message.
         key = hashlib.sha256(
             json.dumps(
@@ -293,14 +269,11 @@ class Main(star.Star):
     async def authorize(self):
         try:
             owner = None
-            if request.auth_via == "jwt" and request.client_host in {
-                "127.0.0.1",
-                "::1",
-            }:
+            if request.auth_via == "jwt":
                 from astrbot.dashboard.api.auth import _decode_dashboard_session
 
                 host_request = request._request
-                owner = host_request.app.state.services.auth.feishu_turn(
+                owner = await host_request.app.state.services.auth.feishu_turn(
                     _decode_dashboard_session(host_request)
                 )
             return json_response(

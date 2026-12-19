@@ -209,6 +209,7 @@ async def get_chat_view(
 async def run_chat_view_action(
     view_id: str,
     payload: ViewActionRequest,
+    request: Request,
     auth: AuthContext = Depends(require_chat_scope),
     service: ChatService = Depends(get_service),
 ):
@@ -254,6 +255,7 @@ async def run_chat_view_action(
                 ui_interaction=interaction,
                 ui_plugin_module=record["module"],
                 chatui_origin=auth.via == "jwt",
+                feishu_turn=await _feishu_turn(request, auth.via == "jwt"),
             )
         except BaseException:
             await asyncio.to_thread(
@@ -377,6 +379,14 @@ def _file_response(file_path: str, mimetype: str | None):
     return FileResponse(file_path)
 
 
+async def _feishu_turn(request: Request, dashboard_session: bool):
+    if dashboard_session:
+        return await request.app.state.services.auth.feishu_turn(
+            _decode_dashboard_session(request)
+        )
+    return None
+
+
 async def _send_chat(
     *,
     request: Request,
@@ -394,13 +404,7 @@ async def _send_chat(
             username,
             post_data,
             chatui_origin=chatui_origin,
-            feishu_turn=request.app.state.services.auth.feishu_turn(
-                _decode_dashboard_session(request)
-            )
-            if chatui_origin
-            and request.client
-            and request.client.host in {"127.0.0.1", "::1"}
-            else None,
+            feishu_turn=await _feishu_turn(request, chatui_origin),
         )
     except ChatServiceError as exc:
         return JSONResponse(error(str(exc)))

@@ -53,6 +53,80 @@ async function fixture(options = {}) {
   return s;
 }
 
+test("employee tools use the official command with partial scopes and keep identity checks", async () => {
+  const s = await fixture();
+  s.scopes = ["im:message"];
+  const status = await s.worker.dispatch("auth.status");
+  assert.equal(status.binding.open_id, s.open_id);
+  assert.ok(status.missing_scopes.includes("contact:user:search"));
+  s.execute = () => ({ stdout: JSON.stringify({ ok: true, identity: "user",
+    data: { chats: [], users: [], messages: [], message_id: "om_fixture" } }) });
+  Object.assign(s.worker.state, { outbound() {}, queueSend() {}, sent() {} });
+  const calls = [
+    ["targets.search", { kind: "group", query: "Team" }],
+    ["targets.search", { kind: "user", query: "Alex" }],
+    ["tool.messages", { chat_id: "oc_fixture" }],
+    ["tool.send", { chat_id: "oc_fixture", text: "Fixture", idempotency_key: "fixture" }],
+  ];
+  for (const [method, params] of calls) await s.worker.dispatch(method, params);
+  assert.deepEqual(s.executions().map(({ argv }) => argv[1]),
+    ["+chat-search", "+search-user", "+chat-messages-list", "+messages-send"]);
+  await assert.rejects(s.worker.checkAccount(), { code: "MISSING_SCOPE" });
+  s.execute = () => ({ stdout: JSON.stringify({ ok: false, error: { message: "permission denied" } }) });
+  await assert.rejects(s.worker.dispatch("tool.messages", { chat_id: "oc_fixture" }), { code: "RESOURCE_DENIED" });
+  s.available = false;
+  for (const [method, params] of calls)
+    await assert.rejects(s.worker.dispatch(method, params), { code: "AUTH_REQUIRED" });
+  assert.equal(s.executions().length, 5);
+});
+
+test("employee tools keep a live listener during status checks and reads without send permission", async () => {
+  const s = await fixture();
+  s.worker.running = true;
+  s.worker.currentStatus = "running";
+  s.scopes = s.scopes.filter((scope) => scope !== "im:message.send_as_user");
+  s.execute = () => ({ stdout: JSON.stringify({ ok: true, identity: "user", data: { messages: [] } }) });
+  const before = await s.worker.dispatch("auth.status");
+  assert.equal(before.status, "running");
+  assert.deepEqual(before.missing_scopes, ["im:message.send_as_user"]);
+  assert.deepEqual((await s.worker.dispatch("tool.messages", { chat_id: "oc_fixture" })).items, []);
+  assert.equal(s.worker.running, true);
+  const after = await s.worker.dispatch("auth.status");
+  assert.equal(after.status, "running");
+  assert.deepEqual(after.binding, before.binding);
+  assert.equal(s.executions().length, 1);
+});
+
+test("employee tools isolate resource denial but stop a listener on expired credentials", async () => {
+  for (const [detail, code] of [
+    ["permission denied", "RESOURCE_DENIED"],
+    ["Unauthorized: permission denied for this resource", "RESOURCE_DENIED"],
+    ['{"error":{"subtype":"permission_denied","message":"unauthorized"}}', "RESOURCE_DENIED"],
+    ["user access token expired", "AUTH_REQUIRED"],
+  ]) {
+    const s = await fixture();
+    s.worker.running = true;
+    s.worker.currentStatus = "running";
+    const before = await s.worker.dispatch("auth.status");
+    s.execute = () => { throw Object.assign(new Error("failed"), {
+      code: "PROCESS_EXIT", exitCode: 1, stderr: detail + " PRIVATE_FIXTURE",
+    }); };
+    await assert.rejects(s.worker.dispatch("tool.messages", { chat_id: "oc_fixture" }),
+      (err) => err.code === code && !err.message.includes("PRIVATE_FIXTURE"));
+    assert.equal(s.executions().length, 1);
+    assert.equal(s.worker.running, code === "RESOURCE_DENIED");
+    if (code === "AUTH_REQUIRED") {
+      assert.equal(s.worker.status().status, "unauthorized");
+      s.available = false;
+      assert.equal((await s.worker.dispatch("auth.status")).binding, null);
+    } else {
+      const after = await s.worker.dispatch("auth.status");
+      assert.equal(after.status, "running");
+      assert.deepEqual(after.binding, before.binding);
+    }
+  }
+});
+
 test("direct CLI uses only argv/stdin, the fixed program, private profile and employee identity", async () => {
   const s = await fixture();
   const argv = ["im", "+messages-send", "--chat-id", "oc_fixture", "--text", "-", "--idempotency-key", "fixture"];

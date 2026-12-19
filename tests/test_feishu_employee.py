@@ -1356,9 +1356,18 @@ def webchat_event(payload):
     return WebChatAdapter.create_event(adapter, message)
 
 
+def owner_event(**payload):
+    from astrbot.dashboard.services.auth_service import AuthService, _FeishuTurn
+
+    service = AuthService(None, {})
+    service._feishu_session = ("fixture", "owner", 4102444800)
+    turn = _FeishuTurn(service, service._feishu_session, 0).bind("cid", "turn")
+    return webchat_event({"_feishu_turn": turn, **payload})
+
+
 @pytest.mark.asyncio
-async def test_feishu_tools_run_only_in_local_chat(adapter):
-    from astrbot.builtin_stars.haulbot_feishu_employee.main import Main
+async def test_feishu_tools_require_verified_turn_not_channel(adapter):
+    from astrbot.builtin_stars.haulbot_feishu_employee.main import Main, SESSION_REQUIRED
     from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
     from astrbot.core.platform.message_session import MessageSession
     from astrbot.core.platform.platform_metadata import PlatformMetadata
@@ -1368,17 +1377,20 @@ async def test_feishu_tools_run_only_in_local_chat(adapter):
     adapter.connection.ensure_started = AsyncMock()
     worker = adapter.connection.worker.request
     calls = (
+        lambda event: plugin.feishu_cli(event, ["--help"]),
         lambda event: plugin.feishu_search_targets(event, "group", "Ops"),
         lambda event: plugin.feishu_read_messages(event, chat_id="oc_chat"),
         lambda event: plugin.feishu_send_message(event, "hi", user_id="ou_x"),
     )
-    chatui = webchat_event({"_chatui_origin": True})
+    chatui = owner_event(_chatui_origin=True)
     group = "研发群:GroupMessage:tenant/ou_self/oc_group/"
     rejected = [
         # Messages arriving from Feishu, whatever platform name they carry.
         tool_event("feishu_employee"),
         tool_event("lark"),
         tool_event("webchat"),
+        tool_event("webchat", True),
+        webchat_event({"_chatui_origin": True}),
         # API-key callers of the WebChat queue.
         webchat_event({"_chatui_origin": False}),
         webchat_event({}),
@@ -1399,16 +1411,12 @@ async def test_feishu_tools_run_only_in_local_chat(adapter):
     ]
     for event in rejected:
         for call in calls:
-            assert await call(event) == "该能力仅在本机 HaulBot 聊天中可用"
+            assert await call(event) == SESSION_REQUIRED
     worker.assert_not_awaited()
 
-    main_session = webchat_event(
-        {
-            "_chatui_origin": True,
-            "_bot_umo": "研发群:FriendMessage:研发群!owner!sid",
-        }
-    )
-    existing = webchat_event({"_chatui_origin": True, "_bot_umo": group})
+    adapter.connection.cli_identity = AsyncMock(return_value={"version": "v1"})
+    main_session = owner_event(_bot_umo="研发群:FriendMessage:研发群!owner!sid")
+    existing = owner_event(_bot_umo=group)
     assert existing.unified_msg_origin == group
     assert existing.get_message_type().value == "GroupMessage"
     worker.return_value = {"message_id": "om_1", "sent_at": "now"}
@@ -1416,14 +1424,14 @@ async def test_feishu_tools_run_only_in_local_chat(adapter):
         assert json.loads(
             await plugin.feishu_send_message(event, "hi", user_id="ou_x")
         ) == {"message_id": "om_1", "sent_at": "now"}
-    await plugin.feishu_send_message(tool_event("webchat", True), "hi", user_id="ou_x")
-    await plugin.feishu_send_message(tool_event("webchat", True), "hi", user_id="ou_x")
+    await plugin.feishu_send_message(chatui, "hi", user_id="ou_x")
+    await plugin.feishu_send_message(chatui, "hi", user_id="ou_x")
     first, second = (call.args for call in worker.await_args_list[-2:])
     assert first[0] == "tool.send" and first == second
     assert first[1]["idempotency_key"] and first[1]["text"] == "hi"
 
     await plugin.feishu_read_messages(
-        tool_event("webchat", True), chat_id="oc_c", limit=5
+        chatui, chat_id="oc_c", limit=5
     )
     assert worker.await_args.args == (
         "tool.messages",
@@ -1431,11 +1439,11 @@ async def test_feishu_tools_run_only_in_local_chat(adapter):
     )
     worker.side_effect = WorkerError("expired", code="AUTH_REQUIRED")
     assert "未授权" in await plugin.feishu_search_targets(
-        tool_event("webchat", True), "user", "Alex"
+        chatui, "user", "Alex"
     )
     adapter.connection._closed = True
     assert "连接不可用" in await plugin.feishu_read_messages(
-        tool_event("webchat", True), chat_id="oc_c"
+        chatui, chat_id="oc_c"
     )
 
 
@@ -1451,7 +1459,8 @@ async def test_feishu_send_reports_uncertain_delivery(adapter):
     plugin.connection = adapter.connection
     adapter.connection.ensure_started = AsyncMock()
     worker = adapter.connection.worker.request
-    event = tool_event("webchat", True)
+    adapter.connection.cli_identity = AsyncMock(return_value={"version": "v1"})
+    event = owner_event()
     uncertain = TOOL_ERRORS["DELIVERY_UNCERTAIN"]
     timed_out = WorkerError("timed out", code="WORKER_FAILED")
     timed_out.__cause__ = TimeoutError()
