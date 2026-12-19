@@ -19,6 +19,12 @@ from astrbot.core.astr_agent_runtime.tools.message_tools import (
 )
 from astrbot.core.conversation_mgr import ConversationManager
 from astrbot.core.llm_error_messages import LLM_ERROR_MESSAGE_EXTRA_KEY
+from astrbot.core.memory.agent import (
+    admit_memory,
+    apply_memory,
+    check_memory,
+    pin_memory_owner,
+)
 from astrbot.core.pipeline.context_utils import call_event_hook
 from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.platform.message_type import MessageType
@@ -115,6 +121,7 @@ async def build_main_agent(
         An initialized runner with its request and provider, or None when the
         provider/input is unavailable, validation fails, or a hook stops the run.
     """
+    pin_memory_owner(event, plugin_context)
     # Resolve the model and prepare content before composing capabilities.
     provider = provider or await providers.select_chat_provider(event, plugin_context)
     if provider is None:
@@ -146,9 +153,6 @@ async def build_main_agent(
     # Add session context before capability instructions.
     await workspace.apply_workspace_instructions(event, req, plugin_context)
     await knowledge_base.apply_knowledge_base(event, req, plugin_context, config)
-    from astrbot.core.memory.agent import apply_memory
-
-    await apply_memory(event, req, plugin_context)
 
     # Session plugin filtering precedes builtins, which have their own settings.
     if req.func_tool is not None:
@@ -255,6 +259,8 @@ async def build_main_agent(
 
     from astrbot.core.astr_agent_runtime.execution import create_native_runner
 
+    await admit_memory(event, req, plugin_context, writer)
+    await apply_memory(event, req, plugin_context)
     agent_runner = await create_native_runner(
         plugin_context,
         provider,
@@ -264,6 +270,7 @@ async def build_main_agent(
         fallback_providers=fallbacks,
         writer=writer,
     )
+    check_memory(event, req, plugin_context, agent_runner.run_context.messages)
     return MainAgentBuildResult(
         agent_runner=agent_runner,
         provider_request=req,

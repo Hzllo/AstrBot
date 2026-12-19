@@ -26,6 +26,7 @@ function functions(relative, names, bindings) {
     )
     .map((statement) => statement.getText(ast))
     .join("\n");
+  bindings.session = "fixture-token";
   vm.createContext(bindings);
   vm.runInContext(
     ts.transpileModule(code, {

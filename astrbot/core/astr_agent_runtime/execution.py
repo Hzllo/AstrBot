@@ -12,6 +12,7 @@ from astrbot.core.agent.events import (
     RequestStarted,
     RuntimeErrorInfo,
     RuntimeTokenUsage,
+    ToolStarted,
     TurnUsage,
     UsageUpdated,
 )
@@ -58,6 +59,7 @@ async def create_native_runner(
     from astrbot.core.astr_agent_runtime.hooks import MainAgentHooks
     from astrbot.core.astr_agent_runtime.main_agent import providers
     from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
+    from astrbot.core.memory.agent import check_memory
     from astrbot.core.utils.astrbot_path import get_astrbot_system_tmp_path
     from astrbot.core.utils.llm_metadata import LLM_METADATAS
 
@@ -82,6 +84,7 @@ async def create_native_runner(
     ):
         compression_provider = provider
     context_observer = ConversationHistoryObserver(writer, request) if writer else None
+    check_memory(agent_context.event, request, context)
     await runner.reset(
         provider=provider,
         request=request,
@@ -144,6 +147,16 @@ async def execute_native_loop(
                     memory is not None
                     and event.get_extra("haulbot_memory_admitted") is True
                 ):
+                    if isinstance(payload, ToolStarted) and payload.name in {
+                        "haulbot_memory_search",
+                        "haulbot_memory_read",
+                    }:
+                        from astrbot.core.memory.agent import TURN_TOOL_CALLS_EXTRA
+
+                        calls = event.get_extra(TURN_TOOL_CALLS_EXTRA, set())
+                        event.set_extra(
+                            TURN_TOOL_CALLS_EXTRA, calls | {payload.call_id}
+                        )
                     try:
                         await memory.record_tool(memory_writer, payload)
                     except Exception as exc:

@@ -232,24 +232,24 @@ class LLMSummaryCompressor:
             total_tokens,
         )
 
-        # The latest user message is the active request. Keep its whole round
-        # exact even when the ratio is 0 or the ratio budget would otherwise
-        # summarize every round.
-        if messages and messages[-1].role == "user" and old_rounds:
+        # A trailing user or tool message still awaits the model. Keep the whole
+        # active round exact, including tool-call IDs needed for account checks.
+        active_request = bool(messages and messages[-1].role in {"user", "tool"})
+        if active_request and old_rounds:
             latest_old_round = old_rounds[-1]
             if latest_old_round and latest_old_round[-1] is messages[-1]:
                 old_rounds = old_rounds[:-1]
                 recent_rounds = [latest_old_round, *recent_rounds]
 
         if not old_rounds:
-            if recent_rounds and messages and messages[-1].role == "user":
+            if recent_rounds and active_request:
                 return messages
             old_rounds = message_rounds
             recent_rounds = []
 
         summary_contexts = [msg for rnd in old_rounds for msg in rnd]
         if not any(msg.role != "system" for msg in summary_contexts):
-            if recent_rounds and messages and messages[-1].role == "user":
+            if recent_rounds and active_request:
                 return messages
             old_rounds = message_rounds
             recent_rounds = []

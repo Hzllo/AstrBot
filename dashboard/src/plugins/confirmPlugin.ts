@@ -12,11 +12,8 @@ export default {
     vNode.appContext = app._context;
     render(vNode, mountNode);
 
-    const confirm = (options: ConfirmDialogOptions) => {
-      return new Promise<boolean>((resolve) => {
-        vNode.component?.exposed?.open(options).then(resolve); // ✅ 确保返回 `Promise<boolean>`
-      });
-    };
+    const confirm = (options: ConfirmDialogOptions): Promise<boolean> =>
+      vNode.component?.exposed?.open(options) ?? Promise.resolve(false);
 
     app.config.globalProperties.$confirm = confirm;
     app.provide("$confirm", confirm);

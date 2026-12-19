@@ -5,6 +5,9 @@ export type ConfirmDialogOptions = {
   message?: string
   cancelText?: string
   confirmText?: string
+  /** Vuetify theme color of the confirm button, such as "error" for deletions; none by default. */
+  color?: string
+  signal?: AbortSignal
 }
 
 export type ConfirmDialogHandler = (options: ConfirmDialogOptions) => Promise<boolean>
@@ -17,13 +20,15 @@ export function useConfirmDialog(): ConfirmDialogHandler | undefined {
 
 export async function askForConfirmation(
   message: string,
-  candidate?: ConfirmDialogCandidate
+  candidate?: ConfirmDialogCandidate,
+  options: Omit<ConfirmDialogOptions, 'message'> = {}
 ): Promise<boolean> {
+  if (options.signal?.aborted) return false
   const confirmDialog = candidate ?? undefined
 
   if (confirmDialog) {
     try {
-      return await confirmDialog({ message })
+      return await confirmDialog({ ...options, message })
     } catch {
       return false
     }

@@ -247,13 +247,17 @@ class TestContextManager:
         assert result[-1] is messages[-1]
 
     @pytest.mark.asyncio
-    async def test_llm_compressor_summarizes_single_long_round(self):
+    @pytest.mark.parametrize("system", [False, True])
+    @pytest.mark.parametrize("ratio", [0, 0.15])
+    async def test_llm_compressor_keeps_single_active_tool_round_exact(
+        self, system, ratio
+    ):
         from astrbot.core.agent.context.compressor import LLMSummaryCompressor
 
         provider = MockProvider()
         compressor = LLMSummaryCompressor(
             provider=provider,
-            keep_recent_ratio=0.15,
+            keep_recent_ratio=ratio,
             instruction_text="Summarize the whole trajectory.",
         )  # type: ignore[arg-type]
         messages = [
@@ -271,23 +275,13 @@ class TestContextManager:
             ),
             Message(role="tool", content="x" * 1000, tool_call_id="call_1"),
         ]
+        if system:
+            messages.insert(0, Message(role="system", content="System prompt"))
 
         result = await compressor(messages)
 
-        summary_contexts = provider.last_text_chat_kwargs["contexts"]
-        assert summary_contexts[0] == {"role": "user", "content": "Run the tool."}
-        assert summary_contexts[1]["role"] == "assistant"
-        assert summary_contexts[1]["tool_calls"]
-        assert summary_contexts[2]["role"] == "tool"
-        assert summary_contexts[2]["tool_call_id"] == "call_1"
-        assert summary_contexts[3]["role"] == "assistant"
-        assert summary_contexts[4]["role"] == "user"
-        assert "Summarize the whole trajectory." in summary_contexts[4]["content"]
-        assert (
-            compressor.TASK_CONTINUATION_INSTRUCTION in summary_contexts[4]["content"]
-        )
-        assert all(original not in result for original in messages)
-        assert len(result) == 2
+        assert result is messages
+        assert provider.last_text_chat_kwargs is None
 
     @pytest.mark.asyncio
     async def test_llm_compressor_preserves_active_user_request(self):

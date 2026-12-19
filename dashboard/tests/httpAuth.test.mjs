@@ -22,6 +22,7 @@ test('logged-in dashboard requests keep credentials on their own origin', async 
     ['token', 'test-dashboard-token'],
     ['astrbot-locale', 'zh-CN']
   ])
+  const events = new EventTarget()
   const requests = []
   const fetchStub = async (input, init) => {
     const headers = new Headers(
@@ -34,6 +35,9 @@ test('logged-in dashboard requests keep credentials on their own origin', async 
     configurable: true,
     writable: true,
     value: {
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      dispatchEvent: events.dispatchEvent.bind(events),
       location: new URL('http://localhost:3000/#/providers'),
       fetch: fetchStub
     }
@@ -173,6 +177,79 @@ test('logged-in dashboard requests keep credentials on their own origin', async 
       )
     }
   )
+  await t.test('only a login started during logout survives removal of the old token', async () => {
+    const previous = authSession.value
+    for (const [client, path] of [[apiV1Client, '/auth/login'], [httpClient, '/api/auth/login']]) {
+      for (const challenge of [false, true]) {
+        for (const scenario of ['logout', 'switch', 'before', 'business']) {
+          authSession.value = scenario === 'before' ? {} : null
+          storage.set('token', 'old')
+          const request = client.post(scenario === 'business' ? '/memory/file' : path, {}, {
+            adapter: async config => {
+              assert.equal(config.headers.get('Authorization'), 'Bearer old')
+              authSession.value = null
+              if (scenario === 'switch') storage.set('token', 'new')
+              else storage.delete('token')
+              if (challenge) {
+                const error = new Error('Challenge')
+                error.config = config
+                error.response = { status: 401, data: { data: { totp_required: true } }, config }
+                throw error
+              }
+              return { status: 200, data: 'ok', config }
+            }
+          })
+          if (scenario !== 'logout') await assert.rejects(request, { code: 'ERR_CANCELED' })
+          else if (challenge) await assert.rejects(request, error => error.response?.data.data.totp_required === true)
+          else assert.equal((await request).data, 'ok')
+          assert.equal(storage.get('token'), scenario === 'switch' ? 'new' : undefined)
+        }
+      }
+    }
+    authSession.value = previous
+    storage.set('token', 'test-dashboard-token')
+  })
+  await t.test('an old request cannot acquire the next session credential', async () => {
+    let dispatched = false
+    const request = apiV1Client.post('/memory/file', {}, {
+      authSession: 'test-dashboard-token',
+      adapter: async () => { dispatched = true }
+    })
+    storage.set('token', 'session-b')
+    await assert.rejects(request, { code: 'ERR_CANCELED' })
+    assert.equal(dispatched, false)
+    storage.set('token', 'test-dashboard-token')
+  })
+  await t.test('late success and 401 from an old session leave the new login intact', async () => {
+    for (const unauthorized of [false, true]) {
+      storage.set('token', 'test-dashboard-token')
+      let release
+      let started
+      const ready = new Promise((resolve) => { started = resolve })
+      const request = apiV1Client.get('/memory/files', {
+        adapter: (config) => new Promise((resolve, reject) => {
+          release = () => {
+            if (unauthorized) {
+              const error = new Error('Unauthorized')
+              error.config = config
+              error.response = { status: 401, data: {}, config }
+              reject(error)
+            } else resolve({ status: 200, data: 'old content', config })
+          }
+          started()
+        })
+      })
+      await ready
+      storage.set('token', 'session-b')
+      storage.set('user', 'owner-b')
+      release()
+      await assert.rejects(request, { code: 'ERR_CANCELED' })
+      assert.equal(storage.get('token'), 'session-b')
+      assert.equal(storage.get('user'), 'owner-b')
+      assert.equal(window.location.hash, '#/providers')
+    }
+    storage.set('token', 'test-dashboard-token')
+  })
   await t.test(
     'a late 401 from the previous account cannot invalidate the new session',
     async () => {

@@ -68,7 +68,15 @@ function loadAuthStore(loginResponse, me = async () => ({ data: { status: 'ok', 
         providerApi: {},
         systemConfigApi: { get: async () => ({ data: { data: { config: {} } } }) },
       },
-      '@/api/http': { httpClient: client, authSession },
+      '@/api/http': {
+        httpClient: client,
+        authSession,
+        getAuthSession: () => storage.get('token') ?? null,
+        setAuthToken: (token) => {
+          if (token === null) storage.delete('token');
+          else storage.set('token', token);
+        },
+      },
       '@/composables/useProviderModelSelection': {
         useProviderModelSelection: () => ({ resetSelection: () => {} }),
       },
@@ -88,7 +96,7 @@ function authenticatedHttp(app) {
   const requests = [];
   const { exports: http, context } = runModule(
     readFileSync(new URL('../src/api/http.ts', import.meta.url), 'utf8'),
-    { axios: { default: axios.create() }, vue: { ref: () => app.authSession } },
+    { axios: { default: axios.create(), CanceledError: axios.CanceledError }, vue: { ref: () => app.authSession } },
   );
   Object.assign(context, {
     URL, Headers, Request,
@@ -552,4 +560,17 @@ test('the local emergency entry is hidden unless the core enables it', async () 
 test('the login form shows the test environment banner only for overridden addresses', async () => {
   assert.doesNotMatch(await renderLoginForm(false), /tms\.testEnvironment/);
   assert.match(await renderLoginForm(false, true), /tms\.testEnvironment/);
+});
+
+
+test('an old logout response cannot clear a session established in another tab', async () => {
+  const { store, storage, events } = loadAuthStore({ token: 'session-a', username: 'owner-a' });
+  await store.login('a', 'fake-password');
+  const logout = store.logout();
+  storage.set('token', 'session-b');
+  storage.set('user', 'owner-b');
+  await logout;
+  assert.equal(storage.get('token'), 'session-b');
+  assert.equal(storage.get('user'), 'owner-b');
+  assert.equal(events.includes('push:/auth/login'), false);
 });

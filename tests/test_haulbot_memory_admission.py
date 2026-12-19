@@ -288,7 +288,8 @@ async def test_memory_off_in_bootstrap_keeps_normal_chat_without_recall_or_captu
     admission_host,
 ):
     host = admission_host
-    result = await host.dispatch(host.event())
+    source = host.event()
+    result = await host.dispatch(source)
     assert result is not None and result.text == "Offline reply"
     host.provider.text_chat.assert_awaited_once()
     host.client.call_tool_with_reconnect.assert_not_awaited()
@@ -296,7 +297,13 @@ async def test_memory_off_in_bootstrap_keeps_normal_chat_without_recall_or_captu
     records = await host.database.get_preferences(
         scope="haulbot_memory", key="delivery"
     )
-    assert len(records) == 1
-    events = await host.database.conversation_store.events(records[0].scope_id)
+    # Admission rejects memory before creating a delivery cursor.
+    assert records == []
+    assert source.get_extra("haulbot_memory_permission")["allowed"] is False
+    cid = await host.context.conversation_manager.get_curr_conversation_id(
+        source.unified_msg_origin
+    )
+    assert cid is not None
+    events = await host.database.conversation_store.events(cid)
     start = next(event for event in events if event.type == "turn.started")
     assert start.payload["trigger"]["haulbot_memory"]["allowed"] is False

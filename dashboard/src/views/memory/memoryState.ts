@@ -1,4 +1,5 @@
 import { isAxiosError } from "axios";
+import { getAuthSession } from "@/api/http";
 import type { ApiEnvelope } from "@/api/v1";
 
 export function memoryData<T>(response: { data: ApiEnvelope<T> }): T {
@@ -12,16 +13,21 @@ export function memoryError(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message || fallback : fallback;
 }
 
-export function createMemoryRequest() {
+export function createMemoryRequest(session = getAuthSession()) {
   let active: AbortController | undefined;
   return {
     start() {
       active?.abort();
       active = new AbortController();
+      if (session !== getAuthSession()) active.abort();
       return active.signal;
     },
     current(signal: AbortSignal) {
-      return active?.signal === signal && !signal.aborted;
+      return (
+        session === getAuthSession() &&
+        active?.signal === signal &&
+        !signal.aborted
+      );
     },
     cancel() {
       active?.abort();
@@ -36,6 +42,14 @@ export function appendMemoryPage<T extends { uri: string }>(
   return Array.from(
     new Map([...current, ...next].map((item) => [item.uri, item])).values(),
   );
+}
+
+/**
+ * Class of memory alerts. Light surfaces get on-surface text and icons,
+ * decided from the theme's dark flag rather than a theme class name.
+ */
+export function memoryAlertClass(dark: boolean): string {
+  return dark ? "mb-4" : "mb-4 memory-alert--light";
 }
 
 /** Display prefixes for the visible roots and the top level, as [original URI, label]. */

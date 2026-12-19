@@ -1,14 +1,24 @@
-from typing import Generic
+from typing import Any, Generic
 
 import mcp
 
 from astrbot.core.agent.tool import FunctionTool
-from astrbot.core.provider.entities import LLMResponse
+from astrbot.core.provider.entities import LLMResponse, ProviderRequest
 
+from .message import Message
 from .run_context import ContextWrapper, TContext
 
 
 class BaseAgentRunHooks(Generic[TContext]):
+    def before_provider_call(
+        self,
+        run_context: ContextWrapper[TContext],
+        request: ProviderRequest,
+        payload: dict[str, Any],
+        contexts: list[Message] | list[dict[str, Any]],
+    ) -> None:
+        """Validate outgoing arguments synchronously after the final runner wait."""
+
     async def on_agent_begin(self, run_context: ContextWrapper[TContext]) -> None: ...
     async def on_llm_response(
         self,

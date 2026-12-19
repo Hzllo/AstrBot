@@ -18,7 +18,7 @@ const compiled = ts.transpileModule(stateSource, {
 const context = {
   exports: {},
   AbortController,
-  require: () => ({ isAxiosError: (error) => Boolean(error?.isAxiosError) }),
+  require: () => ({ isAxiosError: (error) => Boolean(error?.isAxiosError), getAuthSession: () => "fixture-token" }),
 };
 vm.runInNewContext(compiled, context);
 const {
@@ -26,6 +26,7 @@ const {
   displayMemoryPath,
   memoryData,
   memoryError,
+  memoryAlertClass,
   memoryPathUri,
   memoryRoots,
 } = context.exports;
@@ -130,6 +131,9 @@ function fileEditorSave({ editable = true, fail = false } = {}) {
   );
   const calls = [];
   const scope = {
+    currentSession: () => true,
+    mutationRequest: createMemoryRequest(),
+    session: "fixture-token",
     editable: { value: editable },
     editorLoadFailed: { value: false },
     busy: { value: false },
@@ -242,4 +246,35 @@ test("memory paths show root labels and convert back to the original URI", () =>
       .join(),
     "viking://resources,viking://",
   );
+});
+
+test("memory alerts stay readable on light surfaces and can be closed", () => {
+  const page = fs.readFileSync(
+    new URL("../src/views/memory/MemoryFiles.vue", import.meta.url),
+    "utf8",
+  );
+  // Light styling follows the theme's dark flag, never a theme class name.
+  assert.equal((page.match(/:class="alertClass"/g) || []).length, 2);
+  assert.match(page, /memoryAlertClass\(theme\.current\.value\.dark\)/);
+  assert.doesNotMatch(page, /\.v-theme--/);
+  assert.equal(memoryAlertClass(false), "mb-4 memory-alert--light");
+  assert.equal(memoryAlertClass(true), "mb-4");
+  assert.match(page, /closable\s+@click:close="error = ''"/);
+  assert.match(page, /closable\s+@click:close="notice = ''"/);
+  assert.match(
+    page,
+    /\.memory-alert--light :deep\(\.v-alert__content\) \{\s*color: rgba\(var\(--v-theme-on-surface\), 0\.87\)/,
+  );
+  assert.match(page, /icon="mdi-delete-outline"\s+variant="text"\s+density="comfortable"/);
+});
+
+
+test("filesystem uses standard listing and resets when the account changes", () => {
+  const page = fs.readFileSync(
+    new URL("../src/views/memory/MemoryFiles.vue", import.meta.url),
+    "utf8",
+  );
+  assert.match(page, /memoryApi\.files\(target, signal, nextOffset, session\)/);
+  assert.match(page, /watch\(\s*\(\) => props\.userRoot/);
+  assert.doesNotMatch(page, /teamEntries|withdrawTeamEntry|canWithdraw/);
 });

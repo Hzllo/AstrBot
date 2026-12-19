@@ -96,7 +96,7 @@
   "roots": {
     "memories": "My memory",
     "resources": "My resources",
-    "shared": "Team resources",
+    "shared": "Shared resources",
     "sessions": "My sessions",
     "all": "All"
   }

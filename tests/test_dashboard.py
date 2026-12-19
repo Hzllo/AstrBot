@@ -4243,8 +4243,6 @@ def _memory_section(**overrides) -> dict:
         "userId": f"tms-{_FAKE_TMS_USER['userId']}",
         "apiKey": _FAKE_MEMORY_KEY,
         "version": "1",
-        "contributeToTeam": True,
-        "canWithdrawTeam": False,
         **overrides,
     }
 
@@ -4320,7 +4318,6 @@ async def test_tms_login_memory_identity_outcomes(
     if saved is not None:
         assert saved["apiKey"] == _FAKE_MEMORY_KEY
         assert saved["ovUserId"] == f"tms-{_FAKE_TMS_USER['userId']}"
-        assert saved["contributeToTeam"] is True
 
     token = data["data"]["token"]
     await app.test_client().post(
