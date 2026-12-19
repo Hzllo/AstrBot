@@ -415,7 +415,9 @@ export default {
   },
   data() {
     return {
-      refreshInterval: null,
+      refreshTimer: null,
+      connectingPolls: 0,
+      disposed: false,
       expiryTimer: null,
       serverRequestId: 0,
       tmsExpired: false,
@@ -506,17 +508,12 @@ export default {
   },
   mounted() {
     this.refreshTmsSession();
-    this.refreshInterval = setInterval(() => {
-      // 轮询时间延长到30秒，减少服务器压力，同时保持数据相对新鲜
-      this.getServers();
-    }, 30000);
   },
   unmounted() {
+    this.disposed = true;
     this.serverRequestId++;
     clearTimeout(this.expiryTimer);
-    if (this.refreshInterval) {
-      clearInterval(this.refreshInterval);
-    }
+    clearTimeout(this.refreshTimer);
   },
   watch: {
     authSession: {
@@ -539,6 +536,8 @@ export default {
     },
     refreshTmsSession() {
       this.serverRequestId++;
+      clearTimeout(this.refreshTimer);
+      this.connectingPolls = 0;
       clearTimeout(this.expiryTimer);
       const expiresAt = Date.parse(this.authSession?.expiresAt);
       this.tmsExpired = Number.isFinite(expiresAt) && expiresAt <= Date.now();
@@ -555,7 +554,8 @@ export default {
       window.open(url, '_blank');
     },
     getServers() {
-      if (!this.authSession) return Promise.resolve();
+      clearTimeout(this.refreshTimer);
+      if (this.disposed || !this.authSession) return Promise.resolve();
       const session = this.authSession;
       const requestId = ++this.serverRequestId;
       const current = () => this.authSession === session && this.serverRequestId === requestId;
@@ -592,7 +592,14 @@ export default {
           this.clearTmsTools('unavailable');
           this.showError(this.tm('officialTms.requestFailed'));
         }).finally(() => {
-          if (current()) this.loadingGettingServers = false;
+          if (!current()) return;
+          this.loadingGettingServers = false;
+          const connecting = this.mcpServers.some(server => isOfficialTms(server) && server.state === 'connecting');
+          this.connectingPolls = connecting ? this.connectingPolls + 1 : 0;
+          const delay = connecting && this.connectingPolls <= 15 ? 2000 : 30000;
+          this.refreshTimer = setTimeout(() => {
+            if (current()) this.getServers();
+          }, delay);
         });
     },
     openServerDialog(server = null) {

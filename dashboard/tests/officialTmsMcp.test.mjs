@@ -336,6 +336,72 @@ test('same-name manual and official TMS have separate keys and only the manual s
   app.close();
 });
 
+test('connecting TMS refreshes serially until ready and stale timers cannot restart polling', async () => {
+  const pending = [];
+  const app = harness(() => {
+    const request = deferred();
+    pending.push(request);
+    return request.promise;
+  });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const timer = delay => {
+    assert.equal(app.timers.size, 1);
+    const [next] = app.timers.values();
+    assert.equal(next.delay, delay);
+    return next.callback;
+  };
+  const connecting = tms({ state: 'connecting', connected: false });
+  app.component.mounted.call(app.instance);
+  pending[0].resolve(response([connecting]));
+  await settle();
+  const retry = timer(2000);
+  retry();
+  retry();
+  assert.equal(pending.length, 2);
+  assert.equal(app.timers.size, 0);
+  pending[1].resolve(response([tms()]));
+  await settle();
+  assert.deepEqual(plain(app.instance.mcpServers[0].tools), tms().tools);
+  timer(30000)();
+  app.authSession.value = {};
+  pending[2].resolve(response([connecting]));
+  await settle();
+  assert.equal(app.timers.size, 0);
+  pending[3].resolve(response([connecting]));
+  await settle();
+  const stale = timer(2000);
+  app.authSession.value = null;
+  stale();
+  assert.equal(app.timers.size, 0);
+  app.authSession.value = {};
+  pending[4].resolve(response([connecting]));
+  await settle();
+  const afterLeave = timer(2000);
+  app.close();
+  afterLeave();
+  assert.equal(app.timers.size, 0);
+  assert.equal(pending.length, 5);
+});
+
+test('fast refresh is bounded and exclusive to a connecting official TMS', async () => {
+  const connecting = tms({ state: 'connecting', connected: false });
+  let server = connecting;
+  const app = harness(async () => response([server]));
+  const delay = () => app.timers.values().next().value.delay;
+  await app.instance.getServers();
+  for (let i = 0; i < 15; i++) {
+    assert.equal(delay(), 2000);
+    app.timers.values().next().value.callback();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(delay(), 30000);
+  for (server of [tms(), { ...connecting, builtin: false }, { ...connecting, state: 'unavailable' }]) {
+    await app.instance.getServers();
+    assert.equal(delay(), 30000);
+  }
+  app.close();
+});
+
 test('account replacement, logout, expiry and unmount clear tools and reject late results and errors', async () => {
   const pending = [];
   const app = harness(() => { const request = deferred(); pending.push(request); return request.promise; });
