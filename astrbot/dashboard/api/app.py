@@ -151,6 +151,7 @@ def create_dashboard_asgi_app(
             memory_identity=getattr(
                 getattr(core_lifecycle, "memory_manager", None), "identity", None
             ),
+            tms_mcp=getattr(core_lifecycle.provider_manager.llm_tools, "tms_mcp", None),
         ),
         backups=BackupService(db, core_lifecycle),
         chat=chat_service,

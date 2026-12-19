@@ -1,4 +1,16 @@
 {
+  "officialTms": {
+    "name": "官方 TMS",
+    "managed": "由 TMS 账号管理",
+    "requestFailed": "MCP 列表暂不可用，请稍后重试。",
+    "states": {
+      "ready": "就绪",
+      "signed_out": "未登录",
+      "connecting": "连接中",
+      "unavailable": "暂不可用",
+      "expired": "登录已过期"
+    }
+  },
   "title": "函数工具管理",
   "subtitle": "管理 MCP 服务器和查看可用的函数工具",
   "tooltip": {

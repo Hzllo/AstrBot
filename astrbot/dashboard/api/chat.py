@@ -27,7 +27,12 @@ from astrbot.dashboard.services.chat_service import (
     ChatServiceError,
 )
 
-from .auth import AuthContext, ScopeDependency, require_dashboard_user
+from .auth import (
+    AuthContext,
+    ScopeDependency,
+    _decode_dashboard_session,
+    require_dashboard_user,
+)
 from .multipart import single_upload
 
 router = APIRouter(tags=["Chat"])
@@ -386,7 +391,16 @@ async def _send_chat(
 
     try:
         stream = await service.build_chat_stream(
-            username, post_data, chatui_origin=chatui_origin
+            username,
+            post_data,
+            chatui_origin=chatui_origin,
+            feishu_turn=request.app.state.services.auth.feishu_turn(
+                _decode_dashboard_session(request)
+            )
+            if chatui_origin
+            and request.client
+            and request.client.host in {"127.0.0.1", "::1"}
+            else None,
         )
     except ChatServiceError as exc:
         return JSONResponse(error(str(exc)))

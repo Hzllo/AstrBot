@@ -18,6 +18,7 @@ from astrbot import logger
 from astrbot.core import sp
 from astrbot.core.agent.mcp_client import MCPClient, MCPTool
 from astrbot.core.agent.tool import FunctionTool, ToolSet
+from astrbot.core.provider.tms_mcp import TmsMCPManager
 from astrbot.core.resource_settings import (
     SETTINGS_SCOPE,
     global_settings,
@@ -292,6 +293,7 @@ class FunctionToolManager:
     def __init__(self) -> None:
         self.func_list: list[FuncTool] = []
         """Tools contributed by plugins and MCP servers."""
+        self.tms_mcp = TmsMCPManager(self)
 
         self._mcp_server_runtime: dict[str, _MCPServerRuntime] = {}
         """MCP runtime metadata, keyed by server name. Updated atomically on MCP lifecycle changes."""
@@ -672,7 +674,10 @@ class FunctionToolManager:
                 existing = [
                     tool
                     for tool in self.func_list
-                    if not (isinstance(tool, MCPTool) and tool.mcp_server_name == name)
+                    if not (
+                        isinstance(tool, MCPTool)
+                        and tool.mcp_server_id == ("mcp", name)
+                    )
                 ]
                 used_names = {tool.name for tool in existing}
                 for tool in registered_tools:
@@ -836,7 +841,7 @@ class FunctionToolManager:
             self.func_list = [
                 f
                 for f in self.func_list
-                if not (isinstance(f, MCPTool) and f.mcp_server_name == name)
+                if not (isinstance(f, MCPTool) and f.mcp_server_id == ("mcp", name))
             ]
             async with self._runtime_lock:
                 self._mcp_server_runtime.pop(name, None)
@@ -848,7 +853,7 @@ class FunctionToolManager:
         self.func_list = [
             f
             for f in self.func_list
-            if not (isinstance(f, MCPTool) and f.mcp_server_name == name)
+            if not (isinstance(f, MCPTool) and f.mcp_server_id == ("mcp", name))
         ]
         async with self._runtime_lock:
             self._mcp_starting.discard(name)

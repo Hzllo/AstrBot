@@ -1537,6 +1537,7 @@ class ChatService:
         ui_interaction=None,
         ui_plugin_module: str | None = None,
         chatui_origin: bool = False,
+        feishu_turn=None,
     ) -> AsyncIterator[str]:
         """Start a chat run and return its SSE stream.
 
@@ -1614,6 +1615,16 @@ class ChatService:
 
         message_id = str(uuid.uuid4())
         turn_id = post_data.get("_turn_id") or new_event_id()
+        if (
+            feishu_turn is not None
+            and chatui_origin
+            and ui_interaction is None
+            and not post_data.get("_skip_user_history")
+            and not post_data.get("_turn_id")
+        ):
+            feishu_turn = feishu_turn.bind(webchat_conv_id, message_id)
+        else:
+            feishu_turn = None
         skip_user_history = bool(post_data.get("_skip_user_history"))
         saved_user_record = None
 
@@ -1710,6 +1721,7 @@ class ChatService:
                             "_api_key_allow_admin_role"
                         ),
                         "_chatui_origin": chatui_origin,
+                        "_feishu_turn": feishu_turn,
                         "_bot_umo": bot_umo,
                     },
                 ),

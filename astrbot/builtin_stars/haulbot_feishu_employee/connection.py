@@ -658,6 +658,46 @@ class EmployeeConnection:
         await self.ensure_started()
         return await self.worker.request(f"tool.{method}", params)
 
+    async def cli_identity(self, turn) -> dict:
+        """Check the owner session and freeze this turn's actual employee binding."""
+        if self._closed or not turn.current():
+            raise WorkerError("Owner session expired.", code="AUTH_REQUIRED")
+        await self.ensure_started()
+        status = await self.worker.request("auth.status")
+        if self._closed or not turn.current():
+            raise WorkerError("Owner session expired.", code="AUTH_REQUIRED")
+        binding, account = status.get("binding"), status.get("account") or {}
+        if (
+            not isinstance(binding, dict)
+            or any(
+                not isinstance(binding.get(key), str) or not binding[key]
+                for key in ("open_id", "tenant_key", "app_id", "version")
+            )
+            or binding["open_id"] != account.get("open_id")
+            or binding["tenant_key"] != account.get("tenant_key")
+            or binding["app_id"] != status.get("app_id")
+        ):
+            raise WorkerError("Employee binding unavailable.", code="AUTH_REQUIRED")
+        identity = {
+            key: binding[key] for key in ("open_id", "tenant_key", "app_id", "version")
+        }
+        snapshot = (self.worker, identity)
+        if getattr(turn, "_employee_binding", None) is None:
+            turn._employee_binding = snapshot
+        if turn._employee_binding != snapshot:
+            raise WorkerError("Employee binding changed.", code="ACCOUNT_CHANGED")
+        return identity
+
+    async def cli_execute(self, turn, args: dict) -> dict:
+        """Forward official argv/stdin once, discarding results from stale identities."""
+        identity = await self.cli_identity(turn)
+        if self._closed or not turn.current():
+            raise WorkerError("Owner session expired.", code="AUTH_REQUIRED")
+        result = await self.worker.request("feishu.cli", args, timeout=180)
+        if identity != await self.cli_identity(turn):
+            raise WorkerError("Employee binding changed.", code="ACCOUNT_CHANGED")
+        return result
+
     async def close(self):
         """Stop the plugin-owned connection, retaining official CLI credentials."""
         if self._closed:
@@ -827,7 +867,7 @@ class EmployeeConnection:
             return await self.auth_start()
         return result
 
-    async def auth_start(self):
+    async def auth_start(self, *, owner=None):
         """Start or reuse QR onboarding for this installation's employee.
 
         Returns:
@@ -842,10 +882,20 @@ class EmployeeConnection:
         async with self._authorization_lock:
             if self._closed:
                 raise WorkerError("Feishu employee connection was closed.")
+            extra_scopes = None
             now = time.monotonic()
             if self._registration and now < self._authorization_deadline:
                 return self._authorization_status()
             self.employee_status = safe_status(await self.worker.request("auth.status"))
+            if (
+                owner is not None
+                and owner.current()
+                and self.employee_status["app_ready"]
+                and (self.employee_status.get("account") or {}).get("open_id")
+                and not self._pending_app
+            ):
+                await self.cli_identity(owner)
+                extra_scopes = ["docx:document:readonly", "wiki:node:retrieve"]
             if (
                 self._authorization
                 and now < self._authorization_deadline
@@ -915,7 +965,21 @@ class EmployeeConnection:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
                 try:
-                    result = await self.worker.request("auth.start")
+                    if owner is not None and not owner.current():
+                        raise WorkerError(
+                            "Owner session expired.", code="AUTH_REQUIRED"
+                        )
+                    result = (
+                        await self.worker.request(
+                            "auth.start", {"scopes": extra_scopes}
+                        )
+                        if extra_scopes
+                        else await self.worker.request("auth.start")
+                    )
+                    if owner is not None and not owner.current():
+                        raise WorkerError(
+                            "Owner session expired.", code="AUTH_REQUIRED"
+                        )
                     if self._closed:
                         raise WorkerError("Feishu employee connection was closed.")
                     authorization = safe_status(

@@ -12,6 +12,9 @@ let instance = null;
 let busy = false;
 const uncertainActions = new Set();
 let generation = 0;
+let linkSequence = 0;
+let lastLink = 0;
+let linkToken = "";
 
 function show(kind, text) {
   notice.className = text ? kind : "";
@@ -24,7 +27,45 @@ function json(value) {
 
 function render(html, data) {
   generation += 1;
+  lastLink = 0;
+  linkToken = crypto.randomUUID?.() ||
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
   const runtime = `<script>(() => {
+  // Hide the per-render click token before any generated page script runs.
+  document.currentScript?.remove();
+  let linkId = 0;
+  function openLink(event, anchor) {
+    if (!anchor || event.defaultPrevented || (event.type === "click" ? event.button !== 0 : event.button !== 1)) return;
+    const href = anchor.getAttribute("href")?.trim();
+    let url;
+    try { url = new URL(href); } catch { return; }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    event.preventDefault();
+    if (!event.isTrusted || !navigator.userActivation?.isActive || anchor.hasAttribute("download")) return;
+    parent.postMessage({ channel: "${CHANNEL}", generation: ${generation}, token: ${json(linkToken)}, type: "open-link", id: ++linkId, href }, "*");
+  }
+  function captureLink(event) {
+    const anchor = event.target?.closest?.("a[href]");
+    if (!anchor) return;
+    const path = event.composedPath();
+    let finished = false;
+    const cleanup = () => {
+      finished = true;
+      for (const node of path) node.removeEventListener(event.type, finish);
+    };
+    const finish = (current) => {
+      if (finished || current !== event || (!event.cancelBubble && event.currentTarget !== path[path.length - 1])) return;
+      cleanup();
+      openLink(event, anchor);
+    };
+    // Settle after existing handlers at the path end or the node stopping bubbling.
+    for (const node of path) node.addEventListener(event.type, finish);
+    setTimeout(cleanup, 0);
+  }
+  document.addEventListener("click", captureLink, true);
+  document.addEventListener("auxclick", captureLink, true);
   const listeners = [], pending = new Map(); let seq = 0, focusVersion = 0, lastFocused, returning, observer;
   function clearReturn() {
     observer?.disconnect(); observer = null; returning = null;
@@ -300,6 +341,20 @@ async function runButton(message) {
 window.addEventListener("message", async (event) => {
   const message = event.data || {};
   if (event.source !== frame.contentWindow || message.channel !== CHANNEL || message.generation !== generation) return;
+  if (message.type === "open-link") {
+    if (message.token !== linkToken || event.origin !== "null" || !navigator.userActivation?.isActive ||
+        !Number.isSafeInteger(message.id) || message.id <= lastLink || typeof message.href !== "string") return;
+    let url;
+    try { url = new URL(message.href); } catch { return; }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    const context = bridge.getContext();
+    if (context.instance && app?.id !== context.instance) return;
+    lastLink = message.id;
+    parent.postMessage({ channel: "astrbot-plugin-page", kind: "workbench:open-link",
+      token: context.workbenchLinkToken, id: ++linkSequence, href: message.href, instance: context.instance || null,
+      viewId: context.view?.id || null }, "*");
+    return;
+  }
   if (message.type !== "run") return;
   if (busy) {
     reply({ type: "result", id: message.id, ok: false, error: "已有动作执行中。" });

@@ -1116,6 +1116,7 @@ class ProviderManager:
             self.providers_config = astrbot_config["provider"]
 
     async def terminate(self) -> None:
+        await self.llm_tools.tms_mcp.clear()
         if self._mcp_init_task and not self._mcp_init_task.done():
             self._mcp_init_task.cancel()
             try:

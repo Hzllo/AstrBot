@@ -474,22 +474,47 @@ function sandboxRuntime() {
   const frame = {};
   vm.runInNewContext(app.slice(app.indexOf("function json("), app.indexOf("function reply(")) + '\nrender("", []);', {
     frame, generation: 0, CHANNEL: "haulbot-app",
+    crypto: { randomUUID: () => "inner-click-token" },
   });
   const script = frame.srcdoc.match(/<script>([\s\S]*?)<\/script>/)[1];
-  const sent = [], frames = [], observers = [];
+  const sent = [], frames = [], observers = [], timers = [], navigated = [];
   const documentEvents = new Map(), windowEvents = new Map();
-  const body = {}, root = {};
-  let active = body, focused = true;
-  const document = {
+  const domListeners = new WeakMap();
+  function eventTarget(node, callbacks = new Map()) {
+    const listeners = new Map();
+    domListeners.set(node, listeners);
+    node.addEventListener = (name, handler, options) => {
+      callbacks.set(name, handler);
+      const list = listeners.get(name) || [];
+      list.push({ handler, capture: options === true || options?.capture === true });
+      listeners.set(name, list);
+    };
+    node.removeEventListener = (name, handler) => {
+      listeners.set(name, (listeners.get(name) || []).filter((entry) => entry.handler !== handler));
+    };
+    return node;
+  }
+  function fire(node, event, capture) {
+    event.currentTarget = node;
+    for (const entry of [...(domListeners.get(node).get(event.type) || [])]) {
+      if (entry.capture === capture) entry.handler(event);
+    }
+  }
+  const body = eventTarget({}), root = eventTarget({});
+  let active = body, focused = true, scriptRemoved = false;
+  const document = eventTarget({
     body, documentElement: root,
+    currentScript: { remove() { scriptRemoved = true; } },
     get activeElement() { return active; },
     hasFocus: () => focused,
-    addEventListener: (name, handler) => documentEvents.set(name, handler),
-  };
+  }, documentEvents);
   const parent = { postMessage: (message) => sent.push(message) };
-  const window = { addEventListener: (name, handler) => windowEvents.set(name, handler) };
+  const window = eventTarget({}, windowEvents);
+  const activation = { isActive: true };
   vm.runInNewContext(script, {
     window, document, parent,
+    URL, navigator: { userActivation: activation },
+    setTimeout: (handler) => timers.push(handler),
     requestAnimationFrame: (handler) => frames.push(handler),
     MutationObserver: class {
       constructor(handler) { this.handler = handler; observers.push(this); }
@@ -498,7 +523,36 @@ function sandboxRuntime() {
     },
   });
   return {
-    window, sent, document,
+    window, sent, document, activation, navigated,
+    get scriptRemoved() { return scriptRemoved; },
+    click(href, fields = {}) {
+      const anchor = eventTarget({ getAttribute: () => href, hasAttribute: () => fields.download === true });
+      anchor.closest = () => anchor;
+      const child = eventTarget({ closest: () => anchor }), row = eventTarget({ closest: () => null });
+      const path = [...(fields.child ? [child] : []), anchor, row, body, root, document, window];
+      const event = { type: "click", button: 0, isTrusted: true, ...fields,
+        target: path[0], defaultPrevented: fields.defaultPrevented === true, cancelBubble: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.cancelBubble = true; },
+        composedPath: () => path,
+      };
+      for (const [node, handler] of [[child, fields.onChild], [anchor, fields.onAnchor], [row, fields.onRow]]) {
+        if (handler) node.addEventListener(event.type, handler);
+      }
+      let reachedTarget = true;
+      for (const node of [...path].reverse()) {
+        fire(node, event, true);
+        if (event.cancelBubble && node !== event.target) { reachedTarget = false; break; }
+      }
+      if (reachedTarget) for (const node of path) {
+        fire(node, event, false);
+        if (event.cancelBubble) break;
+      }
+      const destination = anchor.getAttribute("href");
+      if (!event.defaultPrevented && destination !== null) navigated.push(destination);
+      while (timers.length) timers.shift()();
+      return event.defaultPrevented;
+    },
     button() {
       const node = {
         isConnected: true, disabled: false, visible: true, inert: false, calls: 0,
@@ -523,6 +577,128 @@ function sandboxRuntime() {
     },
   };
 }
+
+test("existing page anchors open only from trusted primary, keyboard or middle clicks", () => {
+  const runtime = sandboxRuntime();
+  assert.equal(runtime.scriptRemoved, true);
+  const first = "https://review.example/item?q=%E4%B8%AD%26%2F&next=a%3Db#part%202";
+  assert.equal(runtime.sent.length, 0);
+  assert.equal(runtime.click(first), true);
+  assert.equal(runtime.click("http://review.example/second#details", { type: "auxclick", button: 1 }), true);
+  assert.deepEqual(runtime.sent.map((message) => message.href), [first, "http://review.example/second#details"]);
+  assert.deepEqual(runtime.sent.map((message) => message.id), [1, 2]);
+  assert.equal(runtime.sent[0].token, "inner-click-token");
+  for (const href of ["#details", "/inside", "javascript:void(0)", "mailto:a@example.test", "file:///tmp/a", "data:text/html,hi"]) {
+    assert.equal(runtime.click(href), false);
+  }
+  runtime.click(first, { isTrusted: false });
+  runtime.click(first, { defaultPrevented: true });
+  runtime.click(first, { download: true });
+  runtime.click(first, { type: "auxclick", button: 2 });
+  assert.equal(runtime.sent.length, 2);
+});
+
+test("stopped bubbling at a child, link or table row still opens the trusted link once", () => {
+  const href = "https://review.example/item?q=%E4%B8%AD%26%2F#part%202";
+  for (const type of ["click", "auxclick"]) for (const stopAt of ["onChild", "onAnchor", "onRow"]) {
+    const runtime = sandboxRuntime(), reached = [];
+    const fields = { child: true, type, button: type === "click" ? 0 : 1 };
+    for (const node of ["onChild", "onAnchor", "onRow"]) fields[node] = (event) => {
+      reached.push(node);
+      if (node === stopAt) event.stopPropagation();
+    };
+    assert.equal(runtime.click(href, fields), true);
+    assert.equal(reached.at(-1), stopAt);
+    assert.equal(runtime.sent.length, 1);
+    assert.equal(runtime.sent[0].href, href);
+    assert.deepEqual(runtime.navigated, []);
+    assert.equal(runtime.click(href, { child: true }), true);
+    assert.equal(runtime.sent.length, 2);
+  }
+});
+
+test("normal link bubbling preserves page handlers and never opens twice", () => {
+  const runtime = sandboxRuntime(), reached = [];
+  const href = "https://review.example/normal";
+  const record = (name) => (event) => { reached.push(name); assert.equal(event.defaultPrevented, false); };
+  runtime.click(href, { child: true, onChild: record("child"), onAnchor: record("anchor"), onRow: record("row") });
+  assert.deepEqual(reached, ["child", "anchor", "row"]);
+  assert.equal(runtime.sent.length, 1);
+  assert.deepEqual(runtime.navigated, []);
+});
+
+for (const cancel of [true, false]) {
+  test(`pre-registered window handlers ${cancel ? "cancel without opening" : "finish before a single open"}`, () => {
+    for (const type of ["click", "auxclick"]) {
+      const runtime = sandboxRuntime(), href = "https://review.example/window?q=%2F#original";
+      let calls = 0;
+      runtime.window.addEventListener(type, (event) => {
+        assert.equal(event.currentTarget, runtime.window);
+        assert.equal(event.defaultPrevented, false);
+        assert.equal(runtime.sent.length, cancel ? 0 : calls);
+        calls += 1;
+        if (cancel) event.preventDefault();
+      });
+      for (let click = 1; click <= 2; click += 1) {
+        assert.equal(runtime.click(href, { child: true, type, button: type === "click" ? 0 : 1 }), true);
+        assert.equal(calls, click);
+        assert.equal(runtime.sent.length, cancel ? 0 : click);
+        assert.deepEqual(runtime.navigated, []);
+      }
+      if (!cancel) assert.deepEqual(runtime.sent.map((message) => message.href), [href, href]);
+    }
+  });
+}
+
+test("explicit page cancellation and untrusted or inactive stopped clicks never open", () => {
+  const href = "https://review.example/cancel";
+  for (const stopAt of ["onChild", "onAnchor", "onRow"]) {
+    const runtime = sandboxRuntime();
+    runtime.click(href, { child: true, [stopAt]: (event) => {
+      event.stopPropagation();
+      event.preventDefault();
+    } });
+    assert.equal(runtime.sent.length, 0);
+    assert.deepEqual(runtime.navigated, []);
+  }
+  const runtime = sandboxRuntime();
+  runtime.click(href, { child: true, onChild: (event) => event.preventDefault() });
+  runtime.click(href, { child: true, onAnchor: (event) => { event.currentTarget.getAttribute = () => null; } });
+  runtime.click(href, { child: true, isTrusted: false, onAnchor: (event) => event.stopPropagation() });
+  runtime.activation.isActive = false;
+  runtime.click(href, { child: true, onRow: (event) => event.stopPropagation() });
+  assert.equal(runtime.sent.length, 0);
+  assert.deepEqual(runtime.navigated, []);
+});
+
+test("the shell rejects stale, foreign, inactive and duplicate link messages", async () => {
+  const app = readFileSync(new URL("app.js", viewDir), "utf8");
+  let receive;
+  const sent = [], inner = {}, activation = { isActive: true };
+  const context = vm.createContext({
+    URL, Number, navigator: { userActivation: activation },
+    window: { addEventListener: (_name, callback) => { receive = callback; } },
+    parent: { postMessage: (message) => sent.push(message) }, frame: { contentWindow: inner },
+    generation: 4, CHANNEL: "haulbot-app", lastLink: 0, linkSequence: 0, linkToken: "inner-click-token",
+    app: { id: "saved" }, bridge: { getContext: () => ({ instance: "saved" }) },
+  });
+  vm.runInContext(app.slice(app.indexOf('window.addEventListener("message", async'), app.indexOf("async function load(")), context);
+  const data = { channel: "haulbot-app", generation: 4, token: "inner-click-token", type: "open-link", id: 1, href: "https://review.example/a?x=%2f#ok" };
+  const deliver = (fields = {}, overrides = {}) => receive({ source: inner, origin: "null", data: { ...data, ...fields }, ...overrides });
+  await deliver({}, { source: {} });
+  await deliver({}, { origin: "https://foreign.example" });
+  await deliver({ generation: 3 });
+  await deliver({ token: "forged" });
+  await deliver({ href: "javascript:alert(1)" });
+  activation.isActive = false; await deliver(); activation.isActive = true;
+  context.app = { id: "old" }; await deliver(); context.app = { id: "saved" };
+  assert.equal(sent.length, 0);
+  await deliver(); await deliver();
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].href, data.href);
+  assert.equal(sent[0].instance, "saved");
+  assert.equal(sent[0].kind, "workbench:open-link");
+});
 
 for (const exit of ["Escape", "cancel", "confirm"]) {
   test(`1126 ${exit} closes once and requests return to the recorded inner trigger`, async () => {

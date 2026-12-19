@@ -313,6 +313,13 @@ class WebChatAdapter(Platform):
                 message_event.set_extra(
                     CHATUI_ORIGIN_EXTRA, payload.get("_chatui_origin") is True
                 )
+                turn = payload.get("_feishu_turn")
+                if (
+                    turn is not None
+                    and callable(getattr(turn, "current", None))
+                    and turn.current()
+                ):
+                    message_event.set_extra("feishu_turn", turn)
                 # A bot session typed in ChatUI runs as that bot's session (config, history).
                 bot_umo = payload.get("_bot_umo")
                 if isinstance(bot_umo, str) and bot_umo:

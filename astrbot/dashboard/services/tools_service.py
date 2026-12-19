@@ -64,6 +64,9 @@ class ToolsService:
         try:
             config = self.tool_mgr.load_mcp_config()
             servers = []
+            official = getattr(self.tool_mgr, "tms_mcp", None)
+            if official is not None:
+                servers.append(official.status())
             memory = getattr(self.core_lifecycle, "memory_manager", None)
             if memory is not None:
                 state = memory.status()
@@ -102,8 +105,9 @@ class ToolsService:
                     "active": server_config.get("active", True),
                 }
                 for key, value in server_config.items():
-                    if key != "active":
+                    if key not in {"active", "builtin", "managed_by"}:
                         server_info[key] = value
+                server_info["builtin"] = False
 
                 runtime = self.tool_mgr.mcp_server_runtime_view.get(name)
                 server_info["connected"] = runtime is not None
@@ -132,7 +136,11 @@ class ToolsService:
         server_config = mcp_servers.get(name)
         if not isinstance(server_config, dict):
             return None
-        return dict(server_config)
+        return {
+            key: value
+            for key, value in server_config.items()
+            if key not in {"builtin", "managed_by"}
+        }
 
     async def add_mcp_server(self, server_data: Any) -> str:
         try:
@@ -557,7 +565,7 @@ class ToolsService:
         server_config = {"active": server_data.get("active", True)}
 
         for key, value in server_data.items():
-            if key in ["name", "active", "tools", "errlogs"]:
+            if key in ["name", "active", "tools", "errlogs", "builtin", "managed_by"]:
                 continue
             if key == "mcpServers":
                 try:
@@ -568,6 +576,8 @@ class ToolsService:
                 server_config[key] = value
             has_valid_config = True
 
+        server_config.pop("builtin", None)
+        server_config.pop("managed_by", None)
         return has_valid_config, server_config
 
     @staticmethod
@@ -587,6 +597,8 @@ class ToolsService:
                 "tools",
                 "errlogs",
                 "oldName",
+                "builtin",
+                "managed_by",
             ]:
                 continue
             if key == "mcpServers":
@@ -603,6 +615,8 @@ class ToolsService:
                 if key != "active":
                     server_config[key] = value
 
+        server_config.pop("builtin", None)
+        server_config.pop("managed_by", None)
         return only_update_active, server_config
 
     @staticmethod

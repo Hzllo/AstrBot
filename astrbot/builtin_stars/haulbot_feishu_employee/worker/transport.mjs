@@ -17,7 +17,7 @@ import {
   resolve,
   sep,
 } from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   runBufferedProcess,
   terminateAllBufferedProcesses,
@@ -104,6 +104,14 @@ function errorMessage(error) {
   return error.safe === true ? error.message : "Feishu worker operation failed";
 }
 
+export function redactCliOutput(value) {
+  return String(value || "")
+    .replace(/("(?:authorization|proxy[-_]authorization|cookie|set[-_]cookie|(?:access|refresh|app_access|tenant_access|user_access)[_-]?token|app[_-]?secret|client[_-]?secret|password|credential|secret)"\s*:\s*)"(?:[^"\\]|\\.)*"/gi, '$1"<redacted>"')
+    .replace(/(\b(?:authorization|proxy-authorization|cookie|set-cookie|(?:access|refresh|app_access|tenant_access|user_access)[_-]?token|app[_-]?secret|client[_-]?secret|password|credential|secret)\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\r\n,;}]+)/gi, "$1<redacted>")
+    .replace(/\bBearer\s+[\w.+/=-]+/gi, "Bearer <redacted>")
+    .replace(/\b(?:u|t|a)-[\w-]{16,}/g, "<redacted>");
+}
+
 function validateRoutes(routes) {
   if (!Array.isArray(routes) || routes.length > 100)
     throw fail("INVALID_CONFIG", "At most 100 employee bot routes are allowed");
@@ -170,6 +178,7 @@ export class FeishuWorker {
   constructor(notify, runner = runBufferedProcess) {
     this.notify = notify;
     this.runner = runner;
+    this.bindingVersion = randomUUID();
     this.currentStatus = "unauthorized";
     this.account = null;
     this.scope = [];
@@ -197,6 +206,46 @@ export class FeishuWorker {
     };
   }
 
+  bindingStatus() {
+    const binding = this.state?.get("binding");
+    if (!this.appReady || !this.account || !this.config?.app_id ||
+        !binding?.tenant_key || binding.open_id !== this.account.open_id ||
+        binding.tenant_key !== this.account.tenant_key) return null;
+    return { open_id: binding.open_id, tenant_key: binding.tenant_key,
+      app_id: this.config.app_id, version: this.bindingVersion };
+  }
+
+  async directCli(params) {
+    if (!params || typeof params !== "object" || Array.isArray(params) ||
+        Object.keys(params).some((key) => !["argv", "stdin"].includes(key)) ||
+        !Array.isArray(params.argv) || !params.argv.length || params.argv.length > 200 ||
+        params.argv.some((arg) => typeof arg !== "string" || arg.includes("\0")) ||
+        (params.stdin !== undefined && (typeof params.stdin !== "string" || params.stdin.includes("\0"))) ||
+        Buffer.byteLength(JSON.stringify(params)) > 1000000)
+      throw fail("INVALID_ARGUMENTS", "Provide a bounded CLI argument array and optional text stdin");
+    const { argv, stdin } = structuredClone(params);
+    for (let i = 0; i < argv.length; i += 1) {
+      if (argv[i] === "--" || /^--profile(?:=|$)/.test(argv[i]) ||
+          argv[i] === "--as" && argv[i + 1] !== "user" ||
+          argv[i].startsWith("--as=") && argv[i] !== "--as=user")
+        throw fail("IDENTITY_MISMATCH", "Use this employee's fixed private CLI profile and user identity");
+    }
+    if (this.authTask || this.authStarting)
+      throw fail("BUSY", "Wait for employee authorization before using the CLI");
+    const version = this.bindingVersion, config = this.config;
+    const assertCurrent = () => {
+      if (version !== this.bindingVersion || config !== this.config || !this.bindingStatus())
+        throw fail("ACCOUNT_CHANGED", "The employee session changed; do not replay the operation automatically");
+    };
+    await this.checkAccount({ requireScopes: false });
+    assertCurrent();
+    if (!["help", "schema", "skills", "--help", "-h", "--version"].includes(argv[0]))
+      argv.push("--as", "user");
+    const data = await this.cli(argv, { input: stdin, passthrough: true });
+    assertCurrent();
+    return { data };
+  }
+
   async cli(
     args,
     {
@@ -206,6 +255,8 @@ export class FeishuWorker {
       initialization = false,
       // Best-effort reads: a failure must not mark the employee unauthorized.
       keepStatus = false,
+      raw = false,
+      passthrough = false,
     } = {},
   ) {
     if (!this.config)
@@ -220,9 +271,9 @@ export class FeishuWorker {
       LARKSUITE_CLI_NO_UPDATE_NOTIFIER: "1",
       LARKSUITE_CLI_NO_SKILLS_NOTIFIER: "1",
     });
-    let stdout;
+    let stdout, stderr;
     try {
-      ({ stdout } = await this.runner(
+      ({ stdout, stderr } = await this.runner(
         this.config.cli_path,
         [...args, "--profile", this.config.profile],
         {
@@ -237,6 +288,11 @@ export class FeishuWorker {
     } catch (error) {
       // CLI output may contain account data or secrets; expose only a category.
       const detail = `${error.stderr || ""} ${error.stdout || ""}`;
+      if (passthrough) {
+        if (error.code === "PROCESS_EXIT" && Number.isInteger(error.exitCode))
+          return { stdout: redactCliOutput(error.stdout), stderr: redactCliOutput(error.stderr), exit_code: error.exitCode };
+        throw fail(error.code || "CLI_FAILED", "The CLI did not provide a complete process result");
+      }
       if (
         initialization &&
         initializationFailure(detail, error.code) !== "AUTH_REQUIRED"
@@ -264,6 +320,8 @@ export class FeishuWorker {
         withSummary("Feishu CLI command failed", error.stderr || error.stdout),
       );
     }
+    if (passthrough) return { stdout: redactCliOutput(stdout), stderr: redactCliOutput(stderr), exit_code: 0 };
+    if (raw) return stdout;
     let result;
     try {
       result = JSON.parse(stdout);
@@ -323,6 +381,7 @@ export class FeishuWorker {
       configuration.poll_interval_ms > 60000
     )
       throw fail("INVALID_CONFIG", "Polling interval is invalid");
+    this.bindingVersion = randomUUID();
     this.state?.close();
     this.state = new TransportState(join(params.data_dir, "transport.sqlite"));
     this.config = configuration;
@@ -430,6 +489,7 @@ export class FeishuWorker {
         "ACCOUNT_CHANGED",
         "This instance already has a configured App ID; use its existing application",
       );
+    this.bindingVersion = randomUUID();
     this.initializingApp = true;
     try {
       // Initialization saves the profile before its network probe can fail.
@@ -468,6 +528,7 @@ export class FeishuWorker {
     const status = await this.cli(["auth", "status", "--json"]);
     const user = status.identities?.user;
     if (status.appId !== this.config.app_id || user?.available !== true) {
+      this.bindingVersion = randomUUID();
       this.currentStatus = "unauthorized";
       this.account = null;
       this.scope = [];
@@ -495,6 +556,7 @@ export class FeishuWorker {
       !/^[\w-]{1,128}$/.test(data?.tenant_key || "") ||
       data.open_id !== user.openId
     ) {
+      this.bindingVersion = randomUUID();
       this.running = false;
       this.currentStatus = "error";
       this.account = null;
@@ -520,6 +582,7 @@ export class FeishuWorker {
       (binding.open_id !== data.open_id ||
         binding.tenant_key !== data.tenant_key)
     ) {
+      this.bindingVersion = randomUUID();
       this.running = false;
       this.currentStatus = "error";
       this.account = null;
@@ -838,7 +901,18 @@ export class FeishuWorker {
     }
   }
 
-  async authorize() {
+  async authorize(params = {}) {
+    if (this.authStarting)
+      throw fail("BUSY", "Employee authorization is already starting");
+    this.authStarting = true;
+    try {
+      return await this.beginAuthorization(params);
+    } finally {
+      this.authStarting = false;
+    }
+  }
+
+  async beginAuthorization(params) {
     if (this.initializingApp)
       throw fail("BUSY", "Application QR setup is still in progress");
     if (!this.appReady)
@@ -847,14 +921,30 @@ export class FeishuWorker {
       throw fail("BUSY", "Stop the instance before authorizing");
     if (this.authTask)
       throw fail("BUSY", "Employee authorization is already in progress");
+    if (!params || typeof params !== "object" || Array.isArray(params) ||
+        Object.keys(params).some((key) => key !== "scopes") ||
+        (params.scopes !== undefined && (!Array.isArray(params.scopes) || params.scopes.length > 100 ||
+          params.scopes.some((scope) => typeof scope !== "string" || !/^[\w:./-]{1,160}$/.test(scope)))))
+      throw fail("INVALID_AUTHORIZATION", "Provide optional official OAuth scopes through the existing scan entry");
+    if (params.scopes?.length) {
+      const version = this.bindingVersion;
+      await this.checkAccount({ requireScopes: false });
+      if (version !== this.bindingVersion || !this.bindingStatus())
+        throw fail("AUTH_REQUIRED", "Verify the bound employee before requesting additional OAuth scopes");
+    }
+    const scopes = [...new Set([...REQUIRED_SCOPES, ...this.scope, ...(params.scopes || [])])];
+    this.bindingVersion = randomUUID();
+    const authorizationVersion = this.bindingVersion, generation = this.generation, authorizationConfig = this.config;
     const result = await this.cli([
       "auth",
       "login",
       "--scope",
-      REQUIRED_SCOPES.join(" "),
+      scopes.join(" "),
       "--no-wait",
       "--json",
     ]);
+    if (generation !== this.generation || authorizationVersion !== this.bindingVersion)
+      throw fail("ACCOUNT_CHANGED", "Employee authorization was stopped or reconfigured");
     if (
       !result.device_code ||
       !result.verification_url ||
@@ -880,18 +970,18 @@ export class FeishuWorker {
       );
     this.currentStatus = "authorizing";
     this.lastError = null;
-    const generation = this.generation;
     this.authTask = this.cli(
       ["auth", "login", "--device-code", result.device_code, "--json"],
       { timeoutMs: Math.min(600000, result.expires_in * 1000) },
     )
       .then(async () => {
-        if (generation !== this.generation) return;
+        if (generation !== this.generation || authorizationVersion !== this.bindingVersion) return;
         await this.checkAccount();
+        if (generation !== this.generation || authorizationVersion !== this.bindingVersion) return;
         this.notify("status", this.status());
       })
       .catch((error) => {
-        if (generation !== this.generation) return;
+        if (generation !== this.generation || authorizationConfig !== this.config) return;
         this.currentStatus = "unauthorized";
         this.lastError = errorMessage(error);
         this.notify("status", this.status());
@@ -1728,6 +1818,8 @@ export class FeishuWorker {
 
   async dispatch(method, params = {}) {
     switch (method) {
+      case "feishu.cli":
+        return this.directCli(params);
       case "configure":
         return this.configure(params);
       case "app.configure":
@@ -1747,16 +1839,17 @@ export class FeishuWorker {
       case "initialization.collect":
         return collectInitializationPage(this, params);
       case "auth.status": {
-        if (this.authTask) return this.status();
+        if (this.authTask) return { ...this.status(), app_id: this.config?.app_id || null, binding: this.bindingStatus() };
         try {
-          return await this.checkAccount();
+          await this.checkAccount();
+          return { ...this.status(), app_id: this.config?.app_id || null, binding: this.bindingStatus() };
         } catch (error) {
           if (error.code !== "MISSING_SCOPE") throw error;
-          return this.status();
+          return { ...this.status(), app_id: this.config?.app_id || null, binding: this.bindingStatus() };
         }
       }
       case "auth.start":
-        return this.authorize();
+        return this.authorize(params);
       case "start":
         return this.start();
       case "complete": {
@@ -1797,6 +1890,7 @@ export class FeishuWorker {
         return this.send(params);
       case "stop":
       case "shutdown":
+        this.bindingVersion = randomUUID();
         this.running = false;
         this.generation += 1;
         clearTimeout(this.timer);

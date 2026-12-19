@@ -431,7 +431,8 @@ def _normalize_mcp_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 class MCPClient:
-    def __init__(self) -> None:
+    def __init__(self, *, sensitive: bool = False) -> None:
+        self._sensitive = sensitive
         self.session: mcp.ClientSession | None = None
 
         # Each connection runs in its own task so that anyio cancel scopes
@@ -453,6 +454,9 @@ class MCPClient:
         self._server_name: str | None = None
         self._reconnect_lock = asyncio.Lock()  # Lock for thread-safe reconnection
         self._reconnecting: bool = False
+
+    def _error_text(self, error: Exception) -> str:
+        return "MCP operation failed" if self._sensitive else str(error)
 
     async def _run_connection(
         self,
@@ -484,6 +488,8 @@ class MCPClient:
             except Exception as exc:
                 if not ready.done():
                     ready.set_exception(exc)
+                if self._sensitive:
+                    return  # The awaiting caller owns the sanitized failure.
                 raise
             else:
                 if not ready.done():
@@ -494,7 +500,9 @@ class MCPClient:
             try:
                 await stack.aclose()
             except Exception as e:
-                logger.debug(f"Error closing exit stack for {name}: {e}")
+                logger.debug(
+                    f"Error closing exit stack for {name}: {self._error_text(e)}"
+                )
             # Clear the instance reference only if it still points to this task's
             # stack; a concurrent reconnect may have already replaced it.
             if self.exit_stack is stack:
@@ -591,7 +599,7 @@ class MCPClient:
 
                 if attempt + 1 < max_attempts:
                     logger.warning(
-                        f"Initial connection to MCP server {name} failed, retrying once: {exc}"
+                        f"Initial connection to MCP server {name} failed, retrying once: {self._error_text(exc)}"
                     )
                     await asyncio.sleep(1)
                     continue
@@ -607,7 +615,9 @@ class MCPClient:
             msg: str | mcp.types.LoggingMessageNotificationParams,
         ) -> None:
             # Handle MCP service error logs
-            if isinstance(msg, mcp.types.LoggingMessageNotificationParams):
+            if not self._sensitive and isinstance(
+                msg, mcp.types.LoggingMessageNotificationParams
+            ):
                 if msg.level in ("warning", "error", "critical", "alert", "emergency"):
                     log_msg = f"[{msg.level.upper()}] {str(msg.data)}"
                     self.server_errlogs.append(log_msg)
@@ -758,7 +768,16 @@ class MCPClient:
         if not self.session:
             raise Exception("MCP Client is not initialized")
         response = await self.session.list_tools()
-        self.tools = response.tools
+        tools = list(response.tools)
+        cursors = set()
+        while cursor := getattr(response, "nextCursor", None):
+            if cursor in cursors:
+                raise ValueError("MCP tool pagination repeated a cursor")
+            cursors.add(cursor)
+            response = await self.session.list_tools(cursor=cursor)
+            tools.extend(response.tools)
+        self.tools = tools
+        response.tools = tools
         return response
 
     def _cancel_connection_task(self, task: asyncio.Task) -> None:
@@ -820,7 +839,7 @@ class MCPClient:
                 )
             except Exception as e:
                 logger.error(
-                    f"Failed to reconnect to MCP server {self._server_name}: {e}"
+                    f"Failed to reconnect to MCP server {self._server_name}: {self._error_text(e)}"
                 )
                 raise
             finally:
@@ -947,9 +966,12 @@ class MCPTool(FunctionTool, Generic[TContext]):
         mcp_tool: mcp.Tool,
         mcp_client: MCPClient,
         mcp_server_name: str,
+        *,
+        builtin: bool = False,
         **kwargs,
     ) -> None:
-        prefix = f"mcp__{self.server_namespace(mcp_server_name)}__"
+        source = "builtin" if builtin else "mcp"
+        prefix = f"{source}__{self.server_namespace(mcp_server_name)}__"
         limit = 64 - len(prefix)
         tool_name = re.sub(r"[^A-Za-z0-9_-]+", "_", mcp_tool.name)
         # Preserve the original MCP name for dispatch. Hash lossy aliases so
@@ -966,6 +988,7 @@ class MCPTool(FunctionTool, Generic[TContext]):
         self.mcp_tool = mcp_tool
         self.mcp_client = mcp_client
         self.mcp_server_name = mcp_server_name
+        self.mcp_server_id = (source, mcp_server_name)
 
     async def call(
         self, context: ContextWrapper[TContext], **kwargs

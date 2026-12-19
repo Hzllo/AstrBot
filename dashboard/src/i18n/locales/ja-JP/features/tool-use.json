@@ -1,4 +1,16 @@
 {
+  "officialTms": {
+    "name": "公式 TMS",
+    "managed": "TMS アカウントで管理",
+    "requestFailed": "MCP 一覧を利用できません。後でもう一度お試しください。",
+    "states": {
+      "ready": "準備完了",
+      "signed_out": "未ログイン",
+      "connecting": "接続中",
+      "unavailable": "利用不可",
+      "expired": "セッションの有効期限切れ"
+    }
+  },
   "title": "関数ツール管理",
   "subtitle": "MCP サーバーを管理し、利用可能な関数ツールを確認します。",
   "tooltip": {

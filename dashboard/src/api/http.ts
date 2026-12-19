@@ -3,6 +3,7 @@ import axios, {
   type AxiosInstance,
   type InternalAxiosRequestConfig,
 } from 'axios';
+import { ref } from 'vue';
 
 const AUTH_HEADER = 'Authorization';
 const LOCALE_HEADER = 'Accept-Language';
@@ -12,6 +13,9 @@ let originalFetch: typeof window.fetch | null = null;
 
 export const httpClient = axios;
 export const apiV1Client = axios.create({ baseURL: '/api/v1' });
+// Replacing the session also invalidates account-scoped requests already in flight.
+export const authSession = ref<{ expiresAt?: string } | null>({});
+const requestSessions = new WeakMap<object, unknown>();
 
 function getToken(): string | null {
   return localStorage.getItem('token');
@@ -34,6 +38,7 @@ function setAxiosHeader(
 }
 
 function attachAxiosHeaders(config: InternalAxiosRequestConfig) {
+  requestSessions.set(config, authSession.value);
   // Dashboard credentials must not be attached to third-party requests.
   try {
     const requestUrl = new URL(axios.getUri(config), window.location.href);
@@ -73,12 +78,15 @@ function normalizeAxiosError(error: AxiosError) {
       requestPath = '';
     }
 
+    // Logout owns cleanup and must not interrupt a concurrent login challenge.
     const isAuthChallenge =
       [
         '/api/auth/login',
+        '/api/auth/logout',
         '/api/auth/setup',
         '/api/auth/setup-status',
         '/api/v1/auth/login',
+        '/api/v1/auth/logout',
         '/api/v1/auth/setup',
         '/api/v1/auth/setup-status',
       ].includes(requestPath) ||
@@ -90,7 +98,9 @@ function normalizeAxiosError(error: AxiosError) {
         )?.data?.totp_required,
       );
 
-    if (requestPath.startsWith('/api/') && !isAuthChallenge) {
+    if (requestPath.startsWith('/api/') && !isAuthChallenge && error.config &&
+        requestSessions.get(error.config) === authSession.value) {
+      authSession.value = null;
       [
         'user',
         'token',

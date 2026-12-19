@@ -972,7 +972,7 @@ test("a fresh employee instance waits for application QR setup without using ext
     last_error: null,
   });
   const status = await s.request("auth.status");
-  assert.deepEqual(status.result, configured.result);
+  assert.deepEqual(status.result, { ...configured.result, app_id: null, binding: null });
   const authorization = await s.request("auth.start");
   assert.equal(authorization.error.code, "APP_REQUIRED");
   await assert.rejects(readFile(s.log, "utf8"), { code: "ENOENT" });

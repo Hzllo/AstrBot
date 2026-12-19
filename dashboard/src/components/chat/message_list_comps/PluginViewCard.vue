@@ -24,6 +24,7 @@ import { useI18n, useModuleI18n } from "@/i18n/composables";
 import { viewActionKey, type ViewActionHandler } from "@/utils/chatViews";
 import { resolvePluginViewText } from "@/utils/pluginI18n";
 import type { MessagePart } from "@/composables/useMessages";
+import { createWorkbenchLinkHandler } from "@/utils/customWorkbenchLinks";
 
 const props = defineProps<{
   part: MessagePart;
@@ -47,6 +48,7 @@ const session =
 let snapshot: { data: Record<string, unknown>; revision: number };
 let viewContext: Record<string, unknown> = {};
 let disposed = false;
+const workbenchLinks = createWorkbenchLinkHandler();
 
 function viewTitle() {
   return String(
@@ -74,6 +76,13 @@ async function receive(event: MessageEvent) {
   )
     return;
   const message = event.data;
+  if (message.kind === "workbench:open-link") {
+    if (!disposed && snapshot)
+      void workbenchLinks.open(event, frame.value, {
+        pluginName: viewContext.pluginName, pageName: props.part.name, viewId: String(props.part.id),
+      });
+    return;
+  }
   if (message.kind === "ready" && snapshot) {
     send({
       kind: "context",
@@ -82,6 +91,7 @@ async function receive(event: MessageEvent) {
         pageTitle: viewTitle(),
         target: viewContext.target || props.part.target || "chat_message",
         view: { id: String(props.part.id), ...snapshot },
+        workbenchLinkToken: workbenchLinks.token,
         isDark: props.isDark ?? theme.global.current.value.dark,
         themeColors: { ...theme.global.current.value.colors },
         locale: locale.value,

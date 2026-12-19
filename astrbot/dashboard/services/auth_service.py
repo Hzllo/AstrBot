@@ -4,6 +4,7 @@ import asyncio
 import datetime
 import os
 import time
+import uuid
 from dataclasses import dataclass
 
 import httpx
@@ -16,6 +17,7 @@ from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.db import BaseDatabase
 from astrbot.core.memory.identity import MemoryIdentityStore, parse_memory_identity
 from astrbot.core.provider.tms_managed import TmsProviderStore, parse_model_provider
+from astrbot.core.provider.tms_mcp import TmsMCPManager
 from astrbot.core.utils.auth_password import (
     DEFAULT_DASHBOARD_PASSWORD,
     is_default_dashboard_password,
@@ -177,6 +179,39 @@ class AuthServiceResult:
     trusted_device_token: str | None = None
 
 
+class _FeishuTurn:
+    """Non-serializable owner input, checked against the owning login service."""
+
+    def __init__(self, service, session: tuple, generation: int):
+        self._service, self._session, self._generation = service, session, generation
+        self.conversation = self.turn_id = ""
+        self.created = time.monotonic()
+
+    def __repr__(self):
+        return "<private owner turn>"
+
+    def __reduce__(self):
+        raise TypeError("Owner turn handles cannot be serialized.")
+
+    @property
+    def session_epoch(self) -> str:
+        return self._session[0]
+
+    def current(self) -> bool:
+        return (
+            self._service._identity_generation == self._generation
+            and self._service._feishu_session == self._session
+            and self._session[2] > time.time()
+            and time.monotonic() - self.created < 300
+        )
+
+    def bind(self, conversation: str, turn_id: str):
+        if self.turn_id or not self.current():
+            return None
+        self.conversation, self.turn_id = conversation, turn_id
+        return self
+
+
 class AuthService:
     def __init__(
         self,
@@ -186,12 +221,38 @@ class AuthService:
         demo_mode: bool = DEMO_MODE,
         tms_provider_store: TmsProviderStore | None = None,
         memory_identity: MemoryIdentityStore | None = None,
+        tms_mcp: TmsMCPManager | None = None,
     ) -> None:
         self.db = db
         self.config = config
         self.demo_mode = demo_mode
         self.tms_provider_store = tms_provider_store
         self.memory_identity = memory_identity
+        self.tms_mcp = tms_mcp
+        self._identity_lock = asyncio.Lock()
+        self._identity_generation = 0
+        self._feishu_session: tuple | None = None
+
+    def feishu_turn(self, verified_claims: dict):
+        """Capture a route-verified JWT without passing claims to the Agent."""
+        session = (
+            verified_claims.get("sid"),
+            verified_claims.get("username"),
+            verified_claims.get("exp"),
+        )
+        if (
+            not session[0]
+            or session != self._feishu_session
+            or session[2] <= time.time()
+        ):
+            return None
+        return _FeishuTurn(self, session, self._identity_generation)
+
+    def _activate_feishu_session(self, token: str) -> None:
+        claims = jwt.decode(
+            token, self.config["dashboard"]["jwt_secret"], algorithms=["HS256"]
+        )
+        self._feishu_session = (claims["sid"], claims["username"], claims["exp"])
 
     async def setup_status(self) -> AuthServiceResult:
         return AuthServiceResult(
@@ -330,11 +391,29 @@ class AuthService:
         *,
         trusted_device_cookie_token: str,
     ) -> AuthServiceResult:
+        self._feishu_session = None
+        self._identity_generation += 1
+        generation = self._identity_generation
+        async with self._identity_lock:
+            if generation != self._identity_generation:
+                return self.error("登录已失效，请重新登录", status_code=401)
+            mcp_generation = (
+                await self.tms_mcp.clear() if self.tms_mcp is not None else None
+            )
+            if generation != self._identity_generation:
+                return self.error("登录已失效，请重新登录", status_code=401)
         source = (
             (post_data.get("source") or "tms") if isinstance(post_data, dict) else "tms"
         )
         if source == "tms":
-            return await self._login_tms(post_data)
+            result = await self._login_tms(
+                post_data, generation=generation, mcp_generation=mcp_generation
+            )
+            if generation != self._identity_generation:
+                return self.error("登录已失效，请重新登录", status_code=401)
+            if result.jwt_token:
+                self._activate_feishu_session(result.jwt_token)
+            return result
         if source != "local":
             return self.error("Invalid request payload")
         if not is_local_login_enabled(self.config):
@@ -439,9 +518,14 @@ class AuthService:
                 self.config,
                 self.db,
             )
+        if generation != self._identity_generation:
+            return self.error("登录已失效，请重新登录", status_code=401)
+        self._activate_feishu_session(token)
         return result
 
-    async def _login_tms(self, post_data: object) -> AuthServiceResult:
+    async def _login_tms(
+        self, post_data: object, *, generation: int, mcp_generation: int | None
+    ) -> AuthServiceResult:
         account = post_data.get("username") if isinstance(post_data, dict) else None
         password = post_data.get("password") if isinstance(post_data, dict) else None
         if (
@@ -464,16 +548,11 @@ class AuthService:
             body: dict | None = None,
             error_type: str | None = None,
         ) -> AuthServiceResult:
-            body = body or {}
-            # Never log the password, TMS token or the full permission list.
+            # Upstream bodies may contain credentials, including on failures.
             logger.warning(
-                "TMS login failed: account=%s http_status=%s code=%s data=%s "
-                "traceId=%s error=%s elapsed_ms=%d",
+                "TMS login failed: account=%s http_status=%s error=%s elapsed_ms=%d",
                 _mask_account(account),
                 http_status,
-                body.get("code"),
-                body.get("data"),
-                body.get("traceId"),
                 error_type,
                 int((time.monotonic() - started_at) * 1000),
             )
@@ -483,8 +562,13 @@ class AuthService:
             async with httpx.AsyncClient(timeout=TMS_REQUEST_TIMEOUT_SECONDS) as client:
                 token_response = await client.post(
                     f"{tms_base_url()}/admin/auth/password-token",
-                    json={"account": account, "password": password},
+                    json={
+                        "account": account,
+                        "password": password,
+                        "includeMcpToken": True,
+                    },
                 )
+                token_received_at = time.monotonic()
                 token_body = _json_dict(token_response)
                 if token_response.status_code != 200 or token_body is None:
                     return fail(
@@ -551,9 +635,27 @@ class AuthService:
             "login_at": login_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "expires_at": expires_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        provider_notice = await self._apply_bootstrap(user["userId"], bootstrap)
-        await self._apply_memory(user["userId"], bootstrap)
-        await sp.global_put(TMS_ACCOUNT_SNAPSHOT_KEY, tms_user)
+        async with self._identity_lock:
+            if generation != self._identity_generation:
+                return self.error("登录已失效，请重新登录", status_code=401)
+            provider_notice = await self._apply_bootstrap(user["userId"], bootstrap)
+            await self._apply_memory(user["userId"], bootstrap)
+            await sp.global_put(TMS_ACCOUNT_SNAPSHOT_KEY, tms_user)
+            if generation != self._identity_generation:
+                return self.error("登录已失效，请重新登录", status_code=401)
+            if self.tms_mcp is not None:
+                mcp_expires_in = token_body.get("mcpExpiresIn")
+                if isinstance(mcp_expires_in, (int, float)) and not isinstance(
+                    mcp_expires_in, bool
+                ):
+                    mcp_expires_in = min(mcp_expires_in, DASHBOARD_SESSION_DAYS * 86400)
+                self.tms_mcp.start(
+                    mcp_generation,
+                    token_body.get("mcpAccessToken"),
+                    mcp_expires_in,
+                    token_received_at,
+                    data_base_url(),
+                )
         username = self.config["dashboard"]["username"]
         token = self.generate_jwt(
             username,
@@ -688,11 +790,17 @@ class AuthService:
         )
 
     async def logout(self) -> None:
-        await sp.global_remove(TMS_ACCOUNT_SNAPSHOT_KEY)
-        if self.tms_provider_store is not None:
-            await self.tms_provider_store.unload()
-        if self.memory_identity is not None:
-            await self.memory_identity.clear()
+        self._feishu_session = None
+        self._identity_generation += 1
+        # Queued logout must finish before later login attempts can publish state.
+        async with self._identity_lock:
+            if self.tms_mcp is not None:
+                await self.tms_mcp.clear()
+            await sp.global_remove(TMS_ACCOUNT_SNAPSHOT_KEY)
+            if self.tms_provider_store is not None:
+                await self.tms_provider_store.unload()
+            if self.memory_identity is not None:
+                await self.memory_identity.clear()
 
     async def edit_account(self, post_data: object) -> AuthServiceResult:
         if self.demo_mode:
@@ -754,6 +862,7 @@ class AuthService:
     def generate_jwt(self, username: str, *, extra_claims: dict | None = None):
         payload = {
             **(extra_claims or {}),
+            "sid": uuid.uuid4().hex,
             "username": username,
             "exp": datetime.datetime.now(datetime.UTC)
             + datetime.timedelta(days=DASHBOARD_SESSION_DAYS),

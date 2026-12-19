@@ -1,0 +1,838 @@
+"""Official MCP lifecycle tests with in-memory HTTP and MCP peers only."""
+
+import asyncio
+import json
+import time
+from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import httpx
+import pytest
+import pytest_asyncio
+from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
+
+from astrbot.core.agent import mcp_client
+from astrbot.core.agent.tool import ToolSet
+from astrbot.core.provider import func_tool_manager as ftm
+from astrbot.core.provider.func_tool_manager import FunctionToolManager
+from astrbot.core.provider.tms_mcp import TMS_MCP_NAME, _TmsMCPClient
+from astrbot.core.resource_settings import tool_ref
+from astrbot.dashboard.services import auth_service
+from astrbot.dashboard.services.auth_service import HAULBOT_USE_PERMISSION, AuthService
+from astrbot.dashboard.services.tools_service import ToolsService, ToolsServiceError
+
+TOKEN = "unit-mcp-credential"
+ACCESS_TOKEN = "unit-tms-access"
+
+
+def tool(name):
+    return Tool(
+        name=name, description=f"Official {name}", inputSchema={"type": "object"}
+    )
+
+
+@pytest_asyncio.fixture
+async def runtime(monkeypatch):
+    tools = FunctionToolManager()
+    config = {"mcpServers": {}}
+    monkeypatch.setattr(tools, "load_mcp_config", MagicMock(return_value=config))
+    monkeypatch.setattr(tools, "save_mcp_config", MagicMock(return_value=True))
+    monkeypatch.setattr(ftm, "legacy_setting", AsyncMock(return_value=[]))
+    monkeypatch.setattr(ftm, "global_settings", AsyncMock(return_value={}))
+    state = SimpleNamespace(
+        tools=tools,
+        manager=tools.tms_mcp,
+        config=config,
+        pages=[[tool("read_order")], [tool("write_order")]],
+        sessions=[],
+        connections=[],
+    )
+
+    async def connect(client, config, name):
+        state.connections.append((name, json.loads(json.dumps(config))))
+        pages = list(state.pages)
+
+        async def list_tools(cursor=None):
+            index = int(cursor or 0)
+            return ListToolsResult(
+                tools=pages[index],
+                nextCursor=str(index + 1) if index + 1 < len(pages) else None,
+            )
+
+        session = SimpleNamespace(
+            list_tools=AsyncMock(side_effect=list_tools),
+            call_tool=AsyncMock(
+                return_value=CallToolResult(
+                    content=[TextContent(type="text", text="done")]
+                )
+            ),
+            close=AsyncMock(),
+        )
+        client.session = session
+        state.sessions.append(session)
+        client.exit_stack.push_async_callback(session.close)
+
+    monkeypatch.setattr(mcp_client.MCPClient, "_do_connect", connect)
+    monkeypatch.setattr(mcp_client.importlib_metadata, "version", lambda _: "1.28.0")
+    yield state
+    await state.manager.clear()
+    await tools.disable_mcp_server()
+
+
+async def start(runtime, token=TOKEN, expires_in=3600):
+    generation = await runtime.manager.clear()
+    runtime.manager.start(
+        generation, token, expires_in, time.monotonic(), "https://data.example.test/"
+    )
+    if task := runtime.manager._connect_task:
+        await task
+    return runtime.manager.status()
+
+
+@pytest.mark.asyncio
+async def test_ready_enumerates_every_page_and_calls_reads_and_writes_once(runtime):
+    state = await start(runtime)
+    assert state["builtin"] and state["name"] == TMS_MCP_NAME
+    assert state["connected"] and state["state"] == "ready"
+    assert state["tools"] == ["read_order", "write_order"]
+    name, config = runtime.connections[0]
+    assert name == TMS_MCP_NAME
+    assert config == {
+        "url": "https://data.example.test/admin/mcp",
+        "transport": "streamable_http",
+        "headers": {"Authorization": f"Bearer {TOKEN}"},
+    }
+    assert TOKEN not in json.dumps(state)
+    assert TOKEN not in json.dumps(runtime.config)
+    assert runtime.manager._client._mcp_server_config == {}
+    context = SimpleNamespace(tool_call_timeout=15)
+    for registered in runtime.tools.func_list:
+        assert TOKEN not in json.dumps(ToolSet([registered]).openai_schema())
+        assert (await registered.call(context, orderId="x")).content[0].text == "done"
+    calls = runtime.sessions[0].call_tool.call_args_list
+    assert [call.kwargs["name"] for call in calls] == ["read_order", "write_order"]
+    assert all(
+        call.kwargs["read_timeout_seconds"] == timedelta(seconds=15) for call in calls
+    )
+    runtime.tools.save_mcp_config.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_empty_official_tool_set_is_ready(runtime):
+    runtime.pages = [[]]
+    assert (await start(runtime))["state"] == "ready"
+    assert runtime.manager.status()["tools"] == []
+
+
+@pytest.mark.asyncio
+async def test_repeated_pagination_cursor_fails_without_partial_tool_registration():
+    client = mcp_client.MCPClient()
+    client.session = SimpleNamespace(
+        list_tools=AsyncMock(
+            return_value=ListToolsResult(tools=[tool("read_order")], nextCursor="same")
+        )
+    )
+    with pytest.raises(ValueError, match="repeated a cursor"):
+        await client.list_tools_and_save()
+    assert client.tools == []
+    assert client.session.list_tools.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "token,expires",
+    [
+        (None, 60),
+        ("", 60),
+        ("bad\r\nheader", 60),
+        (TOKEN, None),
+        (TOKEN, True),
+        (TOKEN, "60"),
+        (TOKEN, 0),
+        (TOKEN, -1),
+        (TOKEN, float("inf")),
+        (TOKEN, float("nan")),
+        (TOKEN, 10**400),
+    ],
+)
+async def test_invalid_token_or_expiry_never_connects(runtime, token, expires):
+    assert (await start(runtime, token, expires))["state"] == "unavailable"
+    assert runtime.connections == []
+    assert runtime.tools.func_list == []
+
+
+@pytest.mark.asyncio
+async def test_account_change_revokes_retained_tools_and_connections(runtime):
+    await start(runtime)
+    old = runtime.tools.func_list[0]
+    previous = runtime.manager._client
+    await start(runtime, token="unit-next-account")
+    with pytest.raises(ValueError, match="Sign in again"):
+        await old.call(SimpleNamespace(tool_call_timeout=10))
+    runtime.sessions[0].call_tool.assert_not_called()
+    runtime.sessions[0].close.assert_awaited_once()
+    assert previous.revoked and previous.session is None and previous.tools == []
+    assert all(
+        item.mcp_client is runtime.manager._client for item in runtime.tools.func_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_expiry_clears_capabilities_and_does_not_restore_on_old_generation(
+    runtime,
+):
+    await start(runtime)
+    old_generation = runtime.manager.generation
+    client = runtime.manager._client
+    runtime.manager._expiry_task.cancel()
+    await asyncio.gather(runtime.manager._expiry_task, return_exceptions=True)
+    runtime.manager._deadline = time.monotonic() - 1
+    assert runtime.manager.status()["tools"] == []
+    assert not runtime.manager.status()["connected"]
+    await runtime.manager._expire(client)
+    assert runtime.manager.status()["state"] == "expired"
+    assert runtime.tools.func_list == []
+    runtime.manager.start(
+        old_generation, TOKEN, 3600, time.monotonic(), "https://data.example.test"
+    )
+    assert runtime.manager.status()["state"] == "expired"
+    assert len(runtime.connections) == 1
+
+
+@pytest.mark.asyncio
+async def test_late_enumeration_after_logout_cannot_publish_tools(runtime, monkeypatch):
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+    release = asyncio.Event()
+    original = _TmsMCPClient.list_tools_and_save
+
+    async def delayed(client):
+        await original(client)
+        entered.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            await release.wait()
+
+    monkeypatch.setattr(_TmsMCPClient, "list_tools_and_save", delayed)
+    runtime.manager.start(0, TOKEN, 3600, time.monotonic(), "https://data.example.test")
+    await entered.wait()
+    assert runtime.manager.status()["state"] == "connecting"
+    assert runtime.manager.status()["tools"] == []
+    clearing = asyncio.create_task(runtime.manager.clear())
+    await cancelled.wait()
+    assert runtime.tools.func_list == []
+    release.set()
+    await clearing
+    assert runtime.manager.status()["state"] == "signed_out"
+    assert runtime.tools.func_list == []
+
+
+@pytest.mark.asyncio
+async def test_late_tool_result_is_discarded_and_cancelled_on_logout(runtime):
+    await start(runtime)
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed(**kwargs):
+        entered.set()
+        try:
+            await release.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            await release.wait()
+        return CallToolResult(
+            content=[TextContent(type="text", text="old account data")]
+        )
+
+    runtime.sessions[0].call_tool.side_effect = delayed
+    calling = asyncio.create_task(
+        runtime.tools.func_list[0].call(SimpleNamespace(tool_call_timeout=10))
+    )
+    await entered.wait()
+    clearing = asyncio.create_task(runtime.manager.clear())
+    await cancelled.wait()
+    assert not runtime.manager.status()["connected"]
+    release.set()
+    await clearing
+    with pytest.raises(
+        ValueError, match="Check the business state first.*Do not resend"
+    ):
+        await calling
+    assert runtime.manager.status()["state"] == "signed_out"
+
+
+@pytest.mark.asyncio
+async def test_tool_transport_failure_is_safe_and_is_not_retried(runtime):
+    await start(runtime)
+    runtime.sessions[0].call_tool.side_effect = RuntimeError(f"Bearer {TOKEN}")
+    with pytest.raises(ValueError) as error:
+        await runtime.tools.func_list[-1].call(SimpleNamespace(tool_call_timeout=10))
+    assert TOKEN not in str(error.value)
+    assert "outcome is unknown" in str(error.value)
+    assert "Check the business state first" in str(error.value)
+    assert "Do not resend" in str(error.value)
+    assert error.value.__suppress_context__
+    runtime.sessions[0].call_tool.assert_awaited_once()
+    assert runtime.manager.status()["state"] == "unavailable"
+    assert runtime.tools.func_list == []
+
+
+@pytest.mark.asyncio
+async def test_unavailable_before_dispatch_does_not_report_an_unknown_outcome(runtime):
+    await start(runtime)
+    current = runtime.tools.func_list[-1]
+    runtime.manager._client.session = None
+    with pytest.raises(ValueError, match="Sign in again") as error:
+        await current.call(SimpleNamespace(tool_call_timeout=10))
+    assert "outcome is unknown" not in str(error.value)
+    runtime.sessions[0].call_tool.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_revocation_before_scheduled_send_does_not_dispatch(runtime):
+    await start(runtime)
+    current = runtime.tools.func_list[-1]
+    asyncio.get_running_loop().call_soon(runtime.manager._client.revoke)
+    with pytest.raises(ValueError, match="Sign in again"):
+        await current.call(SimpleNamespace(tool_call_timeout=10))
+    runtime.sessions[0].call_tool.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_connection_errors_and_server_logs_cannot_expose_credentials(
+    runtime, monkeypatch
+):
+    async def fail(*args):
+        raise RuntimeError(f"Bearer {TOKEN}")
+
+    monkeypatch.setattr(mcp_client.MCPClient, "_do_connect", fail)
+    logger = MagicMock()
+    monkeypatch.setattr(mcp_client, "logger", logger)
+    assert (await start(runtime))["state"] == "unavailable"
+    assert TOKEN not in str(logger.mock_calls)
+    assert runtime.manager._client is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active", [True, False])
+async def test_manual_same_name_is_preserved_and_cannot_impersonate_official(
+    runtime, active
+):
+    manual = {
+        "url": "https://manual.example.test/mcp",
+        "builtin": True,
+        "managed_by": "tms",
+        "active": active,
+    }
+    runtime.config["mcpServers"][TMS_MCP_NAME] = manual.copy()
+    if active:
+        await runtime.tools.enable_mcp_server(TMS_MCP_NAME, manual)
+    assert (await start(runtime))["state"] == "ready"
+    service = ToolsService(
+        SimpleNamespace(provider_manager=SimpleNamespace(llm_tools=runtime.tools))
+    )
+    items = service.get_mcp_servers()
+    assert len(items) == 2
+    assert items[0]["builtin"] and items[0]["connected"]
+    assert items[1]["name"] == TMS_MCP_NAME and not items[1]["builtin"]
+    assert "managed_by" not in items[1]
+    assert runtime.config["mcpServers"][TMS_MCP_NAME] == manual
+    official_tools = [
+        item for item in runtime.tools.func_list if item.mcp_server_id[0] == "builtin"
+    ]
+    assert all(
+        item.name.startswith("builtin__haulbot_tms__") for item in official_tools
+    )
+    assert all(tool_ref(item).source == "astrbot" for item in official_tools)
+    if active:
+        manual_tools = [
+            item for item in runtime.tools.func_list if item.mcp_server_id[0] == "mcp"
+        ]
+        assert {item.name for item in manual_tools}.isdisjoint(
+            item.name for item in official_tools
+        )
+        assert {tool_ref(item).key for item in manual_tools}.isdisjoint(
+            tool_ref(item).key for item in official_tools
+        )
+        await runtime.tools.disable_mcp_server(TMS_MCP_NAME)
+        assert runtime.tools.func_list == official_tools
+        await runtime.tools.enable_mcp_server(TMS_MCP_NAME, manual)
+        assert all(item in runtime.tools.func_list for item in official_tools)
+        await runtime.tools.disable_mcp_server(TMS_MCP_NAME)
+    await runtime.tools._terminate_mcp_client(TMS_MCP_NAME)
+    assert runtime.tools.func_list == official_tools
+    assert runtime.manager.status()["state"] == "ready"
+    runtime.tools.save_mcp_config.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_official_tool_collision_keeps_existing_tools(runtime):
+    existing = SimpleNamespace(name="builtin__haulbot_tms__read_order")
+    runtime.tools.func_list.append(existing)
+    assert (await start(runtime))["state"] == "unavailable"
+    assert runtime.tools.func_list == [existing]
+
+
+@pytest.mark.asyncio
+async def test_official_server_is_read_only_and_memory_and_manual_lists_remain(runtime):
+    runtime.config["mcpServers"]["manual"] = {
+        "url": "https://manual.example.test/mcp",
+        "active": False,
+    }
+    memory = SimpleNamespace(status=lambda: {"state": "ready"})
+    service = ToolsService(
+        SimpleNamespace(
+            provider_manager=SimpleNamespace(llm_tools=runtime.tools),
+            memory_manager=memory,
+        )
+    )
+    items = service.get_mcp_servers()
+    assert [item["name"] for item in items] == [
+        TMS_MCP_NAME,
+        "haulbot_memory",
+        "manual",
+    ]
+    assert items[1]["tools"] == [
+        "haulbot_memory_search",
+        "haulbot_memory_read",
+        "haulbot_memory_remember",
+    ]
+    assert items[2]["active"] is False
+    for operation, payload in [
+        (service.update_mcp_server, {"name": TMS_MCP_NAME, "active": False}),
+        (service.update_mcp_server, {"oldName": TMS_MCP_NAME, "name": "renamed"}),
+        (service.delete_mcp_server, {"name": TMS_MCP_NAME}),
+    ]:
+        with pytest.raises(ToolsServiceError):
+            await operation(payload)
+    assert service.get_mcp_server_config(TMS_MCP_NAME) is None
+    runtime.tools.save_mcp_config.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_same_name_manual_management_never_mutates_official(runtime, monkeypatch):
+    await start(runtime)
+    client = runtime.manager._client
+    official = list(runtime.tools.func_list)
+    service = ToolsService(
+        SimpleNamespace(provider_manager=SimpleNamespace(llm_tools=runtime.tools))
+    )
+    test_connection = AsyncMock(return_value=["read_order", "write_order"])
+    monkeypatch.setattr(runtime.tools, "test_mcp_server_connection", test_connection)
+    await service.add_mcp_server(
+        {
+            "name": TMS_MCP_NAME,
+            "url": "https://manual.example.test/mcp",
+            "builtin": True,
+            "managed_by": "tms",
+        }
+    )
+    config = service.get_mcp_server_config(TMS_MCP_NAME)
+    assert config["url"] == "https://manual.example.test/mcp"
+    assert "builtin" not in config and "managed_by" not in config
+    assert "builtin" not in runtime.config["mcpServers"][TMS_MCP_NAME]
+    await service.update_mcp_server(
+        {"name": TMS_MCP_NAME, "active": False, "builtin": True, "managed_by": "tms"}
+    )
+    assert runtime.manager._client is client
+    assert runtime.tools.func_list == official
+    await service.update_mcp_server({"name": TMS_MCP_NAME, "active": True})
+    assert runtime.manager.status()["state"] == "ready"
+    assert all(item in runtime.tools.func_list for item in official)
+    assert await service.test_mcp_connection(
+        {"name": TMS_MCP_NAME, "mcp_server_config": config}
+    ) == ["read_order", "write_order"]
+    test_connection.assert_awaited_with(config)
+    await service.update_mcp_server(
+        {"name": "renamed", "oldName": TMS_MCP_NAME, "active": True}
+    )
+    assert service.get_mcp_server_config(TMS_MCP_NAME) is None
+    assert service.get_mcp_server_config("renamed")["url"] == config["url"]
+    await service.update_mcp_server(
+        {"name": TMS_MCP_NAME, "oldName": "renamed", "active": True}
+    )
+    await service.delete_mcp_server({"name": TMS_MCP_NAME})
+    assert runtime.config["mcpServers"] == {}
+    assert runtime.manager._client is client
+    assert runtime.manager.status()["state"] == "ready"
+    assert runtime.tools.func_list == official
+
+
+@pytest.fixture
+def auth(runtime, monkeypatch):
+    requests = []
+    user = {"userId": "u1", "permissions": [HAULBOT_USE_PERMISSION]}
+    bootstrap = {
+        "userId": "u1",
+        "modelProvider": {"available": False},
+        "memory": {"available": False},
+    }
+    state = SimpleNamespace(
+        token={
+            "accessToken": ACCESS_TOKEN,
+            "mcpAccessToken": TOKEN,
+            "mcpExpiresIn": 3600,
+        },
+        user=user,
+        requests=requests,
+    )
+
+    async def handler(request):
+        requests.append(request)
+        if request.url.path.endswith("password-token"):
+            return httpx.Response(200, json=state.token)
+        if request.url.path.endswith("current-user"):
+            return httpx.Response(200, json={"code": 0, "data": state.user})
+        assert request.url.path == "/haulbot/bootstrap"
+        return httpx.Response(200, json={**bootstrap, "userId": state.user["userId"]})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        auth_service,
+        "httpx",
+        SimpleNamespace(
+            AsyncClient=lambda **kwargs: real_client(
+                transport=httpx.MockTransport(handler), **kwargs
+            ),
+            HTTPError=httpx.HTTPError,
+        ),
+    )
+    prefs = SimpleNamespace(global_put=AsyncMock(), global_remove=AsyncMock())
+    monkeypatch.setattr(auth_service, "sp", prefs)
+    service = AuthService(
+        AsyncMock(),
+        {"dashboard": {"username": "owner"}},
+        tms_mcp=runtime.manager,
+        tms_provider_store=SimpleNamespace(unload=AsyncMock()),
+        memory_identity=SimpleNamespace(clear=AsyncMock()),
+    )
+    monkeypatch.setattr(
+        service, "generate_jwt", MagicMock(return_value="unit-dashboard-session")
+    )
+    monkeypatch.setattr(
+        service, "_apply_bootstrap", AsyncMock(return_value={"provider_notice": None})
+    )
+    monkeypatch.setattr(service, "_apply_memory", AsyncMock())
+    state.service = service
+    state.prefs = prefs
+    return state
+
+
+async def login(auth, **overrides):
+    return await auth.service.login(
+        {"username": "tester", "password": "unit-password", **overrides},
+        trusted_device_cookie_token="",
+    )
+
+
+@pytest.mark.asyncio
+async def test_login_requests_own_mcp_token_and_preserves_model_memory_bootstrap(
+    runtime, auth
+):
+    result = await login(auth)
+    assert result.status == "ok"
+    await runtime.manager._connect_task
+    assert json.loads(auth.requests[0].content) == {
+        "account": "tester",
+        "password": "unit-password",
+        "includeMcpToken": True,
+    }
+    assert all(
+        "X-HaulBot-Client-Key" not in request.headers for request in auth.requests
+    )
+    assert all(
+        request.headers["Authorization"] == f"Bearer {ACCESS_TOKEN}"
+        for request in auth.requests[1:]
+    )
+    assert runtime.connections[0][1]["headers"] == {"Authorization": f"Bearer {TOKEN}"}
+    auth.service._apply_bootstrap.assert_awaited_once()
+    auth.service._apply_memory.assert_awaited_once()
+    assert TOKEN not in str(result.data) and ACCESS_TOKEN not in str(result.data)
+    assert TOKEN not in str(auth.prefs.global_put.call_args)
+    await auth.service.logout()
+    assert runtime.manager.status()["state"] == "signed_out"
+    assert runtime.tools.func_list == []
+    auth.service.tms_provider_store.unload.assert_awaited_once()
+    auth.service.memory_identity.clear.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "overrides", [{"password": ""}, {"source": "local"}, {"source": "invalid"}]
+)
+async def test_failed_or_local_login_revokes_previous_official_capability(
+    runtime, auth, overrides
+):
+    await start(runtime)
+    assert (await login(auth, **overrides)).status == "error"
+    assert runtime.manager.status()["state"] == "signed_out"
+    assert runtime.tools.func_list == []
+    assert auth.requests == []
+
+
+@pytest.mark.asyncio
+async def test_login_failure_does_not_log_upstream_secrets(runtime, auth, monkeypatch):
+    await start(runtime)
+    auth.token = {"code": 422, "data": TOKEN, "traceId": ACCESS_TOKEN}
+    logger = MagicMock()
+    monkeypatch.setattr(auth_service, "logger", logger)
+    assert (await login(auth)).status == "error"
+    assert TOKEN not in str(logger.mock_calls)
+    assert ACCESS_TOKEN not in str(logger.mock_calls)
+    assert runtime.tools.func_list == []
+
+
+@pytest.mark.asyncio
+async def test_late_successful_login_after_logout_does_not_restore_mcp(
+    runtime, auth, monkeypatch
+):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def fetch(*args):
+        entered.set()
+        await release.wait()
+        return {"userId": "u1", "modelProvider": {"available": False}}
+
+    monkeypatch.setattr(auth.service, "_fetch_bootstrap", fetch)
+    pending = asyncio.create_task(login(auth))
+    await entered.wait()
+    await auth.service.logout()
+    release.set()
+    result = await pending
+    assert result.status_code == 401
+    assert runtime.connections == []
+    assert runtime.tools.func_list == []
+    auth.service._apply_bootstrap.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_ordinary_login_still_succeeds_without_mcp_credentials(runtime, auth):
+    auth.token = {"accessToken": ACCESS_TOKEN}
+    assert (await login(auth)).status == "ok"
+    assert runtime.manager.status()["state"] == "unavailable"
+    assert runtime.connections == []
+    auth.service._apply_bootstrap.assert_awaited_once()
+    auth.service._apply_memory.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_enabled_local_login_keeps_its_existing_flow(runtime, auth, monkeypatch):
+    await start(runtime)
+    auth.service.config["dashboard"]["local_login_enable"] = True
+    monkeypatch.setattr(
+        auth_service, "is_password_storage_upgraded", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(
+        auth_service, "get_dashboard_password_hash", lambda *args, **kwargs: "unit-hash"
+    )
+    monkeypatch.setattr(auth_service, "verify_dashboard_password", lambda *args: True)
+    monkeypatch.setattr(
+        auth_service, "is_password_change_required", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(auth_service, "is_totp_enabled", lambda *args: False)
+    result = await login(auth, source="local", username="owner")
+    assert result.status == "ok" and result.data["username"] == "owner"
+    assert runtime.manager.status()["state"] == "signed_out"
+    assert runtime.tools.func_list == []
+    assert auth.requests == []
+    auth.service._apply_bootstrap.assert_not_called()
+    auth.service._apply_memory.assert_not_called()
+
+
+@pytest.fixture
+def identity_state(auth):
+    state = {"model": None, "memory": None, "snapshot": None}
+
+    async def apply_model(user_id, bootstrap):
+        state["model"] = user_id
+        return {"provider_notice": None}
+
+    async def apply_memory(user_id, bootstrap):
+        state["memory"] = user_id
+
+    async def snapshot(key, value):
+        state["snapshot"] = value["userId"]
+
+    async def remove_snapshot(key):
+        state["snapshot"] = None
+
+    async def unload_model():
+        state["model"] = None
+
+    async def clear_memory():
+        state["memory"] = None
+
+    auth.service._apply_bootstrap.side_effect = apply_model
+    auth.service._apply_memory.side_effect = apply_memory
+    auth.service.tms_provider_store.unload.side_effect = unload_model
+    auth.service.memory_identity.clear.side_effect = clear_memory
+    auth.prefs.global_put.side_effect = snapshot
+    auth.prefs.global_remove.side_effect = remove_snapshot
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["_apply_bootstrap", "_apply_memory"])
+@pytest.mark.parametrize("last_operation", ["login", "logout"])
+async def test_latest_identity_operation_wins_during_model_or_memory_apply(
+    runtime, auth, identity_state, monkeypatch, phase, last_operation
+):
+    entered, release, requested = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    original = getattr(auth.service, phase)
+
+    async def paused(user_id, bootstrap):
+        if user_id == "u1":
+            entered.set()
+            await release.wait()
+        return await original(user_id, bootstrap)
+
+    monkeypatch.setattr(auth.service, phase, paused)
+    earlier = asyncio.create_task(login(auth))
+    await entered.wait()
+    auth.user = {"userId": "u2", "permissions": [HAULBOT_USE_PERMISSION]}
+    auth.token = {**auth.token, "mcpAccessToken": "unit-second-account"}
+
+    async def latest():
+        requested.set()
+        if last_operation == "logout":
+            return await auth.service.logout()
+        return await login(auth)
+
+    later = asyncio.create_task(latest())
+    await requested.wait()
+    assert not later.done()
+    release.set()
+    old_result, new_result = await asyncio.gather(earlier, later)
+    assert old_result.status_code == 401
+    if last_operation == "logout":
+        assert identity_state == {"model": None, "memory": None, "snapshot": None}
+        assert runtime.manager.status()["state"] == "signed_out"
+        assert runtime.connections == []
+        assert runtime.tools.func_list == []
+    else:
+        assert new_result.status == "ok"
+        await runtime.manager._connect_task
+        assert identity_state == {"model": "u2", "memory": "u2", "snapshot": "u2"}
+        assert runtime.manager.status()["state"] == "ready"
+        assert len(runtime.connections) == 1
+        assert runtime.connections[0][1]["headers"] == {
+            "Authorization": "Bearer unit-second-account"
+        }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["model", "memory"])
+async def test_new_login_waits_for_old_logout_cleanup(
+    runtime, auth, identity_state, monkeypatch, phase
+):
+    assert (await login(auth)).status == "ok"
+    await runtime.manager._connect_task
+    entered, release, requested = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    store, method = (
+        (auth.service.tms_provider_store, "unload")
+        if phase == "model"
+        else (auth.service.memory_identity, "clear")
+    )
+    original = getattr(store, method)
+
+    async def paused():
+        entered.set()
+        await release.wait()
+        await original()
+
+    monkeypatch.setattr(store, method, paused)
+    exiting = asyncio.create_task(auth.service.logout())
+    await entered.wait()
+    auth.user = {"userId": "u2", "permissions": [HAULBOT_USE_PERMISSION]}
+    auth.token = {**auth.token, "mcpAccessToken": "unit-second-account"}
+
+    async def latest():
+        requested.set()
+        return await login(auth)
+
+    entering = asyncio.create_task(latest())
+    await requested.wait()
+    assert not entering.done()
+    release.set()
+    _, result = await asyncio.gather(exiting, entering)
+    assert result.status == "ok"
+    await runtime.manager._connect_task
+    assert identity_state == {"model": "u2", "memory": "u2", "snapshot": "u2"}
+    assert runtime.manager.status()["state"] == "ready"
+    assert runtime.connections[-1][1]["headers"] == {
+        "Authorization": "Bearer unit-second-account"
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["_apply_bootstrap", "_apply_memory"])
+@pytest.mark.parametrize("outcome", ["success", "invalid_input", "permission_denied"])
+async def test_queued_logout_cleans_old_apply_before_later_login(
+    runtime, auth, identity_state, monkeypatch, phase, outcome
+):
+    entered, release = asyncio.Event(), asyncio.Event()
+    logout_requested, login_requested = asyncio.Event(), asyncio.Event()
+    original = getattr(auth.service, phase)
+
+    async def paused(user_id, bootstrap):
+        if user_id == "u1":
+            entered.set()
+            await release.wait()
+        return await original(user_id, bootstrap)
+
+    monkeypatch.setattr(auth.service, phase, paused)
+    first_login = asyncio.create_task(login(auth))
+    await entered.wait()
+
+    async def queued_logout():
+        logout_requested.set()
+        await auth.service.logout()
+
+    exiting = asyncio.create_task(queued_logout())
+    await logout_requested.wait()
+    auth.user = {
+        "userId": "u2",
+        "permissions": []
+        if outcome == "permission_denied"
+        else [HAULBOT_USE_PERMISSION],
+    }
+    auth.token = {**auth.token, "mcpAccessToken": "unit-second-account"}
+
+    async def last_login():
+        login_requested.set()
+        return await login(
+            auth, **({"password": ""} if outcome == "invalid_input" else {})
+        )
+
+    entering = asyncio.create_task(last_login())
+    await login_requested.wait()
+    assert not exiting.done() and not entering.done()
+    assert len(auth.requests) == 3
+    release.set()
+    first_result, _, last_result = await asyncio.gather(first_login, exiting, entering)
+    assert first_result.status_code == 401
+    auth.service.tms_provider_store.unload.assert_awaited_once()
+    auth.service.memory_identity.clear.assert_awaited_once()
+    auth.prefs.global_remove.assert_awaited_once()
+    if outcome == "success":
+        assert last_result.status == "ok"
+        await runtime.manager._connect_task
+        assert identity_state == {"model": "u2", "memory": "u2", "snapshot": "u2"}
+        assert runtime.manager.status()["state"] == "ready"
+        assert len(runtime.connections) == 1
+        assert runtime.connections[0][1]["headers"] == {
+            "Authorization": "Bearer unit-second-account"
+        }
+    else:
+        assert last_result.status_code == (400 if outcome == "invalid_input" else 403)
+        assert identity_state == {"model": None, "memory": None, "snapshot": None}
+        assert runtime.manager.status()["state"] == "signed_out"
+        assert not runtime.manager.status()["connected"]
+        assert runtime.manager.status()["tools"] == []
+        assert runtime.tools.func_list == []
+        assert runtime.connections == []

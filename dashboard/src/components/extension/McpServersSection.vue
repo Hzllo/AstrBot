@@ -2,17 +2,12 @@
   <div class="tools-page">
     <v-container fluid class="pa-0" elevation="0">
       <!-- MCP 服务器部分 -->
-      <div v-if="mcpServers.length === 0" class="text-center pa-8">
-        <v-icon size="64" color="grey-lighten-1">mdi-server-off</v-icon>
-        <p class="text-grey mt-4">{{ tm('mcpServers.empty') }}</p>
-      </div>
-
-      <div v-else class="pb-3">
+      <div class="pb-3">
         <div class="mcp-list-header">
           <h3 class="mcp-list-title text-h3">
             {{ tm('mcpServers.status.installed') }}
           </h3>
-          <div class="mcp-search-wrap">
+          <div v-if="mcpServers.length" class="mcp-search-wrap">
             <v-text-field
               v-model="mcpSearch"
               :label="tm('mcpServers.searchPlaceholder')"
@@ -27,7 +22,7 @@
             />
           </div>
           <div class="mcp-list-actions">
-            <template v-if="batchSelectionEnabled">
+            <template v-if="mcpServers.length && batchSelectionEnabled">
               <v-btn
                 variant="text"
                 size="small"
@@ -51,7 +46,7 @@
               </v-btn>
             </template>
             <v-btn
-              v-else
+              v-else-if="mcpServers.length"
               variant="tonal"
               size="small"
               prepend-icon="mdi-select-multiple"
@@ -60,10 +55,45 @@
             >
               {{ tm('mcpServers.select') }}
             </v-btn>
+            <div class="mcp-fab-stack">
+              <v-tooltip :text="tm('mcpServers.buttons.sync')" location="left">
+                <template #activator="{ props }">
+                  <v-btn
+                    v-bind="props"
+                    color="darkprimary"
+                    icon="mdi-sync"
+                    size="x-large"
+                    variant="elevated"
+                    class="mcp-fab"
+                    :aria-label="tm('mcpServers.buttons.sync')"
+                    @click="showSyncMcpServerDialog = true"
+                  />
+                </template>
+              </v-tooltip>
+              <v-tooltip :text="tm('mcpServers.buttons.add')" location="left">
+                <template #activator="{ props }">
+                  <v-btn
+                    v-bind="props"
+                    color="darkprimary"
+                    icon="mdi-plus"
+                    size="x-large"
+                    variant="elevated"
+                    class="mcp-fab"
+                    :aria-label="tm('mcpServers.buttons.add')"
+                    @click="openServerDialog()"
+                  />
+                </template>
+              </v-tooltip>
+            </div>
           </div>
         </div>
 
-        <div v-if="filteredMcpServers.length === 0" class="text-center pa-8">
+        <div v-if="mcpServers.length === 0" class="text-center pa-8">
+          <v-icon size="64" color="grey-lighten-1">mdi-server-off</v-icon>
+          <p class="text-grey mt-4">{{ tm('mcpServers.empty') }}</p>
+        </div>
+
+        <div v-else-if="filteredMcpServers.length === 0" class="text-center pa-8">
           <v-icon size="64" color="grey-lighten-1">mdi-magnify</v-icon>
           <p class="text-grey mt-4">{{ tm('mcpServers.noSearchResult') }}</p>
         </div>
@@ -71,9 +101,9 @@
         <div v-else class="mcp-server-list">
           <OutlinedActionListItem
           v-for="server in filteredMcpServers"
-          :key="server.name"
+          :key="`${server.builtin === true ? 'builtin' : 'manual'}:${server.name}`"
           :title="serverTitle(server)"
-          :class="{ 'mcp-server-list-item--selected': batchSelectionEnabled && selectedMcpServerNames.includes(server.name) }"
+          :class="{ 'mcp-server-list-item--selected': batchSelectionEnabled && !server.builtin && selectedMcpServerNames.includes(server.name) }"
           :clickable="!batchSelectionEnabled && !server.builtin"
           @click="editServer(server)"
         >
@@ -99,7 +129,7 @@
               variant="tonal"
             >
               {{
-                server.builtin ? memoryText(`states.${server.state}`) : server.connected
+                isOfficialTms(server) ? tm(`officialTms.states.${server.state}`) : server.builtin ? memoryText(`states.${server.state}`) : server.connected
                   ? tm('mcpServers.status.connected')
                   : tm('mcpServers.status.disconnected')
               }}
@@ -118,11 +148,11 @@
             <span>{{ getServerConfigSummary(server) }}</span>
           </div>
 
-          <p v-if="server.builtin && server.errlogs" class="text-caption text-error mt-2" role="status">
+          <p v-if="server.builtin && !isOfficialTms(server) && server.errlogs" class="text-caption text-error mt-2" role="status">
             {{ server.errlogs }}
           </p>
 
-          <div class="mcp-server-tools text-caption text-medium-emphasis">
+          <div v-if="!isOfficialTms(server) || server.connected" class="mcp-server-tools text-caption text-medium-emphasis">
             <template v-if="server.tools && server.tools.length > 0">
               <v-dialog max-width="600px">
                 <template v-slot:activator="{ props: listToolsProps }">
@@ -163,7 +193,7 @@
                         color="primary"
                         @click="isActive.value = false"
                       >
-                        Close
+                        {{ t('core.common.close') }}
                       </v-btn>
                     </v-card-actions>
                   </v-card>
@@ -178,7 +208,7 @@
             </template>
           </div>
 
-          <template v-if="!batchSelectionEnabled" #actions>
+          <template v-if="!batchSelectionEnabled && !isOfficialTms(server)" #actions>
             <v-btn v-if="server.builtin" variant="tonal" size="small" to="/memory" @click.stop>
               {{ memoryText('mcp.manage') }}
             </v-btn>
@@ -235,35 +265,6 @@
         </div>
       </div>
     </v-container>
-
-    <div class="mcp-fab-stack">
-      <v-tooltip :text="tm('mcpServers.buttons.sync')" location="left">
-        <template #activator="{ props }">
-          <v-btn
-            v-bind="props"
-            color="darkprimary"
-            icon="mdi-sync"
-            size="x-large"
-            variant="elevated"
-            class="mcp-fab"
-            @click="showSyncMcpServerDialog = true"
-          />
-        </template>
-      </v-tooltip>
-      <v-tooltip :text="tm('mcpServers.buttons.add')" location="left">
-        <template #activator="{ props }">
-          <v-btn
-            v-bind="props"
-            color="darkprimary"
-            icon="mdi-plus"
-            size="x-large"
-            variant="elevated"
-            class="mcp-fab"
-            @click="openServerDialog()"
-          />
-        </template>
-      </v-tooltip>
-    </div>
 
     <v-dialog v-model="batchDeleteDialog" max-width="520px" :persistent="batchDeleting">
       <v-card>
@@ -374,6 +375,7 @@
 <script>
 import McpServerDialog from './McpServerDialog.vue';
 import { mcpApi } from '@/api/v1';
+import { authSession } from '@/api/http';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import OutlinedActionListItem from '@/components/shared/OutlinedActionListItem.vue';
 import { buildSearchQuery, matchesText } from '@/utils/pluginSearch';
@@ -381,6 +383,22 @@ import {
   askForConfirmation as askForConfirmationDialog,
   useConfirmDialog
 } from '@/utils/confirmDialog';
+
+function isOfficialTms(server) {
+  return server?.name === 'haulbot_tms' && server.builtin === true;
+}
+
+function officialTmsView(server) {
+  const ready = server.connected === true && server.state === 'ready';
+  const offline = ['signed_out', 'connecting', 'unavailable', 'expired'].includes(server.state)
+    && server.connected === false;
+  const state = ready ? 'ready' : offline ? server.state : 'unavailable';
+  return {
+    name: 'haulbot_tms', builtin: true, state, connected: ready,
+    tools: ready && Array.isArray(server.tools) && server.tools.every(tool => typeof tool === 'string')
+      ? [...server.tools] : [],
+  };
+}
 
 export default {
   name: 'McpServersSection',
@@ -393,11 +411,14 @@ export default {
     const { tm } = useModuleI18n('features/tooluse');
     const { tm: memoryText } = useModuleI18n('features/memory');
     const confirmDialog = useConfirmDialog();
-    return { t, tm, memoryText, confirmDialog };
+    return { t, tm, memoryText, confirmDialog, authSession };
   },
   data() {
     return {
       refreshInterval: null,
+      expiryTimer: null,
+      serverRequestId: 0,
+      tmsExpired: false,
       mcpServers: [],
       mcpSearch: '',
       showMcpServerDialog: false,
@@ -442,10 +463,12 @@ export default {
       );
     },
     serverTitle() {
-      return (server) => server.builtin ? this.memoryText('mcp.name') : server.display_name || server.name;
+      return (server) => isOfficialTms(server) ? this.tm('officialTms.name')
+        : server.builtin ? this.memoryText('mcp.name') : server.display_name || server.name;
     },
     getServerConfigSummary() {
       return (server) => {
+        if (isOfficialTms(server)) return this.tm('officialTms.managed');
         if (server.builtin) return this.memoryText('mcp.builtin');
         if (server.transport) {
           return String(server.transport).trim();
@@ -465,6 +488,7 @@ export default {
     },
     getServerConfigIcon() {
       return (server) => {
+        if (isOfficialTms(server)) return 'mdi-server-network';
         if (server.builtin) return 'mdi-brain';
         const transport = String(server.transport || '').toLowerCase();
         if (transport === 'streamable_http' || (!transport && server.url)) {
@@ -481,18 +505,26 @@ export default {
     }
   },
   mounted() {
-    this.getServers();
+    this.refreshTmsSession();
     this.refreshInterval = setInterval(() => {
       // 轮询时间延长到30秒，减少服务器压力，同时保持数据相对新鲜
       this.getServers();
     }, 30000);
   },
   unmounted() {
+    this.serverRequestId++;
+    clearTimeout(this.expiryTimer);
     if (this.refreshInterval) {
       clearInterval(this.refreshInterval);
     }
   },
   watch: {
+    authSession: {
+      flush: 'sync',
+      handler() {
+        this.refreshTmsSession();
+      }
+    },
     filteredMcpServers(visibleServers) {
       if (!this.batchSelectionEnabled) return;
       const visibleNames = new Set(visibleServers.filter(server => !server.builtin).map(server => server.name));
@@ -500,18 +532,50 @@ export default {
     }
   },
   methods: {
+    isOfficialTms,
+    clearTmsTools(state) {
+      this.mcpServers = this.mcpServers.map(server => isOfficialTms(server)
+        ? officialTmsView({ ...server, connected: false, state: this.tmsExpired ? 'expired' : state }) : server);
+    },
+    refreshTmsSession() {
+      this.serverRequestId++;
+      clearTimeout(this.expiryTimer);
+      const expiresAt = Date.parse(this.authSession?.expiresAt);
+      this.tmsExpired = Number.isFinite(expiresAt) && expiresAt <= Date.now();
+      this.clearTmsTools(!this.authSession ? 'signed_out' : this.tmsExpired ? 'expired' : 'connecting');
+      this.loadingGettingServers = false;
+      this.save_message_snack = false;
+      if (!this.authSession || this.tmsExpired) return;
+      if (Number.isFinite(expiresAt)) {
+        this.expiryTimer = setTimeout(() => this.refreshTmsSession(), Math.min(expiresAt - Date.now(), 2147483647));
+      }
+      this.getServers();
+    },
     openurl(url) {
       window.open(url, '_blank');
     },
     getServers() {
+      if (!this.authSession) return Promise.resolve();
+      const session = this.authSession;
+      const requestId = ++this.serverRequestId;
+      const current = () => this.authSession === session && this.serverRequestId === requestId;
       this.loadingGettingServers = true;
       return mcpApi.list()
         .then(response => {
-          if (response.data.status === 'error') {
-            this.showError(response.data.message || this.tm('messages.getServersError', { error: 'Unknown error' }));
+          if (!current()) return;
+          if (response.data.status !== 'ok' || !Array.isArray(response.data.data)) {
+            this.clearTmsTools('unavailable');
+            this.showError(this.tm('officialTms.requestFailed'));
             return;
           }
-          this.mcpServers = response.data.data || [];
+          this.mcpServers = response.data.data.map(server => isOfficialTms(server)
+            ? officialTmsView(this.tmsExpired ? { ...server, connected: false, state: 'expired' } : server) : server);
+          const tmsIndex = this.mcpServers.findIndex(isOfficialTms);
+          if (tmsIndex >= 0 && this.mcpServers.some(server => server.name === 'haulbot_memory' && server.builtin)) {
+            const [tms] = this.mcpServers.splice(tmsIndex, 1);
+            const memoryIndex = this.mcpServers.findIndex(server => server.name === 'haulbot_memory' && server.builtin);
+            this.mcpServers.splice(memoryIndex + 1, 0, tms);
+          }
           const availableNames = new Set(this.mcpServers.filter(server => !server.builtin).map(server => server.name));
           this.selectedMcpServerNames = this.selectedMcpServerNames.filter(name => availableNames.has(name));
           if (this.batchSelectionEnabled && availableNames.size === 0) {
@@ -523,10 +587,12 @@ export default {
             }
           });
         })
-        .catch(error => {
-          this.showError(this.tm('messages.getServersError', { error: error.message }));
+        .catch(() => {
+          if (!current()) return;
+          this.clearTmsTools('unavailable');
+          this.showError(this.tm('officialTms.requestFailed'));
         }).finally(() => {
-          this.loadingGettingServers = false;
+          if (current()) this.loadingGettingServers = false;
         });
     },
     openServerDialog(server = null) {
@@ -536,6 +602,7 @@ export default {
       this.showMcpServerDialog = true;
     },
     async saveServer(name, config) {
+      if (this.editingServer?.builtin) return;
       this.serverDialogLoading = true;
       this.serverTestMessage = null;
       try {
@@ -625,7 +692,7 @@ export default {
         }
 
         await this.getServers();
-        const currentNames = new Set(this.mcpServers.map(server => server.name));
+        const currentNames = new Set(this.mcpServers.filter(server => !server.builtin).map(server => server.name));
         this.selectedMcpServerNames = failed.filter(name => currentNames.has(name));
         this.batchDeleteDialog = false;
         this.batchDeleteTargets = [];
@@ -666,6 +733,7 @@ export default {
         });
     },
     async testServerConnection(name, config) {
+      if (this.editingServer?.builtin) return;
       this.serverDialogLoading = true;
       this.serverTestMessage = null;
       try {
@@ -824,7 +892,7 @@ export default {
   gap: 16px;
   position: fixed;
   right: 52px;
-  z-index: 10000;
+  z-index: 10; /* Stay below Vuetify dialog scrims. */
 }
 
 .mcp-fab {
@@ -851,6 +919,16 @@ export default {
   .mcp-list-actions {
     margin-left: 0;
     width: 100%;
+  }
+
+  .mcp-fab-stack {
+    bottom: auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 8px;
+    position: static;
+    right: auto;
+    z-index: auto;
   }
 }
 

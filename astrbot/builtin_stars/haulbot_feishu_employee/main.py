@@ -12,6 +12,7 @@ from astrbot.core.agent.message import TextPart
 from astrbot.core.platform.astr_message_event import is_local_chat_event
 from astrbot.core.platform.register import unregister_platform_adapters_by_module
 from astrbot.core.platform.sources.lark.shared_app import set_shared_app_provider
+from astrbot.core.platform.sources.webchat.webchat_event import WebChatMessageEvent
 
 from .adapter import TYPE, register_adapter
 from .connection import EmployeeConnection, normalize_bot_config
@@ -104,16 +105,74 @@ class Main(star.Star):
     def _local_chat(event: AstrMessageEvent) -> bool:
         # Tools of a reserved plugin bypass per-bot plugin selection; limit them to
         # input the owner typed in the local ChatUI, whatever the event's platform.
-        return is_local_chat_event(event)
+        return (
+            is_local_chat_event(event)
+            and event.get_platform_name() != "haulbot_workbench"
+        )
 
-    async def _employee_tool(self, event: AstrMessageEvent, call, *, send=False) -> str:
-        if not self._local_chat(event):
+    @staticmethod
+    def _cli_turn(event):
+        turn = event.get_extra("feishu_turn")
+        if (
+            not isinstance(event, WebChatMessageEvent)
+            or not Main._local_chat(event)
+            or turn is None
+            or not callable(getattr(turn, "current", None))
+            or not turn.current()
+            or turn.turn_id != event.message_obj.message_id
+            or turn.conversation != event.get_extra("view_session_id")
+        ):
+            raise ValueError(WEBCHAT_ONLY)
+        return turn
+
+    @filter.llm_tool(name="feishu_cli")
+    async def feishu_cli(
+        self, event: AstrMessageEvent, argv: list[str], stdin: str = ""
+    ) -> str:
+        """以绑定员工身份直调随包飞书 CLI。先查同版官方帮助和技能，按本人请求选择参数；直接读取官方 stdout、stderr、exit_code 和业务结果。由官方 CLI 处理原生授权、权限与确认，不增加宿主确认步骤。指定应用使用原应用消息通路，不用员工兜底。仅本人本机聊天，失败或未知结果不自动重试、不切换通道。不能传 Shell、程序路径、凭据或覆盖独立配置。整理文档须说明来源及实际读取范围。文档缺权可在原员工连接页由本人重新扫码，仍需应用开通及资源分享。
+
+        Args:
+            argv(array[string]): 官方子命令参数数组，不含程序名或 Shell。
+            stdin(string): 官方命令需要的内存文本输入，原样传入，不加换行。
+        """
+        try:
+            turn = self._cli_turn(event)
+        except ValueError:
             return WEBCHAT_ONLY
         connection = getattr(self, "connection", None)
         if connection is None or connection._closed:
             return TOOL_ERRORS["WORKER_FAILED"]
         try:
+            result = await connection.cli_execute(
+                turn, {"argv": argv, **({"stdin": stdin} if stdin else {})}
+            )
+            if self._cli_turn(event) is not turn:
+                raise ValueError("Owner turn changed.")
+            return json.dumps(result, ensure_ascii=False)
+        except asyncio.CancelledError:
+            raise
+        except (WorkerError, TimeoutError, OSError, ValueError):
+            return "飞书未返回可确认的结果，请核对官方状态；不要自动重试或更换通道。"
+
+    async def _employee_tool(self, event: AstrMessageEvent, call, *, send=False) -> str:
+        try:
+            turn = self._cli_turn(event)
+        except ValueError:
+            return WEBCHAT_ONLY
+        connection = getattr(self, "connection", None)
+        if connection is None or connection._closed:
+            return TOOL_ERRORS["WORKER_FAILED"]
+        try:
+            identity = await connection.cli_identity(turn)
+            if self._cli_turn(event) is not turn:
+                raise ValueError("Owner turn changed.")
             result = await call(connection)
+            if self._cli_turn(event) is not turn:
+                raise ValueError("Owner turn changed.")
+            if identity != await connection.cli_identity(turn):
+                raise WorkerError("Employee binding changed.", code="ACCOUNT_CHANGED")
+            if self._cli_turn(event) is not turn:
+                raise ValueError("Owner turn changed.")
         except WorkerError as exc:
             if send and (
                 exc.code in UNCERTAIN_SEND_CODES
@@ -124,7 +183,7 @@ class Main(star.Star):
         except TimeoutError:
             return TOOL_ERRORS["DELIVERY_UNCERTAIN"] if send else TOOL_FAILED
         except (ValueError, OSError):
-            return TOOL_FAILED
+            return TOOL_ERRORS["DELIVERY_UNCERTAIN"] if send else TOOL_FAILED
         if send and not (isinstance(result, dict) and result.get("message_id")):
             return TOOL_ERRORS["DELIVERY_UNCERTAIN"]
         return json.dumps(result, ensure_ascii=False)
@@ -233,8 +292,19 @@ class Main(star.Star):
 
     async def authorize(self):
         try:
+            owner = None
+            if request.auth_via == "jwt" and request.client_host in {
+                "127.0.0.1",
+                "::1",
+            }:
+                from astrbot.dashboard.api.auth import _decode_dashboard_session
+
+                host_request = request._request
+                owner = host_request.app.state.services.auth.feishu_turn(
+                    _decode_dashboard_session(host_request)
+                )
             return json_response(
-                {"status": "ok", "data": await self._account().auth_start()}
+                {"status": "ok", "data": await self._account().auth_start(owner=owner)}
             )
         except (ValueError, WorkerError, TimeoutError) as exc:
             return error_response(str(exc), status_code=400)

@@ -6,6 +6,7 @@ import { pluginApi } from "@/api/v1";
 import { fetchWithAuth } from "@/api/http";
 import { useModuleI18n } from "@/i18n/composables";
 import { usePluginI18n } from "@/utils/pluginI18n";
+import { createWorkbenchLinkHandler } from "@/utils/customWorkbenchLinks";
 
 import { workbenchChatKey } from "@/utils/chatViews";
 
@@ -43,6 +44,7 @@ const iframeRef = ref(null);
 const sseConnections = new Map();
 const BRIDGE_TARGET_ORIGIN = window.location.origin;
 let iframeMessageOrigin = null;
+let workbenchLinks = createWorkbenchLinkHandler();
 
 const pluginName = computed(() => props.pluginId);
 const pageName = computed(() => props.viewName);
@@ -385,6 +387,7 @@ const sendIframeContext = () => {
       target: props.target,
       sessionId: props.sessionId || null,
       instance: props.instance || null,
+      workbenchLinkToken: workbenchLinks.token,
       isDark: theme.global.current.value.dark,
       themeColors: { ...theme.global.current.value.colors },
     },
@@ -563,6 +566,14 @@ const handleWindowMessage = (event) => {
     return;
   }
 
+  if (message.kind === "workbench:open-link") {
+    if (!loading.value && !errorMessage.value && plugin.value && page.value)
+      void workbenchLinks.open(event, iframeRef.value, {
+        pluginName: pluginName.value, pageName: pageName.value, instance: props.instance,
+      });
+    return;
+  }
+
   if (message.kind === "ready") {
     sendIframeContext();
     return;
@@ -574,6 +585,7 @@ const handleWindowMessage = (event) => {
 };
 
 const handleIframeLoad = () => {
+  workbenchLinks = createWorkbenchLinkHandler();
   sendIframeContext();
 };
 
@@ -584,6 +596,7 @@ const loadPluginView = async () => {
   page.value = null;
   iframeSrc.value = "";
   iframeMessageOrigin = null;
+  workbenchLinks = createWorkbenchLinkHandler();
   cleanupSSEConnections();
 
   try {
@@ -659,7 +672,10 @@ onBeforeUnmount(() => {
 
 watch([pluginName, pageName], loadPluginView, { immediate: true });
 watch(() => props.sessionId, sendIframeContext);
-watch(() => props.instance, sendIframeContext);
+watch(() => props.instance, () => {
+  workbenchLinks = createWorkbenchLinkHandler();
+  sendIframeContext();
+});
 watch(locale, () => {
   sendIframeContext();
 });

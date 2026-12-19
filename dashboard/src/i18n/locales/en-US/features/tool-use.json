@@ -1,4 +1,16 @@
 {
+  "officialTms": {
+    "name": "Official TMS",
+    "managed": "Managed by your TMS account",
+    "requestFailed": "The MCP list is unavailable. Please try again later.",
+    "states": {
+      "ready": "Ready",
+      "signed_out": "Not signed in",
+      "connecting": "Connecting",
+      "unavailable": "Unavailable",
+      "expired": "Session expired"
+    }
+  },
   "title": "Function Tool Management",
   "subtitle": "Manage MCP servers and view available function tools",
   "tooltip": {

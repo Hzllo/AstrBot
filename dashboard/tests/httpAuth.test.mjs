@@ -47,7 +47,7 @@ test('logged-in dashboard requests keep credentials on their own origin', async 
       removeItem: (key) => storage.delete(key)
     }
   })
-  const { setupHttpClient, httpClient, apiV1Client } = await import(
+  const { setupHttpClient, httpClient, apiV1Client, authSession } = await import(
     '../src/api/http.ts'
   )
   setupHttpClient()
@@ -174,6 +174,30 @@ test('logged-in dashboard requests keep credentials on their own origin', async 
     }
   )
   await t.test(
+    'a late 401 from the previous account cannot invalidate the new session',
+    async () => {
+      let rejectOld;
+      const pending = apiV1Client.get('/mcp/servers', {
+        adapter: (config) => new Promise((_resolve, reject) => {
+          rejectOld = () => {
+            const error = new Error('Old session');
+            error.config = config;
+            error.response = { status: 401, data: {}, config };
+            reject(error);
+          };
+        })
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.ok(rejectOld);
+      authSession.value = {};
+      const current = authSession.value;
+      rejectOld();
+      await assert.rejects(pending);
+      assert.equal(authSession.value, current);
+      assert.equal(storage.get('token'), 'test-dashboard-token');
+    }
+  )
+  await t.test(
     'a 401 from /api/v1/auth/me clears the session and opens the login page',
     async () => {
       storage.set('user', 'astrbot')
@@ -187,6 +211,7 @@ test('logged-in dashboard requests keep credentials on their own origin', async 
       await assert.rejects(apiV1Client.get('/auth/me', { adapter }))
       assert.equal(storage.has('token'), false)
       assert.equal(storage.has('user'), false)
+      assert.equal(authSession.value, null)
       assert.equal(window.location.hash, '#/auth/login')
     }
   )

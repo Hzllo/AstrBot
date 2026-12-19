@@ -13,7 +13,7 @@ import {
   type AuthAccount,
   type VersionData,
 } from '@/api/v1';
-import { httpClient } from '@/api/http';
+import { authSession, httpClient } from '@/api/http';
 import { useProviderModelSelection } from '@/composables/useProviderModelSelection';
 
 export const useAuthStore = defineStore("auth", {
@@ -22,11 +22,13 @@ export const useAuthStore = defineStore("auth", {
     username: '',
     returnUrl: null,
     account: null as AuthAccount | null,
+    authOperationVersion: 0,
     // Set by a TMS login; the login form turns it into a toast.
     providerNotice: null as { notice: string; reason: string | null } | null,
   }),
   actions: {
-    async finishAuthenticatedSession(data: any, continueSetup = false): Promise<void> {
+    async finishAuthenticatedSession(data: any, operationVersion: number, continueSetup = false): Promise<void> {
+      if (operationVersion !== this.authOperationVersion) return;
       // `username` is the local data owner; the TMS identity lives in `account`.
       this.username = data.username;
       this.account = data.tms_user ? { source: 'tms', tms_user: data.tms_user } : null;
@@ -35,6 +37,7 @@ export const useAuthStore = defineStore("auth", {
         : null;
       localStorage.setItem('user', this.username);
       localStorage.setItem('token', data.token);
+      authSession.value = { expiresAt: data.tms_user?.expires_at };
       useProviderModelSelection();
       const customizer = useCustomizerStore();
       const preferences = chatPreferences().global;
@@ -79,10 +82,10 @@ export const useAuthStore = defineStore("auth", {
         );
       } else if (installReturnUrl) {
         router.replace(installReturnUrl);
-      } else if (await this.checkOnboardingCompleted()) {
-        router.push('/dashboard/default');
       } else {
-        router.push('/welcome');
+        const onboardingCompleted = await this.checkOnboardingCompleted();
+        if (operationVersion !== this.authOperationVersion || !authSession.value) return;
+        router.push(onboardingCompleted ? '/dashboard/default' : '/welcome');
       }
     },
     async login(
@@ -92,6 +95,7 @@ export const useAuthStore = defineStore("auth", {
       trustDeviceToken = false,
       source: 'tms' | 'local' = 'tms',
     ): Promise<'totp_required' | 'upgrade_recovery_required' | void> {
+      const operationVersion = ++this.authOperationVersion;
       try {
         const res = await authApi.login({
           username,
@@ -100,6 +104,7 @@ export const useAuthStore = defineStore("auth", {
           trust_device_flag: trustDeviceToken,
           source,
         });
+        if (operationVersion !== this.authOperationVersion) return;
 
         if (res.data.status === 'error') {
           return Promise.reject(res.data.message);
@@ -116,6 +121,7 @@ export const useAuthStore = defineStore("auth", {
               validateStatus: () => true,
             },
           );
+          if (operationVersion !== this.authOperationVersion) return;
           const versionData = versionRes.data?.data || {};
           const coreVersion = String(versionData.version || '')
             .trim()
@@ -143,8 +149,9 @@ export const useAuthStore = defineStore("auth", {
           }
         }
 
-        await this.finishAuthenticatedSession(res.data.data);
+        await this.finishAuthenticatedSession(res.data.data, operationVersion);
       } catch (error: any) {
+        if (operationVersion !== this.authOperationVersion) return;
         if (error?.response?.status === 401 && error.response?.data?.data?.totp_required) {
           return 'totp_required';
         }
@@ -156,19 +163,22 @@ export const useAuthStore = defineStore("auth", {
       password: string,
       confirmPassword: string,
     ): Promise<void> {
+      const operationVersion = ++this.authOperationVersion;
       try {
         const res = await authApi.setup({
           username,
           password,
           confirm_password: confirmPassword,
         });
+        if (operationVersion !== this.authOperationVersion) return;
 
         if (res.data.status === 'error') {
           return Promise.reject(res.data.message);
         }
 
-        await this.finishAuthenticatedSession(res.data.data, true);
+        await this.finishAuthenticatedSession(res.data.data, operationVersion, true);
       } catch (error) {
+        if (operationVersion !== this.authOperationVersion) return;
         return Promise.reject(error);
       }
     },
@@ -203,20 +213,32 @@ export const useAuthStore = defineStore("auth", {
       }
     },
     async loadAccount(): Promise<AuthAccount | null> {
+      if (!authSession.value) return this.account;
+      const operationVersion = this.authOperationVersion;
+      const session = authSession.value;
       try {
         const res = await authApi.me();
+        if (operationVersion !== this.authOperationVersion || authSession.value !== session) return this.account;
         this.account = res.data.status === 'ok' ? res.data.data : null;
+        authSession.value = {
+          expiresAt: this.account?.source === 'tms' ? this.account.tms_user.expires_at : undefined,
+        };
       } catch {
         // A 401 is handled globally by redirecting to the login page.
-        this.account = null;
+        if (operationVersion === this.authOperationVersion &&
+            (authSession.value === session || !authSession.value)) this.account = null;
       }
       return this.account;
     },
     async logout() {
+      const operationVersion = ++this.authOperationVersion;
+      authSession.value = null;
+      this.account = null;
       // The server clears TMS-issued providers only for an authenticated session.
       await authApi.logout().catch(() => undefined);
+      if (authSession.value) return;
       this.username = '';
-      this.account = null;
+      this.providerNotice = null;
       useProviderModelSelection().resetSelection();
       useCustomizerStore().chatNavigationInSidebar = false;
       try {
@@ -228,7 +250,7 @@ export const useAuthStore = defineStore("auth", {
       } catch {
         // Storage availability must not prevent logout or the in-memory reset.
       }
-      router.push('/auth/login');
+      if (operationVersion === this.authOperationVersion) router.push('/auth/login');
     },
     has_token(): boolean {
       return !!localStorage.getItem('token');
