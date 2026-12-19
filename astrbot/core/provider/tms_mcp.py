@@ -1,4 +1,4 @@
-"""Account-bound, memory-only access to the official TMS MCP server."""
+"""Account-bound access to the official TMS MCP server."""
 
 from __future__ import annotations
 
@@ -176,6 +176,18 @@ class TmsMCPManager:
                     pass  # Revocation already removed credentials and callable tools.
         return generation
 
+    @staticmethod
+    def valid_grant(token: object, expires_in: object) -> bool:
+        return (
+            isinstance(token, str)
+            and bool(token)
+            and all(32 < ord(char) < 127 for char in token)
+            and not isinstance(expires_in, bool)
+            and isinstance(expires_in, (int, float))
+            and 0 < expires_in <= 2**53
+            and math.isfinite(expires_in)
+        )
+
     def start(
         self,
         generation: int,
@@ -187,16 +199,7 @@ class TmsMCPManager:
         if generation != self.generation:
             return
         self._state = "unavailable"
-        if (
-            not isinstance(token, str)
-            or not token
-            or any(ord(char) <= 32 or ord(char) >= 127 for char in token)
-            or isinstance(expires_in, bool)
-            or not isinstance(expires_in, (int, float))
-            or expires_in <= 0
-            or expires_in > 2**53
-            or not math.isfinite(expires_in)
-        ):
+        if not self.valid_grant(token, expires_in):
             return
         self._deadline = received_at + expires_in
         if time.monotonic() >= self._deadline:

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime
+import hmac
+import json
 import os
 import time
 import uuid
@@ -10,6 +13,7 @@ from dataclasses import dataclass
 import httpx
 import jwt
 import pyotp
+from cryptography.fernet import Fernet, InvalidToken
 
 from astrbot import logger
 from astrbot.core import DEMO_MODE, sp
@@ -92,6 +96,7 @@ DATA_BASE_URL_ENV = "HAULBOT_DATA_BASE_URL"
 HAULBOT_USE_PERMISSION = "haulbot:use"
 TMS_REQUEST_TIMEOUT_SECONDS = 15.0
 TMS_ACCOUNT_SNAPSHOT_KEY = "dashboard_tms_account"
+_MCP_RESUME = "_mcp_resume"
 TMS_ACCOUNT_MAX_LENGTH = 256
 TMS_PASSWORD_MAX_LENGTH = 1024
 TMS_INVALID_INPUT_MESSAGE = "请输入正确的 TMS 账号和密码"
@@ -400,6 +405,9 @@ class AuthService:
             mcp_generation = (
                 await self.tms_mcp.clear() if self.tms_mcp is not None else None
             )
+            if self.tms_mcp is not None:
+                # Even a failed switch must invalidate the prior persisted grant.
+                await sp.global_remove(TMS_ACCOUNT_SNAPSHOT_KEY)
             if generation != self._identity_generation:
                 return self.error("登录已失效，请重新登录", status_code=401)
         source = (
@@ -569,6 +577,7 @@ class AuthService:
                     },
                 )
                 token_received_at = time.monotonic()
+                token_received_wall = time.time()
                 token_body = _json_dict(token_response)
                 if token_response.status_code != 200 or token_body is None:
                     return fail(
@@ -640,27 +649,42 @@ class AuthService:
                 return self.error("登录已失效，请重新登录", status_code=401)
             provider_notice = await self._apply_bootstrap(user["userId"], bootstrap)
             await self._apply_memory(user["userId"], bootstrap)
-            await sp.global_put(TMS_ACCOUNT_SNAPSHOT_KEY, tms_user)
+            username = self.config["dashboard"]["username"]
+            token = self.generate_jwt(
+                username,
+                extra_claims={"auth_source": "tms", "tms_user_id": user["userId"]},
+            )
+            snapshot = dict(tms_user)
+            mcp_token = token_body.get("mcpAccessToken")
+            lifetime = token_body.get("mcpExpiresIn")
+            if self.tms_mcp is not None and self.tms_mcp.valid_grant(
+                mcp_token, lifetime
+            ):
+                claims = jwt.decode(
+                    token, self.config["dashboard"]["jwt_secret"], algorithms=["HS256"]
+                )
+                lifetime = min(
+                    lifetime,
+                    DASHBOARD_JWT_COOKIE_MAX_AGE,
+                    claims["exp"] - token_received_wall,
+                )
+                grant = json.dumps(
+                    [mcp_token, token_received_wall, token_received_wall + lifetime]
+                )
+                snapshot[_MCP_RESUME] = self._mcp_cipher(claims).encrypt(
+                    grant.encode()
+                ).decode()
+            await sp.global_put(TMS_ACCOUNT_SNAPSHOT_KEY, snapshot)
             if generation != self._identity_generation:
                 return self.error("登录已失效，请重新登录", status_code=401)
             if self.tms_mcp is not None:
-                mcp_expires_in = token_body.get("mcpExpiresIn")
-                if isinstance(mcp_expires_in, (int, float)) and not isinstance(
-                    mcp_expires_in, bool
-                ):
-                    mcp_expires_in = min(mcp_expires_in, DASHBOARD_SESSION_DAYS * 86400)
                 self.tms_mcp.start(
                     mcp_generation,
-                    token_body.get("mcpAccessToken"),
-                    mcp_expires_in,
+                    mcp_token,
+                    lifetime,
                     token_received_at,
                     data_base_url(),
                 )
-        username = self.config["dashboard"]["username"]
-        token = self.generate_jwt(
-            username,
-            extra_claims={"auth_source": "tms", "tms_user_id": user["userId"]},
-        )
         return AuthServiceResult(
             data={
                 "token": token,
@@ -771,6 +795,48 @@ class AuthService:
         store = self.tms_provider_store
         return {"tms_provider": store.status()} if store is not None else {}
 
+    def _mcp_cipher(self, claims: dict) -> Fernet:
+        # The random session ID lives only in the client's signed JWT.
+        context = json.dumps(
+            [
+                "haulbot-tms-mcp-v1",
+                claims["sid"],
+                claims["tms_user_id"],
+                claims["exp"],
+                tms_base_url(),
+                data_base_url(),
+            ]
+        ).encode()
+        key = hmac.digest(
+            self.config["dashboard"]["jwt_secret"].encode(), context, "sha256"
+        )
+        return Fernet(base64.urlsafe_b64encode(key))
+
+    def _resume_mcp(self, claims: dict, sealed: object) -> None:
+        manager = self.tms_mcp
+        if (
+            manager is None
+            or self._identity_generation
+            or manager.generation
+            or manager.status()["state"] != "signed_out"
+            or not isinstance(sealed, str)
+            or not claims.get("sid")
+            or not claims.get("exp")
+        ):
+            return
+        try:
+            token, issued, deadline = json.loads(
+                self._mcp_cipher(claims).decrypt(sealed.encode())
+            )
+        except (InvalidToken, ValueError, TypeError):
+            return
+        received_at = time.monotonic()
+        now = time.time()
+        if issued <= now < deadline <= claims["exp"]:
+            manager.start(
+                manager.generation, token, deadline - now, received_at, data_base_url()
+            )
+
     async def account_info(self, payload: dict) -> AuthServiceResult:
         if payload.get("auth_source") != "tms":
             return AuthServiceResult(
@@ -780,13 +846,18 @@ class AuthService:
                     **self._provider_status(),
                 }
             )
+        generation = self._identity_generation
         snapshot = await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None)
-        if not isinstance(snapshot, dict) or snapshot.get("userId") != payload.get(
-            "tms_user_id"
+        if (
+            generation != self._identity_generation
+            or not isinstance(snapshot, dict)
+            or snapshot.get("userId") != payload.get("tms_user_id")
         ):
             return self.error("登录已失效，请重新登录", status_code=401)
+        public = dict(snapshot)
+        self._resume_mcp(payload, public.pop(_MCP_RESUME, None))
         return AuthServiceResult(
-            data={"source": "tms", "tms_user": snapshot, **self._provider_status()}
+            data={"source": "tms", "tms_user": public, **self._provider_status()}
         )
 
     async def logout(self) -> None:

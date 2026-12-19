@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
+import jwt
 import pytest
 import pytest_asyncio
 from mcp.types import CallToolResult, ListToolsResult, TextContent, Tool
@@ -501,17 +502,20 @@ def auth(runtime, monkeypatch):
             HTTPError=httpx.HTTPError,
         ),
     )
-    prefs = SimpleNamespace(global_put=AsyncMock(), global_remove=AsyncMock())
+    storage = {}
+    prefs = SimpleNamespace(
+        global_put=AsyncMock(side_effect=storage.__setitem__),
+        global_get=AsyncMock(side_effect=storage.get),
+        global_remove=AsyncMock(side_effect=lambda key: storage.pop(key, None)),
+    )
+    state.storage = storage
     monkeypatch.setattr(auth_service, "sp", prefs)
     service = AuthService(
         AsyncMock(),
-        {"dashboard": {"username": "owner"}},
+        {"dashboard": {"username": "owner", "jwt_secret": "unit-only-" * 4}},
         tms_mcp=runtime.manager,
         tms_provider_store=SimpleNamespace(unload=AsyncMock()),
         memory_identity=SimpleNamespace(clear=AsyncMock()),
-    )
-    monkeypatch.setattr(
-        service, "generate_jwt", MagicMock(return_value="unit-dashboard-session")
     )
     monkeypatch.setattr(
         service, "_apply_bootstrap", AsyncMock(return_value={"provider_notice": None})
@@ -527,6 +531,107 @@ async def login(auth, **overrides):
         {"username": "tester", "password": "unit-password", **overrides},
         trusted_device_cookie_token="",
     )
+
+
+async def restart(auth, runtime):
+    result = await login(auth)
+    claims = jwt.decode(
+        result.jwt_token,
+        auth.service.config["dashboard"]["jwt_secret"],
+        algorithms=["HS256"],
+    )
+    assert TOKEN not in str(claims)
+    assert TOKEN not in str(auth.storage) and ACCESS_TOKEN not in str(auth.storage)
+    assert claims["sid"] not in str(auth.storage)
+    await runtime.manager._connect_task
+    await runtime.manager.clear()
+    runtime.connections.clear()
+    runtime.manager = ftm.TmsMCPManager(runtime.tools)
+    service = AuthService(auth.service.db, auth.service.config, tms_mcp=runtime.manager)
+    return service, claims
+
+
+@pytest.mark.asyncio
+async def test_session_resume_preserves_original_deadline_and_tools(
+    runtime, auth, monkeypatch
+):
+    service, claims = await restart(auth, runtime)
+    assert runtime.manager.status()["state"] == "signed_out"
+    await service.account_info({**claims, "sid": "previous-session"})
+    assert runtime.manager._connect_task is None
+    future = time.time() + 1200
+    monkeypatch.setattr(
+        auth_service, "time", SimpleNamespace(time=lambda: future, monotonic=time.monotonic)
+    )
+    first, second = await asyncio.gather(
+        service.account_info(claims), service.account_info(claims)
+    )
+    assert first.data == second.data
+    assert "_mcp_resume" not in str(first.data) and TOKEN not in str(first.data)
+    await runtime.manager._connect_task
+    assert runtime.manager.status()["tools"] == ["read_order", "write_order"]
+    assert len(runtime.connections) == 1 and len(auth.requests) == 3
+    assert runtime.connections[0][1]["headers"] == {"Authorization": f"Bearer {TOKEN}"}
+    assert 2300 < runtime.manager._deadline - time.monotonic() <= 2400
+    await service.logout()
+    assert auth.storage == {} and runtime.tools.func_list == []
+    assert (await service.account_info(claims)).status_code == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    ["legacy", "tampered", "expired", "local", "switched", "other_server", "failed_login"],
+)
+async def test_resume_requires_current_grant_and_session(
+    runtime, auth, monkeypatch, case
+):
+    service, claims = await restart(auth, runtime)
+    snapshot = auth.storage[auth_service.TMS_ACCOUNT_SNAPSHOT_KEY]
+    if case == "legacy":
+        snapshot.pop("_mcp_resume")
+    elif case == "tampered":
+        snapshot["_mcp_resume"] = "invalid"
+    elif case == "expired":
+        future = time.time() + 3601
+        monkeypatch.setattr(
+            auth_service,
+            "time",
+            SimpleNamespace(time=lambda: future, monotonic=time.monotonic),
+        )
+    elif case == "local":
+        claims["auth_source"] = "password"
+    elif case == "switched":
+        claims["tms_user_id"] = "u2"
+    elif case == "other_server":
+        monkeypatch.setattr(
+            auth_service, "data_base_url", lambda: "https://other.invalid"
+        )
+    elif case == "failed_login":
+        await service.login({}, trusted_device_cookie_token="")
+        assert auth.storage == {}
+    await service.account_info(claims)
+    assert runtime.manager._connect_task is None and runtime.connections == []
+
+
+@pytest.mark.asyncio
+async def test_late_resume_after_logout_cannot_start(runtime, auth):
+    service, claims = await restart(auth, runtime)
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed_read(key, default):
+        old = auth.storage[key]
+        entered.set()
+        await release.wait()
+        return old
+
+    auth.prefs.global_get.side_effect = delayed_read
+    pending = asyncio.create_task(service.account_info(claims))
+    await entered.wait()
+    await service.logout()
+    release.set()
+    assert (await pending).status_code == 401
+    assert runtime.manager._connect_task is None and auth.storage == {}
 
 
 @pytest.mark.asyncio
@@ -818,7 +923,8 @@ async def test_queued_logout_cleans_old_apply_before_later_login(
     assert first_result.status_code == 401
     auth.service.tms_provider_store.unload.assert_awaited_once()
     auth.service.memory_identity.clear.assert_awaited_once()
-    auth.prefs.global_remove.assert_awaited_once()
+    # Both login attempts revoke persisted MCP grants, as does the logout.
+    assert auth.prefs.global_remove.await_count == 3
     if outcome == "success":
         assert last_result.status == "ok"
         await runtime.manager._connect_task
