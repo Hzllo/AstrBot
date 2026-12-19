@@ -140,7 +140,7 @@ class Main(star.Star):
     ) -> str | ViewResult:
         """创建或修改工作台草稿并自动试跑。首次传完整页面、脚本、按钮和样例。检查 trial 中的真实脚本输出及错误，失败立即修后重试，绝不先保存测试。只修脚本时传同名或原 app_id 和变化的脚本。通过后用户在预览中点一次确认保存，不再询问。页面用 window.haulbot.data 读取 [{date,at,value}]，onData(cb) 监听更新，run(buttonId,args) 执行按钮。刷新和模拟写回执要分别展示，不能把回执当刷新数据。页面不能直接联网。订单场景用含仓库资料的 24 条样例，核对字段展示、筛选、勾选、模拟预约和结果。工具返回文本 JSON 时用 haulbot_app.call_json，解析失败报错，禁止转空列表。
 
-        交互页面必须注册 window.haulbot.onTrial(async () => { ... })，等待样例渲染，检查 DOM 中的字段和实际行数，执行筛选、勾选、点击模拟按钮并等待异步结果回显后再返回。有按钮必须通过点击实际调用 haulbot.run；断言失败 throw new Error("具体原因")。每次预览后必须用返回的 draft_id 调用 workbench_trial_result，pending 时继续查询，失败修复重试。取得页面和脚本全部通过的结果前，禁止声称成功或询问保存。
+        交互页面必须注册 window.haulbot.onTrial(async () => { ... })，等待样例渲染，检查 DOM 中的字段和实际行数，执行筛选、勾选、点击模拟按钮并等待异步结果回显后再返回。有按钮必须通过点击实际调用 haulbot.run，按钮 ID 与参数必须与本轮 trial.buttons 对应的 button、args 完全一致；断言失败 throw new Error("具体原因")。每次预览后必须用返回的 draft_id 调用 workbench_trial_result，pending 时继续查询，失败修复重试。取得页面和脚本全部通过的结果前，禁止声称成功或询问保存。
 
         Args:
             title(string): 应用名，新建后保持同名。
@@ -183,7 +183,7 @@ class Main(star.Star):
     ) -> str | ViewResult:
         """准备工作台保存预览。行为与 workbench_preview_app 相同，修改后自动重试整份草稿，仅读写样例。模型不能确认保存。出错按 trial 修复脚本再试，严禁先保存测试。通过后由用户在预览里检查清单和源码并点一次保存，不重复问。脚本将以当前用户身份在本机运行，明确标记写按钮、工具和定时影响。脚本用 haulbot_app.call_tool(name, **args) 或 call_json(name, **args) 解析文本 JSON，解析错误直接抛出。read_args() 读按钮参数，read_data() 读历史，append_data(value,date=None) 追加数据，或打印一行 JSON。不得在脚本内写凭据。
 
-        交互页面必须注册 window.haulbot.onTrial(async () => { ... })，等待样例渲染，检查 DOM 中的字段和实际行数，执行筛选、勾选、点击模拟按钮并等待异步结果回显后再返回。有按钮必须通过点击实际调用 haulbot.run；断言失败 throw new Error("具体原因")。每次预览后必须用返回的 draft_id 调用 workbench_trial_result，pending 时继续查询，失败修复重试。取得页面和脚本全部通过的结果前，禁止声称成功或询问保存。
+        交互页面必须注册 window.haulbot.onTrial(async () => { ... })，等待样例渲染，检查 DOM 中的字段和实际行数，执行筛选、勾选、点击模拟按钮并等待异步结果回显后再返回。有按钮必须通过点击实际调用 haulbot.run，按钮 ID 与参数必须与本轮 trial.buttons 对应的 button、args 完全一致；断言失败 throw new Error("具体原因")。每次预览后必须用返回的 draft_id 调用 workbench_trial_result，pending 时继续查询，失败修复重试。取得页面和脚本全部通过的结果前，禁止声称成功或询问保存。
 
         跨应用流程通过 workflows 按按钮 id 声明。只引用 workbench_list_apps 中已保存的原动作，不复制目标源码。每步声明 alias、app_id、action_id、prepare_script、input_mapping（字段来源说明）、output_schema（JSON Schema）、join_key（本次输出关联键，或 input.字段）、rules、receipt_field（实际回执业务编号路径，可空）和可选 ai。prepare_script 是 D 自有 Python，read_args() 得到 {args, snapshots}，snapshots 为本次成功动作按步骤别名、业务项键索引的输出，不含历史。脚本打印 {"items":[{"item_key":"业务项键","input":{},"decision":"satisfied|unsatisfied|unknown","reason":"规则依据"}]}。同一步每项只能出现一次，按规则硬筛、排序且唯一选取后才标 satisfied，不能唯一确定则 unknown，不满足则 unsatisfied。首步可查询列表，宿主按 join_key 归并输出供后续脚本关联；后续不可新增或复活已停止的业务项。规则脚本不能调用工具或读写历史。ai={"enabled":true,"fields":["备注字段"],"criterion":"固定判据","chat_provider_id":"已配置模型ID"}，宿主只将每项 input 的声明字段交给 llm_generate，不给模型动作工具；未知、异常、缺依据均阻断。enabled=false 时零模型调用。下游每次写入仍须页面单独确认，启动 confirmed 不授权下游。流程不经聊天直跑或定时入口执行。
 
@@ -220,13 +220,15 @@ class Main(star.Star):
                 draft.pop("draft_id", None)
                 if "ready" in draft:
                     draft["ready"].set()
+                saved_html = None
                 if app_id:
                     saved = await asyncio.to_thread(self.store.get, app_id)
+                    saved_html = await asyncio.to_thread(self.store.html, app_id)
                     if draft.get("version") != saved["updated_at"]:
                         draft = {
                             **saved,
                             "version": saved["updated_at"],
-                            "html": await asyncio.to_thread(self.store.html, app_id),
+                            "html": saved_html,
                             "scripts": await asyncio.to_thread(
                                 self._flows()._sources, saved
                             ),
@@ -275,9 +277,24 @@ class Main(star.Star):
                         draft["workflows"] = retained
                     raise
                 trial = await _trial(manifest, draft)
+                # Collapse rule steps to the last result of each original button.
+                ids = {item["id"] for item in manifest["buttons"]}
+                arguments = draft["samples"].get("args", {})
+                results = {}
+                for step in trial["steps"]:
+                    button = step["button"].partition(":")[0]
+                    if button in ids:
+                        results[button] = {
+                            "button": button,
+                            "args": arguments.get(button, {}),
+                            "ok": step["ok"],
+                            "output": step["output"],
+                        }
+                trial["buttons"] = list(results.values())
                 data = {
                     "title": name,
                     "html": draft["html"],
+                    "legacy_page": saved_html == draft["html"],
                     "manifest": manifest,
                     "script_sources": draft["scripts"],
                     "draft_id": uuid.uuid4().hex,

@@ -243,6 +243,15 @@ print(json.dumps({"ids": ids, "count": len(filtered), "receipt": receipt}))
         "count": 12,
         "receipt": {"mock": True},
     }
+    assert result["buttons"] == [
+        {"button": "refresh", "args": {}, "ok": True, "output": orders},
+        {
+            "button": "book",
+            "args": {"warehouse": "A", "selection": [1, 2, 3]},
+            "ok": True,
+            "output": result["steps"][1]["output"],
+        },
+    ]
     updated = await draft_action(
         plugin, preview, "simulate", button="book",
         args={"warehouse": "B", "selection": [3, 4]},
@@ -250,6 +259,52 @@ print(json.dumps({"ids": ids, "count": len(filtered), "receipt": receipt}))
     assert updated["last_action"]["output"]["ids"] == [4]
     assert plugin.tools.calls == plugin.jobs == plugin.store.all() == []
     assert not plugin.runner.tokens
+
+
+@pytest.mark.asyncio
+async def test_draft_legacy_page_only_while_saved_html_is_unchanged(plugin):
+    app_id = json.loads(await save(plugin, schedule=None))["app_id"]
+    for count in (13, 14):
+        preview = await plugin.workbench_preview_app(
+            event(True),
+            "群消息日报",
+            app_id=app_id,
+            scripts={"report.py": REPORT.replace("12", str(count))},
+            samples={"tools": {"feishu_read_messages": "sample"}},
+        )
+        data = preview["data"]
+        assert data["legacy_page"] is True
+        assert data["html"] == plugin.store.html(app_id)
+        assert data["trial"]["buttons"][-1]["output"] == {"orders": count}
+    updated = await plugin.workbench_preview_app(
+        event(True), "群消息日报", "<p>Revised</p>", app_id=app_id
+    )
+    assert updated["data"]["legacy_page"] is False
+
+
+@pytest.mark.asyncio
+async def test_draft_flow_button_only_exposes_last_rule_result(plugin):
+    flow = await flow_setup(plugin)
+    preview = await plugin.workbench_preview_app(
+        event(True),
+        "D",
+        app_id=flow.id,
+        scripts={"prepare_C.py": """import json, haulbot_app
+print(json.dumps({"items": [], "last": haulbot_app.read_args()["args"]["batch"]}))
+"""},
+        samples={"args": {"run": {"batch": "mock"}}},
+    )
+    trial = preview["data"]["trial"]
+    assert trial["ok"], trial["error"]
+    assert trial["buttons"] == [
+        {
+            "button": "run",
+            "args": {"batch": "mock"},
+            "ok": True,
+            "output": {"items": [], "last": "mock"},
+        }
+    ]
+    assert flow.calls == []
 
 
 @pytest.mark.asyncio
@@ -303,8 +358,12 @@ async def test_draft_page_trial_same_version_failure_reaches_agent_and_blocks_sa
         ok=True, error="",
     )
     assert (await draft_action(plugin, current, confirmed=True))["save_error"]
-    failed = await page_result(plugin, current, "仓库字段为空")
+    passed = await page_result(plugin, current)
+    assert passed["page_trial"]["ok"]
+    assert json.loads(await plugin.workbench_trial_result(event(True), draft_id))["ok"]
+    failed = await page_result(plugin, {"data": passed}, "仓库字段为空")
     assert not failed["page_trial"]["ok"]
+    assert (await draft_action(plugin, {"data": passed}, confirmed=True))["save_error"]
     synced = await draft_action(plugin, {"data": failed}, "sync", draft_id=draft_id)
     assert synced["page_trial"] == failed["page_trial"]
     status = json.loads(await plugin.workbench_trial_result(event(True), draft_id))
@@ -329,6 +388,7 @@ async def test_draft_schedule_uses_own_args_and_rejects_invalid_cron(plugin):
     assert [(step["button"], step["output"]) for step in steps] == [
         ("refresh", {"n": 1}), ("@schedule", {"n": 2}),
     ]
+    assert [b["button"] for b in preview["data"]["trial"]["buttons"]] == ["refresh"]
     app_id = await confirm(plugin, preview)
     before = plugin.store.get(app_id)
     error = await plugin.workbench_preview_app(
