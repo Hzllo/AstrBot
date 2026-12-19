@@ -850,14 +850,18 @@ test("legacy inline and stylesheet neutrals use theme tokens without changing la
   });
   const card = style({ "background-color": "var(--card)", width: "240px", color: "rgb(34, 34, 34)" });
   const field = style({ "border-left-color": "rgb(219, 220, 222)", color: "rgb(0, 120, 240)" });
+  const heading = style({ color: "var(--ink)" });
+  const caption = style({ color: "var(--muted)" });
+  const warning = style({ color: "var(--danger)" });
   const root = {
     nodeType: 1, dataset: {}, style: style({}), hasAttribute: () => false,
-    querySelectorAll: () => [{ style: card }, { tagName: "STYLE", sheet: { cssRules: [{ style: field }] } }],
+    querySelectorAll: () => [{ style: card }, { style: caption },
+      { tagName: "STYLE", sheet: { cssRules: [field, heading, warning].map(style => ({ style })) } }],
   };
   vm.runInNewContext(app.slice(app.indexOf("function installTheme("), app.indexOf("function hostTheme(")) +
     "\ninstallTheme({dark:true, colors:{}});", {
     document: { documentElement: root, addEventListener: (_, callback) => callback() },
-    getComputedStyle: () => style({ "--card": "#fff" }),
+    getComputedStyle: () => style({ "--card": "#fff", "--ink": "#1f2937", "--muted": "#777", "--danger": "#dc2626" }),
     MutationObserver: class { observe() {} },
   });
   assert.equal(card["background-color"], "var(--astrbot-color-surface)");
@@ -865,6 +869,9 @@ test("legacy inline and stylesheet neutrals use theme tokens without changing la
   assert.equal(card.width, "240px");
   assert.equal(field["border-left-color"], "var(--astrbot-color-border)");
   assert.equal(field.color, "rgb(0, 120, 240)");
+  assert.equal(heading.color, "var(--astrbot-color-text)");
+  assert.equal(caption.color, "var(--astrbot-color-text-secondary)");
+  assert.equal(warning.color, "var(--danger)");
 });
 
 test("theme changes preserve page data and ignore messages from other windows", () => {

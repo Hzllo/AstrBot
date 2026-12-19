@@ -43,7 +43,16 @@ function installTheme(initial) {
   apply(initial);
   function adapt(style) {
     for (const key of ["background-color", "color", "border-top-color", "border-bottom-color", "border-left-color", "border-right-color"]) {
-      const value = style.getPropertyValue(key);
+      let value = style.getPropertyValue(key);
+      if (key === "color" && value.startsWith("var(")) {
+        const name = value.slice(4).split(/[,)]/)[0].trim();
+        if (name.startsWith("--astrbot-color-")) continue;
+        value = getComputedStyle(root).getPropertyValue(name).trim();
+        if (/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value)) {
+          const hex = value.length === 4 ? value.slice(1).replace(/./g, "$&$&") : value.slice(1);
+          value = "rgb(" + hex.match(/../g).map(pair => parseInt(pair, 16)).join(", ") + ")";
+        }
+      }
       if (key === "background-color" && value.startsWith("var(")) {
         const color = getComputedStyle(document.documentElement).getPropertyValue(value.slice(4).split(/[,)]/)[0].trim()).trim();
         if (/^(white|#fff(?:fff)?|#f[0-9a-f]f[0-9a-f]f[0-9a-f])$/i.test(color))
