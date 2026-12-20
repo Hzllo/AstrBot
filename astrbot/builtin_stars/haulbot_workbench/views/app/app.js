@@ -552,18 +552,18 @@ function displayDraft(snapshot) {
   const passed = trialPassed(trial);
   const blocked = goals.find(item => item?.required && item.status !== "passed");
   const mode = methods[trial?.mode] || "验证方式未知";
+  const pageStatus = pageCheck?.ok === false || data.page_trial?.ok === false ? "失败"
+    : data.page_trial?.ok === true && !pageCheck?.unknown ? "通过" : "未验证";
   const error = data.save_error || pageCheck?.error || (data.page_trial?.ok === false && (data.page_trial.error || "页面试跑失败")) ||
     (last && !last.ok && (last.error || "回放失败。")) ||
     (trial && !passed && (trial.error || blocked?.reason || trial.steps?.find?.(step => step?.error)?.error || "试跑目标未验证。"));
   if (error) show("error", error);
   else if (data.saved) show("info", "已保存到自定义工作台：" + data.saved.name);
-  else if (passed && !readyToSave(data)) show("info", "正在检查草稿页面…");
+  else if (passed && pageStatus !== "通过") show("info", "正在检查草稿页面…");
   else show("info", passed ? mode + " · 页面核对通过" : "静态预览 · 尚无试跑结果");
   if (trial) {
     root.hidden = false;
     const heading = root.querySelector("h2");
-    const pageStatus = pageCheck?.ok === false || data.page_trial?.ok === false ? "失败"
-      : readyToSave(data) ? "通过" : "未验证";
     if (heading) heading.textContent = "脚本目标" + (outcomes[blocked?.status || trial.status] || "未验证") +
       " · 页面" + pageStatus;
     for (const item of goals) {

@@ -99,21 +99,6 @@ class Main(star.Star):
                 )
             )
 
-    @staticmethod
-    def _cli_turn(event):
-        from astrbot.dashboard.services.auth_service import _FeishuTurn
-
-        turn = event.get_extra("feishu_turn")
-        if (
-            not isinstance(turn, _FeishuTurn)
-            or not turn.turn_id
-            or not turn.current()
-            or turn.turn_id != event.message_obj.message_id
-            or turn.conversation != event.get_extra("view_session_id")
-        ):
-            raise ValueError(SESSION_REQUIRED)
-        return turn
-
     @filter.llm_tool(name="feishu_cli")
     async def feishu_cli(
         self, event: AstrMessageEvent, argv: list[str], stdin: str = ""
@@ -133,23 +118,30 @@ class Main(star.Star):
         )
 
     async def _employee_tool(self, event: AstrMessageEvent, call, *, send=False, cli=False) -> str:
-        try:
-            turn = self._cli_turn(event)
-        except ValueError:
+        from astrbot.core.pipeline.waking_check.stage import _ExternalAdminTurn
+        from astrbot.core.platform.astr_message_event import _FeishuTurn
+
+        key = "feishu_turn"
+        turn = event.get_extra(key)
+        if turn is None:
+            key = "_external_admin_turn"
+            turn = event.get_extra(key)
+            if not isinstance(turn, _ExternalAdminTurn) or turn.event() is not event:
+                return SESSION_REQUIRED
+        elif not isinstance(turn, _FeishuTurn):
+            return SESSION_REQUIRED
+        if not turn.current():
             return SESSION_REQUIRED
         connection = getattr(self, "connection", None)
         if connection is None or connection._closed:
             return TOOL_ERRORS["WORKER_FAILED"]
         try:
-            identity = await connection.cli_identity(turn)
-            if self._cli_turn(event) is not turn:
+            await connection.cli_identity(turn)
+            if event.get_extra(key) is not turn:
                 raise ValueError("Owner turn changed.")
             result = await call(connection)
-            if self._cli_turn(event) is not turn:
-                raise ValueError("Owner turn changed.")
-            if identity != await connection.cli_identity(turn):
-                raise WorkerError("Employee binding changed.", code="ACCOUNT_CHANGED")
-            if self._cli_turn(event) is not turn:
+            await connection.cli_identity(turn)
+            if event.get_extra(key) is not turn:
                 raise ValueError("Owner turn changed.")
         except (WorkerError, TimeoutError, OSError, ValueError) as exc:
             if cli:

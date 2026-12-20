@@ -623,7 +623,9 @@ async def test_account_and_authorization_work_before_any_bot_is_saved(
             return await request(method, params, **kwargs)
 
         worker.request.side_effect = authorize
-        with bind_request_context(SimpleNamespace(username="dashboard-user")):
+        with bind_request_context(
+            SimpleNamespace(username="dashboard-user", auth_via=None)
+        ):
             response = await plugin.authorize()
         result = json.loads(response.body)
         assert result["status"] == "ok"
@@ -641,7 +643,7 @@ async def test_account_and_authorization_work_before_any_bot_is_saved(
 @pytest.mark.parametrize("method", ["status", "authorize", "targets", "validate"])
 async def test_all_global_routes_require_dashboard_identity(method):
     plugin = Main(SimpleNamespace())
-    with bind_request_context(SimpleNamespace(username=None)):
+    with bind_request_context(SimpleNamespace(username=None, auth_via=None)):
         with pytest.raises(PermissionError, match="Dashboard authentication"):
             await getattr(plugin, method)()
 

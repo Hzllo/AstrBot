@@ -20,6 +20,7 @@ from astrbot.dashboard.services.open_api_service import (
 )
 
 from .auth import AuthContext, ScopeDependency
+from .chat import _feishu_turn
 from .multipart import UploadFileAdapter
 
 router = APIRouter(tags=["Open API"])
@@ -61,10 +62,11 @@ async def _build_streaming_chat_response(
     post_data: dict[str, Any],
     *,
     chatui_origin: bool,
+    feishu_turn=None,
 ) -> StreamingResponse | JSONResponse:
     try:
         stream = await chat_service.build_chat_stream(
-            username, post_data, chatui_origin=chatui_origin
+            username, post_data, chatui_origin=chatui_origin, feishu_turn=feishu_turn
         )
     except ChatServiceError as exc:
         return _open_api_error(str(exc))
@@ -81,6 +83,7 @@ async def _build_streaming_chat_response(
 
 
 async def _open_api_chat_response(
+    request: Request,
     post_data: dict[str, Any],
     auth: AuthContext,
     open_api_service: OpenApiService,
@@ -92,6 +95,7 @@ async def _open_api_chat_response(
             auth.username,
             post_data,
             chatui_origin=auth.via == "jwt",
+            feishu_turn=await _feishu_turn(request, auth.via == "jwt"),
         )
 
     allow_admin_username = "*" in auth.scopes or CHAT_ADMIN_SCOPE in auth.scopes
@@ -183,11 +187,13 @@ def _extract_ws_api_key(websocket: WebSocket) -> str | None:
 )
 async def chat(
     payload: OpenApiChatRequest,
+    request: Request,
     auth: AuthContext = Depends(require_chat_scope),
     service: OpenApiService = Depends(get_service),
     chat_service: ChatService = Depends(get_chat_service),
 ):
     return await _open_api_chat_response(
+        request,
         _model_dict(payload),
         auth,
         service,

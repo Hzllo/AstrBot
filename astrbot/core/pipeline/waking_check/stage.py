@@ -1,3 +1,5 @@
+from weakref import ref
+
 from astrbot import logger
 from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.message.components import (
@@ -8,7 +10,11 @@ from astrbot.core.message.components import (
     UIInteraction,
 )
 from astrbot.core.message.message_event_result import MessageChain, MessageEventResult
-from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.platform.astr_message_event import (
+    CHATUI_ORIGIN_EXTRA,
+    AstrMessageEvent,
+    _FeishuTurn,
+)
 from astrbot.core.platform.button_interaction import (
     BUTTON_ACTION_EXPIRED_MESSAGE,
     ButtonActionExpiredError,
@@ -25,6 +31,24 @@ from astrbot.core.utils.session_waiter import FILTERS, USER_SESSIONS
 from ..context import PipelineContext
 from ..stage import Stage, register_stage
 from .umo_auto_name import UmoAutoNameRecorder
+
+
+class _ExternalAdminTurn:
+    """Keep a listed sender's authority bound to the original incoming event."""
+
+    def __init__(self, event: AstrMessageEvent, ctx: PipelineContext):
+        self.event = ref(event)
+        self.sender_id = str(event.get_sender_id())
+        self._config = ctx.astrbot_config
+
+    def current(self) -> bool:
+        event = self.event()
+        return (
+            event is not None
+            and event.is_admin()
+            and self.sender_id == str(event.get_sender_id())
+            and self.sender_id in self._config["admins_id"]
+        )
 
 
 @register_stage
@@ -102,18 +126,26 @@ class WakingCheckStage(Stage):
         message_str = event.message_str.strip()
         if not preserve_whitespace:
             event.message_str = message_str
-        api_key_allow_admin_role = event.get_extra("_api_key_allow_admin_role")
-        for admin_id in (
-            []
-            if event.get_extra("_role_resolved", False)
-            else self.ctx.astrbot_config["admins_id"]
-        ):
-            if (
-                api_key_allow_admin_role is not False
-                and str(event.get_sender_id()) == admin_id
+        if not event.get_extra("_role_resolved", False):
+            api_key_allow_admin_role = event.get_extra("_api_key_allow_admin_role")
+            turn = event.get_extra("feishu_turn")
+            external = (
+                event.get_platform_name() != "webchat"
+                and event.event_kind == "message"
+                and api_key_allow_admin_role is None
+            )
+            if isinstance(turn, _FeishuTurn) and turn.current():
+                event.role = "admin"
+            elif (
+                (external or api_key_allow_admin_role is True)
+                and not event.get_extra(CHATUI_ORIGIN_EXTRA)
+                and str(event.get_sender_id()) in self.ctx.astrbot_config["admins_id"]
             ):
                 event.role = "admin"
-                break
+                if external:
+                    event.set_extra(
+                        "_external_admin_turn", _ExternalAdminTurn(event, self.ctx)
+                    )
 
         # 检查 wake
         effective_config = self.ctx.plugin_manager.context.get_config(
