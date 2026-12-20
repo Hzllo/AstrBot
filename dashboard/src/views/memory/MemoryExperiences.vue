@@ -151,7 +151,7 @@ onBeforeUnmount(() => {
           :subtitle="item.description || show(item.uri)"
           :active="selected === item.uri"
           color="primary"
-          rounded="lg"
+          rounded="control"
           @click="select(item)"
         />
         <v-btn

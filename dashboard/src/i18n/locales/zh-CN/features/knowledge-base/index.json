@@ -23,7 +23,7 @@
     "chunkCount": "{count} 个分块"
   },
   "create": {
-    "builtInEmbedding": "内置默认 · 本地 · 512维",
+    "builtInEmbedding": "内置默认 · 本地 · {dimensions} 维",
     "title": "创建知识库",
     "nameLabel": "知识库名称",
     "namePlaceholder": "为知识库起个名字",

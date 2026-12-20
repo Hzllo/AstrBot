@@ -27,6 +27,7 @@
     </div>
 
     <template v-if="state.data">
+      <div class="virtual-person-preparation-grid">
       <form id="virtual-person-setup" class="virtual-person-setup" action="/api/v1/virtual-person/tasks" method="post"
         aria-labelledby="virtual-person-title" @submit.prevent="startReviewed">
         <h3>{{ t('preparation') }}</h3>
@@ -87,6 +88,7 @@
         <h3 class="mb-3">{{ t('progressTitle') }}</h3>
         <VirtualPersonProgress :task="state.task" :collection-range="state.selectedCollectionRange" :memory-reason="state.task?.outputs.memory.error ? issueText(state.task.outputs.memory.error) : ''" />
       </section>
+      </div>
       <p v-if="state.task" class="text-body-2 text-medium-emphasis mt-3">{{ stageLabel }}</p>
       <div class="d-flex align-center flex-wrap ga-3 mt-4">
         <v-btn v-if="running" type="button" variant="tonal" :loading="state.busy === 'cancel' || state.busy === 'useCollected'"
@@ -345,6 +347,15 @@ onUnmounted(model.dispose);
 .virtual-person-heading h2 { font-size: 18px; font-weight: 600; }
 .virtual-person-heading p { margin-block-start: 4px; font-size: 14px; line-height: 1.6; }
 .virtual-person-card h3 { font-size: 14px; font-weight: 600; }
+.virtual-person-preparation-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 24px; margin-top: 20px; }
+.virtual-person-preparation-grid .virtual-person-setup { margin-top: 0; min-width: 0; }
+.virtual-person-preparation-grid .virtual-person-progress-section { margin-top: 0; padding: 0 0 0 24px; border-top: 0; border-inline-start: 1px solid rgba(var(--v-theme-on-surface), .08); min-width: 0; }
+.virtual-person-preparation-grid .virtual-person-model-check { grid-template-columns: 20px minmax(0, 1fr); row-gap: 8px; }
+.virtual-person-preparation-grid .virtual-person-selects { grid-column: 2; flex-wrap: wrap; }
+@container virtual-person (max-width: 760px) {
+  .virtual-person-preparation-grid { grid-template-columns: minmax(0, 1fr); }
+  .virtual-person-preparation-grid .virtual-person-progress-section { padding: 20px 0 0; border-inline-start: 0; border-top: 1px solid rgba(var(--v-theme-on-surface), .08); }
+}
 .virtual-person-setup { margin-block-start: 24px; }
 .virtual-person-checks { list-style: none; margin-block-start: 12px; padding: 0; display: grid; gap: 10px; font-size: 14px; }
 .virtual-person-checks li { display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: start; gap: 12px; }

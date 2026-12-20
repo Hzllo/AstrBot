@@ -7,16 +7,11 @@
       </v-card-title>
       <v-card-text>
         <div class="message-text">{{ message }}</div>
-        <div class="action-hints">
-          <span class="hint-item">{{ confirmHint }}</span>
-          <span class="hint-item">{{ cancelHint }}</span>
-          <span class="hint-item">{{ closeHint }}</span>
-        </div>
       </v-card-text>
       <v-card-actions>
         <v-spacer></v-spacer>
-        <v-btn color="gray" variant="text" @click="handleCancel">{{ t('core.common.dialog.cancelButton') }}</v-btn>
-        <v-btn color="red" variant="tonal" @click="handleConfirm" class="confirm-button">{{ t('core.common.dialog.confirmButton') }}</v-btn>
+        <v-btn variant="text" @click="handleCancel">{{ tm('unsavedChangesWarning.options.discardAndSwitch') }}</v-btn>
+        <v-btn color="primary" variant="tonal" @click="handleConfirm">{{ tm('unsavedChangesWarning.options.saveAndSwitch') }}</v-btn>
       </v-card-actions>
     </v-card>
   </v-dialog>
@@ -24,24 +19,19 @@
 
 <script setup>
 import { ref } from "vue";
-import { useI18n } from '@/i18n/composables';
+import { useI18n, useModuleI18n } from '@/i18n/composables';
 
 const { t } = useI18n();
+const { tm } = useModuleI18n('features/config');
 
 const isOpen = ref(false);
 const title = ref("");
 const message = ref("");
-const confirmHint = ref("");
-const cancelHint = ref("");
-const closeHint = ref("");
 let resolvePromise = null;
 
 const open = (options) => {
   title.value = options.title || t('core.common.dialog.confirmTitle');
   message.value = options.message || t('core.common.dialog.confirmMessage');
-  confirmHint.value = options.confirmHint || "";
-  cancelHint.value = options.cancelHint || "";
-  closeHint.value = options.closeHint || "";
   isOpen.value = true;
 
   return new Promise((resolve) => {
@@ -76,23 +66,5 @@ defineExpose({ open });
   font-weight: 600;
 }
 
-.action-hints {
-  display: flex;
-  gap: 15px;
-}
-
-.hint-item {
-  color: var(--v-theme-secondaryText, #666);
-  font-size: 12px;
-  opacity: 0.7;
-}
-
-.dialog-title {
-  font-size: 20px;
-  font-weight: 500;
-}
-
-.confirm-button {
-  color: rgb(239, 68, 68);
-}
+.v-card-actions { flex-wrap: wrap; gap: 8px; padding: 16px 24px; }
 </style>

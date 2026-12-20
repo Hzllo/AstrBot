@@ -310,7 +310,7 @@ export default {
   overflow: hidden !important;
   border: 1px solid var(--config-border) !important;
   border-radius: var(--astrbot-radius-card) !important;
-  background: rgb(var(--v-theme-surface)) !important;
+  background: var(--haulbot-glass-card, rgb(var(--v-theme-surface))) !important;
   box-shadow: none !important;
 }
 

@@ -346,7 +346,7 @@
     "dropzoneTitle": "拖拽多个 zip 文件到这里",
     "dropzoneAction": "或者点击之后在文件夹中选择多个文件",
     "dropzoneHint": "支持批量上传，系统会自动校验目录结构",
-    "fileListTitle": "待处理文件",
+    "fileListTitle": "文件列表",
     "fileListEmpty": "选择文件后会在这里显示校验结果与上传状态",
     "uploading": "正在上传...",
     "batchResultTitle": "批量上传结果",

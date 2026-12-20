@@ -1,4 +1,10 @@
 {
+  "hero": {
+    "technology": "科技",
+    "positioning": "面向物流团队的信息整理与协作助手",
+    "title": "让每一票，都更从容。",
+    "description": "从今天的第一票订单开始，让 HaulBot 帮你理清信息、梳理进度——少翻几次消息，多掌握一步。"
+  },
   "greeting": {
     "morning": "上午好",
     "afternoon": "下午好",

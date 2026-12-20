@@ -23,7 +23,7 @@
     "chunkCount": "{count} Chunks"
   },
   "create": {
-    "builtInEmbedding": "Built-in default · Local · 512 dimensions",
+    "builtInEmbedding": "Built-in default · Local · {dimensions} dimensions",
     "title": "Create Knowledge Base",
     "nameLabel": "Name",
     "namePlaceholder": "Enter knowledge base name",

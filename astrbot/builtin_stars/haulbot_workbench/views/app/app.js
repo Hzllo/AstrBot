@@ -387,7 +387,10 @@ function showUncertain(error) {
   if (!steps) { steps = element("ol", "wb-run-steps"); root.append(steps); }
   steps.append(row);
   const counts = root.querySelector(".wb-run-counts");
-  if (counts) counts.textContent += "（截至最后回执；后续执行状态未知，待核对）";
+  if (counts) {
+    counts.textContent = `截至最后回执 ${counts.textContent}`;
+    counts.append(element("span", "wb-run-uncertain", "后续执行状态未知，待核对"));
+  }
 }
 
 function renderPreview(data) {

@@ -1,6 +1,6 @@
 <template>
     <div class="knowledge-base-view flex-grow-1" style="display: flex; flex-direction: column; height: 100%;">
-        <div style="flex-grow: 1; width: 100%; border: 1px solid #eee; border-radius: 8px; padding: 16px">
+        <div class="legacy-kb-panel">
             <v-banner lines="one">
                 <template v-slot:text>
                     建议您更换使用新版知识库功能。

@@ -1,4 +1,10 @@
 {
+  "hero": {
+    "technology": "Technology",
+    "positioning": "Information and collaboration for logistics teams",
+    "title": "Make every shipment feel effortless.",
+    "description": "Start with today’s first order. Let HaulBot organize information and track progress, so you spend less time searching messages and stay one step ahead."
+  },
   "greeting": {
     "morning": "Good morning",
     "afternoon": "Good afternoon",

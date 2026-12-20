@@ -106,6 +106,9 @@ onUnmounted(() => clearInterval(refreshTimer));
 
 <style scoped>
 .overview-status { flex-shrink: 0; height: 32px; padding-inline: 14px; font-size: 13px; letter-spacing: 0; }
+.overview-status.text-success { color: var(--haulbot-health-text, #076b3b) !important; background: var(--haulbot-health-bg, #e7f8eb); }
+.overview-status.text-success :deep(.v-btn__underlay) { opacity: 0; }
+.overview-status.text-success .status-dot { background: #06bc50; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; margin-inline-end: 9px; }
 .bot-issue { padding: 18px; border: 1px solid rgba(var(--v-theme-error), .18); border-radius: 16px; margin-top: 12px; }
 .issue-message, .issue-traceback { white-space: pre-wrap; overflow-wrap: anywhere; }

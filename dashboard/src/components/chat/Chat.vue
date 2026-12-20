@@ -325,26 +325,27 @@
           }}</span>
         </v-btn>
       </div>
-      <div
-        v-if="!isMobile && !isSidebarCollapsed"
-        class="chat-sidebar-resize-handle"
-        role="separator"
-        tabindex="0"
-        aria-orientation="vertical"
-        :aria-label="tm('actions.resizeSidebar')"
-        :aria-valuenow="sidebarWidth"
-        :aria-valuemin="CHAT_SIDEBAR_WIDTH.min"
-        :aria-valuemax="sidebarMaxWidth"
-        @pointerdown="startSidebarResize"
-        @pointermove="resizeSidebar"
-        @pointerup="sidebarResizing = false"
-        @pointercancel="sidebarResizing = false"
-        @lostpointercapture="sidebarResizing = false"
-        @dblclick="customizer.SET_CHAT_SIDEBAR_WIDTH(CHAT_SIDEBAR_WIDTH.default)"
-        @keydown.left.prevent="setSidebarWidth(sidebarWidth - 24)"
-        @keydown.right.prevent="setSidebarWidth(sidebarWidth + 24)"
-      />
     </v-navigation-drawer>
+    <div
+      v-if="!isOnboardingWorkspace && !isMobile && !isSidebarCollapsed"
+      class="chat-sidebar-resize-handle"
+      :class="{ resizing: sidebarResizing }"
+      role="separator"
+      tabindex="0"
+      aria-orientation="vertical"
+      :aria-label="tm('actions.resizeSidebar')"
+      :aria-valuenow="sidebarWidth"
+      :aria-valuemin="CHAT_SIDEBAR_WIDTH.min"
+      :aria-valuemax="sidebarMaxWidth"
+      @pointerdown="startSidebarResize"
+      @pointermove="resizeSidebar"
+      @pointerup="sidebarResizing = false"
+      @pointercancel="sidebarResizing = false"
+      @lostpointercapture="sidebarResizing = false"
+      @dblclick="customizer.SET_CHAT_SIDEBAR_WIDTH(CHAT_SIDEBAR_WIDTH.default)"
+      @keydown.left.prevent="setSidebarWidth(sidebarWidth - 24)"
+      @keydown.right.prevent="setSidebarWidth(sidebarWidth + 24)"
+    />
 
     <ChatSettingsDialog
       v-model="settingsOpen"
@@ -2681,13 +2682,13 @@ async function stopCurrentSession() {
   border-right: 0;
 }
 
-/* Starts below the toolbar band, which is the desktop window's drag region. */
+/* Keep the resize target outside the drawer's scrollbar and below the toolbar. */
 .chat-sidebar-resize-handle {
-  position: absolute;
+  position: fixed;
   top: var(--astrbot-toolbar-height, 42px);
   bottom: 0;
-  right: -3px;
-  width: 7px;
+  left: var(--astrbot-chat-sidebar-width);
+  width: 6px;
   z-index: 2;
   cursor: col-resize;
   touch-action: none;
@@ -2695,13 +2696,13 @@ async function stopCurrentSession() {
 .chat-sidebar-resize-handle::after {
   content: "";
   position: absolute;
-  inset: 0 3px;
+  inset: 0 2px;
   background: rgb(var(--v-theme-primary));
   opacity: 0;
   transition: opacity 150ms ease;
 }
 .chat-sidebar-resize-handle:focus-visible::after,
-.chat-sidebar.resizing .chat-sidebar-resize-handle::after {
+.chat-sidebar-resize-handle.resizing::after {
   opacity: 0.35;
 }
 /* Follow the pointer without the drawer and page width animations. */
@@ -2746,7 +2747,7 @@ async function stopCurrentSession() {
 /* A temporary (mobile) drawer floats above the page, so the vibrancy
    transparency would let content bleed through; keep it opaque instead. */
 :global(html[data-astrbot-desktop-platform='macos'] .chat-sidebar.v-navigation-drawer--temporary) {
-  background: var(--astrbot-chrome-bg, rgb(var(--v-theme-surface))) !important;
+  background: var(--haulbot-glass-overlay, rgb(var(--v-theme-surface))) !important;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16) !important;
   z-index: 1007 !important;
 }
@@ -3174,8 +3175,7 @@ async function stopCurrentSession() {
   color: var(--chat-section-label);
 }
 
-/* Same box as the chat input's .input-container; opaque so scrolled
-   messages never show through; neutral text for contrast. */
+/* Match the input's material and bounds without changing the notice semantics. */
 .bot-session-notice {
   position: relative;
   z-index: 1;
@@ -3184,11 +3184,16 @@ async function stopCurrentSession() {
   margin: 0 auto 8px;
   padding: 8px 14px;
   box-sizing: border-box;
-  border-radius: 12px;
-  background: var(--chat-page-bg);
+  border-radius: var(--astrbot-radius-card);
+  border: 1px solid var(--haulbot-glass-border);
+  background: var(--haulbot-glass-card);
   font-size: 13px;
   line-height: 20px;
   pointer-events: auto;
+}
+
+.bot-session-notice:not(.bot-session-notice--relay) :deep(.v-alert__underlay) {
+  opacity: 0;
 }
 
 .bot-session-notice :deep(.v-alert__content) {

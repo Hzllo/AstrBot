@@ -71,7 +71,7 @@
         <v-tooltip :text="tm('actions.save')" location="left">
           <template v-slot:activator="{ props }">
             <v-btn v-bind="props" icon="mdi-content-save" size="x-large" style="position: fixed; right: 52px; bottom: 52px;"
-              color="darkprimary" @click="updateConfig">
+              color="darkprimary" :loading="configSaving" :disabled="configSaving" @click="updateConfig">
             </v-btn>
           </template>
         </v-tooltip>
@@ -301,10 +301,7 @@ export default {
     if (this.hasUnsavedChanges) {
       const confirmed = await this.$refs.unsavedChangesDialog?.open({
         title: this.tm('unsavedChangesWarning.dialogTitle'),
-        message: this.tm('unsavedChangesWarning.leavePage'),
-        confirmHint: `${this.tm('unsavedChangesWarning.options.saveAndSwitch')}:${this.tm('unsavedChangesWarning.options.confirm')}`,
-        cancelHint: `${this.tm('unsavedChangesWarning.options.discardAndSwitch')}:${this.tm('unsavedChangesWarning.options.cancel')}`,
-        closeHint: `${this.tm('unsavedChangesWarning.options.closeCard')}:"x"`
+        message: this.tm('unsavedChangesWarning.leavePage')
       });
       // 关闭弹窗不跳转
       if (confirmed === 'close') {
@@ -422,6 +419,7 @@ export default {
       save_message_success: "",
       configContentKey: 0,
       lastSavedConfigSnapshot: '',
+      configSaving: false,
       configSave2faDialogVisible: false,
       configSave2faError: '',
       configSave2faSaving: false,
@@ -587,6 +585,7 @@ export default {
     },
     async updateConfig() {
       if (!this.fetched) return;
+      if (this.configSaving) return { success: false };
       if (this.$refs.configForm && !(await this.$refs.configForm.validate()).valid) {
         return { success: false };
       }
@@ -604,6 +603,8 @@ export default {
       return this.saveAstrbotConfig(postData);
     },
     async saveAstrbotConfig(postData, headers = {}, allow2faPrompt = true) {
+      if (this.configSaving) return { success: false };
+      this.configSaving = true;
       try {
         const confId = postData.conf_id || 'default';
         const requestConfig = {
@@ -649,6 +650,8 @@ export default {
         this.save_message_snack = true;
         this.save_message_success = "error";
         return { success: false };
+      } finally {
+        this.configSaving = false;
       }
     },
     async handleConfigSave2faConfirm(payload) {
@@ -776,10 +779,7 @@ export default {
           const message = this.tm('unsavedChangesWarning.switchConfig');
           const saveAndSwitch = await this.$refs.unsavedChangesDialog?.open({
             title: this.tm('unsavedChangesWarning.dialogTitle'),
-            message: message,
-            confirmHint: `${this.tm('unsavedChangesWarning.options.saveAndSwitch')}:${this.tm('unsavedChangesWarning.options.confirm')}`,
-            cancelHint: `${this.tm('unsavedChangesWarning.options.discardAndSwitch')}:${this.tm('unsavedChangesWarning.options.cancel')}`,
-            closeHint: `${this.tm('unsavedChangesWarning.options.closeCard')}:"x"`
+            message: message
           });
           // 关闭弹窗不切换
           if (saveAndSwitch === 'close') {
@@ -946,10 +946,7 @@ export default {
         const message = this.tm('unsavedChangesWarning.leavePage');
         const saveAndSwitch = await this.$refs.unsavedChangesDialog?.open({
           title: this.tm('unsavedChangesWarning.dialogTitle'),
-          message: message,
-          confirmHint: `${this.tm('unsavedChangesWarning.options.saveAndSwitch')}:${this.tm('unsavedChangesWarning.options.confirm')}`,
-          cancelHint: `${this.tm('unsavedChangesWarning.options.discardAndSwitch')}:${this.tm('unsavedChangesWarning.options.cancel')}`,
-          closeHint: `${this.tm('unsavedChangesWarning.options.closeCard')}:"x"`
+          message: message
         });
         // 关闭弹窗
         if (saveAndSwitch === 'close') {
@@ -960,7 +957,13 @@ export default {
           return;
         }
         if (saveAndSwitch) {
-          await this.updateConfig();
+          const result = await this.updateConfig();
+          if (!result?.success) {
+            const originalHash = this.isSystemConfig ? '#system' : '#normal';
+            this.$router.replace('/config' + originalHash);
+            this.configType = this.isSystemConfig ? 'system' : 'normal';
+            return;
+          }
           // 系统配置保存后不跳转
           if (this.isSystemConfig) {
             this.$router.replace('/settings#system-config');

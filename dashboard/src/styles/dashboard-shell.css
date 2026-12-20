@@ -1,6 +1,6 @@
 .dashboard-page {
-  --dashboard-bg: rgb(var(--v-theme-background));
-  --dashboard-surface: rgb(var(--v-theme-surface));
+  --dashboard-bg: transparent;
+  --dashboard-surface: var(--haulbot-glass-card, rgb(var(--v-theme-surface)));
   --dashboard-text: rgb(var(--v-theme-on-surface));
   --dashboard-muted: rgba(var(--v-theme-on-surface), 0.68);
   --dashboard-subtle: rgba(var(--v-theme-on-surface), 0.56);

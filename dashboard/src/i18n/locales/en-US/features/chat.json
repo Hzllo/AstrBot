@@ -19,6 +19,7 @@
     "send": "Send",
     "clear": "Clear",
     "upload": "Upload File",
+    "uploadFailed": "Failed to upload attachment “{name}”. Please try again.",
     "voice": "Voice Input",
     "recordingPrompt": "Recording, please speak...",
     "chatPrompt": "Let's chat!",

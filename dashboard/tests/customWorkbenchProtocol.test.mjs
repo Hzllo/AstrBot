@@ -407,6 +407,18 @@ test("save preview renders ordered references, host write flags, mappings and fu
   assert.equal(nodes.get("save-preview").hidden, true);
 });
 
+test("unknown execution labels the last receipt before counts and separates the remaining uncertainty", () => {
+  const { renderRun, showUncertain, nodes } = presentation();
+  renderRun(flow({ summary: { success: 1, skipped: 0, pending: 0 } }));
+  showUncertain(new Error("connection lost"));
+  const root = nodes.get("run");
+  const counts = root.querySelector(".wb-run-counts");
+  assert.match(counts.textContent, /^截至最后回执 成功 1 · 跳过 0 · 待处理 0/);
+  assert.equal(counts.querySelector(".wb-run-uncertain").textContent, "后续执行状态未知，待核对");
+  assert.match(root.textContent, /请勿重试/);
+  assert.equal(root.querySelector("button"), null);
+});
+
 test("original confirmation buttons show actual parameters and settle once on cancel", async () => {
   const { confirmAction, nodes } = presentation();
   const promise = confirmAction("确认？", "预约（D / book）", { order: "<X1>" });

@@ -346,7 +346,7 @@
     "dropzoneTitle": "複数の zip ファイルをここにドラッグ＆ドロップ",
     "dropzoneAction": "またはクリックしてフォルダーから複数のファイルを選択",
     "dropzoneHint": "一括アップロードに対応し、ディレクトリ構造を自動的に検証します",
-    "fileListTitle": "処理待ちのファイル",
+    "fileListTitle": "ファイル一覧",
     "fileListEmpty": "ファイルを選択すると、検証結果とアップロード状態がここに表示されます",
     "uploading": "アップロード中…",
     "batchResultTitle": "一括アップロード結果",

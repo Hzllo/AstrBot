@@ -12,7 +12,9 @@
 
 .wb-run,
 .wb-run-summary {
-  padding: 12px;
+  padding: 16px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--astrbot-color-surface, Canvas) 85%, transparent);
 }
 
 html:has(#confirm.open) {
@@ -57,6 +59,8 @@ html:has(#confirm.open) {
   min-inline-size: 0;
   padding: 10px 12px;
   border-inline-start: 3px solid var(--wb-run-accent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--astrbot-color-surface, Canvas) 72%, transparent);
 }
 
 .wb-run-step + .wb-run-step,
@@ -164,4 +168,15 @@ html:has(#confirm.open) {
 
 .wb-run-confirm:focus-visible {
   outline-offset: -2px;
+}
+
+.wb-run-uncertain { display: block; margin-top: 6px; }
+
+#confirm.open > div { animation: wb-dialog-in 200ms ease-out; }
+@keyframes wb-dialog-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #confirm.open > div { animation: none; }
 }

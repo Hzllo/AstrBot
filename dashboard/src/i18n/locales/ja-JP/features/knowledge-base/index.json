@@ -23,7 +23,7 @@
     "chunkCount": "{count} 件のチャンク"
   },
   "create": {
-    "builtInEmbedding": "内蔵の既定モデル · ローカル · 512次元",
+    "builtInEmbedding": "内蔵の既定モデル · ローカル · {dimensions} 次元",
     "title": "ナレッジベースを作成",
     "nameLabel": "ナレッジベース名",
     "namePlaceholder": "ナレッジベース名を入力",

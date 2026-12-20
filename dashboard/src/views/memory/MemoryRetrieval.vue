@@ -221,7 +221,8 @@ onBeforeUnmount(() => {
           :key="`${item.uri}:${index}`"
           :title="item.name"
           :subtitle="show(item.uri)"
-          class="mb-3 rounded-lg"
+          class="mb-3"
+          rounded="control"
           @click="openContent(item)"
         >
           <div class="d-flex flex-wrap ga-2 mt-3 mb-2">

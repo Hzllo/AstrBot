@@ -166,7 +166,7 @@
               :placeholder="t('create.descriptionPlaceholder')" variant="outlined" rows="3" class="mb-4" />
 
             <v-select v-model="formData.embedding_provider_id" :items="embeddingProviders"
-              :item-title="item => item.id === 'haulbot_local_embedding' ? t('create.builtInEmbedding') : item.embedding_model || item.id" :item-value="'id'"
+              :item-title="item => item.id === 'haulbot_local_embedding' ? t('create.builtInEmbedding', { dimensions: item.embedding_dimensions || '—' }) : item.embedding_model || item.id" :item-value="'id'"
               :label="t('create.embeddingModelLabel')" variant="outlined" class="mb-4" :disabled="editingKB !== null"
               :rules="[v => editingKB !== null || !!v || t('create.embeddingModelRequired')]" required
               :hint="t('create.embeddingLockedHint')" persistent-hint>

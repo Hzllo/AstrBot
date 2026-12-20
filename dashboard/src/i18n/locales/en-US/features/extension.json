@@ -346,7 +346,7 @@
     "dropzoneTitle": "Drag multiple zip files here",
     "dropzoneAction": "or click to pick multiple files from a folder",
     "dropzoneHint": "Batch upload is supported and the structure will be validated automatically",
-    "fileListTitle": "Files in queue",
+    "fileListTitle": "File list",
     "fileListEmpty": "Selected files will appear here with validation feedback and upload status",
     "uploading": "Uploading...",
     "batchResultTitle": "Batch Upload Results",

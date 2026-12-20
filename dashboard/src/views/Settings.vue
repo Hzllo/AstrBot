@@ -594,6 +594,7 @@ const systemConfigForm = ref(null);
 const systemConfigMetadata = ref({});
 const systemConfigLoading = ref(false);
 const systemConfigSaving = ref(false);
+let systemConfigSavingSnapshot = null;
 const systemConfigLastSavedSnapshot = ref('{}');
 const systemConfigRestartRequired = ref(false);
 const configSave2faDialogVisible = ref(false);
@@ -868,6 +869,7 @@ const saveSystemConfig = async (configOverride = null, headers = {}, allow2faPro
 
     systemConfigSaving.value = true;
     const configPayload = JSON.parse(JSON.stringify(configOverride || systemConfigData.value || {}));
+    systemConfigSavingSnapshot = JSON.stringify(configPayload);
     try {
         const requestConfig = {
             headers,
@@ -896,7 +898,9 @@ const saveSystemConfig = async (configOverride = null, headers = {}, allow2faPro
         configSavePendingData.value = null;
         configSave2faDialogVisible.value = false;
         configSave2faError.value = '';
-        systemConfigData.value = configPayload;
+        if (JSON.stringify(systemConfigData.value || {}) === systemConfigSavingSnapshot) {
+            systemConfigData.value = configPayload;
+        }
         systemConfigLastSavedSnapshot.value = JSON.stringify(configPayload);
         serverUtcEpochMs.value = null;
         serverUtcOffsetMinutes.value = null;
@@ -923,6 +927,7 @@ const saveSystemConfig = async (configOverride = null, headers = {}, allow2faPro
         return { success: false };
     } finally {
         systemConfigSaving.value = false;
+        systemConfigSavingSnapshot = null;
     }
 };
 
@@ -930,14 +935,17 @@ const scheduleSystemConfigAutoSave = (delay = 250) => {
     if (systemConfigLoading.value) return;
     if (systemConfigAutoSaveTimer.value) {
         clearTimeout(systemConfigAutoSaveTimer.value);
+        systemConfigAutoSaveTimer.value = null;
     }
+    if (systemConfigSaving.value
+        && JSON.stringify(systemConfigData.value || {}) === systemConfigSavingSnapshot) return;
     systemConfigAutoSaveTimer.value = setTimeout(async () => {
         systemConfigAutoSaveTimer.value = null;
-        if (!systemConfigHasChanges.value) return;
         if (systemConfigSaving.value) {
             scheduleSystemConfigAutoSave();
             return;
         }
+        if (!systemConfigHasChanges.value) return;
         await saveSystemConfig();
     }, delay);
 };
@@ -945,7 +953,7 @@ const scheduleSystemConfigAutoSave = (delay = 250) => {
 watch(
     systemConfigData,
     () => {
-        if (!systemConfigHasChanges.value) return;
+        if (!systemConfigHasChanges.value && !systemConfigSaving.value) return;
         scheduleSystemConfigAutoSave(700);
     },
     { deep: true }
@@ -1431,7 +1439,7 @@ onUnmounted(() => {
     overflow: hidden !important;
     border: 1px solid var(--settings-border) !important;
     border-radius: var(--astrbot-radius-card) !important;
-    background: rgb(var(--v-theme-surface)) !important;
+    background: var(--haulbot-glass-card, rgb(var(--v-theme-surface))) !important;
     box-shadow: none !important;
 }
 

@@ -341,6 +341,7 @@ onBeforeUnmount(() => {
     <v-list v-else lines="two" class="memory-file-list" bg-color="transparent">
       <v-list-item
         v-for="item in items"
+        rounded="control"
         :key="item.uri"
         :title="
           roots.some(([root]) => root === item.uri) ? show(item.uri) : item.name
@@ -458,7 +459,6 @@ onBeforeUnmount(() => {
 }
 .memory-file-list :deep(.v-list-item) {
   border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
-  border-radius: 8px;
   margin-bottom: 8px;
 }
 .memory-file-list :deep(.v-list-item-subtitle) {

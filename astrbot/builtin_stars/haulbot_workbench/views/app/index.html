@@ -17,11 +17,14 @@
       #save-preview button:disabled { opacity: .6; cursor: default; }
       #confirm { display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); align-items: center; justify-content: center; }
       #confirm.open { display: flex; }
-      #confirm > div { background: var(--astrbot-color-surface, #fff); color: var(--astrbot-color-text, inherit); padding: 20px 24px; border-radius: 12px; max-width: 400px; border: 1px solid var(--astrbot-color-border, #d0d0d0); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24); }
+      #confirm > div { background: color-mix(in srgb, var(--astrbot-color-surface, Canvas) 94%, transparent); color: var(--astrbot-color-text, inherit); padding: 20px 24px; border-radius: 28px; max-width: 400px; border: 1px solid var(--astrbot-color-border, #d0d0d0); backdrop-filter: blur(28px); box-shadow: 0 12px 34px rgba(0, 0, 0, 0.2); }
       #confirm h2 { margin: 0 0 8px; font-size: 16px; font-weight: 600; }
       #confirm p { margin: 0 0 20px; font-size: 14px; line-height: 1.6; }
       #confirm button { margin-left: 8px; padding: 6px 14px; border-radius: 8px; border: 1px solid var(--astrbot-color-border, #d0d0d0); background: transparent; color: inherit; cursor: pointer; }
       #confirm button.primary { background: var(--astrbot-color-primary, #3c96ca); border-color: var(--astrbot-color-primary, #3c96ca); color: var(--astrbot-color-on-primary, #fff); }
+      @media (prefers-reduced-transparency: reduce) {
+        #confirm > div { background: var(--astrbot-color-surface, Canvas); backdrop-filter: none; }
+      }
     </style>
   </head>
   <body>

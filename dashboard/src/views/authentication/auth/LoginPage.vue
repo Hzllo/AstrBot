@@ -163,7 +163,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="login-page-container">
+  <div class="login-page-container haulbot-shell">
     <v-card class="login-card" elevation="1">
       <v-card-title>
         <div class="d-flex justify-space-between align-center w-100">
@@ -287,7 +287,6 @@ onMounted(async () => {
 }
 
 .login-page-container {
-  background-color: rgb(var(--v-theme-containerBg));
   position: relative;
   width: 100vw;
   height: 100vh;
@@ -300,6 +299,7 @@ onMounted(async () => {
 .login-card {
   width: 400px;
   padding: 8px;
+  border: 1px solid var(--haulbot-glass-border);
 }
 
 .login-version-info {

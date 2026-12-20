@@ -45,7 +45,7 @@
               <v-card variant="outlined">
                 <v-card-title>{{ t('overview.title') }}</v-card-title>
                 <v-card-text>
-                  <v-list density="comfortable">
+                  <v-list density="comfortable" class="kb-model-list" rounded="control">
                     <v-list-item>
                       <template #prepend>
                         <v-icon>mdi-label</v-icon>
@@ -116,7 +116,7 @@
               <v-card variant="outlined">
                 <v-card-title>{{ t('overview.embeddingModel') }}</v-card-title>
                 <v-card-text>
-                  <v-list density="comfortable">
+                  <v-list density="comfortable" class="kb-model-list" rounded="control">
                     <v-list-item>
                       <template #prepend>
                         <v-icon>mdi-vector-point</v-icon>
@@ -249,6 +249,11 @@ watch(
 <style scoped>
 .kb-detail-page {
   width: 100%;
+}
+
+.kb-model-list {
+  background: var(--haulbot-glass-card, rgb(var(--v-theme-surface)));
+  border: 1px solid var(--haulbot-glass-border);
 }
 
 .kb-detail-page :deep(.v-card--variant-outlined) {

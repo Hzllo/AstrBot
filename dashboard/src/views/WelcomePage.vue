@@ -2,7 +2,12 @@
   <div class="welcome-page">
     <header class="overview-header">
       <div>
-        <h1 class="overview-greeting">{{ greetingText }} <span>{{ greetingEmoji }}</span></h1>
+        <div class="overview-brandline">
+          <span class="hugo-wordmark">Hugo <span>{{ tm('hero.technology') }}</span></span>
+          <span class="overview-positioning">{{ tm('hero.positioning') }}</span>
+        </div>
+        <h1 class="overview-greeting">{{ tm('hero.title') }}</h1>
+        <p class="overview-intro">{{ tm('hero.description') }}</p>
       </div>
       <OverviewStatus />
     </header>
@@ -15,6 +20,7 @@
       {{ tm('metrics.loadFailed') }}
       <template #append><v-btn variant="text" :loading="statsLoading" @click="loadOverview">{{ tm('health.refresh') }}</v-btn></template>
     </v-alert>
+    <h2 class="overview-section-title">{{ tm('metrics.title') }}</h2>
     <section class="metrics-grid" :aria-label="tm('metrics.title')" :aria-busy="statsLoading">
       <article v-for="metric in metrics" :key="metric.key" class="metric-card" :class="`metric-card--${metric.tone}`">
         <div class="metric-icon"><v-icon size="24">{{ metric.icon }}</v-icon></div>
@@ -188,76 +194,6 @@ const computerAccessStepState = ref<StepState>('pending');
 const computerAccessRuntime = ref<ComputerAccessRuntime>('none');
 const savedComputerAccessRuntime = ref<ComputerAccessRuntime>('none');
 const savingComputerAccess = ref(false);
-const springFestivalDates: Record<number, string> = {
-  2025: '01-29',
-  2026: '02-17',
-  2027: '02-06',
-  2028: '01-26',
-  2029: '02-13',
-  2030: '02-03'
-}
-
-function isSpringFestival() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const dateStr = springFestivalDates[year];
-
-  if (!dateStr) return false;
-
-  const [month, day] = dateStr.split('-').map(Number);
-  const festivalDate = new Date(year, month - 1, day);
-
-  const start = new Date(festivalDate);
-  start.setDate(festivalDate.getDate() - 5);
-
-  const end = new Date(festivalDate);
-  end.setDate(festivalDate.getDate() + 5);
-
-  // start of day for comparison
-  const nowTime = now.setHours(0, 0, 0, 0);
-  const startTime = start.setHours(0, 0, 0, 0);
-  const endTime = end.setHours(0, 0, 0, 0);
-
-  return nowTime >= startTime && nowTime <= endTime;
-}
-
-function isExactSpringFestivalDay() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const dateStr = springFestivalDates[year];
-
-  if (!dateStr) return false;
-
-  const [month, day] = dateStr.split('-').map(Number);
-  const festivalDate = new Date(year, month - 1, day);
-
-  const nowTime = new Date(now).setHours(0, 0, 0, 0);
-  const festivalTime = festivalDate.setHours(0, 0, 0, 0);
-
-  return nowTime === festivalTime;
-}
-
-const greetingEmoji = computed(() => {
-  if (isExactSpringFestivalDay()) {
-    return '🧨';
-  }
-  const hour = new Date().getHours();
-  if (hour >= 0 && hour < 5) {
-    return '😴';
-  }
-  return '👋';
-});
-
-const greetingText = computed(() => {
-  if (isSpringFestival()) {
-    return tm('greeting.newYear');
-  }
-  const hour = new Date().getHours();
-  if (hour < 12) return tm('greeting.morning');
-  if (hour < 18) return tm('greeting.afternoon');
-  return tm('greeting.evening');
-});
-
 async function loadPlatformConfigBase() {
   const res = await systemConfigApi.runtime();
   if (res.data.status !== 'ok') throw new Error(res.data.message || tm('onboard.platformLoadFailed'));
@@ -391,11 +327,17 @@ watch(computerAccessRuntime, async (value, oldValue) => {
 
 <style scoped>
 .welcome-page { max-width: 1560px; margin: 0 auto; padding: 24px 20px; }
-.overview-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
-.overview-greeting { font-size: clamp(22px, 2vw, 26px); line-height: 1.3; font-weight: 700; letter-spacing: -.4px; overflow-wrap: anywhere; }
-.overview-greeting span { display: inline-block; margin-inline-start: 8px; }
+.overview-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+.overview-brandline { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; margin-bottom: 18px; }
+.hugo-wordmark { display: inline-flex; align-items: baseline; gap: 7px; position: relative; padding-bottom: 5px; color: rgb(var(--v-theme-darkprimary)); font-size: 25px; font-weight: 750; letter-spacing: -.7px; }
+.hugo-wordmark::after { content: ''; position: absolute; left: 0; bottom: 0; width: 22px; height: 3px; border-radius: 2px; background: #ffbd22; }
+.hugo-wordmark span { font-size: 15px; letter-spacing: 1px; }
+.overview-positioning { padding-inline-start: 16px; border-inline-start: 1px solid rgba(var(--v-theme-on-surface), .15); color: rgba(var(--v-theme-on-surface), .7); font-size: 13px; }
+.overview-greeting { font-size: clamp(24px, 2.6vw, 32px); line-height: 1.3; font-weight: 700; letter-spacing: .5px; overflow-wrap: anywhere; }
+.overview-intro { margin-top: 12px; color: rgba(var(--v-theme-on-surface), .7); line-height: 1.8; }
+.overview-section-title { margin-bottom: 12px; font-size: 18px; font-weight: 600; }
 .metrics-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }
-.metric-card { --metric-color: var(--v-theme-primary); display: flex; align-items: flex-start; gap: 16px; padding: 20px; border-radius: 18px; background: rgba(var(--metric-color), .07); }
+.metric-card { --metric-color: var(--v-theme-primary); display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 20px; border-radius: 18px; background: rgba(var(--metric-color), .07); }
 .metric-card--info { --metric-color: var(--v-theme-info); }
 .metric-card--success { --metric-color: var(--v-theme-success); }
 .metric-icon, .panel-icon { display: grid; place-items: center; flex-shrink: 0; width: 44px; height: 44px; border-radius: 50%; background: rgba(var(--metric-color, var(--v-theme-primary)), .09); color: rgb(var(--metric-color, var(--v-theme-primary))); }

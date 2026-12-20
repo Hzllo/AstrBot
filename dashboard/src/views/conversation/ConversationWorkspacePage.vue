@@ -625,6 +625,11 @@ async function deleteSelected() {
   const confirmed = await askForConfirmationDialog(
     tm("dialogs.batchDelete.message", { count: selectedItems.value.length }),
     confirmDialog,
+    {
+      title: tm("dialogs.batchDelete.title"),
+      confirmText: tm("workspace.actions.delete"),
+      color: "error",
+    },
   );
   if (!confirmed) return;
 

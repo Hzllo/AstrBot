@@ -1,6 +1,8 @@
 import { ref, shallowRef, computed } from 'vue';
 import { fileApi } from '@/api/v1';
 import { useChunkedUpload } from '@/composables/useChunkedUpload';
+import { useModuleI18n } from '@/i18n/composables';
+import { useToast } from '@/utils/toast';
 
 // Files at or above this size use resumable chunked upload instead of a
 // single multipart POST.
@@ -34,6 +36,8 @@ interface UploadEntry {
 }
 
 export function useMediaHandling() {
+    const { tm } = useModuleI18n('features/chat');
+    const toast = useToast();
     const stagedFiles = ref<StagedFileInfo[]>([]);
     const mediaCache = ref<Record<string, string>>({});
     const pendingFileSignatures = new Set<string>();
@@ -135,9 +139,13 @@ export function useMediaHandling() {
             const formData = new FormData();
             formData.append('file', file);
             const response = await fileApi.upload(formData);
+            if (response.data?.status !== 'ok') {
+                throw new Error(response.data?.message || 'Upload failed');
+            }
             return stageUploaded(file, response.data.data, signature);
         } catch (err) {
             console.error('Error uploading file:', err);
+            toast.error(tm('input.uploadFailed', { name: file.name }));
             return undefined;
         } finally {
             pendingFileSignatures.delete(signature);

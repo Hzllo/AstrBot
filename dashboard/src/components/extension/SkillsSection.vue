@@ -41,6 +41,10 @@
           color="primary"
         ></v-progress-linear>
 
+        <div v-else-if="loadFailed" class="text-center pa-8" role="alert">
+          <v-icon size="48" color="error">mdi-alert-circle-outline</v-icon>
+          <p class="mt-4">{{ tm("skills.loadFailed") }}</p>
+        </div>
         <div v-else-if="skills.length === 0" class="text-center pa-8">
           <v-icon size="64" color="grey-lighten-1">mdi-folder-open</v-icon>
           <p class="text-grey mt-4">{{ tm("skills.empty") }}</p>
@@ -986,6 +990,7 @@ export default {
     const skills = ref([]);
     const skillSearch = ref("");
     const loading = ref(false);
+    const loadFailed = ref(false);
     const runtime = ref("local");
     const sandboxCache = reactive({ ready: false, count: 0, updated_at: null });
     const uploading = ref(false);
@@ -1402,6 +1407,7 @@ export default {
 
     const fetchSkills = async () => {
       loading.value = true;
+      loadFailed.value = false;
       try {
         const res = await skillApi.list();
         skills.value = normalizeSkillsPayload(res);
@@ -1418,6 +1424,7 @@ export default {
         }
         return true;
       } catch (_err) {
+        loadFailed.value = true;
         showMessage(tm("skills.loadFailed"), "error");
         return false;
       } finally {
@@ -2151,6 +2158,7 @@ export default {
       skills,
       skillSearch,
       loading,
+      loadFailed,
       runtime,
       sandboxCache,
       uploadDialog,

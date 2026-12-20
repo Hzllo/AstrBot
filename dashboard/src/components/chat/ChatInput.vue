@@ -1492,7 +1492,7 @@ defineExpose({
 }
 
 .fade-in {
-  animation: fadeIn 0.3s ease-in-out;
+  animation: fadeIn 280ms cubic-bezier(.2, .7, .2, 1);
 }
 
 .attachments-enter-active,

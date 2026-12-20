@@ -23,7 +23,7 @@
     "chunkCount": "Фрагментов: {count}"
   },
   "create": {
-    "builtInEmbedding": "Встроенная · Локальная · 512 измерений",
+    "builtInEmbedding": "Встроенная · Локальная · {dimensions} измерений",
     "title": "Создание базы знаний",
     "nameLabel": "Название",
     "namePlaceholder": "Придумайте имя для базы",

@@ -38,6 +38,12 @@ These paths use the current default sidebar. System contains Overview, Chat, Cus
 
 Old log, trace, conversation, and statistics URLs still redirect to the corresponding tabs. Agent runners are now saved in each profile; they are no longer created as model providers. See [Agent Execution Mode](./agent-runner.md) for the setup steps.
 
+## Overview and current account
+
+Select **Overview** in the sidebar to see **Hugo Technology**, the logistics-team assistant introduction and “Make every shipment feel effortless.” The status at the top right, today's Token usage, messages, active sessions and system resources use actual runtime data. Content sits in one rounded glass panel with visible space around its edges; use the existing top-right theme menu to switch between light and dark.
+
+On wide windows, **Current account** places account details on the left and permissions on the right; narrow windows stack them. Details retain the name, login account, account type, sign-in time and expiry time. **TMS user ID** stays hidden until you select **Show**, after which you can copy it. The permission section shows the actual count: select **Show** to see all issued permissions or **Hide** to collapse them. Counts are not limited to design examples. A local emergency account displays its corresponding account notice.
+
 ## Custom workbench {#custom-workbench}
 
 In a local user chat, including sessions in the sidebar Bots group, ask the AI to create a small app with a page and scripts. External chats such as Feishu cannot create or save apps.
@@ -51,6 +57,8 @@ Saved apps appear under **System → Custom workbench** and under **+ → New wo
 ## Initialize my virtual persona {#virtual-person-initialization}
 
 Use **Connect Feishu → Initialize my virtual persona** to read accessible chats, documents and meeting notes under your connected Feishu employee's existing authorization. HaulBot distills business topics, an evidenced profile and durable facts before creating persona, work knowledge base and long-term memory resources. Raw material remains evidence; individual messages are not imported as knowledge documents. Select the analysis model here. Long-term memory is written to the current TMS account's personal space on the remote Memory Brain, not stored on this device.
+
+Connection status and the reauthorization warning appear at the top. On wide windows, the initialization card places **Preparation** on the left and the four progress steps on the right. Narrow windows show preparation first, then progress. **Start initialization** and subsequent actions appear below these sections.
 
 1. Under **Preparation**, check **Feishu employee connected** and the employee's name. If disconnected, select **View Feishu connection** and follow the [Feishu employee guide](./feishu-employee.md). A single chat model is selected automatically; with multiple models, choose one from the **Analysis model** dropdown. If none is available, use **Manage model providers** to add one. A Memory Brain that is not enabled or temporarily unreachable does not block starting. Select **Start initialization**.
 2. Progress shows **Collect materials, Understand and organize, Generate persona and work knowledge base, Save to Memory Brain**. Collection shows message, document and meeting-note counts; understanding shows a percentage once the total is known. Expand the initially collapsed **View processing details** to inspect **Discovered, Body read, Skipped, Failed** counts under **Original materials covered in this run**, issues and the time window. Document discovery combines search, cloud-space folders, team knowledge spaces and your personal document library before deduplicating and reading text. Counts describe raw material acquired in this run, not complete account history or the number of business topics. A few failures do not block other sources.
@@ -187,13 +195,11 @@ Under `Ext. → Segmented Reply`, turn on `Enable Segmented Reply` to configure 
 | Platform → General → Administrator IDs | Access Control → Administrators → Administrator IDs |
 | Platform → Whitelist | Access Control → Whitelist |
 
-![Access Control](./images/config-access-control-en.jpg)
-
 After selecting an explicit model, click the gear beside the selector to open its settings dialog. Gears are also available in model and fallback-model menus. Clicking a gear does not change the selection or fallback order. Saving model settings immediately affects every profile using that model; the current profile's model selection still requires `Save Configuration`. Automatic selection has no gear beside the selector.
 
-![Model settings shortcut](./images/config-model-settings-en.jpg)
-
 After editing, click the disk icon labeled `Save Configuration` in the lower-right corner and check for a successful save message.
+
+When you switch profiles or leave the page with unsaved edits, **Unsaved changes** asks how to proceed. **Discard changes and switch** leaves without saving the edits. **Save and switch** switches only after saving succeeds. Close the dialog with **×** in the upper-right corner to stay on the current page and keep editing.
 
 Use the `{}` icon labeled `Edit Configuration File` to edit the current profile as JSON. Select `Apply This Configuration` to stage the changes in the visual editor, close the editor, and then select `Save Configuration`.
 
@@ -362,7 +368,5 @@ See [Workbench page](../dev/star/guides/plugin-views/workbench.md) for plugin de
 
 
 The workbench remembers open tabs, the active tab, visibility, and width. Closed tabs stay closed after a reload; use the compact entry in a chat message to reopen one. New tool results can still open new tabs, while loading older messages does not expand the workbench.
-
-![Compact workbench entries (sample files, Chinese interface)](images/chat-workbench-entry.jpg)
 
 ChatUI uses one `astrbot.chat.preferences` localStorage record, containing global and per-session preferences for each account. Model selections, configuration, speech recognition, expanded projects, drafts, and workbench layouts share this record. Existing scattered keys migrate automatically and are removed only after a successful write. Preferences apply to the current browser.

@@ -19,6 +19,7 @@
     "send": "送信",
     "clear": "クリア",
     "upload": "ファイルをアップロード",
+    "uploadFailed": "添付ファイル「{name}」のアップロードに失敗しました。もう一度お試しください。",
     "voice": "音声入力",
     "recordingPrompt": "録音中です。お話しください…",
     "chatPrompt": "チャットしよう！",

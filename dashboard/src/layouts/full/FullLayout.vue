@@ -144,6 +144,7 @@ onBeforeUnmount(() => {
 <template>
   <v-locale-provider>
     <v-app
+      class="haulbot-shell"
       :theme="useCustomizerStore().uiTheme"
       :class="[
         customizer.fontTheme,
@@ -256,15 +257,29 @@ onBeforeUnmount(() => {
 
 /* Keep the card frame fixed while its content scrolls inside the rounded edges. */
 :global(.page-wrapper) {
-  --astrbot-content-gap: 6px;
-  height: calc(100dvh - var(--astrbot-toolbar-height, 42px) - var(--astrbot-content-gap)) !important;
-  width: calc(100% - var(--astrbot-content-gap));
+  --astrbot-content-gap: 12px;
+  position: relative;
+  height: calc(100dvh - var(--astrbot-toolbar-height, 42px) - 2 * var(--astrbot-content-gap)) !important;
+  width: calc(100% - 2 * var(--astrbot-content-gap));
   min-height: 0;
-  margin: 0;
+  margin: var(--astrbot-content-gap);
   padding: 0 !important;
   overflow: hidden;
-  border: 0;
-  border-radius: 16px;
+  border: 1px solid var(--haulbot-glass-border);
+  border-radius: 26px;
+  background: transparent;
+  box-shadow: var(--haulbot-panel-shadow);
+}
+
+/* Blur only the background; filtering the panel would re-anchor fixed drawers. */
+:global(.page-wrapper::before) {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--haulbot-glass-panel);
+  backdrop-filter: blur(28px) saturate(135%);
+  pointer-events: none;
 }
 
 :global(.page-wrapper.onboarding-mode-container) {
@@ -272,15 +287,16 @@ onBeforeUnmount(() => {
   margin: 0 auto;
 }
 
-/* Let the content fill the available width on small screens. */
+/* Retain a small visible border around the panel on narrow screens. */
 @media (max-width: 959.98px) {
   :global(.page-wrapper) {
-    --astrbot-content-gap: 0px;
-    border-radius: 0;
+    --astrbot-content-gap: 6px;
+    border-radius: 20px;
   }
 }
 
 .page-content {
+  position: relative;
   height: 100%;
   width: 100%;
   padding: 8px;
@@ -299,25 +315,24 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-/* macOS desktop vibrancy: the window material shows through wherever the UI stays
-   transparent. Only the content area keeps an opaque background. */
+/* macOS desktop vibrancy shows through the shared translucent materials. */
 :global(html) {
   /* Shared chrome background for the top toolbar and the sidebars, so the
      header and sidebar always read as one surface in both themes. */
-  --astrbot-chrome-bg: #f2f2f7;
+  --astrbot-chrome-bg: transparent;
 }
 
 :global(html .v-application.v-theme--PurpleThemeDark) {
-  --astrbot-chrome-bg: rgb(var(--v-theme-background));
+  --astrbot-chrome-bg: transparent;
 }
 
 :global(html[data-astrbot-desktop-platform='macos']) {
-  /* Preserve the shell's gray tint while letting the native window material show through. */
-  --astrbot-vibrancy-tint: rgba(242, 242, 247, 0.6);
+  /* Tint the native window material without replacing it. */
+  --astrbot-vibrancy-tint: rgba(209, 231, 246, 0.32);
 }
 
 :global(html[data-astrbot-desktop-platform='macos'] .v-application.v-theme--PurpleThemeDark) {
-  --astrbot-vibrancy-tint: rgba(26, 26, 26, 0.92);
+  --astrbot-vibrancy-tint: rgba(15, 30, 45, 0.64);
 }
 
 /* Extend the sidebar surface behind every corner and the right/bottom gaps. */

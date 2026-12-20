@@ -1,0 +1,328 @@
+// Shared materials also reach teleported menus and dialogs through their theme.
+.v-theme--PurpleTheme {
+  --haulbot-glass-panel: rgba(247, 251, 255, .68);
+  --haulbot-glass-card: rgba(255, 255, 255, .74);
+  --haulbot-glass-overlay: rgba(250, 253, 255, .94);
+  --haulbot-glass-border: rgba(255, 255, 255, .78);
+  --haulbot-health-text: #076b3b;
+  --haulbot-health-bg: #e7f8eb;
+  --haulbot-panel-shadow: inset 0 1px 0 #ffffffc0, 0 12px 34px #19466b20;
+  --haulbot-shell-background: radial-gradient(ellipse at 87% 13%, #fff0c6b0, transparent 43%),
+    radial-gradient(ellipse at 25% 98%, #86bce5a0, transparent 54%),
+    linear-gradient(130deg, #cde6f6, #dcecf7 45%, #e4eaf1 75%, #f0e7d4);
+}
+
+.v-theme--PurpleThemeDark {
+  --haulbot-glass-panel: rgba(20, 35, 50, .86);
+  --haulbot-glass-card: rgba(34, 52, 69, .78);
+  --haulbot-glass-overlay: rgba(28, 44, 60, .96);
+  --haulbot-glass-border: rgba(192, 220, 245, .14);
+  --haulbot-health-text: #96e5b6;
+  --haulbot-health-bg: #173c2a;
+  --haulbot-panel-shadow: inset 0 1px 0 #c5e3ff12, 0 12px 34px #0004;
+  --haulbot-shell-background: radial-gradient(ellipse at 20% 95%, #23465d, transparent 60%),
+    linear-gradient(130deg, #152a3c, #102131 65%, #26333c);
+}
+
+.haulbot-shell.v-application, .haulbot-shell.login-page-container {
+  background: var(--haulbot-shell-background);
+  font-variant-numeric: tabular-nums;
+}
+
+.haulbot-shell.v-application, .haulbot-shell.login-page-container {
+  .leftSidebar, .chat-sidebar {
+    background: transparent !important;
+  }
+
+  .v-navigation-drawer--temporary {
+    background: var(--haulbot-glass-overlay) !important;
+    backdrop-filter: blur(24px);
+  }
+
+  .dashboard-nav-item, .session-item, .provider-source-item, .bot-list-item,
+  .provider-tab, .plugin-tab, .plugin-view-tab, .workbench-tab, .data-tab,
+  .range-chip, .settings-nav__item, .type-option, .memory-page .v-list-item {
+    transition: background-color 200ms ease-out, border-color 200ms ease-out,
+      color 200ms ease-out, box-shadow 200ms ease-out;
+  }
+
+  .dashboard-nav-item.v-list-item--active, .session-item.active {
+    background: var(--haulbot-glass-card) !important;
+    box-shadow: inset 0 0 0 1px var(--haulbot-glass-border), 0 2px 12px #12436708;
+  }
+
+  .v-card:not(.styled-menu-card), .tms-account-card, .metric-card,
+  .system-status-bar, .overview-panel, .feishu-employee-page__account,
+  .virtual-person-card, .outlined-action-list-item {
+    background: var(--haulbot-glass-card);
+    border-color: var(--haulbot-glass-border);
+    border-radius: var(--astrbot-radius-card);
+    box-shadow: 0 3px 14px #18466906;
+  }
+
+  .v-card:not(.styled-menu-card) { border-radius: var(--astrbot-radius-card) !important; }
+
+  .platform-page { --platform-surface: transparent; }
+  .provider-page { --provider-surface: transparent; }
+
+  .platform-workbench, .provider-workbench {
+    background: transparent;
+    border-color: rgba(var(--v-theme-on-surface), .08);
+    border-radius: var(--astrbot-radius-card);
+  }
+
+  .platform-workbench__sidebar, .provider-sources-panel {
+    background: rgba(var(--v-theme-surface), .25);
+  }
+
+  .platform-workbench__main, .provider-workbench__main {
+    background: rgba(var(--v-theme-surface), .48);
+  }
+
+  .provider-source-item__subtitle, .provider-config-subtitle {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .provider-source-item__content { min-width: 0; }
+
+  .plugin-tabs, .provider-tabs, .config-toolbar-header {
+    background: transparent;
+  }
+
+  .v-table {
+    background: transparent;
+    border-radius: 12px;
+  }
+
+  .v-table th { background: rgba(var(--v-theme-primary), .045); }
+
+  .custom-workbench-page > .v-list {
+    background: transparent;
+    padding: 0;
+  }
+
+  .custom-workbench-page > .v-list > .v-list-item {
+    margin-bottom: 12px;
+    padding: 16px 20px;
+    background: var(--haulbot-glass-card);
+    border: 1px solid var(--haulbot-glass-border);
+    border-radius: var(--astrbot-radius-card);
+  }
+
+  .plugin-view-state {
+    padding: 24px;
+    color: rgba(var(--v-theme-on-surface), .72);
+  }
+
+  .detail-header--stuck::before {
+    background: var(--haulbot-glass-overlay);
+    backdrop-filter: blur(24px);
+  }
+
+  .chat-ui, .chat-ui.is-dark {
+    --chat-page-bg: transparent;
+    --chat-border: rgba(var(--v-theme-on-surface), .08);
+    background: transparent;
+  }
+
+  .input-area .input-container, .input-area.is-dark .input-container {
+    background: var(--haulbot-glass-card) !important;
+    border: 1px solid var(--haulbot-glass-border) !important;
+    backdrop-filter: blur(24px) saturate(130%);
+    box-shadow: inset 0 1px 0 var(--haulbot-glass-border), 0 12px 30px #163b5b12 !important;
+  }
+
+  .input-area .input-container:focus-within {
+    outline: 2px solid rgb(var(--v-theme-primary));
+    outline-offset: 3px;
+  }
+
+  .v-btn, button:not(.session-item) {
+    transition: background-color 160ms ease, color 160ms ease, box-shadow 160ms ease,
+      scale 160ms ease;
+  }
+
+  .v-btn:active:not(:disabled), button:active:not(:disabled) { scale: .98; }
+
+  :focus-visible:not(.chat-textarea) {
+    outline: 2px solid rgb(var(--v-theme-primary));
+    outline-offset: 3px;
+  }
+
+  // Selection colors use M01's 200ms even on native button elements.
+  .settings-nav .settings-nav__item {
+    transition: background-color 200ms ease-out, border-color 200ms ease-out,
+      color 200ms ease-out, box-shadow 200ms ease-out, scale 160ms ease;
+  }
+
+  .v-progress-linear__determinate { transition-duration: 420ms; }
+
+  .stats-page, .stats-page.is-dark {
+    --stats-bg: transparent;
+    --stats-card: var(--haulbot-glass-card);
+    --stats-surface: rgba(var(--v-theme-surface), .5);
+  }
+
+  .conversation-workspace, .conversation-workspace.is-dark {
+    --workspace-card: var(--haulbot-glass-card);
+    --workspace-sheet: var(--haulbot-glass-overlay);
+    --workspace-surface: rgba(var(--v-theme-surface), .42);
+  }
+
+  .console-page, .console-page.is-dark {
+    --console-workspace-card: var(--haulbot-glass-card);
+  }
+
+  .stat-card, .workspace-card, .console-displayer-wrapper--workspace,
+  .trace-explorer-body, .settings-list-card, .knowledge-base-view .legacy-kb-panel {
+    border: 1px solid var(--haulbot-glass-border);
+    border-radius: var(--astrbot-radius-card);
+    box-shadow: 0 3px 14px #18466906;
+  }
+
+  .trace-explorer-body, .settings-list-card, .knowledge-base-view .legacy-kb-panel {
+    background: var(--haulbot-glass-card);
+  }
+
+  .trace-filter-panel, .trace-detail {
+    background: var(--haulbot-glass-overlay);
+  }
+
+  .kb-detail-page .v-card--variant-outlined,
+  .document-detail-page .v-card--variant-outlined {
+    background: var(--haulbot-glass-card);
+  }
+
+  .memory-page .v-list { background: transparent; }
+
+  .memory-file-list .v-list-item, .retrieval-results .v-list-item,
+  .experience-list .v-list-item {
+    margin-bottom: 10px;
+    border: 1px solid var(--haulbot-glass-border);
+    border-radius: var(--astrbot-radius-control);
+    background: var(--haulbot-glass-card);
+  }
+
+  .data-tab--active, .settings-nav__item--active, .range-chip.active,
+  .type-option--selected, .memory-page .v-list-item--active {
+    background: rgba(var(--v-theme-primary), .09);
+    color: rgb(var(--v-theme-primary));
+    box-shadow: inset 0 0 0 1px rgba(var(--v-theme-primary), .1);
+  }
+
+  .settings-nav__item--active .settings-nav__icon {
+    color: inherit;
+  }
+
+  .settings-page {
+    --settings-border: rgba(var(--v-theme-on-surface), .13);
+    --settings-divider: rgba(var(--v-theme-on-surface), .09);
+  }
+
+  .knowledge-base-view .legacy-kb-panel {
+    flex: 1;
+    width: 100%;
+    padding: 20px;
+  }
+
+  .knowledge-base-view .kb-card {
+    border: 1px solid var(--haulbot-glass-border);
+    border-radius: var(--astrbot-radius-card);
+    background: var(--haulbot-glass-card);
+  }
+
+  .knowledge-base-view .book-content {
+    background: transparent;
+  }
+
+  .knowledge-base-view .book-spine {
+    background: rgb(var(--v-theme-primary));
+  }
+
+  .knowledge-base-view .kb-name {
+    color: rgb(var(--v-theme-on-surface));
+  }
+
+  .knowledge-base-view .kb-count {
+    color: rgba(var(--v-theme-on-surface), .62);
+  }
+}
+
+.haulbot-chatbox #container {
+  overflow: hidden;
+  border: 1px solid var(--haulbot-glass-border);
+  border-radius: 26px;
+  background: var(--haulbot-glass-panel);
+}
+
+.v-overlay .v-overlay__content > .v-card {
+  border: 1px solid var(--haulbot-glass-border);
+  background: var(--haulbot-glass-overlay) !important;
+  backdrop-filter: blur(28px) saturate(135%);
+  box-shadow: var(--haulbot-panel-shadow) !important;
+}
+
+.v-overlay.v-dialog .v-overlay__content > .v-card {
+  border-radius: var(--astrbot-radius-dialog) !important;
+}
+
+// Animate mounted content without changing RouterView reuse or unsaved drafts.
+.haulbot-shell.v-application :is(.welcome-page, .platform-page, .provider-page,
+  .config-workspace-shell, .custom-workbench-page, .feishu-employee-page,
+  .plugin-section-page, .plugin-detail-page, .plugin-workspace) {
+  animation: haulbot-page-in 280ms cubic-bezier(.2, .7, .2, 1);
+}
+
+// Opacity leaves viewport-fixed filters and drawers anchored to the viewport.
+.haulbot-shell.v-application :is(.stats-page, .conversation-workspace,
+  .legacy-conversation-page, .console-page, .trace-page, .persona-page,
+  .kb-list-page, .kb-detail-page, .document-detail-page, .cron-page,
+  .memory-page, .subagent-page, .settings-page, .haulbot-about, .knowledge-base-view,
+  .messages-panel, .provider-workspace-shell) {
+  animation: haulbot-content-in 280ms cubic-bezier(.2, .7, .2, 1);
+}
+@keyframes haulbot-content-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes haulbot-page-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .haulbot-shell .page-wrapper::before, .haulbot-chatbox #container,
+  .haulbot-shell .chat-ui .bot-session-notice:not(.bot-session-notice--relay),
+  .v-overlay .v-overlay__content > .v-card {
+    background: rgb(var(--v-theme-surface)) !important;
+    backdrop-filter: none;
+  }
+  .haulbot-shell.v-application, .haulbot-shell.login-page-container {
+    .v-navigation-drawer.v-navigation-drawer--temporary, .detail-header--stuck::before {
+      background: rgb(var(--v-theme-surface)) !important;
+      backdrop-filter: none;
+    }
+    .input-area .input-container, .input-area.is-dark .input-container {
+      background: rgb(var(--v-theme-surface)) !important;
+      backdrop-filter: none;
+    }
+  }
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  .haulbot-shell .page-wrapper::before, .haulbot-chatbox #container,
+  .v-overlay .v-overlay__content > .v-card {
+    background: rgb(var(--v-theme-surface)) !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .haulbot-shell *, .haulbot-shell *::before, .haulbot-shell *::after,
+  .v-overlay .v-overlay__content {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

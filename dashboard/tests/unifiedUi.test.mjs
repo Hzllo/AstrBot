@@ -1,0 +1,325 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+import ts from 'typescript';
+import { computed, ref } from 'vue';
+import { compileStyle, parse } from 'vue/compiler-sfc';
+import * as sass from 'sass';
+import { renderUi, vueSetup } from './helpers/vueSetup.mjs';
+
+const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+
+function cssRules(source) {
+  const result = compileStyle({ source, id: 'unit-layout' });
+  assert.deepEqual(result.errors, []);
+  const rules = [];
+  result.rawResult.root.walkRules(rule => rules.push(rule));
+  return rules;
+}
+
+const sharedRules = cssRules(sass.compileString(read('../src/scss/_haulbot.scss')).css);
+const componentRules = path => cssRules(parse(read(path)).descriptor.styles.map(style => style.content).join('\n'));
+const declaration = (rule, property) => rule.nodes.find(node => node.prop === property);
+
+test('chat focus belongs to the rounded input shell while other controls keep visible keyboard focus', () => {
+  const focus = sharedRules.find(rule => rule.selector.includes(':focus-visible'));
+  assert.match(focus.selector, /:focus-visible:not\(\.chat-textarea\)/);
+  assert.match(declaration(focus, 'outline').value, /^2px solid/);
+  const shell = sharedRules.find(rule => rule.selector.includes('.input-container:focus-within'));
+  assert.match(declaration(shell, 'outline').value, /^2px solid/);
+  const input = componentRules('../src/components/chat/ChatInput.vue');
+  assert.equal(declaration(input.find(rule => rule.selector === '.chat-textarea'), 'outline').value, 'none');
+  assert.match(declaration(input.find(rule => rule.selector === '.input-container'), 'border-radius').value, /20px/);
+});
+
+test('reduced transparency overrides input material at equal specificity in both themes and layouts', () => {
+  const normal = sharedRules.find(rule => rule.selector.includes('.input-container') &&
+    declaration(rule, 'backdrop-filter')?.value.includes('blur'));
+  const reduced = sharedRules.find(rule => rule.selector === normal.selector &&
+    rule.parent.type === 'atrule' && rule.parent.params === '(prefers-reduced-transparency: reduce)');
+  assert.ok(reduced, 'the fallback must cover all the same light/dark and full/blank layout selectors');
+  assert.ok(sharedRules.indexOf(reduced) > sharedRules.indexOf(normal));
+  assert.equal(declaration(reduced, 'backdrop-filter').value, 'none');
+  assert.equal(declaration(reduced, 'background').value, 'rgb(var(--v-theme-surface))');
+  assert.equal(declaration(reduced, 'background').important, true);
+});
+
+test('reduced transparency makes local bot notices opaque in either theme without changing normal material', () => {
+  const overrides = sharedRules.filter(rule => rule.selector.includes('.bot-session-notice'));
+  assert.equal(overrides.length, 1);
+  const [reduced] = overrides;
+  assert.equal(reduced.parent.name, 'media');
+  assert.equal(reduced.parent.params, '(prefers-reduced-transparency: reduce)');
+  assert.ok(reduced.selector.split(',').map(selector => selector.trim())
+    .includes('.haulbot-shell .chat-ui .bot-session-notice:not(.bot-session-notice--relay)'));
+  assert.equal(declaration(reduced, 'background').value, 'rgb(var(--v-theme-surface))');
+  assert.equal(declaration(reduced, 'background').important, true);
+  assert.equal(declaration(reduced, 'backdrop-filter').value, 'none');
+  assert.deepEqual(reduced.nodes.filter(node => node.type === 'decl').map(node => node.prop), ['background', 'backdrop-filter']);
+  const normal = componentRules('../src/components/chat/Chat.vue').find(rule => rule.selector === '.bot-session-notice');
+  assert.equal(declaration(normal, 'background').value, 'var(--haulbot-glass-card)');
+});
+
+test('temporary drawer fallback outranks shell and platform backgrounds regardless of lazy stylesheet order', () => {
+  const reduced = sharedRules.find(rule => rule.selector.includes('.v-navigation-drawer.v-navigation-drawer--temporary') &&
+    rule.parent.params === '(prefers-reduced-transparency: reduce)');
+  assert.ok(reduced);
+  assert.equal(declaration(reduced, 'background').value, 'rgb(var(--v-theme-surface))');
+  assert.equal(declaration(reduced, 'background').important, true);
+  assert.equal(declaration(reduced, 'backdrop-filter').value, 'none');
+  const selectors = reduced.selector.split(',').map(selector => selector.trim())
+    .filter(selector => selector.endsWith('.v-navigation-drawer--temporary'));
+  assert.deepEqual(selectors, [
+    '.haulbot-shell.v-application .v-navigation-drawer.v-navigation-drawer--temporary',
+    '.haulbot-shell.login-page-container .v-navigation-drawer.v-navigation-drawer--temporary',
+  ]);
+  const competing = [...sharedRules, ...componentRules('../src/components/chat/Chat.vue'),
+    ...componentRules('../src/layouts/full/vertical-sidebar/VerticalSidebar.vue')]
+    .filter(rule => rule !== reduced && declaration(rule, 'background')?.important)
+    .flatMap(rule => rule.selector.split(','))
+    .filter(selector => {
+      const target = selector.trim().replace(/^:global\((.*)\)$/, '$1').split(/\s+/).at(-1);
+      return /\.(?:leftSidebar|chat-sidebar)(?=[.:\[]|$)|\.v-navigation-drawer--temporary/.test(target);
+    });
+  assert.ok(competing.some(selector => selector.includes('macos')));
+  // A strictly larger class/attribute count wins before type selectors or source order matter.
+  const classAndAttributeCount = selector => (selector.match(/\.[\w-]+|\[[^\]]+\]/g) || []).length;
+  for (const selector of selectors) {
+    for (const other of competing) assert.ok(classAndAttributeCount(selector) > classAndAttributeCount(other), `${selector} must outrank ${other}`);
+  }
+});
+
+test('stuck plugin headers become opaque without blur only in reduced transparency mode', () => {
+  const normal = sharedRules.find(rule => rule.selector.includes('.detail-header--stuck::before') &&
+    declaration(rule, 'backdrop-filter')?.value === 'blur(24px)');
+  const reduced = sharedRules.find(rule => rule.selector.includes('.detail-header--stuck::before') &&
+    rule.parent.params === '(prefers-reduced-transparency: reduce)');
+  assert.ok(normal && reduced);
+  for (const selector of normal.selector.split(',').map(selector => selector.trim())) {
+    assert.ok(reduced.selector.split(',').map(selector => selector.trim()).includes(selector));
+  }
+  assert.ok(sharedRules.indexOf(reduced) > sharedRules.indexOf(normal));
+  assert.equal(declaration(normal, 'background').value, 'var(--haulbot-glass-overlay)');
+  assert.equal(declaration(reduced, 'background').value, 'rgb(var(--v-theme-surface))');
+  assert.equal(declaration(reduced, 'background').important, true);
+  assert.equal(declaration(reduced, 'backdrop-filter').value, 'none');
+});
+
+test('workbench iframe confirmation has its own theme-aware reduced transparency fallback', () => {
+  const html = read('../../astrbot/builtin_stars/haulbot_workbench/views/app/index.html');
+  const rules = cssRules(html.match(/<style>([\s\S]*?)<\/style>/)[1]);
+  const normal = rules.find(rule => rule.selector === '#confirm > div' && rule.parent.type === 'root');
+  const reduced = rules.find(rule => rule.selector === '#confirm > div' &&
+    rule.parent.params === '(prefers-reduced-transparency: reduce)');
+  assert.ok(normal && reduced);
+  assert.equal(declaration(normal, 'backdrop-filter').value, 'blur(28px)');
+  assert.match(declaration(normal, 'background').value, /color-mix\(/);
+  assert.ok(rules.indexOf(reduced) > rules.indexOf(normal));
+  assert.equal(declaration(reduced, 'background').value, 'var(--astrbot-color-surface, Canvas)');
+  assert.equal(declaration(reduced, 'backdrop-filter').value, 'none');
+  assert.deepEqual(reduced.nodes.filter(node => node.type === 'decl').map(node => node.prop), ['background', 'backdrop-filter']);
+});
+
+test('settings selection uses M01 timing even though settings entries are native buttons', () => {
+  const generic = sharedRules.find(rule => rule.selector.includes('button:not(.session-item)'));
+  const selection = sharedRules.find(rule => rule.selector.includes('.settings-nav .settings-nav__item'));
+  assert.ok(sharedRules.indexOf(selection) > sharedRules.indexOf(generic));
+  for (const property of ['background-color', 'border-color', 'color', 'box-shadow']) {
+    assert.ok(declaration(selection, 'transition').value.split(',').some(value => value.trim() === `${property} 200ms ease-out`));
+  }
+  assert.match(declaration(selection, 'transition').value, /scale 160ms ease/);
+  const reduced = sharedRules.find(rule => rule.selector.includes('.haulbot-shell *') && rule.parent.params === '(prefers-reduced-motion: reduce)');
+  assert.equal(declaration(reduced, 'transition').value, 'none');
+  assert.equal(declaration(reduced, 'transition').important, true);
+});
+
+test('healthy status text meets normal-text contrast in both themes without changing status semantics', async () => {
+  const luminance = hex => hex.slice(1).match(/../g).map(value => parseInt(value, 16) / 255)
+    .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+  for (const selector of ['.v-theme--PurpleTheme', '.v-theme--PurpleThemeDark']) {
+    const rule = sharedRules.find(rule => rule.selector === selector);
+    const text = luminance(declaration(rule, '--haulbot-health-text').value);
+    const background = luminance(declaration(rule, '--haulbot-health-bg').value);
+    assert.ok((Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05) >= 4.5);
+  }
+  const healthy = componentRules('../src/components/overview/OverviewStatus.vue')
+    .find(rule => rule.selector === '.overview-status.text-success');
+  assert.equal(declaration(healthy, 'color').important, true);
+  assert.match(declaration(healthy, 'color').value, /--haulbot-health-text/);
+  assert.match(declaration(healthy, 'background').value, /--haulbot-health-bg/);
+  const component = vueSetup('components/overview/OverviewStatus.vue', { botApi: {} });
+  assert.equal(component.binding.statusLabel.value, component.messages.health.checking);
+  component.binding.loaded.value = true;
+  assert.equal(component.binding.statusLabel.value, component.messages.health.healthy);
+  component.binding.platforms.value = [{ id: 'unit', status: 'error', error_count: 1 }];
+  assert.notEqual(component.binding.statusLabel.value, component.messages.health.healthy);
+  component.binding.loadFailed.value = true;
+  assert.equal(component.binding.statusLabel.value, component.messages.health.unavailable);
+});
+
+test('resize target is a sibling outside the drawer scrollbar and retains pointer and keyboard resizing', () => {
+  const { descriptor } = parse(read('../src/components/chat/Chat.vue'));
+  const root = descriptor.template.ast.children.find(node => node.tag === 'div');
+  const drawer = root.children.find(node => node.tag === 'v-navigation-drawer');
+  const handle = root.children.find(node => node.props?.some(prop => prop.name === 'class' && prop.value?.content === 'chat-sidebar-resize-handle'));
+  assert.ok(handle, 'handle must be outside drawer overflow and scrollbar');
+  assert.doesNotMatch(drawer.loc.source, /chat-sidebar-resize-handle/);
+  assert.match(handle.loc.source, /!isOnboardingWorkspace && !isMobile && !isSidebarCollapsed/);
+  for (const event of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture', 'dblclick', 'keydown.left.prevent', 'keydown.right.prevent']) {
+    assert.ok(handle.loc.source.includes(`@${event}=`), `missing ${event}`);
+  }
+  assert.match(handle.loc.source, /role="separator"[\s\S]*tabindex="0"/);
+  const style = componentRules('../src/components/chat/Chat.vue').find(rule => rule.selector === '.chat-sidebar-resize-handle');
+  assert.equal(declaration(style, 'position').value, 'fixed');
+  assert.equal(declaration(style, 'left').value, 'var(--astrbot-chat-sidebar-width)');
+  assert.equal(declaration(style, 'right'), undefined);
+  assert.equal(declaration(style, 'width').value, '6px');
+  const program = ts.createSourceFile('Chat.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true);
+  const functions = program.statements.filter(node => ts.isFunctionDeclaration(node) &&
+    ['startSidebarResize', 'resizeSidebar', 'setSidebarWidth'].includes(node.name.text));
+  const context = vm.createContext({ ref, sidebarWidth: ref(245), sidebarMaxWidth: ref(360), CHAT_SIDEBAR_WIDTH: { min: 200 },
+    customizer: { SET_CHAT_SIDEBAR_WIDTH: value => { context.sidebarWidth.value = value; } },
+    sidebarResizing: ref(false), sidebarResizeStartX: 0, sidebarResizeStartWidth: 0 });
+  vm.runInContext(ts.transpileModule(functions.map(node => node.getText(program)).join('\n'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText, context);
+  let captured;
+  let prevented = false;
+  const event = { button: 2, clientX: 245, pointerId: 9, preventDefault() { prevented = true; },
+    currentTarget: { setPointerCapture(id) { captured = id; } } };
+  context.startSidebarResize(event);
+  assert.equal(context.sidebarResizing.value, false);
+  context.startSidebarResize({ ...event, button: 0 });
+  assert.equal(prevented, true);
+  assert.equal(captured, 9);
+  context.resizeSidebar({ clientX: 285 });
+  assert.equal(context.sidebarWidth.value, 285);
+  context.resizeSidebar({ clientX: 900 });
+  assert.equal(context.sidebarWidth.value, 360);
+  context.resizeSidebar({ clientX: 0 });
+  assert.equal(context.sidebarWidth.value, 200);
+  context.sidebarResizing.value = false;
+  context.resizeSidebar({ clientX: 280 });
+  assert.equal(context.sidebarWidth.value, 200);
+});
+
+test('remaining nested surfaces use shared materials and explicit list rounding', () => {
+  const shell = cssRules(read('../src/styles/dashboard-shell.css')).find(rule => rule.selector === '.dashboard-page');
+  assert.equal(declaration(shell, '--dashboard-bg').value, 'transparent');
+  assert.match(declaration(shell, '--dashboard-surface').value, /--haulbot-glass-card/);
+  for (const name of ['MemoryFiles', 'MemoryRetrieval', 'MemoryExperiences']) {
+    const source = read(`../src/views/memory/${name}.vue`);
+    assert.match(source, /<v-list-item\s[^>]*v-for="[^"\n]*items"[^>]*rounded="control"|<v-list-item\s[^>]*rounded="control"[^>]*v-for="[^"\n]*items"/);
+  }
+  const kb = parse(read('../src/views/knowledge-base/KBDetail.vue')).descriptor.template.content;
+  assert.match(kb, /<v-card-title>{{ t\('overview.embeddingModel'\) }}<\/v-card-title>\s*<v-card-text>\s*<v-list[^>]*class="kb-model-list" rounded="control">/);
+  const notice = componentRules('../src/components/chat/Chat.vue').find(rule => rule.selector === '.bot-session-notice');
+  assert.equal(declaration(notice, 'background').value, 'var(--haulbot-glass-card)');
+  assert.equal(declaration(notice, 'border-radius').value, 'var(--astrbot-radius-card)');
+  assert.equal(declaration(notice, 'width').value, 'var(--chat-content-width, 76%)');
+});
+
+test('panel materials cannot create a containing block around viewport-fixed chat drawers', () => {
+  const fullRules = componentRules('../src/layouts/full/FullLayout.vue');
+  const chatRules = componentRules('../src/components/chat/Chat.vue');
+  const ancestors = [...fullRules, ...chatRules, ...sharedRules].filter(rule =>
+    rule.selector.replaceAll(/:global\(([^)]+)\)/g, '$1').split(',').some(selector =>
+      /(?:^|\s)\.(?:page-wrapper|page-content|chat-ui|haulbot-shell)(?:\.is-dark|\.v-application)?$/.test(selector.trim()),
+    ),
+  );
+  assert.ok(ancestors.length > 0);
+  for (const rule of ancestors) {
+    for (const declaration of rule.nodes.filter(node => node.type === 'decl')) {
+      if (['backdrop-filter', 'filter', 'transform', 'perspective', 'contain', 'will-change'].includes(declaration.prop)) {
+        assert.ok(['none', 'normal', 'auto'].includes(declaration.value), `${rule.selector} changes fixed positioning with ${declaration.prop}`);
+      }
+    }
+  }
+  const background = fullRules.find(rule => rule.selector === ':global(.page-wrapper::before)');
+  assert.ok(background.nodes.some(node => node.prop === 'backdrop-filter'));
+  assert.ok(background.nodes.some(node => node.prop === 'pointer-events' && node.value === 'none'));
+});
+
+test('standalone chat dimensions have one owner regardless of lazy stylesheet order', () => {
+  const sizeProperties = ['width', 'height', 'margin', 'box-sizing'];
+  for (const rule of sharedRules.filter(rule => rule.selector.includes('#container'))) {
+    assert.ok(!rule.nodes.some(node => sizeProperties.includes(node.prop)), `shared size override: ${rule.selector}`);
+  }
+  const container = componentRules('../src/views/ChatBoxPage.vue').find(rule => rule.selector === '#container');
+  for (const property of sizeProperties) assert.ok(container.nodes.some(node => node.prop === property), `missing component-owned ${property}`);
+  assert.ok(container.nodes.some(node => node.prop === 'box-sizing' && node.value === 'border-box'));
+});
+
+test('account layout retains all permissions and keeps the user ID private until requested', async () => {
+  const permissions = Array.from({ length: 73 }, (_, i) => `permission-${i}`);
+  const account = ref({ source: 'tms', tms_user: {
+    username: 'Operator', account: 'operator', userId: 'private-user-id', userType: 1,
+    permissions, login_at: '2026-12-20T00:00:00Z', expires_at: '2026-12-23T00:00:00Z',
+  } });
+  const component = vueSetup('components/overview/TmsAccountCard.vue', {
+    useAuthStore: () => ({ get account() { return account.value; }, loadAccount() {} }),
+    copyToClipboard: async () => true,
+  });
+  assert.doesNotMatch(await renderUi(component), /private-user-id|permission-72/);
+  component.binding.showPermissions.value = true;
+  const html = await renderUi(component);
+  assert.equal((html.match(/<li>/g) || []).length, 73);
+  assert.match(html, /permission-72/);
+  assert.match(html, /aria-expanded="true"/);
+  assert.doesNotMatch(html, /private-user-id/);
+  component.binding.showUserId.value = true;
+  assert.match(await renderUi(component), /private-user-id/);
+  account.value = { source: 'local' };
+  const local = await renderUi(component);
+  assert.doesNotMatch(local, /permission-72|private-user-id/);
+});
+
+test('explicit configuration actions retain confirm, discard and close results', async () => {
+  const component = vueSetup('components/config/UnsavedChangesConfirmDialog.vue');
+  component.binding.tm = key => {
+    const messages = JSON.parse(read('../src/i18n/locales/zh-CN/features/config.json'));
+    return key.split('.').reduce((value, part) => value[part], messages);
+  };
+  for (const [handler, result] of [['handleConfirm', true], ['handleCancel', false], ['handleClose', 'close']]) {
+    const outcome = component.binding.open({ title: 'Switch', message: 'Unsaved' });
+    const html = await renderUi(component);
+    assert.match(html, /放弃更改并切换/);
+    assert.match(html, /保存并切换/);
+    component.binding[handler]();
+    assert.equal(await outcome, result);
+  }
+});
+
+test('a failed skill refresh displays failure rather than empty, and a successful retry clears it', async () => {
+  const source = read('../src/components/extension/SkillsSection.vue');
+  const script = parse(source).descriptor.script.content;
+  const program = ts.createSourceFile('Skills.js', script, ts.ScriptTarget.Latest, true);
+  let fetchSkills;
+  const visit = node => {
+    if (ts.isVariableDeclaration(node) && node.name.getText(program) === 'fetchSkills') fetchSkills = node.initializer.getText(program);
+    ts.forEachChild(node, visit);
+  };
+  visit(program);
+  let fail = true;
+  const context = vm.createContext({
+    ref, computed, loading: ref(false), loadFailed: ref(false), skills: ref([]), selectedSkillNames: ref([]), batchSelectionEnabled: ref(false),
+    skillApi: { list: async () => { if (fail) throw new Error('offline'); return [{ name: 'loaded' }]; } },
+    normalizeSkillsPayload: value => value, isReadOnlySourceSkill: () => false,
+    tm: key => key, showMessage() {},
+  });
+  vm.runInContext(`globalThis.fetchSkills = ${fetchSkills}`, context);
+  assert.equal(await context.fetchSkills(), false);
+  assert.equal(context.loading.value, false);
+  const start = source.indexOf('<v-progress-linear');
+  const end = source.indexOf('<div v-else class="pb-3">', start);
+  const ui = { template: `<div>${source.slice(start, end)}</div>`, binding: context };
+  const failed = await renderUi(ui);
+  assert.match(failed, /skills.loadFailed/);
+  assert.doesNotMatch(failed, /skills.empty/);
+  fail = false;
+  assert.equal(await context.fetchSkills(), true);
+  assert.equal(context.loadFailed.value, false);
+  assert.equal(context.skills.value[0].name, 'loaded');
+});
