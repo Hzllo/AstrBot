@@ -236,8 +236,40 @@ test("mixed goals show individual evidence, keeping optional checks out of manda
   assert.match(root.textContent, /实测 · 通过/);
   assert.match(root.textContent, /官方试运行 · 通过/);
   assert.match(root.textContent, /未验证 · 缺少授权/);
-  await context.reportPage(true, "");
+  for (const handled of [false, true]) {
+    const runtime = sandboxRuntime(data.trial.data, renders[0][3]);
+    const { haulbot } = runtime.window;
+    runtime.document.body.innerText = "Preview";
+    haulbot.onTrial(async () => {
+      await haulbot.run("book", { warehouse: "A" });
+      const notification = haulbot.run("notify", {});
+      if (!handled) return notification;
+      await assert.rejects(notification, /未验证.*notify/);
+    });
+    await runtime.initialize();
+    assert.equal(runtime.sent.length, 1);
+    const [report] = runtime.sent;
+    assert.equal(report.type, "page-trial");
+    assert.equal(report.ok, handled);
+    if (handled) await context.reportPage(report.ok, report.error);
+    else assert.match(report.error, /未验证.*notify/);
+  }
   assert.equal(root.querySelector("button").textContent, "确认保存");
+});
+
+test("caught missing receipts still block required and undeclared buttons", async () => {
+  for (const button of ["book", "unknown"]) {
+    const { context, data, renders } = draftView();
+    data.trial.goals.push({ button, required: false, method: "live", status: "unverified" });
+    data.trial.buttons = [];
+    context.displayDraft({ revision: 1, data });
+    const runtime = sandboxRuntime([], renders[0][3]);
+    runtime.document.body.innerText = "Preview";
+    runtime.window.haulbot.onTrial(() => runtime.window.haulbot.run(button, {}).catch(() => {}));
+    await runtime.initialize();
+    assert.equal(runtime.sent[0].ok, false);
+    assert.equal(runtime.sent[0].error, "缺少按钮试跑结果：" + button);
+  }
 });
 
 test("required failures and unverified goals block save even with a successful sample and old page receipt", async () => {
@@ -270,6 +302,7 @@ test("a failed page check cannot be replaced by a late success", async () => {
   assert.equal(calls.length, 1);
   assert.equal(root.querySelector("button"), null);
   assert.equal(context.notice, "warehouse missing");
+  assert.equal(root.querySelector("h2").textContent, "脚本目标通过 · 页面失败");
 });
 
 test("a late page failure waits for the success request and overrides its snapshot", async () => {

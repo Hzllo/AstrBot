@@ -236,6 +236,9 @@ function render(html, data, theme, trial = null) {
     run(button, args) {
       if (trial) {
         const step = trial.receipts.find(item => item.button === button);
+        if (!step && trial.optionalUnverified?.includes(button)) {
+          return Promise.reject(new Error("可选按钮未验证，缺少试跑回执：" + button));
+        }
         if (step?.ok !== true || !sameInput(args === undefined ? {} : args, step.args)) {
           const error = new Error(step?.ok ? "按钮参数与试跑输入不一致：" + button : "缺少按钮试跑结果：" + button);
           report(error);
@@ -556,7 +559,10 @@ function displayDraft(snapshot) {
   if (trial) {
     root.hidden = false;
     const heading = root.querySelector("h2");
-    if (heading) heading.textContent = "试跑目标 · " + (outcomes[blocked?.status || trial.status] || "未验证");
+    const pageStatus = pageCheck?.ok === false || data.page_trial?.ok === false ? "失败"
+      : readyToSave(data) ? "通过" : "未验证";
+    if (heading) heading.textContent = "脚本目标" + (outcomes[blocked?.status || trial.status] || "未验证") +
+      " · 页面" + pageStatus;
     for (const item of goals) {
       if (!item) continue;
       const reason = item.reason || (item.status !== "passed" ? "未提供原因" : "");
@@ -590,6 +596,10 @@ function displayDraft(snapshot) {
     const buttons = data.manifest?.buttons || [];
     const test = passed && data.draft_id && !data.saved && !error ? {
       receipts: trial.buttons,
+      optionalUnverified: buttons.filter(button => {
+        const related = goals.filter(item => item.button === button.id);
+        return related.length > 0 && related.every(item => item.required === false && item.status === "unverified");
+      }).map(button => button.id),
       buttons: buttons.filter(button => goals.some(item => item.required && item.button === button.id)).map(item => item.id),
       legacy: data.legacy_page === true, labels: Object.fromEntries(buttons.map(item => [item.id, item.label])),
     } : null;
