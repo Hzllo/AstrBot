@@ -3,6 +3,7 @@
 import asyncio
 import json
 import uuid
+from collections import Counter
 from pathlib import Path
 
 from astrbot.api import logger, star
@@ -68,13 +69,16 @@ def _goals(value: object, draft: dict) -> list[dict]:
         ):
             raise AppError("请核对目标、按钮、验证方式、工具、实参和预期结果。")
         goals.append({"required": True, "args": {}, "tool": "", **entry})
-    for old in previous:
-        if old["required"] and not any(
-            goal["required"]
-            and all(goal[k] == old[k] for k in ("goal", "button", "method", "tool"))
-            for goal in goals
-        ):
-            raise AppError("修稿不能删除或降级必验目标。")
+
+    def required_counts(items: list[dict]) -> Counter:
+        return Counter(
+            (item["goal"], item["button"], item["method"], item["tool"])
+            for item in items
+            if item["required"]
+        )
+
+    if required_counts(previous) - required_counts(goals):
+        raise AppError("修稿不能删除或降级必验目标。")
     return goals
 
 
@@ -396,12 +400,16 @@ class Main(star.Star):
                     raise
                 trial = await _trial(manifest, draft)
                 # Collapse rule steps to the last result of each original button.
-                ids = {item["id"] for item in manifest["buttons"]}
+                terminal = {item["id"]: item["id"] for item in manifest["buttons"]}
+                for button_id, flow in manifest.get("workflows", {}).items():
+                    terminal[button_id] = f"{button_id}:{flow['steps'][-1]['alias']}"
                 arguments = draft["samples"].get("args", {})
                 results = {}
                 for step in trial["steps"]:
                     button = step["button"].partition(":")[0]
-                    if button in ids:
+                    if not step["ok"]:
+                        terminal.pop(button, None)
+                    elif step["button"] == terminal.get(button):
                         results[button] = {
                             "button": button,
                             "args": arguments.get(button, {}),
@@ -416,7 +424,7 @@ class Main(star.Star):
                 }
                 trial["buttons"] = [
                     item for item in results.values()
-                    if item["ok"] and item["button"] in available
+                    if item["button"] in available
                 ]
                 data = {
                     "title": name,

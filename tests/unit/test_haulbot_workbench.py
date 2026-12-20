@@ -360,6 +360,91 @@ async def test_draft_goal_host_failure_cannot_use_success_sample(plugin, mismatc
 
 
 @pytest.mark.asyncio
+async def test_draft_goal_repeated_required_steps_allow_edit_but_not_removal(plugin):
+    plan = trial_plan("sample")
+    goals = plan["goals"]
+    goals.append({**goals[0], "args": {"ids": [5]}})
+    plan["samples"]["tools"] = {"reserve": {"confirmed": [2, 7]}}
+    plan["scripts"]["run.py"] += "\nhaulbot_app.call_json('reserve', ids=[5])"
+    owner = event(True)
+    first = await plugin.workbench_preview_app(owner, "Dispatch", **plan)
+    assert first["data"]["trial"]["ok"]
+    omitted = await plugin.workbench_preview_app(owner, "Dispatch", goals=goals[:1])
+    assert isinstance(omitted, str) and "必验" in omitted
+    revised = await plugin.workbench_preview_app(
+        owner, "Dispatch",
+        goals=[goals[0], {**goals[1], "args": {"ids": [6]}}],
+        scripts={"run.py": plan["scripts"]["run.py"].replace("[5]", "[6]")},
+    )
+    assert revised["data"]["trial"]["ok"]
+    assert len(revised["data"]["trial"]["goals"]) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sample_first", [True, False])
+@pytest.mark.parametrize("count", [1, 2])
+async def test_draft_goal_same_args_consume_live_then_sample(plugin, sample_first, count):
+    owner = event(True)
+    plan = trial_plan()
+    live = plan["goals"][0]
+    sample = {
+        **live, "method": "sample", "required": False, "expected": {"ref": "sample"}
+    }
+    plan["goals"] = [sample, live] if sample_first else [live, sample]
+    plan["samples"]["tools"] = {"reserve": {"ref": "sample"}}
+    plan["scripts"]["run.py"] = (
+        "import json, haulbot_app\n"
+        "args = haulbot_app.read_args()\n"
+        "print(json.dumps([haulbot_app.call_json('reserve', **args)['ref'] "
+        f"for _ in range({count})]))"
+    )
+    await plugin.workbench_preview_app(owner, "Dispatch", **plan)
+    tool = SimpleNamespace(name="reserve")
+    await plugin.begin_trial_tool(owner, tool, live["args"])
+    await plugin.observe_trial_tool(
+        owner, tool, live["args"].copy(),
+        SimpleNamespace(structuredContent={"confirmed": [2, 7], "ref": "host"}, isError=False),
+    )
+    replay = await plugin.workbench_preview_app(owner, "Dispatch")
+    trial = replay["data"]["trial"]
+    assert trial["ok"], trial["goals"]
+    assert trial["buttons"][0]["output"] == ["host", "sample"][:count]
+    assert {g["method"]: g["status"] for g in trial["goals"]} == {
+        "live": "passed", "sample": "passed" if count == 2 else "unverified",
+    }
+    assert not plugin.tools.calls
+
+
+@pytest.mark.asyncio
+async def test_draft_goal_optional_missing_replay_blocks_incomplete_button(plugin):
+    owner = event(True)
+    plan = trial_plan("sample")
+    plan["tools"].append({"name": "lookup", "write": False})
+    plan["goals"].append({
+        "goal": "Check record", "method": "live", "button": "run",
+        "required": False, "tool": "lookup", "args": {}, "expected": {"found": True},
+    })
+    plan["scripts"]["run.py"] += "\nprint(json.dumps(haulbot_app.call_json('lookup')))"
+    samples = plan["samples"]
+    samples["tools"] = {"reserve": {"confirmed": [2, 7]}}
+    incomplete = await plugin.workbench_preview_app(owner, "Dispatch", **plan)
+    trial = incomplete["data"]["trial"]
+    assert not trial["ok"] and not trial["buttons"]
+    assert not trial["steps"][0]["ok"]
+    page = await page_result(plugin, incomplete)
+    assert (await draft_action(plugin, {"data": page}, confirmed=True))["save_error"]
+    assert not plugin.store.all()
+
+    samples["tools"]["lookup"] = {"found": True}
+    complete = await plugin.workbench_preview_app(owner, "Dispatch", samples=samples)
+    trial = complete["data"]["trial"]
+    assert trial["ok"] and trial["buttons"][0]["output"] == {"found": True}
+    assert [g["status"] for g in trial["goals"]] == ["passed", "unverified"]
+    await confirm(plugin, complete)
+    assert len(plugin.store.all()) == 1 and not plugin.tools.calls
+
+
+@pytest.mark.asyncio
 async def test_draft_goal_optional_live_remains_unverified(plugin):
     plan = trial_plan("sample")
     plan["samples"]["tools"] = {"reserve": {"confirmed": [2, 7]}}

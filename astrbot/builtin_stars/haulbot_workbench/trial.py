@@ -43,14 +43,17 @@ def append_data(value, date=None):
 
 def call_tool(name, **args):
     key = json.dumps(args, sort_keys=True, allow_nan=False)
-    calls.append([name, json.loads(key)])
+    call = [name, json.loads(key), "missing"]
+    calls.append(call)
     if name not in sample["allowed"] or name.startswith("workbench_"):
         raise ValueError(f"工具 {name} 不在可调用清单中。")
     for index, receipt in enumerate(sample["receipts"]):
         if receipt["tool"] == name and json.dumps(receipt["args"], sort_keys=True) == key:
             sample["receipts"].pop(index)
+            call[2] = receipt["index"]
             return receipt["result"]
     if sample["tools"].get(name) is not None:
+        call[2] = "sample"
         return sample["tools"][name]
     raise MissingReplay()
 
@@ -92,7 +95,7 @@ try:
     with contextlib.redirect_stdout(Output()) as stream:
         runpy.run_path("scripts/" + sys.argv[1], run_name="__main__")
 except haulbot_app.MissingReplay:
-    print(json.dumps([None, [], haulbot_app.calls]))
+    print(json.dumps([None, [], haulbot_app.calls, True]))
     sys.exit(0)
 if parse_errors:
     raise parse_errors[0]
@@ -107,11 +110,11 @@ if lines:
         value = lines[-1]
 if value is not None and not haulbot_app.records:
     haulbot_app.append_data(value)
-print(json.dumps([value, haulbot_app.records, haulbot_app.calls], ensure_ascii=False, allow_nan=False))
+print(json.dumps([value, haulbot_app.records, haulbot_app.calls, False], ensure_ascii=False, allow_nan=False))
 '''
 
 
-def _execute(scripts: dict, script: str, sample: dict) -> tuple[object, list, list]:
+def _execute(scripts: dict, script: str, sample: dict) -> tuple[object, list, list, bool]:
     if script not in scripts:
         raise AppError("脚本未登记。")
     with TemporaryDirectory(prefix="haulbot-trial-") as tmp:
@@ -157,19 +160,20 @@ def _execute(scripts: dict, script: str, sample: dict) -> tuple[object, list, li
             raise AppError(f"{where} {reason}")
         if result.stdout_limited:
             raise AppError("试跑输出超过 1 MB。")
-        output, records, calls = json.loads(result.stdout)
+        output, records, calls, interrupted = json.loads(result.stdout)
         if not isinstance(records, list) or any(
             not isinstance(row, dict) or not {"date", "at", "value"} <= row.keys()
             for row in records
         ):
             raise AppError("试跑记录格式错误。")
-        if not isinstance(calls, list) or any(
-            not isinstance(call, list) or len(call) != 2
+        if not isinstance(interrupted, bool) or not isinstance(calls, list) or any(
+            not isinstance(call, list) or len(call) != 3
             or not isinstance(call[0], str) or not isinstance(call[1], dict)
+            or (call[2] not in ("missing", "sample") and type(call[2]) is not int)
             for call in calls
         ):
             raise AppError("试跑调用记录格式错误。")
-        return output, records, calls
+        return output, records, calls, interrupted
 
 
 def _same(left: object, right: object) -> bool:
@@ -190,28 +194,31 @@ def _matches(value: object, expected: object) -> bool:
 
 
 def _verify(
-    goal: dict, receipt: dict | None, calls: list, tools: dict, output: object
+    goal: dict, receipt: dict | None, calls: list, tools: dict, output: object,
+    index: int,
 ) -> tuple[str, str]:
     name = goal.get("tool")
     value = output
     if name:
         args = goal.get("args", {})
-        if goal["method"] != "sample" and (receipt is None or receipt.get("pending")):
-            return "unverified", "缺少本次工具调用回执，样例不能证明实测。"
-        for i, (tool, params) in enumerate(calls):
-            if tool == name and _same(params, args):
-                calls.pop(i)
-                break
-        else:
-            return "failed", "脚本调用的工具或参数与目标不符。"
         if goal["method"] == "sample":
+            source = "sample"
             value = tools.get(name)
         else:
+            if receipt is None or receipt.get("pending"):
+                return "unverified", "缺少本次工具调用回执，样例不能证明实测。"
             if receipt["tool"] != name or not _same(receipt["args"], args):
                 return "failed", "宿主实际工具或参数与目标不符。"
             if receipt.get("error"):
                 return "failed", "工具调用失败。"
+            source = index
             value = receipt.get("result")
+        for i, (tool, params, used) in enumerate(calls):
+            if tool == name and used == source and _same(params, args):
+                calls.pop(i)
+                break
+        else:
+            return "unverified", "脚本未使用本目标对应的回执或样例。"
     elif goal["method"] != "sample":
         return "unverified", "实测和官方试运行需要指定工具。"
     if value is None or value == "":
@@ -295,6 +302,7 @@ async def run_trial(
         required = not targets or any(g["required"] for g, _, _ in targets)
         calls = []
         records = []
+        interrupted = False
         try:
             if not isinstance(samples, dict) or not all(
                 isinstance(samples.get(key, {}), dict) for key in ("args", "tools")
@@ -314,14 +322,15 @@ async def run_trial(
                 "tools": samples.get("tools", {}),
                 "allowed": [tool["name"] for tool in manifest["tools"]],
                 "receipts": [
-                    receipt for goal, receipt, _ in targets
+                    {**receipt, "index": i}
+                    for i, (goal, receipt, _) in enumerate(targets)
                     if receipt and not receipt.get("error") and not receipt.get("pending")
                     and goal["method"] != "sample"
                     and receipt["tool"] == goal.get("tool")
                     and _same(receipt["args"], goal.get("args", {}))
                 ],
             }
-            output, records, calls = await asyncio.to_thread(
+            output, records, calls, interrupted = await asyncio.to_thread(
                 _execute, scripts, item["script"], sample
             )
         except AppError as exc:
@@ -331,7 +340,7 @@ async def run_trial(
         status = "failed" if step_error else "passed"
         if not step_error:
             remaining = [g for g, _, _ in targets if g.get("tool")]
-            for name, params in calls:
+            for name, params, source in calls:
                 declared = [g for g, _, _ in targets if g.get("tool") == name]
                 if name not in sample["allowed"] or name.startswith("workbench_"):
                     status, step_error = "failed", "脚本调用了清单外工具。"
@@ -342,25 +351,24 @@ async def run_trial(
                             break
                     else:
                         status, step_error = "failed", "脚本调用次数或参数与目标不符。"
-                elif sample["tools"].get(name) is None:
+                elif source == "missing":
                     status, step_error = "unverified", "缺少工具回执或 samples.tools 样例。"
                 if step_error:
                     break
         # Flow buttons expand to several rule scripts; only the last is returned.
         last = index + 1 == len(buttons) or not buttons[index + 1]["id"].startswith(key + ":")
         if step_error or last:
-            for goal, receipt, check in targets:
+            for i, (goal, receipt, check) in enumerate(targets):
                 outcome, reason = status, step_error
                 if not step_error:
-                    outcome, reason = _verify(goal, receipt, calls, sample["tools"], output)
-                    if goal["method"] == "sample" and any(
-                        r["tool"] == goal.get("tool") and _same(r["args"], goal["args"])
-                        for r in sample["receipts"]
-                    ):
-                        outcome, reason = "unverified", "本次使用宿主回执，未单独验证样例。"
+                    outcome, reason = _verify(
+                        goal, receipt, calls, sample["tools"], output, i
+                    )
                 check.update(status=outcome, reason=reason)
                 if goal["required"] and outcome != "passed" and not error:
                     error = reason
+        if interrupted and not step_error:
+            status, step_error = "unverified", "缺少回执或样例，脚本试跑中断。"
         if not targets:
             checks.append({
                 "goal": key, "button": key, "method": "sample", "required": True,
