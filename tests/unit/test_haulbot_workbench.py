@@ -261,6 +261,148 @@ print(json.dumps({"ids": ids, "count": len(filtered), "receipt": receipt}))
     assert not plugin.runner.tokens
 
 
+def trial_plan(method="live"):
+    inputs = {"ids": [2, 7]}
+    if method == "dry_run":
+        inputs["dry_run"] = True
+    return {
+        "html": "<button>Reserve</button>",
+        "scripts": {
+            "run.py": (
+                "import json, haulbot_app\n"
+                "print(json.dumps(haulbot_app.call_json('reserve', **haulbot_app.read_args())))"
+            )
+        },
+        "tools": [{"name": "reserve", "write": True}],
+        "buttons": [{"id": "run", "script": "run.py", "write": True, "confirm": "Reserve"}],
+        "samples": {"args": {"run": inputs}},
+        "goals": [
+            {
+                "goal": "Verify selected IDs",
+                "button": "run",
+                "method": method,
+                "required": True,
+                "tool": "reserve",
+                "args": inputs.copy(),
+                "expected": {"confirmed": [2, 7]},
+            }
+        ],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["live", "dry_run"])
+async def test_draft_goal_requires_host_receipt_and_never_reissues(plugin, method):
+    owner = event(True)
+    owner.unified_msg_origin = "local"
+    plan = trial_plan(method)
+    plan["samples"]["tools"] = {"reserve": {"confirmed": [2, 7]}}
+    first = await plugin.workbench_save_app(owner, "Dispatch", user_confirmed=True, **plan)
+    trial = first["data"]["trial"]
+    assert not trial["ok"] and trial["status"] == "unverified"
+    assert trial["goals"][0]["status"] == "unverified"
+    assert (await draft_action(plugin, first, confirmed=True))["save_error"]
+    assert not plugin.store.all()
+
+    tool = SimpleNamespace(name="reserve")
+    args = plan["goals"][0]["args"]
+    receipt = SimpleNamespace(
+        structuredContent={"confirmed": [2, 7], "ref": "host-1"}, isError=False
+    )
+    other = event(True)
+    other.unified_msg_origin = "other"
+    await plugin.begin_trial_tool(other, tool, args)
+    await plugin.observe_trial_tool(other, tool, args, receipt)
+    stale = await plugin.workbench_preview_app(owner, "Dispatch")
+    assert stale["data"]["trial"]["status"] == "unverified"
+
+    await plugin.begin_trial_tool(owner, tool, args)
+    # The completion hook includes model arguments filtered before execution.
+    await plugin.observe_trial_tool(owner, tool, {**args, "unused": 1}, receipt)
+    replay = await plugin.workbench_preview_app(owner, "Dispatch")
+    result = replay["data"]["trial"]
+    assert result["ok"] and result["status"] == "passed"
+    assert result["goals"][0]["method"] == method
+    assert result["buttons"][0]["output"]["ref"] == "host-1"
+    revised = await plugin.workbench_preview_app(owner, "Dispatch", "<button>Run</button>")
+    assert revised["data"]["trial"]["status"] == "passed"
+    assert (await draft_action(plugin, replay, confirmed=True))["save_error"]
+    await confirm(plugin, revised)
+    assert len(plugin.store.all()) == 1
+    assert not plugin.runner.tokens and not plugin.tools.calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mismatch", ["actual", "result", "tool_error"])
+async def test_draft_goal_host_failure_cannot_use_success_sample(plugin, mismatch):
+    owner = event(True)
+    plan = trial_plan()
+    plan["samples"]["tools"] = {"reserve": {"confirmed": [2, 7]}}
+    await plugin.workbench_preview_app(owner, "Dispatch", **plan)
+    tool = SimpleNamespace(name="reserve")
+    args = plan["goals"][0]["args"]
+    actual = {"ids": [2, 8]} if mismatch == "actual" else args.copy()
+    await plugin.begin_trial_tool(owner, tool, actual)
+    await plugin.observe_trial_tool(
+        owner,
+        tool,
+        args,
+        SimpleNamespace(
+            structuredContent={"confirmed": [2, 8] if mismatch == "result" else [2, 7]},
+            isError=mismatch == "tool_error",
+        ),
+    )
+    replay = await plugin.workbench_preview_app(owner, "Dispatch")
+    trial = replay["data"]["trial"]
+    assert not trial["ok"] and trial["status"] == "failed"
+    assert (await draft_action(plugin, replay, confirmed=True))["save_error"]
+    assert not plugin.store.all()
+
+
+@pytest.mark.asyncio
+async def test_draft_goal_optional_live_remains_unverified(plugin):
+    plan = trial_plan("sample")
+    plan["samples"]["tools"] = {"reserve": {"confirmed": [2, 7]}}
+    plan["goals"].append({
+        **plan["goals"][0],
+        "goal": "Verify actual submission",
+        "method": "live",
+        "required": False,
+    })
+    preview = await plugin.workbench_preview_app(event(True), "Dispatch", **plan)
+    trial = preview["data"]["trial"]
+    assert trial["ok"] and trial["mode"] == "mixed"
+    assert [g["status"] for g in trial["goals"]] == ["passed", "unverified"]
+    await confirm(plugin, preview)
+    assert not plugin.tools.calls
+
+
+@pytest.mark.asyncio
+async def test_draft_goal_missing_write_sample_never_succeeds(plugin):
+    plan = trial_plan("sample")
+    missing = await plugin.workbench_preview_app(event(True), "Dispatch", **plan)
+    trial = missing["data"]["trial"]
+    assert not trial["ok"] and trial["status"] == "unverified"
+    assert (await draft_action(plugin, missing, confirmed=True))["save_error"]
+    assert not plugin.store.all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mismatch", ["args", "result"])
+async def test_draft_goal_same_count_different_ids_fails(plugin, mismatch):
+    plan = trial_plan("sample")
+    plan["samples"]["tools"] = {"reserve": {"confirmed": [2, 7]}}
+    if mismatch == "args":
+        plan["samples"]["args"]["run"] = {"ids": [2, 8]}
+    else:
+        plan["samples"]["tools"]["reserve"] = {"confirmed": [2, 8]}
+    preview = await plugin.workbench_preview_app(event(True), "Dispatch", **plan)
+    trial = preview["data"]["trial"]
+    assert not trial["ok"] and trial["status"] == "failed"
+    assert trial["goals"][0]["reason"]
+    assert not plugin.store.all()
+
+
 @pytest.mark.asyncio
 async def test_draft_legacy_page_only_while_saved_html_is_unchanged(plugin):
     app_id = json.loads(await save(plugin, schedule=None))["app_id"]

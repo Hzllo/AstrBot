@@ -45,6 +45,39 @@ def _snapshot(data: dict) -> dict:
     return json.loads(encoded)
 
 
+def _goals(value: object, draft: dict) -> list[dict]:
+    """Keep required checks across edits, including retries with omitted goals."""
+    previous = draft.get("goals", [])
+    entries = _json_arg(value, previous)
+    if not isinstance(entries, list):
+        raise AppError("goals 必须是步骤列表。")
+    goals = []
+    for entry in entries:
+        if (
+            not isinstance(entry, dict)
+            or set(entry) - {"goal", "button", "method", "required", "tool", "args", "expected"}
+            or any(
+                not isinstance(entry.get(key), str) or not entry[key].strip()
+                for key in ("goal", "button")
+            )
+            or entry.get("method") not in ("sample", "live", "dry_run")
+            or not isinstance(entry.get("required", True), bool)
+            or not isinstance(entry.get("args", {}), dict)
+            or not isinstance(entry.get("tool", ""), str)
+            or entry.get("tool", "").startswith("workbench_")
+        ):
+            raise AppError("请核对目标、按钮、验证方式、工具、实参和预期结果。")
+        goals.append({"required": True, "args": {}, "tool": "", **entry})
+    for old in previous:
+        if old["required"] and not any(
+            goal["required"]
+            and all(goal[k] == old[k] for k in ("goal", "button", "method", "tool"))
+            for goal in goals
+        ):
+            raise AppError("修稿不能删除或降级必验目标。")
+    return goals
+
+
 async def _trial(
     manifest: dict,
     draft: dict,
@@ -53,6 +86,11 @@ async def _trial(
     data: list | None = None,
 ) -> dict:
     samples = draft["samples"]
+    goals, receipts = draft["goals"], draft["receipts"]
+    if button is not None:
+        selected = [i for i, goal in enumerate(goals) if goal["button"] == button]
+        goals = [goals[i] for i in selected]
+        receipts = [receipts[i] for i in selected]
     workflows = manifest.get("workflows", {})
     if workflows and (button is None or button in workflows):
         # Preview each rule on synthetic snapshots without starting a live flow.
@@ -81,7 +119,14 @@ async def _trial(
         samples = {**samples, "args": inputs}
         button = args = None
     return await run_trial(
-        manifest, draft["scripts"], samples, button=button, args=args, data=data
+        manifest,
+        draft["scripts"],
+        samples,
+        button=button,
+        args=args,
+        data=data,
+        goals=goals,
+        receipts=receipts,
     )
 
 
@@ -124,6 +169,60 @@ class Main(star.Star):
 
     # Chat model tools -----------------------------------------------------
 
+    @filter.on_using_llm_tool()
+    async def begin_trial_tool(self, event: AstrMessageEvent, tool, tool_args):
+        """Bind an existing host call to one declared step before it runs."""
+        token = getattr(event, "_workbench_preview", None)
+        if not token or not is_local_chat_event(event):
+            return
+        owner = getattr(event, "unified_msg_origin", "local")
+        key = self._draft_key(owner, token)
+        if key is None:
+            return
+        draft = self._drafts[key]
+        for index, goal in enumerate(draft["goals"]):
+            if (
+                goal["method"] != "sample"
+                and goal["tool"] == tool.name
+                and draft["observations"][index] is None
+            ):
+                arguments = _snapshot(tool_args if tool_args is not None else {})
+                draft["inflight"][id(asyncio.current_task()), tool.name] = index
+                draft["observations"][index] = {
+                    "tool": tool.name, "args": arguments, "result": None,
+                    "error": "尚无工具回执，请核对结果，勿重发。", "pending": True,
+                }
+                break
+
+    @filter.on_llm_tool_respond()
+    async def observe_trial_tool(self, event: AstrMessageEvent, tool, tool_args, tool_result):
+        """Keep the actual tool result private to this draft and declared call."""
+        token = getattr(event, "_workbench_preview", None)
+        if not token or not is_local_chat_event(event):
+            return
+        key = self._draft_key(getattr(event, "unified_msg_origin", "local"), token)
+        if key is None:
+            return
+        draft = self._drafts[key]
+        index = draft["inflight"].pop((id(asyncio.current_task()), tool.name), None)
+        if index is None or tool_result is None:
+            return
+        receipt = draft["observations"][index]
+        if digest(receipt["args"]) != digest(draft["goals"][index]["args"]):
+            receipt["pending"] = False
+            receipt["error"] = "工具实际参数与目标不一致。"
+            return
+        result = getattr(tool_result, "structuredContent", None)
+        if result is None:
+            result = "\n".join(
+                getattr(part, "text", "") for part in getattr(tool_result, "content", []) or []
+            )
+        if getattr(tool_result, "isError", False):
+            receipt["pending"] = False
+            receipt["error"] = "工具返回失败。"
+        elif result is not None and result != "":
+            receipt.update(_snapshot({"result": result, "error": "", "pending": False}))
+
     @filter.llm_tool(name="workbench_preview_app")
     async def workbench_preview_app(
         self,
@@ -137,10 +236,13 @@ class Main(star.Star):
         app_id: str = "",
         workflows=None,
         samples=None,
+        goals=None,
     ) -> str | ViewResult:
-        """创建或修改工作台草稿并自动试跑。首次传完整页面、脚本、按钮和样例。检查 trial 中的真实脚本输出及错误，失败立即修后重试，绝不先保存测试。只修脚本时传同名或原 app_id 和变化的脚本。通过后用户在预览中点一次确认保存，不再询问。页面用 window.haulbot.data 读取 [{date,at,value}]，onData(cb) 监听更新，run(buttonId,args) 执行按钮。刷新和模拟写回执要分别展示，不能把回执当刷新数据。页面不能直接联网。订单场景用含仓库资料的 24 条样例，核对字段展示、筛选、勾选、模拟预约和结果。工具返回文本 JSON 时用 haulbot_app.call_json，解析失败报错，禁止转空列表。
+        """创建或修改工作台草稿并自动试跑。首次传完整页面、脚本、按钮和样例。检查 trial 中的真实脚本输出及错误，失败立即修后重试，绝不先保存测试。只修脚本时传同名或原 app_id 和变化的脚本。通过后用户在预览中点一次确认保存，不再询问。页面用 window.haulbot.data 读取 [{date,at,value}]，onData(cb) 监听更新，run(buttonId,args) 执行按钮。刷新和操作回执要分别展示，不能把回执当刷新数据。页面不能直接联网。工具返回文本 JSON 时用 haulbot_app.call_json，解析失败报错，禁止转空列表。
 
-        交互页面必须注册 window.haulbot.onTrial(async () => { ... })，等待样例渲染，检查 DOM 中的字段和实际行数，执行筛选、勾选、点击模拟按钮并等待异步结果回显后再返回。有按钮必须通过点击实际调用 haulbot.run，按钮 ID 与参数必须与本轮 trial.buttons 对应的 button、args 完全一致；断言失败 throw new Error("具体原因")。每次预览后必须用返回的 draft_id 调用 workbench_trial_result，pending 时继续查询，失败修复重试。取得页面和脚本全部通过的结果前，禁止声称成功或询问保存。
+        先按用户目标列出必验步骤和预期，分别选已获授权的测试环境实测 live、工具官方试运行 dry_run 或样例 sample。预览和保存不授予业务权限。先预览声明目标，再在同轮通过已授权的原工具按目标顺序调用，官方试运行须传官方实际参数，再用同名或同 app_id 重测草稿。需要核对实际效果时另列查回步骤。结果不明先查证，不得因修稿或重测重复提交。样例只验证样例，逐项报告通过、失败和未验证。
+
+        交互页面必须注册 window.haulbot.onTrial(async () => { ... })，等待数据渲染，检查 DOM 中的字段和实际行数，执行筛选、勾选、点击预览按钮并等待异步结果回显后再返回。有按钮必须通过点击实际调用 haulbot.run，按钮 ID 与参数必须与本轮 trial.buttons 对应的 button、args 完全一致；断言失败 throw new Error("具体原因")。每次预览后必须用返回的 draft_id 调用 workbench_trial_result，pending 时继续查询，失败修复重试。取得页面和脚本全部通过的结果前，禁止声称成功或询问保存。
 
         Args:
             title(string): 应用名，新建后保持同名。
@@ -151,7 +253,8 @@ class Main(star.Star):
             schedule(object): 定时配置，含 script、cron 和 args。
             app_id(string): 更新已保存应用时的原 ID。
             workflows(object): 跨应用流程，格式见 workbench_save_app。
-            samples(object): {"tools":{"工具名":"样例返回值"},"args":{"按钮id":{}}}，按实际返回结构提供合成数据和关键动作的有效参数。所有工具均模拟。
+            samples(object): {"tools":{"工具名":"样例返回值"},"args":{"按钮id":{}}}，按实际返回结构提供合成数据和关键动作的有效参数。样例不作为真实证据。
+            goals(array[object]): 每步含 goal、button、method、required（默认 true）、tool、args（工具实际参数）、expected（预期回执字段或无工具时的脚本输出）。同一按钮的页面参数放 samples.args。
         """
         return await self.workbench_save_app(
             event,
@@ -164,6 +267,7 @@ class Main(star.Star):
             app_id=app_id,
             workflows=workflows,
             samples=samples,
+            goals=goals,
         )
 
     @filter.llm_tool(name="workbench_save_app")
@@ -180,10 +284,13 @@ class Main(star.Star):
         app_id: str = "",
         workflows=None,
         samples=None,
+        goals=None,
     ) -> str | ViewResult:
-        """准备工作台保存预览。行为与 workbench_preview_app 相同，修改后自动重试整份草稿，仅读写样例。模型不能确认保存。出错按 trial 修复脚本再试，严禁先保存测试。通过后由用户在预览里检查清单和源码并点一次保存，不重复问。脚本将以当前用户身份在本机运行，明确标记写按钮、工具和定时影响。脚本用 haulbot_app.call_tool(name, **args) 或 call_json(name, **args) 解析文本 JSON，解析错误直接抛出。read_args() 读按钮参数，read_data() 读历史，append_data(value,date=None) 追加数据，或打印一行 JSON。不得在脚本内写凭据。
+        """准备工作台保存预览。行为与 workbench_preview_app 相同，修改后自动重试整份草稿，按用户目标核验。模型不能确认保存。出错按 trial 修复脚本再试，严禁先保存测试。通过后由用户在预览里检查清单和源码并点一次保存，不重复问。脚本将以当前用户身份在本机运行，明确标记写按钮、工具和定时影响。脚本用 haulbot_app.call_tool(name, **args) 或 call_json(name, **args) 解析文本 JSON，解析错误直接抛出。read_args() 读按钮参数，read_data() 读历史，append_data(value,date=None) 追加数据，或打印一行 JSON。不得在脚本内写凭据。
 
-        交互页面必须注册 window.haulbot.onTrial(async () => { ... })，等待样例渲染，检查 DOM 中的字段和实际行数，执行筛选、勾选、点击模拟按钮并等待异步结果回显后再返回。有按钮必须通过点击实际调用 haulbot.run，按钮 ID 与参数必须与本轮 trial.buttons 对应的 button、args 完全一致；断言失败 throw new Error("具体原因")。每次预览后必须用返回的 draft_id 调用 workbench_trial_result，pending 时继续查询，失败修复重试。取得页面和脚本全部通过的结果前，禁止声称成功或询问保存。
+        先按用户目标列出必验步骤和预期，分别选已获授权的测试环境实测 live、工具官方试运行 dry_run 或样例 sample。预览和保存不授予业务权限。先预览声明目标，再在同轮通过已授权的原工具按目标顺序调用，官方试运行须传官方实际参数，再用同名或同 app_id 重测草稿。需要核对实际效果时另列查回步骤。结果不明先查证，不得因修稿或重测重复提交。样例只验证样例，逐项报告通过、失败和未验证。
+
+        交互页面必须注册 window.haulbot.onTrial(async () => { ... })，等待数据渲染，检查 DOM 中的字段和实际行数，执行筛选、勾选、点击预览按钮并等待异步结果回显后再返回。有按钮必须通过点击实际调用 haulbot.run，按钮 ID 与参数必须与本轮 trial.buttons 对应的 button、args 完全一致；断言失败 throw new Error("具体原因")。每次预览后必须用返回的 draft_id 调用 workbench_trial_result，pending 时继续查询，失败修复重试。取得页面和脚本全部通过的结果前，禁止声称成功或询问保存。
 
         跨应用流程通过 workflows 按按钮 id 声明。只引用 workbench_list_apps 中已保存的原动作，不复制目标源码。每步声明 alias、app_id、action_id、prepare_script、input_mapping（字段来源说明）、output_schema（JSON Schema）、join_key（本次输出关联键，或 input.字段）、rules、receipt_field（实际回执业务编号路径，可空）和可选 ai。prepare_script 是 D 自有 Python，read_args() 得到 {args, snapshots}，snapshots 为本次成功动作按步骤别名、业务项键索引的输出，不含历史。脚本打印 {"items":[{"item_key":"业务项键","input":{},"decision":"satisfied|unsatisfied|unknown","reason":"规则依据"}]}。同一步每项只能出现一次，按规则硬筛、排序且唯一选取后才标 satisfied，不能唯一确定则 unknown，不满足则 unsatisfied。首步可查询列表，宿主按 join_key 归并输出供后续脚本关联；后续不可新增或复活已停止的业务项。规则脚本不能调用工具或读写历史。ai={"enabled":true,"fields":["备注字段"],"criterion":"固定判据","chat_provider_id":"已配置模型ID"}，宿主只将每项 input 的声明字段交给 llm_generate，不给模型动作工具；未知、异常、缺依据均阻断。enabled=false 时零模型调用。下游每次写入仍须页面单独确认，启动 confirmed 不授权下游。流程不经聊天直跑或定时入口执行。
 
@@ -195,9 +302,10 @@ class Main(star.Star):
             name(string): 应用名称。
             html(string): 完整页面，省略保留，其他未传字段及未修改脚本也保留。
             samples(object): 样例工具结果 tools 和按按钮 id 组织的参数 args，格式见 workbench_preview_app。
+            goals(array[object]): 每步含 goal、button、method、required（默认 true）、tool、args（工具实际参数）、expected（预期回执字段或无工具时的脚本输出）。同一按钮的页面参数放 samples.args。
             user_confirmed(boolean): 保留参数，始终传 false，不会触发保存。
             scripts(object): 脚本，{"文件名.py": "源码"}；只能是 .py，文件名只能含字母、数字、下划线、横线。
-            buttons(array[object]): 页面按钮，[{"id": "refresh", "label": "刷新", "script": "collect.py", "write": false, "confirm": ""}]；write 为 true 的按钮必须写 confirm（如“预约 12 个订单”），执行前会弹框确认。
+            buttons(array[object]): 页面按钮，[{"id": "refresh", "label": "刷新", "script": "collect.py", "write": false, "confirm": ""}]；write 为 true 的按钮必须写 confirm，执行前会弹框确认。
             tools(array[object]): 脚本可调用的 HaulBot 工具，[{"name": "feishu_read_messages", "write": false}]；会对外写入的工具 write 设为 true。
             schedule(object): 定时更新，{"script": "collect.py", "cron": "0 18 * * *", "args": {}}；不需要就不传。
             app_id(string): 更新已有应用时填写其 ID。
@@ -246,6 +354,14 @@ class Main(star.Star):
                 ):
                     raise AppError("样例参数、工具结果和快照需为对象。")
                 retained = draft.get("workflows")
+                goals = _goals(goals, draft)
+                previous = draft.get("goals", [])
+                receipts = [
+                    draft.get("observations", draft["receipts"])[i]
+                    if i < len(previous) and digest(previous[i]) == digest(goal)
+                    else None
+                    for i, goal in enumerate(goals)
+                ]
                 draft = {
                     "version": draft.get("version"),
                     "name": name,
@@ -256,6 +372,8 @@ class Main(star.Star):
                     "schedule": _json_arg(schedule, draft.get("schedule")),
                     "workflows": workflows or draft.get("workflows", {}),
                     "samples": samples,
+                    "goals": goals,
+                    "receipts": receipts,
                 }
                 if not isinstance(draft["html"], str) or not draft["html"].strip():
                     raise AppError("页面 HTML 不能为空。")
@@ -290,7 +408,16 @@ class Main(star.Star):
                             "ok": step["ok"],
                             "output": step["output"],
                         }
-                trial["buttons"] = list(results.values())
+                available = {
+                    item["button"] for item in trial["goals"] if item["status"] == "passed"
+                } - {
+                    item["button"] for item in trial["goals"]
+                    if item["required"] and item["status"] != "passed"
+                }
+                trial["buttons"] = [
+                    item for item in results.values()
+                    if item["ok"] and item["button"] in available
+                ]
                 data = {
                     "title": name,
                     "html": draft["html"],
@@ -306,8 +433,8 @@ class Main(star.Star):
                     "draft_id": data["draft_id"],
                     "manifest": manifest,
                     "trial": trial,
-                    "next": "必须用此 draft_id 调用 workbench_trial_result 查询页面试跑。"
-                    "等待中继续查，失败修复再试，通过前不能报告成功或要求保存。",
+                    "next": "用 draft_id 调用 workbench_trial_result 查询页面试跑。"
+                    "未验证的目标须按原授权补充证据并再次预览，已有调用不得重发。",
                 }
                 view = event.view_result(
                     name="app",
@@ -321,7 +448,12 @@ class Main(star.Star):
                     error="" if trial["ok"] else trial["error"] or "脚本试跑失败。",
                     page_trial=None,
                     ready=asyncio.Event(),
+                    inflight={},
+                    observations=list(draft["receipts"]),
+                    checks=trial["goals"],
+                    status=trial["status"],
                 )
+                event._workbench_preview = data["draft_id"]
                 return view
         except AppError as exc:
             return str(exc)
@@ -365,13 +497,22 @@ class Main(star.Star):
         async with self._draft_lock():
             if not draft or self._draft_key(owner, draft_id) != key:
                 page, error = None, "草稿已过期或已保存，请重新预览。"
+                checks, status = [], "unverified"
             else:
                 page, error = draft["page_trial"], draft["error"]
+                checks, status = draft["checks"], draft["status"]
+                if status == "passed":
+                    if error:
+                        status = "failed"
+                    elif not page:
+                        status = "unverified"
             return json.dumps(
                 {
                     "draft_id": draft_id,
                     "ok": not error and page is not None and page["ok"],
                     "pending": not error and page is None,
+                    "goals": checks,
+                    "status": status,
                     "page_trial": page,
                     "error": error,
                 },
