@@ -171,7 +171,10 @@ function draftView() {
   const calls = [], renders = [], replies = [];
   const data = {
     html: "<p>筛选</p>", draft_id: "private", manifest: { buttons: [{ id: "book", write: true }] },
-    trial: { mode: "sample", ok: true, steps: [{ button: "book", ok: true }],
+    trial: { mode: "sample", ok: true, status: "passed",
+      goals: [{ goal: "核对提交参数", button: "book", required: true, method: "sample", status: "passed" }],
+      buttons: [{ button: "book", args: { warehouse: "A" }, ok: true, output: "模拟预约" }],
+      steps: [{ button: "book", ok: true }],
       data: [{ value: { orders: 24, warehouse: "A" } }] },
   };
   Object.assign(context, {
@@ -197,6 +200,8 @@ test("sample data and simulated writes stay in the draft until a trusted single 
   assert.doesNotMatch(JSON.stringify(renders), /private/);
   assert.equal(root.querySelector("button"), null);
   await context.reportPage(true, "");
+  assert.match(context.notice, /样例验证/);
+  assert.doesNotMatch(root.textContent + context.notice, /实测|均为模拟/);
   assert.deepEqual(JSON.parse(JSON.stringify(calls.shift())), ["page_trial", { draft_id: "private", ok: true, error: "" }]);
   await assert.rejects(context.simulate({ button: "save" }), /清单/);
   assert.equal(calls.length, 0);
@@ -213,6 +218,48 @@ test("sample data and simulated writes stay in the draft until a trusted single 
   ]);
   assert.match(context.notice, /已保存/);
   assert.equal(root.querySelector("button"), null);
+});
+
+test("mixed goals show individual evidence, keeping optional checks out of mandatory page actions", async () => {
+  const { context, data, root, renders } = draftView();
+  data.trial.mode = "mixed";
+  data.manifest.buttons.push({ id: "notify" });
+  data.trial.goals.push(
+    { goal: "读取", button: "book", required: true, method: "live", status: "passed" },
+    { goal: "校验", button: "book", required: true, method: "dry_run", status: "passed" },
+    { goal: "通知", button: "notify", required: false, method: "live", status: "unverified", reason: "缺少授权" },
+  );
+  data.trial.steps.push({ button: "notify", ok: false });
+  context.displayDraft({ revision: 1, data });
+  assert.deepEqual([...renders[0][3].buttons], ["book"]);
+  assert.match(root.textContent, /样例验证 · 通过/);
+  assert.match(root.textContent, /实测 · 通过/);
+  assert.match(root.textContent, /官方试运行 · 通过/);
+  assert.match(root.textContent, /未验证 · 缺少授权/);
+  await context.reportPage(true, "");
+  assert.equal(root.querySelector("button").textContent, "确认保存");
+});
+
+test("required failures and unverified goals block save even with a successful sample and old page receipt", async () => {
+  for (const status of ["failed", "unverified"]) {
+    const { context, data, root, calls } = draftView();
+    data.trial.goals.push({ goal: "检查回执", required: true, button: "book", method: "live", status, reason: "缺少回执" });
+    data.page_trial = { ok: true };
+    context.displayDraft({ revision: 1, data });
+    assert.match(root.textContent, status === "failed" ? /失败 · 缺少回执/ : /未验证 · 缺少回执/);
+    assert.equal(root.querySelector("button"), null);
+    await assert.rejects(context.simulate({ button: "book" }), /不可试跑/);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test("an unverified overall result cannot be saved from stale successful checks", () => {
+  const { context, data, root } = draftView();
+  data.trial.status = "unverified";
+  data.page_trial = { ok: true };
+  context.displayDraft({ revision: 1, data });
+  assert.equal(root.querySelector("button"), null);
+  assert.equal(context.pageCheck, null);
 });
 
 test("a failed page check cannot be replaced by a late success", async () => {
@@ -797,6 +844,22 @@ test("wrong or missing arguments fail even if the page catches the error", async
     assert.equal(runtime.sent.length, 1);
     assert.equal(runtime.sent[0].ok, false);
     assert.match(runtime.sent[0].error, /参数/);
+  }
+});
+
+test("the same count with different objects or time cannot reuse a passed receipt", async () => {
+  const args = { items: [{ id: "A" }, { id: "B" }], at: "09:00" };
+  for (const wrong of [{ ...args, items: [{ id: "A" }, { id: "C" }] }, { ...args, at: "10:00" }]) {
+    const runtime = sandboxRuntime([], {
+      buttons: ["submit"], receipts: [{ button: "submit", args, ok: true, output: "checked" }],
+    });
+    runtime.document.body.innerText = "Preview";
+    runtime.window.haulbot.onTrial(() => runtime.window.haulbot.run("submit", { at: args.at, items: args.items }));
+    await runtime.initialize();
+    assert.equal(runtime.sent[0].ok, true);
+    await assert.rejects(runtime.window.haulbot.run("submit", wrong), /参数/);
+    assert.equal(runtime.sent[1].ok, false);
+    assert.equal(runtime.sent.some(message => message.type === "run"), false);
   }
 });
 

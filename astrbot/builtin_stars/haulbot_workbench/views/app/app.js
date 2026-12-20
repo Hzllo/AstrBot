@@ -234,16 +234,18 @@ function render(html, data, theme, trial = null) {
     },
     onTrial(callback) { check = callback; },
     run(button, args) {
-      if (checking) {
+      if (trial) {
         const step = trial.receipts.find(item => item.button === button);
         if (step?.ok !== true || !sameInput(args === undefined ? {} : args, step.args)) {
           const error = new Error(step?.ok ? "按钮参数与试跑输入不一致：" + button : "缺少按钮试跑结果：" + button);
           report(error);
           return Promise.reject(error);
         }
-        tested.add(button);
-        if (waiting?.button === button) waiting.resolve();
-        return Promise.resolve(step.output);
+        if (checking) {
+          tested.add(button);
+          if (waiting?.button === button) waiting.resolve();
+          return Promise.resolve(step.output);
+        }
       }
       return new Promise((resolve, reject) => {
         const id = ++seq;
@@ -459,13 +461,19 @@ function confirmAction(text, action, args, returnFocus) {
   });
 }
 
+const methods = { live: "实测", dry_run: "官方试运行", sample: "样例验证", mixed: "多种方式" };
+const outcomes = { passed: "通过", failed: "失败", unverified: "未验证" };
+
 function trialPassed(trial) {
-  return trial?.ok === true && !trial.error && Array.isArray(trial.data) &&
-    Array.isArray(trial.steps) && trial.steps.every(step => step?.ok === true);
+  return trial?.ok === true && trial.status === "passed" && !trial.error && Array.isArray(trial.data) &&
+    Array.isArray(trial.steps) && Array.isArray(trial.buttons) &&
+    Array.isArray(trial.goals) && trial.goals.length > 0 &&
+    trial.goals.every(item => item?.required === false ||
+      (item?.required === true && item.status === "passed" && ["live", "dry_run", "sample"].includes(item.method)));
 }
 
 function readyToSave(data) {
-  return pageCheck?.ok === true && !pageCheck.unknown && data.page_trial?.ok === true;
+  return trialPassed(data.trial) && pageCheck?.ok === true && !pageCheck.unknown && data.page_trial?.ok === true;
 }
 
 function offerSync(check, reason) {
@@ -534,20 +542,29 @@ function displayDraft(snapshot) {
   const root = document.getElementById("save-preview");
   const trial = data.trial;
   const last = data.last_action;
+  const goals = Array.isArray(trial?.goals) ? trial.goals : [];
   const passed = trialPassed(trial);
+  const blocked = goals.find(item => item?.required && item.status !== "passed");
+  const mode = methods[trial?.mode] || "验证方式未知";
   const error = data.save_error || pageCheck?.error || (data.page_trial?.ok === false && (data.page_trial.error || "页面试跑失败")) ||
-    (last && !last.ok && (last.error || "模拟操作失败。")) ||
-    (trial && !passed && (trial.error || trial.steps?.find?.(step => step?.error)?.error || "试跑结果无效，请修正后重新试跑。"));
+    (last && !last.ok && (last.error || "回放失败。")) ||
+    (trial && !passed && (trial.error || blocked?.reason || trial.steps?.find?.(step => step?.error)?.error || "试跑目标未验证。"));
   if (error) show("error", error);
   else if (data.saved) show("info", "已保存到自定义工作台：" + data.saved.name);
   else if (passed && !readyToSave(data)) show("info", "正在检查草稿页面…");
-  else show("info", passed ? "草稿试跑通过 · 写入均为模拟，未启动定时任务。" : "静态预览 · 请先生成完整草稿并试跑。");
+  else show("info", passed ? mode + " · 页面核对通过" : "静态预览 · 尚无试跑结果");
   if (trial) {
     root.hidden = false;
     const heading = root.querySelector("h2");
-    if (heading) heading.textContent = passed ? "草稿试跑结果" : "草稿试跑失败";
-    if (last) detail(root, "模拟操作 · " + last.button, last.ok ? last.output : last.error);
-    detail(root, trial.mode === "sample" ? "样例数据试跑明细" : "试跑明细", trial.steps);
+    if (heading) heading.textContent = "试跑目标 · " + (outcomes[blocked?.status || trial.status] || "未验证");
+    for (const item of goals) {
+      if (!item) continue;
+      const reason = item.reason || (item.status !== "passed" ? "未提供原因" : "");
+      root.append(element("p", "", [item.required ? "必验" : "可选", item.goal, item.button,
+        methods[item.method] || "验证方式未知", outcomes[item.status] || "未验证", reason].filter(Boolean).join(" · ")));
+    }
+    if (last) detail(root, "页面回放 · " + last.button, last.ok ? last.output : last.error);
+    detail(root, mode + "明细", trial.steps);
     if (passed && readyToSave(data) && data.draft_id && data.manifest && !data.saved && !error && !saveAttempted) {
       const save = element("button", "", "确认保存");
       save.type = "button";
@@ -572,7 +589,8 @@ function displayDraft(snapshot) {
     frame.hidden = Boolean(trial && !passed);
     const buttons = data.manifest?.buttons || [];
     const test = passed && data.draft_id && !data.saved && !error ? {
-      receipts: trial.buttons || [], buttons: buttons.map(item => item.id),
+      receipts: trial.buttons,
+      buttons: buttons.filter(button => goals.some(item => item.required && item.button === button.id)).map(item => item.id),
       legacy: data.legacy_page === true, labels: Object.fromEntries(buttons.map(item => [item.id, item.label])),
     } : null;
     if (test) {
@@ -589,7 +607,7 @@ async function simulate(message) {
   const before = preview;
   const data = before?.data;
   if (data?.last_action?.ok === false) throw new Error(data.last_action.error || "请修正草稿后重新试跑。");
-  if (!data?.draft_id || !trialPassed(data.trial) || !readyToSave(data) || data.saved || data.save_error || saving || saveAttempted)
+  if (!data?.draft_id || !readyToSave(data) || data.saved || data.save_error || saving || saveAttempted)
     throw new Error("当前草稿不可试跑。");
   if (!data.manifest?.buttons?.some(button => button.id === message.button))
     throw new Error("按钮不在草稿清单中。");
@@ -601,7 +619,7 @@ async function simulate(message) {
     await bridge.view.action("simulate", { button: message.button, args });
     if (check !== pageCheck) throw new Error("草稿已变化。");
     if (!(preview.revision > before.revision) || preview.data.last_action?.button !== message.button)
-      throw new Error("未收到本次模拟操作的回执。");
+      throw new Error("未收到本次回放的回执。");
   } catch (error) {
     if (check === pageCheck) {
       if (["INVALID_INPUT", "UNSUPPORTED_CAPABILITY", "ACTION_IN_PROGRESS"].includes(error.code)) {
@@ -611,9 +629,9 @@ async function simulate(message) {
     throw error;
   }
   const last = preview.data.last_action;
-  if (last.ok !== true) throw new Error(last.error || "模拟操作失败。");
+  if (last.ok !== true) throw new Error(last.error || "回放失败。");
   if (Array.isArray(last.data)) reply({ type: "data", data: last.data });
-  show("info", "模拟完成，未执行正式写入。");
+  show("info", "页面回放完成，未重新执行业务。");
   return last.output;
 }
 
@@ -685,7 +703,7 @@ window.addEventListener("message", async (event) => {
     check.timer = setTimeout(() => {
       if (check === pageCheck && check.ok === undefined) reportPage(false, "等待页面操作超时");
     }, 120000);
-    show("info", "等待试跑“" + (button.label || button.id) + "”，样例参数 " + JSON.stringify(sample.args));
+    show("info", "等待试跑“" + (button.label || button.id) + "”，预期参数 " + JSON.stringify(sample.args));
     return;
   }
   if (message.type === "page-trial") {
