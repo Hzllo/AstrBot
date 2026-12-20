@@ -1361,7 +1361,7 @@ def owner_event(**payload):
 
     service = AuthService(None, {})
     service._feishu_session = ("fixture", "owner", 4102444800)
-    turn = _FeishuTurn(service, service._feishu_session, 0).bind("cid", "turn")
+    turn = _FeishuTurn(service, service._feishu_session, 0)
     return webchat_event({"_feishu_turn": turn, **payload})
 
 

@@ -54,7 +54,7 @@ def auth():
 
 
 async def chat(service, claims, text="请操作飞书", message_id="turn-1", source=True):
-    turn = (await service.feishu_turn(claims)).bind("conversation-1", message_id)
+    turn = await service.feishu_turn(claims)
     message = AstrBotMessage()
     message.type = MessageType.FRIEND_MESSAGE
     message.self_id = "webchat"
@@ -203,9 +203,7 @@ async def test_inflight_identity_changes_discard_results(
     )
     await entered.wait()
     if change == "turn_replaced":
-        event.set_extra(
-            "feishu_turn", (await service.feishu_turn(claims)).bind("conversation-1", "turn-1")
-        )
+        event.set_extra("feishu_turn", await service.feishu_turn(claims))
     elif change == "rebind":
         version = "version-2"
     else:
@@ -256,25 +254,38 @@ async def test_session_revoked_during_preflight_never_calls_business(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["targets", "messages", "cli"])
-@pytest.mark.parametrize(
-    "change", ["message", "conversation", "expired", "external", "forged"]
-)
+async def test_verified_turn_needs_no_message_or_view_ids(monkeypatch, tmp_path, kind):
+    conn = connection(monkeypatch, tmp_path)
+    service, claims = auth()
+    event, _ = await chat(service, claims, source=False)
+    event.message_obj.message_id = ""
+    event.set_extra("view_session_id", None)
+    result = official() if kind == "cli" else {"items": []}
+    conn.worker.request.side_effect = [status(), result, status()]
+    value = plugin(conn)
+    response = await (
+        value.feishu_cli(event, ["--help"])
+        if kind == "cli"
+        else call_old(value, event, kind)
+    )
+    assert json.loads(response) == result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["targets", "messages", "cli"])
+@pytest.mark.parametrize("change", ["expired", "external", "forged"])
 async def test_invalid_turns_never_reach_worker(monkeypatch, tmp_path, kind, change):
     conn = connection(monkeypatch, tmp_path)
     service, claims = auth()
-    event, turn = await chat(service, claims, source=change != "external")
-    if change == "message":
-        event.message_obj.message_id = "different-turn"
-    elif change == "conversation":
-        event.set_extra("view_session_id", "different-conversation")
-    elif change == "expired":
+    event, _ = await chat(service, claims, source=change != "external")
+    if change == "expired":
         monkeypatch.setattr("time.time", lambda: claims["exp"] + 1)
     elif change == "external":
         event.set_extra("feishu_turn", None)
     elif change == "forged":
         event.set_extra(
             "feishu_turn",
-            SimpleNamespace(current=lambda: True, turn_id="turn-1", conversation="conversation-1"),
+            SimpleNamespace(current=lambda: True),
         )
     value = plugin(conn)
     assert (

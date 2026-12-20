@@ -164,7 +164,7 @@ def create_dashboard_asgi_app(
         files=FileService(),
         knowledge_bases=KnowledgeBaseService(core_lifecycle),
         virtual_person=VirtualPersonService(core_lifecycle, db),
-        live_chat=LiveChatService(db, core_lifecycle, chat_service),
+        live_chat=LiveChatService(db, core_lifecycle, chat_service, auth_service),
         logs=LogService(
             log_broker,
             core_lifecycle.astrbot_config,

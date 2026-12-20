@@ -189,7 +189,6 @@ class _FeishuTurn:
 
     def __init__(self, service, session: tuple, generation: int):
         self._service, self._session, self._generation = service, session, generation
-        self.conversation = self.turn_id = ""
 
     def __repr__(self):
         return "<private owner turn>"
@@ -203,12 +202,6 @@ class _FeishuTurn:
             and self._service._feishu_session in (None, self._session)
             and self._session[2] > time.time()
         )
-
-    def bind(self, conversation: str, turn_id: str):
-        if self.turn_id or not self.current():
-            return None
-        self.conversation, self.turn_id = conversation, turn_id
-        return self
 
 
 class AuthService:

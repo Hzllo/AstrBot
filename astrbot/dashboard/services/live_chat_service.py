@@ -27,7 +27,7 @@ from astrbot.core.platform.sources.webchat.request_flags import (
 from astrbot.core.platform.sources.webchat.webchat_queue_mgr import webchat_queue_mgr
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path, get_astrbot_temp_path
 from astrbot.core.utils.datetime_utils import generate_timestamp_id
-from astrbot.dashboard.services.auth_service import is_dashboard_session_allowed
+from astrbot.dashboard.services.auth_service import AuthService, is_dashboard_session_allowed
 from astrbot.dashboard.services.chat_service import (
     ChatService,
     build_bot_history_content,
@@ -48,6 +48,7 @@ class LiveChatSession:
     def __init__(self, session_id: str, username: str) -> None:
         self.session_id = session_id
         self.username = username
+        self.verified_claims: dict[str, Any] = {}
         self.conversation_id = str(uuid.uuid4())
         self.is_speaking = False
         self.is_processing = False
@@ -125,9 +126,11 @@ class LiveChatService:
         db: Any,
         core_lifecycle: AstrBotCoreLifecycle,
         chat_service: ChatService,
+        auth_service: AuthService,
     ) -> None:
         self.db = db
         self.chat_service = chat_service
+        self.auth_service = auth_service
         self.core_lifecycle = core_lifecycle
         self.config = core_lifecycle.astrbot_config
         self.plugin_manager = core_lifecycle.plugin_manager
@@ -141,7 +144,7 @@ class LiveChatService:
         self,
         token: str | None,
         jwt_secret: str | None = None,
-    ) -> str:
+    ) -> dict[str, Any]:
         if not token:
             raise LiveChatAuthError("Missing authentication token")
         jwt_secret = jwt_secret or self.config["dashboard"].get("jwt_secret")
@@ -158,7 +161,7 @@ class LiveChatService:
         username = payload.get("username")
         if not isinstance(username, str) or not username.strip():
             raise LiveChatAuthError("Invalid token")
-        return username
+        return payload
 
     def create_session(self, username: str) -> LiveChatSession:
         session_id = f"webchat_live!{username}!{uuid.uuid4()}"
@@ -182,12 +185,14 @@ class LiveChatService:
         close: CloseWebSocket,
     ) -> None:
         try:
-            username = self.authenticate_token(token)
+            claims = self.authenticate_token(token)
         except LiveChatAuthError as exc:
             await close(1008, str(exc))
             return
 
+        username = claims["username"]
         live_session = self.create_session(username)
+        live_session.verified_claims = claims
         logger.info(f"[Live Chat] WebSocket 连接建立: {username}")
 
         def finish_chat_request(
@@ -566,6 +571,7 @@ class LiveChatService:
                 },
                 # The live-chat socket authenticates the dashboard login token.
                 chatui_origin=True,
+                feishu_turn=await self.auth_service.feishu_turn(session.verified_claims),
             )
             # The shared run owns persistence; this task only forwards its stream.
             async for event in stream:
@@ -701,6 +707,9 @@ class LiveChatService:
                 "message_id": message_id,
                 "message": [{"type": "plain", "text": user_text}],
                 "action_type": "live",
+                "_feishu_turn": await self.auth_service.feishu_turn(
+                    session.verified_claims
+                ),
             }
 
             await queue.put((session.username, conversation_id, payload))
