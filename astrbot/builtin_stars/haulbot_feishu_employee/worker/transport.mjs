@@ -288,7 +288,7 @@ export class FeishuWorker {
     try {
       ({ stdout, stderr } = await this.runner(
         this.config.cli_path,
-        [...args, "--profile", this.config.profile],
+        [`--profile=${this.config.profile}`, ...args],
         {
           cwd: this.config.data_dir,
           env,

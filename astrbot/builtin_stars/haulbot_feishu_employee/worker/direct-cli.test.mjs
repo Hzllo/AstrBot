@@ -1,10 +1,44 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { FeishuWorker, REQUIRED_SCOPES } from "./transport.mjs";
 
 const documentScopes = ["docx:document:readonly", "wiki:node:retrieve"];
+
+test("bundled official CLI 1.0.100 accepts shared profile arguments for offline help and version", {
+  skip: !process.env.HAULBOT_TEST_LARK_CLI,
+}, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "haulbot-cli-help-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, "cli"), { mode: 0o700 });
+  const worker = new FeishuWorker(() => {});
+  worker.config = {
+    cli_path: resolve(process.env.HAULBOT_TEST_LARK_CLI),
+    data_dir: dir,
+    profile: "haulbot-offline-fixture",
+  };
+  const commands = [
+    [["--version"], /^lark-cli version 1\.0\.100\s*$/],
+    [["--help"], /Usage:/],
+    [["-h"], /Usage:/],
+    [["help"], /Usage:/],
+    [["base", "--help", "--as", "user"], /lark-cli base \[command\]/],
+    [["base", "+url-resolve", "--help", "--as", "user"], /lark-cli base \+url-resolve \[flags\]/],
+    [["base", "+record-list", "--help", "--as", "user"], /lark-cli base \+record-list \[flags\]/],
+  ];
+  for (const [argv, expected] of commands) {
+    await t.test(argv.join(" "), async () => {
+      const result = await worker.cli(argv, { passthrough: true });
+      assert.equal(result.exit_code, 0, result.stderr);
+      assert.equal(result.stderr, "");
+      assert.match(result.stdout, expected);
+    });
+  }
+});
+
 const deferred = () => {
   let resolve;
   const promise = new Promise((r) => { resolve = r; });
@@ -23,17 +57,16 @@ async function fixture(options = {}) {
     assert.equal(program, "/bundled/lark-cli");
     assert.equal(opts.cwd, "/private/employee-fixture");
     assert.equal(opts.env.LARKSUITE_CLI_CONFIG_DIR, "/private/employee-fixture/cli");
-    assert.equal(argv.at(-2), "--profile");
-    assert.equal(argv.at(-1), "fixture");
+    assert.equal(argv[0], "--profile=fixture");
     s.calls.push({ argv: structuredClone(argv), input: opts.input });
     if (s.onCall) await s.onCall(argv);
-    if (argv[0] === "auth" && argv[1] === "status") return { stdout: JSON.stringify({ appId: "cli_fixture",
+    if (argv[1] === "auth" && argv[2] === "status") return { stdout: JSON.stringify({ appId: "cli_fixture",
       identities: { user: { available: s.available !== false, openId: s.open_id, scope: s.scopes.join(" ") } } }) };
     if (argv.includes("/open-apis/authen/v1/user_info")) return { stdout: JSON.stringify({ ok: true, identity: "user",
       data: { open_id: s.open_id, tenant_key: s.tenant_key, name: "Fixture" } }) };
-    if (argv[0] === "auth" && argv.includes("--no-wait")) return { stdout: JSON.stringify({
+    if (argv[1] === "auth" && argv.includes("--no-wait")) return { stdout: JSON.stringify({
       device_code: "fixture_device", verification_url: "https://accounts.feishu.cn/verify", expires_in: 60 }) };
-    if (argv[0] === "auth" && argv.includes("--device-code")) {
+    if (argv[1] === "auth" && argv.includes("--device-code")) {
       await s.authCompletion.promise;
       return { stdout: "{}" };
     }
@@ -49,7 +82,7 @@ async function fixture(options = {}) {
   s.values = values;
   s.request = (argv = ["im", "+chat-list"], stdin) => worker.dispatch("feishu.cli", {
     argv, ...(stdin !== undefined ? { stdin } : {}) });
-  s.executions = () => s.calls.filter(({ argv }) => argv[0] !== "auth" && !argv.includes("/open-apis/authen/v1/user_info"));
+  s.executions = () => s.calls.filter(({ argv }) => argv[1] !== "auth" && !argv.includes("/open-apis/authen/v1/user_info"));
   return s;
 }
 
@@ -69,7 +102,7 @@ test("employee tools use the official command with partial scopes and keep ident
     ["tool.send", { chat_id: "oc_fixture", text: "Fixture", idempotency_key: "fixture" }],
   ];
   for (const [method, params] of calls) await s.worker.dispatch(method, params);
-  assert.deepEqual(s.executions().map(({ argv }) => argv[1]),
+  assert.deepEqual(s.executions().map(({ argv }) => argv[2]),
     ["+chat-search", "+search-user", "+chat-messages-list", "+messages-send"]);
   await assert.rejects(s.worker.checkAccount(), { code: "MISSING_SCOPE" });
   s.execute = () => ({ stdout: JSON.stringify({ ok: false, error: { message: "permission denied" } }) });
@@ -132,7 +165,7 @@ test("direct CLI uses only argv/stdin, the fixed program, private profile and em
   const argv = ["im", "+messages-send", "--chat-id", "oc_fixture", "--text", "-", "--idempotency-key", "fixture"];
   const result = await s.request(argv, "Fixture body");
   assert.deepEqual(result, { data: { stdout: "official output\n", stderr: "official warning\n", exit_code: 0 } });
-  assert.deepEqual(s.executions()[0], { argv: [...argv, "--as", "user", "--profile", "fixture"], input: "Fixture body" });
+  assert.deepEqual(s.executions()[0], { argv: ["--profile=fixture", ...argv, "--as", "user"], input: "Fixture body" });
   assert.equal(s.worker.employeeCli, undefined);
   assert.equal(s.worker.control, undefined);
   assert.equal(JSON.stringify([...s.values]).includes("Fixture body"), false);
@@ -148,10 +181,10 @@ test("direct CLI keeps official help, skills, schema, links and business paramet
     ["base", "+run-sql", "--sql", "SELECT fixture"], ["drive", "+download", "--output", "fixture.txt"]];
   for (const argv of commands) {
     assert.equal((await s.request(argv)).data.exit_code, 0);
-    assert.deepEqual(s.executions().at(-1).argv.slice(0, argv.length), argv);
+    assert.deepEqual(s.executions().at(-1).argv.slice(1, argv.length + 1), argv);
   }
   for (const call of s.executions().slice(0, 4)) assert.equal(call.argv.includes("--as"), false);
-  for (const call of s.executions().slice(4)) assert.deepEqual(call.argv.slice(-4), ["--as", "user", "--profile", "fixture"]);
+  for (const call of s.executions().slice(4)) assert.deepEqual(call.argv.slice(-2), ["--as", "user"]);
 });
 
 test("direct CLI preserves nonzero official stdout/stderr without business classification or scope parsing", async () => {
@@ -197,14 +230,13 @@ test("direct CLI failures launch once and never automatically replay, cache or c
 test("direct CLI freezes arguments and treats shell syntax as literal process arguments", async () => {
   const s = await fixture();
   const gate = deferred();
-  s.onCall = async (argv) => { if (argv[0] === "auth") await gate.promise; };
+  s.onCall = async (argv) => { if (argv[1] === "auth") await gate.promise; };
   const argv = ["im", "--text", "--help", ";", "$(fixture)", "`fixture`"];
   const pending = s.request(argv, "Fixture body");
   argv[2] = "changed";
   gate.resolve();
   await pending;
-  assert.equal(s.executions()[0].argv[2], "--help");
-  assert.deepEqual(s.executions()[0].argv.slice(-4), ["--as", "user", "--profile", "fixture"]);
+  assert.deepEqual(s.executions()[0], { argv: ["--profile=fixture", "im", "--text", "--help", ";", "$(fixture)", "`fixture`", "--as", "user"], input: "Fixture body" });
 });
 
 test("direct CLI rejects invalid transport fields and identity/profile overrides only", async () => {
@@ -213,7 +245,8 @@ test("direct CLI rejects invalid transport fields and identity/profile overrides
     { argv: ["im"], trusted: {} }, { argv: ["im"], effect: "read" }, { argv: ["im"], stdin: "x".repeat(1000001) }]) {
     await assert.rejects(s.worker.dispatch("feishu.cli", params), { code: "INVALID_ARGUMENTS" });
   }
-  for (const argv of [["im", "--profile=other"], ["im", "--profile", "other"], ["im", "--as=bot"], ["im", "--as", "bot"], ["im", "--"]]) {
+  for (const argv of [["--profile=fixture", "--help"], ["--profile", "fixture", "--help"],
+    ["im", "--profile=other"], ["im", "--profile", "other"], ["im", "--as=bot"], ["im", "--as", "bot"], ["im", "--"]]) {
     await assert.rejects(s.request(argv), { code: "IDENTITY_MISMATCH" });
   }
   assert.equal(s.executions().length, 0);
@@ -238,7 +271,7 @@ test("direct CLI retains stable private status binding and rejects changed emplo
 
 test("direct CLI discards late results and sends nothing after stop during identity preparation", async () => {
   const s = await fixture(), gate = deferred();
-  s.onCall = async (argv) => { if (argv[0] === "auth") await gate.promise; };
+  s.onCall = async (argv) => { if (argv[1] === "auth") await gate.promise; };
   const pending = s.request();
   await s.worker.dispatch("stop");
   gate.resolve();

@@ -353,6 +353,7 @@ serve(new FeishuWorker((event,data)=>process.stdout.write(JSON.stringify({event,
     `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
+if (!args[0].startsWith('--profile=')) throw new Error('Expected the fixed leading profile');
 const state = JSON.parse(fs.readFileSync(${JSON.stringify(fixture)}, 'utf8'));
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args)+'\\n');
 const value = flag => args[args.indexOf(flag)+1];
@@ -367,7 +368,7 @@ if (args.includes('config')) {
  console.log('{}');
 } else if (args.includes('status')) { if(state.hang_status){fs.writeFileSync(${JSON.stringify(
       join(dir, "cli-pid"),
-    )},String(process.pid));setInterval(()=>{},1000);} else {const config=JSON.parse(fs.readFileSync(require('node:path').join(process.env.LARKSUITE_CLI_CONFIG_DIR,'config.json'),'utf8'));const app=config.apps.find(app=>app.name===value('--profile'));console.log(JSON.stringify({appId:app?.appId,identity:state.unauthorized?'none':'user',identities:{user:{available:!state.unauthorized,openId:'ou_owner',scope:state.scopes??${JSON.stringify(
+    )},String(process.pid));setInterval(()=>{},1000);} else {const config=JSON.parse(fs.readFileSync(require('node:path').join(process.env.LARKSUITE_CLI_CONFIG_DIR,'config.json'),'utf8'));const app=config.apps.find(app=>app.name===args[0].slice('--profile='.length));console.log(JSON.stringify({appId:app?.appId,identity:state.unauthorized?'none':'user',identities:{user:{available:!state.unauthorized,openId:'ou_owner',scope:state.scopes??${JSON.stringify(
       scopes,
     )}}}}));} }
 else if (args.includes('login')) {
@@ -391,8 +392,8 @@ else if (args.includes('login')) {
 }
 
 else if (args.includes('/open-apis/authen/v1/user_info')) {const finish=()=>ok({open_id:state.owner||'ou_owner',tenant_key:state.tenant||'tenant_one',name:'Employee'});if(state.delay_user_info_ms)setTimeout(finish,state.delay_user_info_ms);else finish();}
-else if (state.read_responses && (['drive','docs','minutes','vc','note','wiki'].includes(args[0]) || args.some(arg=>arg.startsWith('/open-apis/wiki/')||Object.hasOwn(state.read_responses,arg)))) {
- const commandKey=args.slice(0,2).join(' ');
+else if (state.read_responses && (['drive','docs','minutes','vc','note','wiki'].includes(args[1]) || args.some(arg=>arg.startsWith('/open-apis/wiki/')||Object.hasOwn(state.read_responses,arg)))) {
+ const commandKey=args.slice(1,3).join(' ');
  // Raw Wiki API paths: the personal library alias, and per-space node listings.
  const wikiNodes=args.map(arg=>/^[/]open-apis[/]wiki[/]v2[/]spaces[/]([0-9A-Za-z_]+)[/]nodes$/.exec(arg)).find(Boolean);
  const wikiLibrary=args.includes('/open-apis/wiki/v2/spaces/my_library');
@@ -987,6 +988,7 @@ test("application QR credentials initialize only the private profile and stay ou
     .split("\n")
     .map(JSON.parse);
   assert.deepEqual(calls[0], [
+    "--profile=employee-test",
     "config",
     "init",
     "--app-id",
@@ -995,8 +997,6 @@ test("application QR credentials initialize only the private profile and stay ou
     "--brand",
     "feishu",
     "--name",
-    "employee-test",
-    "--profile",
     "employee-test",
   ]);
   assert.equal(calls.flat().includes("fake-secret"), false);
@@ -2393,7 +2393,7 @@ test("initialization discovers independent Minutes and Note content without reco
     .split("\n")
     .map(JSON.parse);
   assert.equal(
-    calls.some((args) => args.includes("+detail") && args[0] === "vc"),
+    calls.some((args) => args.includes("+detail") && args[1] === "vc"),
     false,
   );
   assert.equal(
@@ -3057,7 +3057,7 @@ test("initialization unions exhausted search, recursive Drive, team Wiki and per
     1,
   );
   assert.equal(
-    calls.filter((args) => args.includes("+search") && args[0] === "drive")
+    calls.filter((args) => args.includes("+search") && args[1] === "drive")
       .length,
     2,
   );
@@ -3476,7 +3476,7 @@ test("initialization retains a pending document and directory page for explicit 
     .split("\n")
     .map(JSON.parse);
   assert.equal(
-    calls.filter((args) => args[0] === "drive" && args.includes("+search"))
+    calls.filter((args) => args[1] === "drive" && args.includes("+search"))
       .length,
     1,
   );
@@ -3584,7 +3584,7 @@ test("initialization replays failed meeting discovery and embedded artifact erro
   );
   assert.deepEqual(
     calls
-      .filter((args) => args[0] === "minutes" && args.includes("+search"))
+      .filter((args) => args[1] === "minutes" && args.includes("+search"))
       .map((args) =>
         args.includes("--page-token")
           ? args[args.indexOf("--page-token") + 1]
@@ -3825,7 +3825,7 @@ test("initialization admits documents by last edit and windows meeting searches"
     .trim()
     .split("\n")
     .map(JSON.parse)
-    .filter((args) => ["minutes", "vc"].includes(args[0]));
+    .filter((args) => ["minutes", "vc"].includes(args[1]));
   assert.equal(searches.length, 4);
   assert.ok(
     searches.every(
@@ -4028,7 +4028,7 @@ test("initialization exposes a timed-out CLI page as an explicit retry without a
     .split("\n")
     .map(JSON.parse);
   assert.equal(
-    calls.filter((args) => args[0] === "drive" && args.includes("+search"))
+    calls.filter((args) => args[1] === "drive" && args.includes("+search"))
       .length,
     2,
   );
@@ -4102,7 +4102,8 @@ test("session names come from granted reads and a failed lookup never stops the 
     await worker.dispatch("targets.name", { kind: "user", id: "ou_a" }),
     { name: "Alex" },
   );
-  assert.deepEqual(calls.at(-1).slice(0, 6), [
+  assert.deepEqual(calls.at(-1).slice(0, 7), [
+    "--profile=employee-test",
     "im", "+chat-messages-list", "--as", "user", "--user-id", "ou_a",
   ]);
   assert.deepEqual(
@@ -4205,7 +4206,8 @@ test("chat tools read any visible chat and send once per idempotency key", async
     page_token: "next",
   });
   const list = calls.find(({ args }) => args.includes("+chat-messages-list"));
-  assert.deepEqual(list.args.slice(0, 8), [
+  assert.deepEqual(list.args.slice(0, 9), [
+    "--profile=employee-test",
     "im", "+chat-messages-list", "--as", "user", "--user-id", "ou_a",
     "--page-size", "10",
   ]);
