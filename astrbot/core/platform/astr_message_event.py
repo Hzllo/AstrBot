@@ -94,6 +94,63 @@ never carry it. Check it with :func:`is_local_chat_event`.
 """
 
 
+class _FeishuTurn:
+    """Non-serializable owner input, checked against the owning login service."""
+
+    def __init__(self, service, session: tuple, generation: int):
+        self._service, self._session, self._generation = service, session, generation
+
+    def __repr__(self):
+        return "<private owner turn>"
+
+    def __reduce__(self):
+        raise TypeError("Owner turn handles cannot be serialized.")
+
+    def current(self) -> bool:
+        from time import time
+
+        return (
+            self._service._identity_generation == self._generation
+            and self._service._feishu_session in (None, self._session)
+            and self._session[2] > time()
+        )
+
+    def same_login(self, other: object) -> bool:
+        return (
+            isinstance(other, _FeishuTurn)
+            and self._service is other._service
+            and self._session == other._session
+            and self._generation == other._generation
+            and self.current()
+            and other.current()
+        )
+
+
+def can_share_login(original: Any, incoming: Any) -> bool:
+    """Steering executes with the original event's authority."""
+    def identity(event):
+        extra = getattr(event, "get_extra", None)
+        if not extra:
+            return None
+        owner = extra("feishu_turn")
+        if isinstance(owner, _FeishuTurn):
+            return owner
+        if (
+            extra(CHATUI_ORIGIN_EXTRA) is True
+            or getattr(event, "get_platform_name", lambda: None)() == "webchat"
+        ):
+            return False
+        admin = extra("_external_admin_turn")
+        if isinstance(getattr(admin, "sender_id", None), str):
+            return admin.sender_id if admin.current() else False
+        return None
+
+    first, second = identity(original), identity(incoming)
+    if isinstance(first, _FeishuTurn):
+        return first.same_login(second)
+    return first is not False and first == second
+
+
 def is_local_chat_event(event: Any) -> bool:
     """Whether local-only capabilities may run for this event.
 

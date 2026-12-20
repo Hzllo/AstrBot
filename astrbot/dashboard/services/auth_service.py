@@ -20,6 +20,7 @@ from astrbot.core import DEMO_MODE, sp
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.db import BaseDatabase
 from astrbot.core.memory.identity import MemoryIdentityStore, parse_memory_identity
+from astrbot.core.platform.astr_message_event import _FeishuTurn
 from astrbot.core.provider.tms_managed import TmsProviderStore, parse_model_provider
 from astrbot.core.provider.tms_mcp import TmsMCPManager
 from astrbot.core.utils.auth_password import (
@@ -182,26 +183,6 @@ class AuthServiceResult:
     status_code: int = 200
     jwt_token: str | None = None
     trusted_device_token: str | None = None
-
-
-class _FeishuTurn:
-    """Non-serializable owner input, checked against the owning login service."""
-
-    def __init__(self, service, session: tuple, generation: int):
-        self._service, self._session, self._generation = service, session, generation
-
-    def __repr__(self):
-        return "<private owner turn>"
-
-    def __reduce__(self):
-        raise TypeError("Owner turn handles cannot be serialized.")
-
-    def current(self) -> bool:
-        return (
-            self._service._identity_generation == self._generation
-            and self._service._feishu_session in (None, self._session)
-            and self._session[2] > time.time()
-        )
 
 
 class AuthService:

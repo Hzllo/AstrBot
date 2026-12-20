@@ -118,21 +118,30 @@ class Main(star.Star):
         )
 
     async def _employee_tool(self, event: AstrMessageEvent, call, *, send=False, cli=False) -> str:
-        from astrbot.dashboard.services.auth_service import _FeishuTurn
+        from astrbot.core.pipeline.waking_check.stage import _ExternalAdminTurn
+        from astrbot.core.platform.astr_message_event import _FeishuTurn
 
-        turn = event.get_extra("feishu_turn")
-        if not isinstance(turn, _FeishuTurn) or not turn.current():
+        key = "feishu_turn"
+        turn = event.get_extra(key)
+        if turn is None:
+            key = "_external_admin_turn"
+            turn = event.get_extra(key)
+            if not isinstance(turn, _ExternalAdminTurn) or turn.event() is not event:
+                return SESSION_REQUIRED
+        elif not isinstance(turn, _FeishuTurn):
+            return SESSION_REQUIRED
+        if not turn.current():
             return SESSION_REQUIRED
         connection = getattr(self, "connection", None)
         if connection is None or connection._closed:
             return TOOL_ERRORS["WORKER_FAILED"]
         try:
             await connection.cli_identity(turn)
-            if event.get_extra("feishu_turn") is not turn:
+            if event.get_extra(key) is not turn:
                 raise ValueError("Owner turn changed.")
             result = await call(connection)
             await connection.cli_identity(turn)
-            if event.get_extra("feishu_turn") is not turn:
+            if event.get_extra(key) is not turn:
                 raise ValueError("Owner turn changed.")
         except (WorkerError, TimeoutError, OSError, ValueError) as exc:
             if cli:

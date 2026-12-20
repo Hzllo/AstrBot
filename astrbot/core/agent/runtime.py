@@ -304,12 +304,15 @@ class AgentTurn:
             or self.session.active_turn is not self
         ):
             return None
+        from astrbot.core.platform.astr_message_event import can_share_login
+
         original = self.input
         if (
             input.event.unified_msg_origin != self.session.umo
             or input.permissions != original.permissions
             or input.send_to_user != original.send_to_user
             or input.event.plugins_name != original.event.plugins_name
+            or not can_share_login(original.event, input.event)
         ):
             return None
         return self.session.steer_turn(self, input)
