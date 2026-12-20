@@ -291,6 +291,174 @@ def trial_plan(method="live"):
 
 
 @pytest.mark.asyncio
+async def test_preview_goal_schema_rejects_invented_method(
+    plugin, tmp_path, monkeypatch
+):
+    import jsonschema
+
+    from astrbot.builtin_stars.haulbot_workbench import main
+    from astrbot.core.agent.tool import ToolSet
+    from astrbot.core.provider.register import llm_tools
+
+    for name in ("workbench_preview_app", "workbench_save_app"):
+        plugin.tools.tools[name] = copy.deepcopy(llm_tools.get_func(name))
+    monkeypatch.setattr(main, "get_astrbot_plugin_data_path", lambda: str(tmp_path))
+    plugin.context.register_web_api = lambda *args: None
+    await plugin.initialize()
+
+    for name in ("workbench_preview_app", "workbench_save_app"):
+        schema = plugin.tools.get_func(name).parameters
+        plan = trial_plan("tool")
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(plan, schema)
+        for method in ("sample", "live", "dry_run"):
+            jsonschema.validate(trial_plan(method), schema)
+        google = ToolSet(tools=[plugin.tools.get_func(name)]).google_schema()
+        goal = google["function_declarations"][0]["parameters"]["properties"]["goals"][
+            "items"
+        ]
+        assert goal["properties"]["method"]["enum"] == ["sample", "live", "dry_run"]
+        assert {item["type"] for item in goal["properties"]["expected"]["anyOf"]} == {
+            "object",
+            "array",
+            "string",
+            "number",
+            "boolean",
+        }
+        for expected in (
+            [2, 7],
+            [{"id": 2}, {"id": 7}],
+            ["two", "seven"],
+            [True, False],
+            [None],
+        ):
+            jsonschema.validate(expected, goal["properties"]["expected"])
+
+
+@pytest.mark.asyncio
+async def test_preview_invalid_method_reports_failure_then_updates_same_draft(plugin):
+    owner = event(True)
+    plan = trial_plan("tool")
+    failure = await plugin.workbench_preview_app(owner, "Daily list", **plan)
+    assert "ok=false" in failure and "preview_created=false" in failure
+    assert "saved=false" in failure and "schedule_created=false" in failure
+    assert "goals[0].method" in failure
+    assert all(method in failure for method in ("sample", "live", "dry_run"))
+    assert "workbench_preview_app" in failure
+    assert not getattr(owner, "_workbench_preview", None)
+    assert plugin.tools.calls == plugin.jobs == plugin.store.all() == []
+
+    plan = trial_plan("sample")
+    plan["samples"]["tools"] = {"reserve": {"confirmed": [2, 7]}}
+    first = await plugin.workbench_preview_app(owner, "Daily list", **plan)
+    assert first["data"]["trial"]["ok"]
+    assert "saved" not in first["data"]
+    blocked = await draft_action(plugin, first, confirmed=True)
+    assert "saved" not in blocked
+
+    revised = await plugin.workbench_preview_app(
+        owner, "Daily list", html="<p>Updated field</p>"
+    )
+    assert revised["data"]["html"] == "<p>Updated field</p>"
+    assert revised["data"]["draft_id"] != first["data"]["draft_id"]
+    assert revised["data"]["script_sources"] == plan["scripts"]
+    assert revised["data"]["trial"]["ok"]
+    assert plugin.tools.calls == plugin.jobs == plugin.store.all() == []
+    app_id = await confirm(plugin, revised)
+    assert plugin.store.html(app_id) == "<p>Updated field</p>"
+    assert plugin.tools.calls == plugin.jobs == []
+
+
+@pytest.mark.asyncio
+async def test_preview_tool_delivers_updated_view_to_current_chat(
+    plugin, database, monkeypatch
+):
+    from pathlib import Path
+
+    from astrbot.builtin_stars.haulbot_workbench import main
+    from astrbot.core.agent.tool import FunctionTool
+    from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
+    from astrbot.core.message import interactive_ui
+    from astrbot.core.platform.sources.webchat import webchat_adapter
+    from astrbot.core.platform.sources.webchat.webchat_queue_mgr import (
+        webchat_queue_mgr,
+    )
+    from astrbot.core.star.star import StarMetadata, star_map
+
+    store = interactive_ui.ViewStore(Path(database.db_path))
+    monkeypatch.setattr(interactive_ui, "view_store", store)
+    monkeypatch.setattr(webchat_adapter, "db_helper", database)
+    monkeypatch.setitem(
+        star_map,
+        Main.__module__,
+        StarMetadata(
+            name="haulbot_workbench",
+            module_path=Main.__module__,
+            module=main,
+            star_cls=plugin,
+            views=[
+                interactive_ui.ViewSpec(
+                    name="app",
+                    target="chat_workbench_with_launcher",
+                    actions=["simulate", "page_trial", "save", "sync"],
+                )
+            ],
+        ),
+    )
+    adapter = webchat_adapter.WebChatAdapter({"id": "webchat"}, {}, asyncio.Queue())
+    message = await adapter.convert_message(
+        ("alice", "current-chat", {"message_id": "preview-run", "_chatui_origin": True})
+    )
+    owner = adapter.create_event(message)
+    send_frame = AsyncMock(return_value=True)
+    monkeypatch.setattr(webchat_queue_mgr, "put_back_queue", send_frame)
+    tool = FunctionTool(
+        name="workbench_preview_app",
+        description="Preview",
+        parameters={},
+        handler=plugin.workbench_preview_app,
+        handler_module_path=Main.__module__,
+    )
+    context = SimpleNamespace(
+        context=SimpleNamespace(event=owner), tool_call_timeout=10
+    )
+
+    invalid = [
+        result
+        async for result in FunctionToolExecutor._execute_local(
+            tool, context, title="Daily list", **trial_plan("tool")
+        )
+    ]
+    assert "preview_created=false" in invalid[-1].content[0].text
+    send_frame.assert_not_awaited()
+
+    plan = trial_plan("sample")
+    plan["samples"]["tools"] = {"reserve": {"confirmed": [2, 7]}}
+    first_id = None
+    for arguments in (plan, {"html": "<p>Updated field</p>"}):
+        result = [
+            item
+            async for item in FunctionToolExecutor._execute_local(
+                tool, context, title="Daily list", **arguments
+            )
+        ]
+        frame = send_frame.await_args.args[1]
+        assert frame["type"] == "view"
+        assert frame["data"]["target"] == "chat_workbench_with_launcher"
+        record = store.get(frame["data"]["id"])
+        assert record["session_id"] == "current-chat" and record["owner"] == "alice"
+        assert record["data"]["trial"]["ok"]
+        assert json.loads(result[-1].content[0].text)["schedule_created"] is False
+        if first_id is None:
+            first_id = record["id"]
+        else:
+            assert record["id"] != first_id
+            assert record["data"]["html"] == "<p>Updated field</p>"
+    assert send_frame.await_count == 2
+    assert plugin.tools.calls == plugin.jobs == plugin.store.all() == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("method", ["live", "dry_run"])
 async def test_draft_goal_requires_host_receipt_and_never_reissues(plugin, method):
     owner = event(True)

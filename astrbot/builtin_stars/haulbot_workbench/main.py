@@ -21,6 +21,7 @@ from .trial import run_trial
 
 PLUGIN = "haulbot_workbench"
 LOCAL_ONLY = "自定义工作台只能在本机用户聊天中创建和使用。"
+GOAL_METHODS = ("sample", "live", "dry_run")
 
 
 def _json_arg(value, default):
@@ -53,7 +54,12 @@ def _goals(value: object, draft: dict) -> list[dict]:
     if not isinstance(entries, list):
         raise AppError("goals 必须是步骤列表。")
     goals = []
-    for entry in entries:
+    for index, entry in enumerate(entries):
+        if isinstance(entry, dict) and entry.get("method") not in GOAL_METHODS:
+            raise AppError(
+                f"goals[{index}].method 只能是 sample（样例）、live（已授权实测）"
+                "或 dry_run（工具官方试运行），不能用 tool。"
+            )
         if (
             not isinstance(entry, dict)
             or set(entry) - {"goal", "button", "method", "required", "tool", "args", "expected"}
@@ -61,7 +67,6 @@ def _goals(value: object, draft: dict) -> list[dict]:
                 not isinstance(entry.get(key), str) or not entry[key].strip()
                 for key in ("goal", "button")
             )
-            or entry.get("method") not in ("sample", "live", "dry_run")
             or not isinstance(entry.get("required", True), bool)
             or not isinstance(entry.get("args", {}), dict)
             or not isinstance(entry.get("tool", ""), str)
@@ -138,6 +143,48 @@ class Main(star.Star):
     async def initialize(self):
         self.store = AppStore(Path(get_astrbot_plugin_data_path()) / PLUGIN / "apps")
         self.runner = AppRunner(self.store, self.context.get_llm_tool_manager())
+        # Decorator docstrings only describe array items as objects.
+        goal_schema = {
+            "type": "object",
+            "properties": {
+                "goal": {"type": "string"},
+                "button": {"type": "string"},
+                "method": {"type": "string", "enum": list(GOAL_METHODS)},
+                "required": {"type": "boolean"},
+                "tool": {"type": "string"},
+                "args": {"type": "object"},
+                "expected": {
+                    "anyOf": [
+                        *[
+                            {"type": kind}
+                            for kind in ("object", "string", "number", "boolean")
+                        ],
+                        {
+                            "type": "array",
+                            "items": {
+                                "anyOf": [
+                                    {"type": kind}
+                                    for kind in (
+                                        "object",
+                                        "string",
+                                        "number",
+                                        "boolean",
+                                        "null",
+                                    )
+                                ]
+                            },
+                        },
+                    ],
+                    "description": "可核对的结果字段或精确值，不是目标描述。",
+                },
+            },
+            "required": ["goal", "button", "method", "expected"],
+            "additionalProperties": False,
+        }
+        for name in ("workbench_preview_app", "workbench_save_app"):
+            tool = self.context.get_llm_tool_manager().get_func(name)
+            if tool is not None:
+                tool.parameters["properties"]["goals"]["items"] = goal_schema
         for route, handler, methods, desc in (
             ("apps", self.list_apps, ["GET"], "List custom workbench apps"),
             ("apps/<app_id>", self.get_app, ["GET"], "Get a custom workbench app"),
@@ -244,6 +291,8 @@ class Main(star.Star):
     ) -> str | ViewResult:
         """创建或修改工作台草稿并自动试跑。首次传完整页面、脚本、按钮和样例。检查 trial 中的真实脚本输出及错误，失败立即修后重试，绝不先保存测试。只修脚本时传同名或原 app_id 和变化的脚本。通过后用户在预览中点一次确认保存，不再询问。页面用 window.haulbot.data 读取 [{date,at,value}]，onData(cb) 监听更新，run(buttonId,args) 执行按钮。刷新和操作回执要分别展示，不能把回执当刷新数据。页面不能直接联网。工具返回文本 JSON 时用 haulbot_app.call_json，解析失败报错，禁止转空列表。
 
+        ok=false 或返回错误时未生成预览，必须修正参数并重试，禁止声称已展开或已设置定时任务。预览不是保存，schedule 仅为拟保存配置，只有用户确认保存成功后才可能创建定时任务。
+
         先按用户目标列出必验步骤和预期，分别选已获授权的测试环境实测 live、工具官方试运行 dry_run 或样例 sample。预览和保存不授予业务权限。先预览声明目标，再在同轮通过已授权的原工具按目标顺序调用，官方试运行须传官方实际参数，再用同名或同 app_id 重测草稿。需要核对实际效果时另列查回步骤。结果不明先查证，不得因修稿或重测重复提交。样例只验证样例，逐项报告通过、失败和未验证。
 
         交互页面必须注册 window.haulbot.onTrial(async () => { ... })，等待数据渲染，检查 DOM 中的字段和实际行数，执行筛选、勾选、点击预览按钮并等待异步结果回显后再返回。有按钮必须通过点击实际调用 haulbot.run，按钮 ID 与参数必须与本轮 trial.buttons 对应的 button、args 完全一致；断言失败 throw new Error("具体原因")。每次预览后必须用返回的 draft_id 调用 workbench_trial_result，pending 时继续查询，失败修复重试。取得页面和脚本全部通过的结果前，禁止声称成功或询问保存。
@@ -258,7 +307,7 @@ class Main(star.Star):
             app_id(string): 更新已保存应用时的原 ID。
             workflows(object): 跨应用流程，格式见 workbench_save_app。
             samples(object): {"tools":{"工具名":"样例返回值"},"args":{"按钮id":{}}}，按实际返回结构提供合成数据和关键动作的有效参数。样例不作为真实证据。
-            goals(array[object]): 每步含 goal、button、method、required（默认 true）、tool、args（工具实际参数）、expected（预期回执字段或无工具时的脚本输出）。同一按钮的页面参数放 samples.args。
+            goals(array[object]): 每步含 goal、button、method（仅 sample/live/dry_run，不能用 tool）、required（默认 true）、tool、args（工具实际参数）、expected（可核对的结果字段或精确值，如 {"ok":true}，不能写自然语言目标）。样例预览用 sample，不代表真实调用成功。同一按钮的页面参数放 samples.args。
         """
         return await self.workbench_save_app(
             event,
@@ -292,6 +341,8 @@ class Main(star.Star):
     ) -> str | ViewResult:
         """准备工作台保存预览。行为与 workbench_preview_app 相同，修改后自动重试整份草稿，按用户目标核验。模型不能确认保存。出错按 trial 修复脚本再试，严禁先保存测试。通过后由用户在预览里检查清单和源码并点一次保存，不重复问。脚本将以当前用户身份在本机运行，明确标记写按钮、工具和定时影响。脚本用 haulbot_app.call_tool(name, **args) 或 call_json(name, **args) 解析文本 JSON，解析错误直接抛出。read_args() 读按钮参数，read_data() 读历史，append_data(value,date=None) 追加数据，或打印一行 JSON。不得在脚本内写凭据。
 
+        ok=false 或返回错误时未生成预览，必须修正参数并重试，禁止声称已展开或已设置定时任务。预览不是保存，schedule 仅为拟保存配置，只有用户确认保存成功后才可能创建定时任务。
+
         先按用户目标列出必验步骤和预期，分别选已获授权的测试环境实测 live、工具官方试运行 dry_run 或样例 sample。预览和保存不授予业务权限。先预览声明目标，再在同轮通过已授权的原工具按目标顺序调用，官方试运行须传官方实际参数，再用同名或同 app_id 重测草稿。需要核对实际效果时另列查回步骤。结果不明先查证，不得因修稿或重测重复提交。样例只验证样例，逐项报告通过、失败和未验证。
 
         交互页面必须注册 window.haulbot.onTrial(async () => { ... })，等待数据渲染，检查 DOM 中的字段和实际行数，执行筛选、勾选、点击预览按钮并等待异步结果回显后再返回。有按钮必须通过点击实际调用 haulbot.run，按钮 ID 与参数必须与本轮 trial.buttons 对应的 button、args 完全一致；断言失败 throw new Error("具体原因")。每次预览后必须用返回的 draft_id 调用 workbench_trial_result，pending 时继续查询，失败修复重试。取得页面和脚本全部通过的结果前，禁止声称成功或询问保存。
@@ -306,7 +357,7 @@ class Main(star.Star):
             name(string): 应用名称。
             html(string): 完整页面，省略保留，其他未传字段及未修改脚本也保留。
             samples(object): 样例工具结果 tools 和按按钮 id 组织的参数 args，格式见 workbench_preview_app。
-            goals(array[object]): 每步含 goal、button、method、required（默认 true）、tool、args（工具实际参数）、expected（预期回执字段或无工具时的脚本输出）。同一按钮的页面参数放 samples.args。
+            goals(array[object]): 每步含 goal、button、method（仅 sample/live/dry_run，不能用 tool）、required（默认 true）、tool、args（工具实际参数）、expected（可核对的结果字段或精确值，如 {"ok":true}，不能写自然语言目标）。样例预览用 sample，不代表真实调用成功。同一按钮的页面参数放 samples.args。
             user_confirmed(boolean): 保留参数，始终传 false，不会触发保存。
             scripts(object): 脚本，{"文件名.py": "源码"}；只能是 .py，文件名只能含字母、数字、下划线、横线。
             buttons(array[object]): 页面按钮，[{"id": "refresh", "label": "刷新", "script": "collect.py", "write": false, "confirm": ""}]；write 为 true 的按钮必须写 confirm，执行前会弹框确认。
@@ -317,16 +368,16 @@ class Main(star.Star):
         """
         if not is_local_chat_event(event):
             return LOCAL_ONLY
-        if not isinstance(app_id, str) or not isinstance(name, str):
-            return "应用名称和 ID 必须是字符串。"
-        key = (
-            getattr(event, "unified_msg_origin", "local"),
-            app_id,
-            name.strip() if not app_id else "",
-        )
-        lock = self._draft_lock()
-        waiting = self._drafts.get(key, {})
         try:
+            if not isinstance(app_id, str) or not isinstance(name, str):
+                raise AppError("应用名称和 ID 必须是字符串。")
+            key = (
+                getattr(event, "unified_msg_origin", "local"),
+                app_id,
+                name.strip() if not app_id else "",
+            )
+            lock = self._draft_lock()
+            waiting = self._drafts.get(key, {})
             async with lock:
                 draft = self._drafts.get(key, waiting)
                 draft.pop("draft_id", None)
@@ -438,6 +489,7 @@ class Main(star.Star):
                 }
                 pending = {
                     "saved": False,
+                    "schedule_created": False,
                     "draft_id": data["draft_id"],
                     "manifest": manifest,
                     "trial": trial,
@@ -464,7 +516,12 @@ class Main(star.Star):
                 event._workbench_preview = data["draft_id"]
                 return view
         except AppError as exc:
-            return str(exc)
+            return (
+                f"工作台预览失败：{exc}\n"
+                "ok=false; preview_created=false; saved=false; schedule_created=false。\n"
+                "修正参数后重新调用 workbench_preview_app。"
+                "此次未生成或展开预览、未保存、未设置定时任务，禁止声称已完成。"
+            )
 
     def _draft_lock(self) -> asyncio.Lock:
         if not hasattr(self, "_app_save_lock"):

@@ -220,6 +220,80 @@ test("sample data and simulated writes stay in the draft until a trusted single 
   assert.equal(root.querySelector("button"), null);
 });
 
+test("a saved draft keeps its current page result when reopened from history", async () => {
+  const current = draftView();
+  current.context.displayDraft({ revision: 1, data: current.data });
+  await current.context.reportPage(true, "");
+  const heading = "脚本目标通过 · 页面通过";
+  assert.equal(current.root.querySelector("h2").textContent, heading);
+  await current.root.querySelector("button").onclick({ isTrusted: true });
+  assert.equal(current.root.querySelector("h2").textContent, heading);
+
+  const reopened = draftView();
+  reopened.context.displayDraft(structuredClone(current.context.preview));
+  assert.equal(reopened.context.notice, current.context.notice);
+  assert.match(reopened.context.notice, /已保存到自定义工作台/);
+  assert.equal(reopened.root.querySelector("h2").textContent, heading);
+  assert.equal(reopened.context.pageCheck, null);
+  assert.equal(reopened.context.readyToSave(reopened.context.preview.data), false);
+  assert.equal(reopened.root.querySelector("button"), null);
+  assert.equal(reopened.renders[0][3], null);
+  assert.equal(reopened.calls.length, 0);
+});
+
+test("history uses the current page receipt independently of saved state and save readiness", () => {
+  for (const saved of [false, { id: "app", name: "订单" }]) {
+    for (const [page, status] of [[{ ok: true }, "通过"], [{ ok: false, error: "missing row" }, "失败"], [null, "未验证"]]) {
+      const { context, data, root, calls } = draftView();
+      data.saved = saved;
+      data.page_trial = page;
+      context.displayDraft({ revision: 4, data });
+      assert.equal(root.querySelector("h2").textContent, "脚本目标通过 · 页面" + status);
+      if (page?.ok === false) assert.equal(context.notice, "missing row");
+      else if (saved) assert.match(context.notice, /已保存到自定义工作台/);
+      else assert.equal(context.notice, page?.ok ? "样例验证 · 页面核对通过" : "正在检查草稿页面…");
+      assert.equal(context.readyToSave(data), false);
+      assert.equal(root.querySelector("button"), null);
+      assert.equal(calls.length, 0);
+    }
+  }
+});
+
+test("local page failure or uncertainty overrides a successful server receipt", () => {
+  for (const [check, status] of [[{ ok: false, error: "late error" }, "失败"], [{ ok: true, unknown: true }, "未验证"]]) {
+    const { context, data, root } = draftView();
+    data.page_trial = { ok: true };
+    const snapshot = { revision: 2, data };
+    context.displayDraft(snapshot);
+    context.pageCheck = check;
+    context.displayDraft(snapshot);
+    assert.equal(root.querySelector("h2").textContent, "脚本目标通过 · 页面" + status);
+    assert.equal(context.readyToSave(data), false);
+    assert.equal(root.querySelector("button"), null);
+  }
+});
+
+test("an old page result and its late completion cannot verify a revised draft", async () => {
+  for (const change of [{ draft_id: "revised" }, { html: "<p>新版筛选</p>" }]) {
+    const { context, data, root } = draftView();
+    context.displayDraft({ revision: 1, data });
+    let release;
+    context.bridge.view.action = () => new Promise(resolve => { release = resolve; });
+    const oldReport = context.reportPage(true, "");
+    const oldCheck = context.pageCheck;
+    const revised = { ...data, ...change, page_trial: null };
+    context.displayDraft({ revision: 2, data: revised });
+    release();
+    await oldReport;
+    assert.notEqual(context.pageCheck, oldCheck);
+    assert.equal(context.pageCheck.ok, undefined);
+    assert.equal(context.preview.data, revised);
+    assert.equal(root.querySelector("h2").textContent, "脚本目标通过 · 页面未验证");
+    assert.equal(context.readyToSave(revised), false);
+    assert.equal(root.querySelector("button"), null);
+  }
+});
+
 test("mixed goals show individual evidence, keeping optional checks out of mandatory page actions", async () => {
   const { context, data, root, renders } = draftView();
   data.trial.mode = "mixed";
