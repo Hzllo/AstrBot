@@ -40,7 +40,7 @@ export interface WorkbenchView {
 
 export interface WorkbenchTab {
   page?: WorkbenchView;
-  workbenchChange?: { app_id: string; change_id: string; saved?: boolean };
+  workbenchChange?: { app_id: string; change_id: string; current?: boolean; saved?: boolean };
   launcher?: boolean;
   part: MessagePart;
   action?: ViewActionHandler;

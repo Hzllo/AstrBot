@@ -192,7 +192,7 @@ export function useChatWorkbench(
     current.open = true;
   }
 
-  const lastChanges = new Map<string, string>();
+  const lastChanges = new Map<string, { id: string; pending: boolean }>();
   provide(workbenchKey, {
     async open(part, action, automatic) {
       if (!sessionId.value) return;
@@ -222,20 +222,28 @@ export function useChatWorkbench(
             }
             if (current.activeId === id) current.activeId = pageId;
           }
-          const seen = current.seen.has(id);
+          const seen = current.seen.has(id) || current.seen.has(pageId);
           current.seen.add(id);
           const live = automatic === "live" || (automatic === "history" && part.workbenchLive === true);
-          if (live && lastChanges.get(id) !== change.change_id) {
-            lastChanges.set(id, change.change_id);
-            if (change.saved) notifyWorkbenchSaved();
+          const key = JSON.stringify([sessionId.value, id, change.app_id]);
+          const previous = lastChanges.get(key);
+          const fresh = live && previous?.id !== change.change_id;
+          const canOpen = automatic !== "history" && !(automatic && (seen || tab)) &&
+            (card || active === current.activeId) && wasOpen === current.open;
+          // A closed tab has not consumed the edit. Recheck its id on the next card click.
+          const resume = !automatic && canOpen && previous?.pending && previous.id === change.change_id;
+          if (fresh || resume) {
+            lastChanges.set(key, {
+              id: change.change_id,
+              pending: !tab && !canOpen && change.current === true,
+            });
+            if (fresh && change.saved) notifyWorkbenchSaved();
             if (tab?.page) {
               tab.workbenchChange = change;
               tab.part.title = tab.page.title = page.title;
             }
           }
-          if (automatic === "history" || (automatic && (seen || tab)) ||
-              (!card && active !== current.activeId) || wasOpen !== current.open) return;
-          openPage(page, live ? change : undefined);
+          if (canOpen) openPage(page, fresh || resume ? change : undefined);
           return;
         }
       }
@@ -263,6 +271,9 @@ export function useChatWorkbench(
     if (!current) return;
     const index = current.tabs.findIndex((tab) => String(tab.part.id) === id);
     if (index < 0) return;
+    const page = current.tabs[index].page;
+    if (page?.plugin_name === "haulbot_workbench" && page.name === "app" && page.instance)
+      current.seen.add(id);
     current.tabs.splice(index, 1);
     if (current.activeId === id) {
       current.activeId = String(

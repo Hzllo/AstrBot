@@ -206,6 +206,57 @@ test("launcher and verified live cards share a tab without stealing focus or rep
   assert.equal(app.state.value.tabs[1].workbenchChange, undefined);
 });
 
+test("an edit received after close is delivered once on the original card, without auto-opening", async t => {
+  let change = { change_id: "saved", current: false };
+  const app = setup(undefined, undefined, { fetchWithAuth: async () => appSnapshot(change) });
+  t.after(app.stop);
+  await app.host.open(appCard);
+  app.closeTab(app.state.value.activeId);
+  const revised = { ...appCard, workbenchLive: true };
+  change = { change_id: "new-draft", current: true };
+  await app.host.open(revised, undefined, "history");
+  await app.host.open(revised, undefined, "live");
+  assert.equal(app.state.value.open, false);
+  assert.equal(app.state.value.tabs.length, 0);
+  await nextTick();
+  assert.ok(!app.storage.get("alice").includes("new-draft"));
+  await app.host.open(revised);
+  const tab = app.state.value.tabs[0];
+  assert.equal(tab.page.instance, appPage.instance);
+  assert.equal(tab.workbenchChange.change_id, "new-draft");
+  assert.equal(tab.workbenchChange.current, true);
+  app.closeTab(app.state.value.activeId);
+  await app.host.open(revised, undefined, "history");
+  await app.host.open(revised);
+  assert.equal(app.state.value.tabs[0].workbenchChange, undefined);
+});
+
+test("a pending edit stays with its session and reuses a launcher tab only after a verified click", async t => {
+  let change = { change_id: "edit", current: true };
+  const app = setup(undefined, undefined, { fetchWithAuth: async () => appSnapshot(change) });
+  t.after(app.stop);
+  app.openPage({ ...appPage });
+  app.closeTab(app.state.value.activeId);
+  await app.host.open(appCard, undefined, "live");
+  assert.equal(app.state.value.tabs.length, 0);
+  app.session.value = "two";
+  await app.host.open(appCard);
+  assert.equal(app.state.value.tabs[0].workbenchChange, undefined);
+  app.session.value = "one";
+  app.openPage({ ...appPage });
+  const tab = app.state.value.tabs[0];
+  assert.equal(tab.workbenchChange, undefined);
+  await app.host.open(appCard);
+  assert.equal(app.state.value.tabs.length, 1);
+  assert.equal(tab.workbenchChange.current, true);
+  app.closeTab(app.state.value.activeId);
+  change = { change_id: "another-edit", current: true };
+  await app.host.open(appCard, undefined, "live");
+  change = { change_id: "later-save", current: false };
+  await app.host.open(appCard);
+  assert.equal(app.state.value.tabs[0].workbenchChange, undefined);
+});
+
 test("a new live app opens once and restores as a saved page without its change", async t => {
   const app = setup(undefined, undefined, {
     fetchWithAuth: async () => appSnapshot({ change_id: "draft", current: true }),
