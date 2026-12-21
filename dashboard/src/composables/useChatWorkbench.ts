@@ -19,7 +19,7 @@ async function getAppChange(id: string): Promise<WorkbenchTab["workbenchChange"]
     const { data: view } = await response.json();
     if (view?.context?.pluginName === "haulbot_workbench" &&
         view.name === "app" && view.target === "chat_workbench_with_launcher" &&
-        view.id === id && view.data?.app_id === id &&
+        view.id === id && typeof view.data?.app_id === "string" && view.data.app_id.trim() &&
         typeof view.data.change_id === "string" && view.data.change_id)
       return view.data;
   } catch {
@@ -206,7 +206,7 @@ export function useChatWorkbench(
         if (current !== state.value || owner !== getStoredDashboardUsername()) return;
         if (change) {
           const page = {
-            plugin_name: "haulbot_workbench", name: "app", instance: id,
+            plugin_name: "haulbot_workbench", name: "app", instance: change.app_id,
             title: String(part.title || ""), display_name: "", description: "",
           };
           const pageId = workbenchPageId(page);

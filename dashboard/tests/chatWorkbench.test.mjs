@@ -155,10 +155,10 @@ function setup(storage = new Map(), username = "alice", api = {}) {
 }
 
 const appPage = { plugin_name: "haulbot_workbench", name: "app", title: "Orders", instance: "orders" };
-const appCard = { type: "view", name: "app", id: "orders", title: "Orders", target: "chat_workbench_with_launcher" };
-function appSnapshot(change, pluginName = appPage.plugin_name) {
+const appCard = { type: "view", name: "app", id: "card-one", title: "Orders", target: "chat_workbench_with_launcher" };
+function appSnapshot(change, pluginName = appPage.plugin_name, id = appCard.id) {
   return { ok: true, json: async () => ({ data: {
-    ...appCard, context: { pluginName }, data: { app_id: appCard.id, ...change },
+    ...appCard, id, context: { pluginName }, data: { app_id: appPage.instance, ...change },
   } }) };
 }
 
@@ -167,7 +167,7 @@ test("launcher and verified live cards share a tab without stealing focus or rep
   let change = { change_id: "edit", current: true };
   const app = setup(undefined, undefined, {
     fetchWithAuth: async url => {
-      assert.equal(url, "/api/v1/chat/views/orders");
+      assert.equal(url, "/api/v1/chat/views/card-one");
       return appSnapshot(change);
     },
     notifyWorkbenchSaved: () => saves++,
@@ -219,8 +219,34 @@ test("a new live app opens once and restores as a saved page without its change"
   const restored = setup(app.storage);
   t.after(restored.stop);
   await restored.host.open(appCard, undefined, "history");
-  assert.equal(restored.state.value.tabs[0].page.instance, appCard.id);
+  assert.equal(restored.state.value.tabs[0].page.instance, appPage.instance);
   assert.equal(restored.state.value.tabs[0].workbenchChange, undefined);
+});
+
+test("session-specific card ids resolve to the same launcher app without sharing changes", async t => {
+  const requests = [];
+  const app = setup(undefined, undefined, {
+    fetchWithAuth: async url => {
+      requests.push(url);
+      const id = url.split("/").at(-1);
+      return appSnapshot({ change_id: "change-" + id }, appPage.plugin_name, id);
+    },
+  });
+  t.after(app.stop);
+  for (const session of ["one", "two"]) {
+    app.session.value = session;
+    const id = "card-" + session;
+    app.openPage({ ...appPage });
+    await app.host.open({ ...appCard, id }, undefined, "live");
+    await app.host.open({ ...appCard, id });
+    assert.equal(app.state.value.tabs.length, 1);
+    assert.equal(app.state.value.activeId, "page:haulbot_workbench:app:orders");
+    assert.equal(app.state.value.tabs[0].page.instance, "orders");
+    assert.equal(app.state.value.tabs[0].workbenchChange.change_id, "change-" + id);
+  }
+  assert.deepEqual([...new Set(requests)], ["/api/v1/chat/views/card-one", "/api/v1/chat/views/card-two"]);
+  app.session.value = "one";
+  assert.equal(app.state.value.tabs[0].workbenchChange.change_id, "change-card-one");
 });
 
 test("a delayed card snapshot cannot open a tab in a different session", async t => {
@@ -240,7 +266,9 @@ test("a delayed card snapshot cannot open a tab in a different session", async t
 
 test("unrelated or mismatched snapshots keep the ordinary card and action handler", async t => {
   for (const snapshot of [appSnapshot({ change_id: "a" }, "other"),
-    appSnapshot({ app_id: "wrong", change_id: "b" }), { ok: false }]) {
+    appSnapshot({ change_id: "b" }, appPage.plugin_name, "different-card"),
+    appSnapshot({ app_id: undefined, html: "old preview" }),
+    appSnapshot({ app_id: "", change_id: "c" }), { ok: false }]) {
     const app = setup(undefined, undefined, { fetchWithAuth: async () => snapshot });
     t.after(app.stop);
     const action = () => {};
