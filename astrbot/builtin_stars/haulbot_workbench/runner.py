@@ -508,7 +508,12 @@ class AppRunner:
                 draft.records.extend(records)
             else:
                 await asyncio.to_thread(self.store.append_records, app_id, records)
-        return {"ok": True, "output": output, "error": ""}
+        return {
+            "ok": True,
+            "output": output,
+            "error": "",
+            "has_new_data": bool(records),
+        }
 
     async def close(self) -> None:
         self.tokens.clear()

@@ -99,6 +99,68 @@ class Main(star.Star):
             for app in await asyncio.to_thread(self.store.all)
         ]
 
+    def legacy_app_id(self, view_id: str, parts: list[dict]) -> str | None:
+        """Resolve old HTML-only cards using tool evidence from the bound reply."""
+        preview = saved = matched = False
+        app_id = None
+        for part in parts:
+            if part.get("type") != "tool_call":
+                continue
+            calls = part.get("tool_calls")
+            if not isinstance(calls, list):
+                return None
+            for call in calls:
+                if not isinstance(call, dict):
+                    return None
+                name = call.get("name")
+                if name not in ("workbench_preview_app", "workbench_save_app"):
+                    continue
+                try:
+                    args = _json_arg(call.get("args"), {})
+                except AppError:
+                    return None
+                if not isinstance(args, dict) or not args.get("app_id"):
+                    return None
+                if app_id and args["app_id"] != app_id:
+                    return None
+                app_id = args["app_id"]
+                try:
+                    result = _json_arg(call.get("result"), {})
+                except AppError:
+                    result = {}
+                if (
+                    isinstance(result, dict)
+                    and result.get("app_id")
+                    and result["app_id"] != app_id
+                ):
+                    return None
+                if name == "workbench_save_app":
+                    saved = True
+                    continue
+                preview = True
+                for source in (args, result):
+                    if isinstance(source, dict) and source.get("instance_id"):
+                        if source["instance_id"] != view_id:
+                            return None
+                        matched = True
+        if not preview or not isinstance(app_id, str):
+            return None
+        if not matched and (
+            not saved or sum(part.get("type") == "view" for part in parts) != 1
+        ):
+            return None
+        try:
+            record = self.store.get(app_id)
+        except (OSError, ValueError):
+            return None
+        if (
+            isinstance(record, dict)
+            and record.get("id") == app_id
+            and record.get("origin") == "chatui"
+        ):
+            return app_id
+        return None
+
     # Chat model tools -----------------------------------------------------
 
     def _view(self, event: AstrMessageEvent, manifest: dict, **result) -> ViewResult:
@@ -112,6 +174,7 @@ class Main(star.Star):
             "draft_id": draft.draft_id if draft else None,
             "saved": result.get("saved"),
             "ok": result.get("ok"),
+            "has_new_data": result.get("has_new_data"),
             "error": result.get("error"),
         }
         owner, session, platform, history = scope
@@ -486,10 +549,12 @@ class Main(star.Star):
                 raise AppError("请求体需是 JSON 对象。")
             async with self.store.lock:
                 draft = self._page_draft(app_id, body)
-                if draft:
-                    await self._save(draft)
-                else:
+                if not draft:
+                    if "draft_id" in body or "session_id" in body:
+                        raise AppError("当前草稿已失效，未保存。")
                     await asyncio.to_thread(self.store.get, app_id)
+                    return {"saved": False, "unchanged": True, "app_id": app_id}
+                await self._save(draft)
             return {"saved": True, "app_id": app_id}
 
         return await self._respond(action)

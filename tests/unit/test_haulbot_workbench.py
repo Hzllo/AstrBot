@@ -425,7 +425,10 @@ async def test_dashboard_api_accepts_only_the_login_session(plugin, monkeypatch)
 
     from astrbot.api.web import PluginRequest, bind_request_context
 
-    app_id = json.loads(await save(plugin))["app_id"]
+    original = await plugin.workbench_save_app(
+        event(True), "群消息日报", "<p>Local</p>"
+    )
+    app_id = original["data"]["app_id"]
 
     async def call(handler, via, username, body=b"{}", query=b"", **params):
         async def receive():
@@ -506,11 +509,121 @@ async def test_dashboard_api_accepts_only_the_login_session(plugin, monkeypatch)
     result = await invoke(plugin.run_action, "other", button=button["id"])
     assert result["output"] == {"orders": 12}
     assert [r["value"] for r in result["data"]] == [{"orders": 12}] * 2
-    await invoke(plugin.save_current, "other")
-    await invoke(plugin.save_current, None)
+    for invalid in ({"session_id": "other"}, {"draft_id": "missing"}):
+        params = {
+            "session_id": "session",
+            "draft_id": view["data"]["draft_id"],
+            **invalid,
+        }
+        response = await call(
+            plugin.save_current,
+            "jwt",
+            "user",
+            body=json.dumps(params).encode(),
+            app_id=new_id,
+        )
+        assert (
+            response.status_code == 400
+            and "未保存" in json.loads(response.body)["message"]
+        )
+    unchanged = await invoke(plugin.save_current, None)
+    assert unchanged["unchanged"] and not unchanged["saved"]
     saved = await invoke(plugin.get_app)
     assert saved["html"] == "<p>A</p>" and saved["data"][0]["value"] == {"orders": 12}
     assert (await invoke(plugin.get_current))["html"] == "<p>B</p>"
+    assert (await invoke(plugin.save_current))["saved"]
+    assert (await invoke(plugin.get_app))["html"] == "<p>B</p>"
+
+
+@pytest.mark.asyncio
+async def test_legacy_card_loads_only_the_bound_replys_app(plugin, monkeypatch):
+    from astrbot.core.message.interactive_ui import ViewError, view_store
+    from astrbot.dashboard.services import chat_service
+
+    saved = await plugin.workbench_save_app(event(True), "Local", "<p>Saved</p>")
+    app_id = saved["data"]["app_id"]
+    view_id = "b" * 32
+    original = {"title": "Old", "html": "<p>Old</p>"}
+    record = {
+        "id": view_id,
+        "module": "workbench",
+        "name": "app",
+        "version": 1,
+        "platform_id": "webchat",
+        "history_platform_id": "webchat",
+        "session_id": "session",
+        "owner": "user",
+        "message_id": "42",
+        "data": original,
+    }
+    monkeypatch.setattr(view_store, "get", lambda _: record)
+    metadata = SimpleNamespace(name="haulbot_workbench", reserved=True, star_cls=plugin)
+    monkeypatch.setattr(
+        chat_service,
+        "resolve_view",
+        lambda *_: (metadata, SimpleNamespace(name="app"), None),
+    )
+    calls = [
+        {
+            "name": "workbench_preview_app",
+            "args": {"app_id": app_id, "html": original["html"]},
+        },
+        {
+            "name": "workbench_save_app",
+            "args": {"app_id": app_id, "html": "<p>Different</p>"},
+        },
+        {
+            "name": "workbench_save_app",
+            "args": {"app_id": app_id, "html": "<p>Changed again</p>"},
+        },
+    ]
+    parts = [{"type": "view", "id": view_id}]
+    message = SimpleNamespace(
+        is_active=True,
+        platform_id="webchat",
+        user_id="session",
+        sender_id="bot",
+        content={"type": "bot", "message": parts},
+    )
+    session = SimpleNamespace(
+        creator="user", session_id="session", platform_id="webchat", is_group=False
+    )
+    service = object.__new__(chat_service.ChatService)
+    service.db = SimpleNamespace(
+        get_platform_session_by_id=AsyncMock(return_value=session),
+        get_platform_message_history_by_id=AsyncMock(return_value=message),
+    )
+    service.core_lifecycle = SimpleNamespace(
+        plugin_manager=SimpleNamespace(
+            context=SimpleNamespace(get_config=lambda **_: {})
+        )
+    )
+
+    async def load():
+        snapshot, *_ = await service.get_chat_view("user", view_id)
+        return snapshot["data"]
+
+    assert await load() == original
+    parts.extend({"type": "tool_call", "tool_calls": [call]} for call in calls)
+    assert await load() == {**original, "app_id": app_id, "change_id": view_id}
+    assert "app_id" not in record["data"]
+    with pytest.raises(ViewError):
+        await service.get_chat_view("other", view_id)
+    calls[-1]["args"]["app_id"] = "a" * 32
+    assert await load() == original
+    calls[-1]["args"]["app_id"] = app_id
+    calls[-1]["result"] = json.dumps({"app_id": "a" * 32})
+    assert await load() == original
+    calls[-1].pop("result")
+    parts.append({"type": "view", "id": "a" * 32})
+    assert await load() == original
+    parts.pop()
+    calls[0]["result"] = json.dumps({"instance_id": "a" * 32})
+    assert await load() == original
+    calls[0]["result"] = json.dumps({"instance_id": view_id})
+    assert (await load())["app_id"] == app_id
+    plugin.store.delete(app_id)
+    assert await load() == original
 
 
 QUERY = """import json, haulbot_app
@@ -1389,6 +1502,39 @@ print(json.dumps([dict(zip(table["fields"], row, strict=True)) for row in table[
     assert SESSION_REQUIRED in revoked["data"]["error"]
     assert worker.request.await_count == 2
     assert not plugin.runner._calls
+
+
+@pytest.mark.asyncio
+async def test_local_refresh_distinguishes_no_new_data_from_empty_list(plugin):
+    view = await plugin.workbench_save_app(
+        event(True),
+        name="Local",
+        html="<output></output>",
+        scripts={"read.py": "print('[1]')"},
+        buttons=[{"id": "read", "script": "read.py"}],
+    )
+    app_id = view["data"]["app_id"]
+    records = []
+    for source, output, added in (
+        ("print('[1]')", [1], True),
+        ("pass", None, False),
+        ("print('[]')", [], True),
+        ("import haulbot_app\nhaulbot_app.append_data(None)", None, True),
+        ("raise ValueError('local failure')", None, False),
+        ("print('recovered')", "recovered", True),
+    ):
+        await plugin.workbench_save_app(
+            event(True), app_id=app_id, scripts={"read.py": source}
+        )
+        result = await plugin.press_button(app_id, "read", {}, confirmed=False)
+        if source.startswith("raise"):
+            assert not result["ok"] and "local failure" in result["error"]
+        else:
+            assert result["ok"] and result["has_new_data"] is added
+            assert result["output"] == output
+        if added:
+            records.append(output)
+        assert [item["value"] for item in result["data"]] == records
 
 
 @pytest.mark.asyncio

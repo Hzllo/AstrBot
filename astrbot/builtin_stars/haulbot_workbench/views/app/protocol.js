@@ -59,6 +59,7 @@ export function parseButtonResult(result) {
   return {
     ok: result.ok,
     output: result.output ?? null,
+    has_new_data: result.has_new_data ?? (result.output != null),
     error: String(result.error || ""),
     data: Array.isArray(result.data) ? result.data : [],
   };

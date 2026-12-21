@@ -440,9 +440,15 @@ async function runButton(message) {
     }
     throw error;
   }
-  if (pageGeneration === generation) reply({ type: "data", data: result.data });
   if (!result.ok) throw new Error(result.error || "脚本执行失败。");
-  if (pageGeneration === generation) show("info", `${button.label}已完成`);
+  if (pageGeneration === generation) {
+    if (result.has_new_data === false) {
+      show("info", "本次没有新数据");
+    } else {
+      reply({ type: "data", data: result.data });
+      show("info", `${button.label}已完成`);
+    }
+  }
   return result.output;
 }
 
@@ -495,7 +501,11 @@ save.onclick = async () => {
   saveState.textContent = "保存中…";
   try {
     const result = await bridge.apiPost(`apps/${page.id}/save`, page.draft || {});
-    if (!result?.saved) throw new Error("保存失败。");
+    if (result?.unchanged === true) {
+      if (app === page) saveState.textContent = "没有需要保存的改动";
+      return;
+    }
+    if (result?.saved !== true) throw new Error("保存失败。");
     if (app === page) {
       page.draft = null;
       saveState.textContent = "已保存";
@@ -527,7 +537,8 @@ async function load(appId, change = {}, sessionId) {
     }
     selection.hidden = app.buttons.length < 2;
     execute.hidden = !app.buttons.length;
-    show(change.ok === false ? "error" : "info", change.error || (change.ok ? "运行完成" : ""));
+    const status = change.has_new_data === false ? "本次没有新数据" : "运行完成";
+    show(change.ok === false ? "error" : "info", change.error || (change.ok ? status : ""));
     render(result.html, result.data, hostTheme());
   } catch (error) {
     if (sequence === loadSequence) show("error", error.message || "应用加载失败。");

@@ -770,6 +770,25 @@ class ChatService:
             raise ViewError(
                 "FORBIDDEN", "This plugin is unavailable in this conversation."
             )
+        if (
+            record["message_id"]
+            and plugin.name == "haulbot_workbench"
+            and plugin.reserved
+            and spec.name == "app"
+            and message.sender_id == "bot"
+            and message.content.get("type") == "bot"
+            and "app_id" not in record["data"]
+            and "html" in record["data"]
+        ):
+            # Only the bundled workbench may resolve its legacy card from this authorized reply.
+            app_id = await asyncio.to_thread(
+                plugin.star_cls.legacy_app_id, view_id, message.content["message"]
+            )
+            if app_id:
+                record = {
+                    **record,
+                    "data": {**record["data"], "app_id": app_id, "change_id": view_id},
+                }
         return record, plugin, spec, entry
 
     def __init__(

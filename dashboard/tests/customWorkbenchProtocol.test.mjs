@@ -233,6 +233,30 @@ function actionUnit(savedApp, post, confirm = async () => true) {
   return context;
 }
 
+test("a successful silent run does not republish history, empty arrays and explicit appends do", async () => {
+  const history = [{ value: [1] }];
+  const responses = [
+    { ok: true, output: null, has_new_data: false, data: history },
+    { ok: true, output: [], has_new_data: true, data: [...history, { value: [] }] },
+    { ok: true, output: null, has_new_data: true, data: [...history, { value: null }] },
+    { ok: false, error: "failed", data: history },
+    { ok: true, output: "recovered", has_new_data: true, data: [...history, { value: "recovered" }] },
+  ];
+  const action = actionUnit({ id: "local", buttons: [{ id: "read", label: "刷新" }] }, async () => responses.shift());
+  const updates = [], notices = [];
+  action.reply = message => updates.push(message.data.at(-1).value);
+  action.show = (_, text) => notices.push(text);
+  const run = () => action.runButton({ button: "read" });
+  assert.equal(await run(), null);
+  assert.equal(notices.at(-1), "本次没有新数据");
+  assert.deepEqual(updates, []);
+  await run();
+  await run();
+  await assert.rejects(run(), /failed/);
+  await run();
+  assert.deepEqual(updates, [[], null, "recovered"]);
+});
+
 test("1120 read failures allow reuse despite page-supplied write or confirmation flags", async () => {
   let posts = 0;
   const action = actionUnit({ id: "D", buttons: [{ id: "read", write: false }] }, async (_endpoint, body) => {
@@ -1012,6 +1036,20 @@ test("the card saves once and a failed refresh can rerun without a second save",
   assert.equal(shell.nodes.get("notice").textContent, "Refresh已完成");
   assert.deepEqual(shell.api.map(item => typeof item === "string" ? item : item[0]),
     ["apps/id/current", "apps/id/save", "apps/id/actions", "apps/id/actions"]);
+});
+
+test("a rejected draft and an unchanged save never notify the host of a save", async () => {
+  for (const draft of [true, false]) {
+    const shell = await workbenchShell({ instance: "id", sessionId: "A", workbenchChange: {
+      app_id: "id", current: draft, change_id: "first", draft_id: "stale",
+    } }, { app: { buttons: [] }, html: "<p>Local</p>", draft }, () => {
+      if (draft) throw new Error("当前草稿已失效，未保存。");
+      return { saved: false, unchanged: true };
+    });
+    await shell.nodes.get("save").onclick();
+    assert.equal(shell.nodes.get("save-state").textContent, draft ? "当前草稿已失效，未保存。" : "没有需要保存的改动");
+    assert.deepEqual(shell.actions, []);
+  }
 });
 
 test("the same app in another chat runs without the previous draft", async () => {
