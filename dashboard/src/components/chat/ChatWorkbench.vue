@@ -142,9 +142,10 @@
           :plugin-id="tab.page.plugin_name"
           :view-name="tab.page.name"
           :instance="tab.page.instance || ''"
+          :workbench-change="tab.workbenchChange"
           target="chat_workbench_with_launcher"
           :session-id="sessionId"
-          @metadata="Object.assign(tab.page, $event)"
+          @metadata="!isCustomApp(tab) && Object.assign(tab.page, $event)"
         />
         <PluginViewCard
           v-else
@@ -175,11 +176,15 @@ import { useI18n, useModuleI18n } from "@/i18n/composables";
 import { resolvePluginViewText } from "@/utils/pluginI18n";
 import type { WorkbenchTab, WorkbenchView } from "@/utils/chatViews";
 import { fetchWithAuth } from "@/api/http";
+import { workbenchSaveCount } from "@/composables/useCustomWorkbenchApps";
 import WorkbenchLauncher from "./WorkbenchLauncher.vue";
 import PluginViewFrame from "@/components/plugins/PluginViewFrame.vue";
 import PluginViewCard from "./message_list_comps/PluginViewCard.vue";
 
 const { locale } = useI18n();
+function isCustomApp(tab: WorkbenchTab) {
+  return tab.page?.plugin_name === "haulbot_workbench" && tab.page.name === "app" && tab.page.instance;
+}
 function tabTitle(tab: WorkbenchTab) {
   if (!tab.page && tab.part.title) return String(tab.part.title);
   const metadata = tab.page || tab.part.view_metadata || {
@@ -292,6 +297,7 @@ async function loadViews() {
     if (request === viewsRequest) viewsLoading.value = false;
   }
 }
+watch(workbenchSaveCount, loadViews);
 watch(
   () => props.open,
   (open) => {

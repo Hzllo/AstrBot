@@ -338,6 +338,11 @@ test("saved app hosts send instance without view and unwrap API responses only o
   assert.equal(messages[0].context.instance, "saved-app");
   assert.equal(messages[0].context.pageName, "app");
   assert.equal(Object.hasOwn(messages[0].context, "view"), false);
+  assert.equal(Object.hasOwn(messages[0].context, "workbenchChange"), false);
+  context.props.workbenchChange = { app_id: "saved-app", change_id: "edit", current: true };
+  vm.runInContext("sendIframeContext()", context);
+  assert.deepEqual(messages[1].context.workbenchChange, context.props.workbenchChange);
+  assert.equal(Object.hasOwn(messages[1].context, "view"), false);
   for (const action of ["api:get", "api:post"]) {
     context.request = { requestId: action, action, endpoint: "apps/saved-app", body: { confirmed: true } };
     await vm.runInContext("handleBridgeRequest(request)", context);
@@ -348,6 +353,44 @@ test("saved app hosts send instance without view and unwrap API responses only o
   assert.equal(calls[1][2], context.request.body);
 });
 
+
+test("saved notifications are scoped to the connected built-in frame, current token and app", async () => {
+  const host = await readFile(new URL("../src/components/plugins/PluginViewFrame.vue", import.meta.url), "utf8");
+  const frame = { contentWindow: {}, isConnected: true };
+  let saves = 0;
+  const env = vm.createContext({
+    BRIDGE_CHANNEL: "astrbot-plugin-page", BRIDGE_TARGET_ORIGIN: "https://host.test",
+    iframeMessageOrigin: "null", getIframeWindow: () => frame.contentWindow, iframeRef: { value: frame },
+    loading: { value: false }, errorMessage: { value: "" }, workbenchLinks: { token: "active" },
+    pluginName: { value: "haulbot_workbench" }, plugin: { value: { name: "haulbot_workbench" } },
+    pageName: { value: "app" }, page: { value: { name: "app" } },
+    props: { target: "chat_workbench_with_launcher", instance: "a" },
+    notifyWorkbenchSaved: () => saves++,
+  });
+  const receive = vm.runInContext(host.slice(host.indexOf("const handleWindowMessage ="),
+    host.indexOf("const handleIframeLoad =")) + "\nhandleWindowMessage", env);
+  const send = (fields = {}, event = {}) => receive({
+    source: frame.contentWindow, origin: "null", ...event,
+    data: { channel: "astrbot-plugin-page", kind: "workbench:saved", app_id: "a", token: "active", ...fields },
+  });
+  send({}, { source: {} });
+  send({}, { origin: "https://foreign.test" });
+  send({}, { origin: env.BRIDGE_TARGET_ORIGIN });
+  send({ channel: "other" });
+  send({ app_id: "b" });
+  send({ token: "previous" });
+  frame.isConnected = false;
+  send();
+  frame.isConnected = true;
+  env.plugin.value.name = "other";
+  send();
+  env.plugin.value.name = "haulbot_workbench";
+  env.workbenchLinks.token = "rotated";
+  send();
+  assert.equal(saves, 0);
+  send({ token: "rotated" });
+  assert.equal(saves, 1);
+});
 
 test("with-launcher views use actions only when opened with a message snapshot", async () => {
   const message = setupBridge("chat_workbench_with_launcher");

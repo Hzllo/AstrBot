@@ -7,6 +7,25 @@ import {
 
 import { chatPreferences, type WorkbenchLayout } from "@/utils/chatPreferences";
 import { getStoredDashboardUsername } from "@/utils/chatConfigBinding";
+import { fetchWithAuth } from "@/api/http";
+import { notifyWorkbenchSaved } from "@/composables/useCustomWorkbenchApps";
+
+// Chat messages omit the plugin owner. Only the authenticated snapshot can
+// identify a launcher app and supply its transient change to the resident page.
+async function getAppChange(id: string): Promise<WorkbenchTab["workbenchChange"]> {
+  try {
+    const response = await fetchWithAuth(`/api/v1/chat/views/${encodeURIComponent(id)}`);
+    if (!response.ok) return;
+    const { data: view } = await response.json();
+    if (view?.context?.pluginName === "haulbot_workbench" &&
+        view.name === "app" && view.target === "chat_workbench_with_launcher" &&
+        view.id === id && view.data?.app_id === id &&
+        typeof view.data.change_id === "string" && view.data.change_id)
+      return view.data;
+  } catch {
+    // Fall back to the ordinary card and its existing error display.
+  }
+}
 
 function workbenchPageId(
   page: Pick<WorkbenchView, "plugin_name" | "name" | "instance">,
@@ -144,18 +163,24 @@ export function useChatWorkbench(
   );
   const state = computed(() => sessions[sessionId.value]);
 
-  function openPage(page?: WorkbenchView) {
-    const current = (sessions[sessionId.value] ||= {
+  function currentSession() {
+    sessions[sessionId.value] ||= {
       tabs: [],
       activeId: "",
       open: false,
       seen: new Set(),
-    });
+    };
+    return sessions[sessionId.value];
+  }
+
+  function openPage(page?: WorkbenchView, workbenchChange?: WorkbenchTab["workbenchChange"]) {
+    const current = currentSession();
     const id = page ? workbenchPageId(page) : "workbench:new";
     if (!current.tabs.some((tab) => String(tab.part.id) === id)) {
       const tab: WorkbenchTab = {
         part: { type: "view", id, title: page?.title || "" },
         page,
+        workbenchChange,
         launcher: !page,
       };
       const launcherIndex = current.tabs.findIndex((tab) => tab.launcher);
@@ -167,16 +192,53 @@ export function useChatWorkbench(
     current.open = true;
   }
 
+  const lastChanges = new Map<string, string>();
   provide(workbenchKey, {
-    open(part, action, automatic) {
+    async open(part, action, automatic) {
       if (!sessionId.value) return;
-      const current = (sessions[sessionId.value] ||= {
-        tabs: [],
-        activeId: "",
-        open: false,
-        seen: new Set(),
-      });
+      const current = currentSession();
       const id = String(part.id);
+      if (part.name === "app" && part.target === "chat_workbench_with_launcher" &&
+          (automatic !== "history" || part.workbenchLive || current.tabs.some(tab => tab.part.id === id))) {
+        const active = current.activeId;
+        const wasOpen = current.open;
+        const change = await getAppChange(id);
+        if (current !== state.value || owner !== getStoredDashboardUsername()) return;
+        if (change) {
+          const page = {
+            plugin_name: "haulbot_workbench", name: "app", instance: id,
+            title: String(part.title || ""), display_name: "", description: "",
+          };
+          const pageId = workbenchPageId(page);
+          let tab = current.tabs.find(item => item.part.id === pageId);
+          // Older layouts stored the raw card id instead of the launcher id.
+          const card = current.tabs.find(item => item.part.id === id && !item.page);
+          if (card) {
+            if (tab) current.tabs.splice(current.tabs.indexOf(card), 1);
+            else {
+              card.part = { type: "view", id: pageId, title: page.title };
+              card.page = page;
+              tab = card;
+            }
+            if (current.activeId === id) current.activeId = pageId;
+          }
+          const seen = current.seen.has(id);
+          current.seen.add(id);
+          const live = automatic === "live" || (automatic === "history" && part.workbenchLive === true);
+          if (live && lastChanges.get(id) !== change.change_id) {
+            lastChanges.set(id, change.change_id);
+            if (change.saved) notifyWorkbenchSaved();
+            if (tab?.page) {
+              tab.workbenchChange = change;
+              tab.part.title = tab.page.title = page.title;
+            }
+          }
+          if (automatic === "history" || (automatic && (seen || tab)) ||
+              (!card && active !== current.activeId) || wasOpen !== current.open) return;
+          openPage(page, live ? change : undefined);
+          return;
+        }
+      }
       const existing = current.tabs.find((tab) => String(tab.part.id) === id);
       if (existing) {
         existing.part = part;

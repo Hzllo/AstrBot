@@ -93,7 +93,7 @@ test("workbench cards are visible only while their panel and tab are active", as
   }
 });
 
-function setup(storage = new Map(), username = "alice") {
+function setup(storage = new Map(), username = "alice", api = {}) {
   const scope = effectScope();
   const source = readFileSync(
     new URL("../src/composables/useChatWorkbench.ts", import.meta.url),
@@ -107,6 +107,7 @@ function setup(storage = new Map(), username = "alice") {
   );
   let host;
   const context = vm.createContext({
+    ...api,
     exports: {},
     computed,
     reactive,
@@ -152,6 +153,102 @@ function setup(storage = new Map(), username = "alice") {
     stop: () => scope.stop(),
   };
 }
+
+const appPage = { plugin_name: "haulbot_workbench", name: "app", title: "Orders", instance: "orders" };
+const appCard = { type: "view", name: "app", id: "orders", title: "Orders", target: "chat_workbench_with_launcher" };
+function appSnapshot(change, pluginName = appPage.plugin_name) {
+  return { ok: true, json: async () => ({ data: {
+    ...appCard, context: { pluginName }, data: { app_id: appCard.id, ...change },
+  } }) };
+}
+
+test("launcher and verified live cards share a tab without stealing focus or replaying edits on reopen", async t => {
+  let saves = 0;
+  let change = { change_id: "edit", current: true };
+  const app = setup(undefined, undefined, {
+    fetchWithAuth: async url => {
+      assert.equal(url, "/api/v1/chat/views/orders");
+      return appSnapshot(change);
+    },
+    notifyWorkbenchSaved: () => saves++,
+  });
+  t.after(app.stop);
+  app.openPage({ ...appPage });
+  const tab = app.state.value.tabs[0];
+  app.openPage({ plugin_name: "demo", name: "app", instance: "orders" });
+  app.state.value.open = false;
+  await app.host.open(appCard, undefined, "live");
+  assert.equal(app.state.value.activeId, "page:demo:app:orders");
+  assert.equal(app.state.value.open, false);
+  assert.equal(tab.workbenchChange.current, true);
+  const first = tab.workbenchChange;
+  await app.host.open(appCard, undefined, "live");
+  assert.equal(tab.workbenchChange, first);
+  change = { change_id: "saved-edit", saved: true };
+  const update = { ...appCard, workbenchLive: true, title: "New orders" };
+  await app.host.open(update, undefined, "history");
+  await app.host.open(update, undefined, "history");
+  assert.equal(saves, 1);
+  assert.equal(tab.workbenchChange.change_id, "saved-edit");
+  assert.equal(tab.page.title, "New orders");
+  await app.host.open(appCard);
+  assert.equal(app.state.value.tabs.length, 2);
+  assert.equal(app.state.value.activeId, tab.part.id);
+  assert.equal(app.state.value.open, true);
+  await nextTick();
+  assert.ok(!app.storage.get("alice").includes("saved-edit"));
+  app.closeTab(tab.part.id);
+  await app.host.open(update, undefined, "live");
+  assert.equal(app.state.value.tabs.length, 1);
+  await app.host.open(update);
+  app.openPage(appPage);
+  assert.equal(app.state.value.tabs.length, 2);
+  assert.equal(app.state.value.tabs[1].workbenchChange, undefined);
+});
+
+test("a new live app opens once and restores as a saved page without its change", async t => {
+  const app = setup(undefined, undefined, {
+    fetchWithAuth: async () => appSnapshot({ change_id: "draft", current: true }),
+  });
+  t.after(app.stop);
+  await app.host.open(appCard, undefined, "live");
+  assert.equal(app.state.value.tabs[0].workbenchChange.current, true);
+  app.openPage(appPage);
+  assert.equal(app.state.value.tabs.length, 1);
+  await nextTick();
+  const restored = setup(app.storage);
+  t.after(restored.stop);
+  await restored.host.open(appCard, undefined, "history");
+  assert.equal(restored.state.value.tabs[0].page.instance, appCard.id);
+  assert.equal(restored.state.value.tabs[0].workbenchChange, undefined);
+});
+
+test("a delayed card snapshot cannot open a tab in a different session", async t => {
+  let resolve;
+  const app = setup(undefined, undefined, {
+    fetchWithAuth: () => new Promise(done => { resolve = done; }),
+  });
+  t.after(app.stop);
+  const opening = app.host.open(appCard);
+  app.session.value = "two";
+  resolve(appSnapshot({ change_id: "stale" }));
+  await opening;
+  assert.equal(app.state.value, undefined);
+  app.session.value = "one";
+  assert.equal(app.state.value.tabs.length, 0);
+});
+
+test("unrelated or mismatched snapshots keep the ordinary card and action handler", async t => {
+  for (const snapshot of [appSnapshot({ change_id: "a" }, "other"),
+    appSnapshot({ app_id: "wrong", change_id: "b" }), { ok: false }]) {
+    const app = setup(undefined, undefined, { fetchWithAuth: async () => snapshot });
+    t.after(app.stop);
+    const action = () => {};
+    await app.host.open(appCard, action);
+    assert.equal(app.state.value.tabs[0].action, action);
+    assert.equal(app.state.value.tabs[0].page, undefined);
+  }
+});
 
 test("workbench tabs stay in their session and closed tabs do not reopen on message remount", () => {
   const { state, closeTab, openPage, session, host, stop } = setup();

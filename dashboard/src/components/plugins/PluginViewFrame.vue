@@ -7,6 +7,7 @@ import { fetchWithAuth } from "@/api/http";
 import { useModuleI18n } from "@/i18n/composables";
 import { usePluginI18n } from "@/utils/pluginI18n";
 import { createWorkbenchLinkHandler } from "@/utils/customWorkbenchLinks";
+import { notifyWorkbenchSaved } from "@/composables/useCustomWorkbenchApps";
 
 import { workbenchChatKey } from "@/utils/chatViews";
 
@@ -20,6 +21,7 @@ const props = defineProps({
   sessionId: { type: String, default: "" },
   // Saved item this view shows, for views opened once per item.
   instance: { type: String, default: "" },
+  workbenchChange: { type: Object, default: null },
 });
 const emit = defineEmits(["metadata"]);
 const { tm } = useModuleI18n("features/extension");
@@ -387,6 +389,7 @@ const sendIframeContext = () => {
       target: props.target,
       sessionId: props.sessionId || null,
       instance: props.instance || null,
+      ...(props.workbenchChange ? { workbenchChange: toPostMessageData(props.workbenchChange) } : {}),
       workbenchLinkToken: workbenchLinks.token,
       isDark: theme.global.current.value.dark,
       themeColors: { ...theme.global.current.value.colors },
@@ -566,6 +569,16 @@ const handleWindowMessage = (event) => {
     return;
   }
 
+  if (message.kind === "workbench:saved") {
+    if (!loading.value && !errorMessage.value && iframeRef.value?.isConnected &&
+        props.target === "chat_workbench_with_launcher" &&
+        pluginName.value === "haulbot_workbench" && plugin.value?.name === pluginName.value &&
+        pageName.value === "app" && page.value?.name === pageName.value &&
+        props.instance && message.app_id === props.instance && message.token === workbenchLinks.token)
+      notifyWorkbenchSaved();
+    return;
+  }
+
   if (message.kind === "workbench:open-link") {
     if (!loading.value && !errorMessage.value && plugin.value && page.value)
       void workbenchLinks.open(event, iframeRef.value, {
@@ -672,6 +685,7 @@ onBeforeUnmount(() => {
 
 watch([pluginName, pageName], loadPluginView, { immediate: true });
 watch(() => props.sessionId, sendIframeContext);
+watch(() => props.workbenchChange, sendIframeContext);
 watch(() => props.instance, () => {
   workbenchLinks = createWorkbenchLinkHandler();
   sendIframeContext();

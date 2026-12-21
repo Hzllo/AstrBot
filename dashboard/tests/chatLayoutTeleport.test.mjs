@@ -78,6 +78,8 @@ async function mountChatLayout(t, initialPath, mobile = false, messages = []) {
   const { useChatWorkbench } = evaluate(source('composables/useChatWorkbench.ts'), {
     vue: runtime,
     '@/utils/chatViews': { workbenchKey: Symbol('unit-workbench') },
+    '@/api/http': {},
+    '@/composables/useCustomWorkbenchApps': {},
     '@/utils/chatPreferences': { chatPreferences: update => { update?.(preferences); return preferences; } },
     '@/utils/chatConfigBinding': { getStoredDashboardUsername: () => 'unit-user' },
   });
@@ -95,6 +97,7 @@ async function mountChatLayout(t, initialPath, mobile = false, messages = []) {
     },
     '@/utils/pluginI18n': { resolvePluginViewText: (_i18n, _locale, metadata) => metadata.title || metadata.name },
     '@/api/http': { fetchWithAuth: async () => ({ ok: true, json: async () => ({ data: [] }) }) },
+    '@/composables/useCustomWorkbenchApps': { workbenchSaveCount: vue.ref(0) },
     './WorkbenchLauncher.vue': { default: emptyView },
     '@/components/plugins/PluginViewFrame.vue': { default: emptyView },
     './message_list_comps/PluginViewCard.vue': { default: emptyView },

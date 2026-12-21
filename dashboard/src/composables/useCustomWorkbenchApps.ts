@@ -11,6 +11,12 @@ export interface CustomWorkbenchApp {
 const PLUGIN = "haulbot_workbench";
 // Shared by the sidebar and the workbench page so renames show everywhere.
 const apps = ref<CustomWorkbenchApp[]>([]);
+export const workbenchSaveCount = ref(0);
+
+export function notifyWorkbenchSaved() {
+  workbenchSaveCount.value++;
+  void refreshCustomWorkbenchApps();
+}
 
 export async function refreshCustomWorkbenchApps() {
   try {
