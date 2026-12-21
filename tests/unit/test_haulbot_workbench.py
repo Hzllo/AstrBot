@@ -418,14 +418,16 @@ async def test_script_output_is_capped_while_reading(plugin, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_api_accepts_only_the_login_session(plugin):
+async def test_dashboard_api_accepts_only_the_login_session(plugin, monkeypatch):
+    from urllib.parse import urlencode
+
     from starlette.requests import Request
 
     from astrbot.api.web import PluginRequest, bind_request_context
 
     app_id = json.loads(await save(plugin))["app_id"]
 
-    async def call(handler, via, username, body=b"{}", **params):
+    async def call(handler, via, username, body=b"{}", query=b"", **params):
         async def receive():
             return {"type": "http.request", "body": body}
 
@@ -436,7 +438,7 @@ async def test_dashboard_api_accepts_only_the_login_session(plugin):
                     "method": "POST",
                     "path": "/haulbot_workbench/apps",
                     "headers": [(b"content-type", b"application/json")],
-                    "query_string": b"",
+                    "query_string": query,
                 },
                 receive,
             ),
@@ -472,18 +474,40 @@ async def test_dashboard_api_accepts_only_the_login_session(plugin):
     )
     new_id = view["data"]["app_id"]
 
-    async def invoke(handler, body=b"{}"):
-        response = await call(handler, "jwt", "haulbot", body=body, app_id=new_id)
+    monkeypatch.setattr(
+        "astrbot.dashboard.api.chat._feishu_turn", AsyncMock(return_value=None)
+    )
+
+    async def invoke(handler, session="session", **fields):
+        params = {"session_id": session, "draft_id": view["data"]["draft_id"]}
+        if not session:
+            params = {}
+        response = await call(
+            handler,
+            "jwt",
+            "user",
+            body=json.dumps({**params, **fields}).encode(),
+            query=urlencode(params).encode(),
+            app_id=new_id,
+        )
         assert response.status_code == 200
         return json.loads(response.body)["data"]
 
     draft = await invoke(plugin.get_current)
     (button,) = draft["app"]["buttons"]
     assert draft["draft"] and not button["write"]
-    assert (await plugin.press_button(new_id, button["id"], {}, confirmed=False))["ok"]
-    assert (await invoke(plugin.save_current, b'{"current":true}'))["saved"]
-    await plugin.workbench_preview_app(event(True), app_id=new_id, html="<p>B</p>")
-    await invoke(plugin.save_current, b'{"current":false}')
+    assert (await invoke(plugin.run_action, button=button["id"]))["ok"]
+    assert (await invoke(plugin.save_current))["saved"]
+    view = await plugin.workbench_preview_app(
+        event(True), app_id=new_id, html="<p>B</p>", scripts={"r.py": "print(8)"}
+    )
+    assert (await invoke(plugin.run_action, button=button["id"]))["output"] == 8
+    assert (await invoke(plugin.get_current, "other"))["html"] == "<p>A</p>"
+    result = await invoke(plugin.run_action, "other", button=button["id"])
+    assert result["output"] == {"orders": 12}
+    assert [r["value"] for r in result["data"]] == [{"orders": 12}] * 2
+    await invoke(plugin.save_current, "other")
+    await invoke(plugin.save_current, None)
     saved = await invoke(plugin.get_app)
     assert saved["html"] == "<p>A</p>" and saved["data"][0]["value"] == {"orders": 12}
     assert (await invoke(plugin.get_current))["html"] == "<p>B</p>"
@@ -1377,7 +1401,8 @@ async def test_unsaved_run_then_save_and_reopen_in_place(plugin):
         buttons=[{"id": "refresh", "script": "r.py"}],
     )
     app_id = view["data"]["app_id"]
-    result = await plugin.press_button(app_id, "refresh", {}, confirmed=False)
+    run = await plugin.workbench_run_app_script(event(True), app_id, "r.py")
+    result = json.loads(run["text"])
     assert result["output"] == {"orders": 12}
     assert plugin.store.all() == []
     saved = await plugin.workbench_save_app(event(True), app_id=app_id, html="<p>B</p>")
@@ -1391,13 +1416,24 @@ async def test_unsaved_run_then_save_and_reopen_in_place(plugin):
     )
     reopened = AppStore(plugin.store.root)
     assert reopened.html(app_id) == "<p>B</p>"
-    assert reopened.read_data(app_id) == result["data"]
+    assert [r["value"] for r in reopened.read_data(app_id)] == [result["output"]]
     await plugin.workbench_preview_app(
         event(True), app_id=app_id, scripts={"r.py": "print('[]')"}
     )
     run = await plugin.workbench_run_app_script(event(True), app_id, "r.py")
     assert json.loads(run["text"])["output"] == []
-    assert reopened.read_data(app_id) == result["data"]
+    assert [r["value"] for r in reopened.read_data(app_id)] == [result["output"]]
+    other_copy = json.loads(await plugin.workbench_list_apps(other, app_id))
+    assert other_copy["scripts"] == {"r.py": REPORT}
+    other_run = await plugin.workbench_run_app_script(other, app_id, "r.py")
+    assert json.loads(other_run["text"])["output"] == {"orders": 12}
+    assert not other_run["data"]["current"]
+    await plugin.workbench_save_app(other, app_id=app_id)
+    assert reopened.current(app_id).sources == {"r.py": REPORT}
+    assert [r["value"] for r in reopened.read_data(app_id)] == [result["output"]] * 2
+    assert json.loads(await plugin.workbench_list_apps(event(True), app_id))[
+        "scripts"
+    ] == {"r.py": "print('[]')"}
     assert reopened.current(app_id).sources == {"r.py": REPORT}
     await plugin.workbench_save_app(event(True), app_id=app_id)
     assert reopened.read_data(app_id)[-1]["value"] == []
@@ -1484,7 +1520,13 @@ async def test_declared_saved_action_keeps_json_tool_output_and_persisted_record
             return_value=SimpleNamespace(
                 isError=False,
                 structuredContent=expected if source_kind == "mcp_structured" else None,
-                content=[SimpleNamespace(text=json.dumps(expected))],
+                content=[
+                    SimpleNamespace(
+                        text="chat text"
+                        if source_kind == "mcp_structured"
+                        else json.dumps(expected)
+                    )
+                ],
             )
         )
         tool = SimpleNamespace(mcp_client=object(), call=handler)
@@ -1520,3 +1562,17 @@ print(json.dumps(value))
     assert reopened.get(app_id)["buttons"][0]["id"] == "read"
     assert reopened.read_data(app_id) == result["data"]
     handler.assert_awaited_once()
+    if source_kind == "mcp_structured":
+        await plugin.workbench_save_app(
+            event(True),
+            app_id=app_id,
+            scripts={"read.py": script.replace("call_json", "call_tool")},
+        )
+        raw = await plugin.press_button(app_id, "read", {}, confirmed=False)
+        assert raw["output"] == "chat text"
+        handler.return_value.isError = True
+        failed = await plugin.press_button(app_id, "read", {}, confirmed=False)
+        assert not failed["ok"] and "chat text" in failed["error"]
+        handler.return_value = SimpleNamespace(structuredContent=expected)
+        structured_only = await plugin.press_button(app_id, "read", {}, confirmed=False)
+        assert structured_only["output"] == expected

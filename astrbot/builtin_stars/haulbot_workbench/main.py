@@ -15,7 +15,7 @@ from astrbot.core.workspace import API_KEY_USERNAME_PREFIX
 
 from .flow import FlowRunner, digest
 from .runner import AppRunner
-from .store import MAX_HTML, AppError, AppStore, Draft, normalize_manifest
+from .store import MAX_HTML, AppError, AppStore, ChatScope, Draft, normalize_manifest
 
 PLUGIN = "haulbot_workbench"
 LOCAL_ONLY = "自定义工作台只能在本机用户聊天中创建和使用。"
@@ -38,6 +38,16 @@ def _page_buttons(manifest: dict) -> list[dict]:
         {"id": script, "label": script, "script": script, "write": False}
         for script in manifest["scripts"]
     ]
+
+
+def _chat_scope(event: AstrMessageEvent) -> ChatScope:
+    platform = event.get_platform_id()
+    return (
+        event.get_sender_id(),
+        event.get_extra("view_session_id", event.get_session_id()),
+        platform,
+        event.get_extra("view_history_platform_id", platform),
+    )
 
 
 class Main(star.Star):
@@ -93,26 +103,23 @@ class Main(star.Star):
 
     def _view(self, event: AstrMessageEvent, manifest: dict, **result) -> ViewResult:
         app_id = manifest["id"]
+        scope = _chat_scope(event)
+        draft = self.store.drafts.get((scope, app_id))
         data = {
             "app_id": app_id,
             "change_id": uuid4().hex,
-            "current": app_id in self.store.drafts,
+            "current": draft is not None,
+            "draft_id": draft.draft_id if draft else None,
             "saved": result.get("saved"),
             "ok": result.get("ok"),
             "error": result.get("error"),
         }
-        platform = event.get_platform_id()
-        scope = [
-            PLUGIN,
-            event.get_sender_id(),
-            platform,
-            event.get_extra("view_session_id", event.get_session_id()),
-            event.get_extra("view_history_platform_id", platform),
-            app_id,
-        ]
+        owner, session, platform, history = scope
         return event.view_result(
             name="app",
-            instance_id=digest(scope)[:32],
+            instance_id=digest([PLUGIN, owner, platform, session, history, app_id])[
+                :32
+            ],
             title=manifest["name"],
             data=data,
             text=json.dumps(
@@ -123,6 +130,7 @@ class Main(star.Star):
 
     async def _edit(
         self,
+        scope: ChatScope,
         app_id: str,
         name: str,
         html: str | None,
@@ -133,7 +141,9 @@ class Main(star.Star):
         workflows,
     ) -> Draft:
         previous = (
-            await asyncio.to_thread(self.store.current, app_id) if app_id else None
+            await asyncio.to_thread(self.store.current, app_id, scope)
+            if app_id
+            else None
         )
         old = previous.manifest if previous else {}
         app_id = app_id or uuid4().hex
@@ -173,8 +183,11 @@ class Main(star.Star):
                 for step in flow["steps"]
             }:
                 raise AppError("流程规则脚本不能作为定时任务运行。")
-        draft = Draft(manifest, html, sources, previous.records if previous else [])
-        self.store.drafts[app_id] = draft
+        draft = Draft(manifest, html, sources, scope=scope)
+        if previous and previous.scope:
+            draft.records = previous.records
+            draft.draft_id = previous.draft_id
+        self.store.drafts[scope, app_id] = draft
         return draft
 
     async def _save(self, draft: Draft) -> dict:
@@ -187,7 +200,7 @@ class Main(star.Star):
             draft.sources,
             app_id=app_id if "created_at" in manifest else None,
         )
-        self.store.drafts.pop(app_id, None)
+        self.store.drafts.pop((draft.scope, app_id), None)
         if draft.records:
             await asyncio.to_thread(self.store.append_records, app_id, draft.records)
         return await self._apply_schedule(record)
@@ -222,7 +235,15 @@ class Main(star.Star):
         try:
             async with self.store.lock:
                 draft = await self._edit(
-                    app_id, title, html, scripts, buttons, tools, schedule, workflows
+                    _chat_scope(event),
+                    app_id,
+                    title,
+                    html,
+                    scripts,
+                    buttons,
+                    tools,
+                    schedule,
+                    workflows,
                 )
             return self._view(event, draft.manifest, saved=False)
         except AppError as exc:
@@ -266,7 +287,15 @@ class Main(star.Star):
         try:
             async with self.store.lock:
                 draft = await self._edit(
-                    app_id, name, html, scripts, buttons, tools, schedule, workflows
+                    _chat_scope(event),
+                    app_id,
+                    name,
+                    html,
+                    scripts,
+                    buttons,
+                    tools,
+                    schedule,
+                    workflows,
                 )
                 record = await self._save(draft)
             return self._view(event, record, saved=True)
@@ -290,7 +319,7 @@ class Main(star.Star):
             arguments = _json_arg(args, {})
             if not isinstance(arguments, dict):
                 raise AppError("脚本参数需是对象。")
-            draft = self.store.drafts.get(app_id)
+            draft = self.store.drafts.get((_chat_scope(event), app_id))
             manifest = (
                 draft.manifest
                 if draft
@@ -320,7 +349,9 @@ class Main(star.Star):
             return LOCAL_ONLY
         if app_id:
             try:
-                current = await asyncio.to_thread(self.store.current, app_id)
+                current = await asyncio.to_thread(
+                    self.store.current, app_id, _chat_scope(event)
+                )
             except AppError as exc:
                 return str(exc)
             return json.dumps(
@@ -332,7 +363,14 @@ class Main(star.Star):
                 ensure_ascii=False,
             )
         apps = {app["id"]: app for app in await asyncio.to_thread(self.store.all)}
-        apps.update({key: draft.manifest for key, draft in self.store.drafts.items()})
+        scope = _chat_scope(event)
+        apps.update(
+            {
+                key: draft.manifest
+                for (owner, key), draft in self.store.drafts.items()
+                if owner == scope
+            }
+        )
         return json.dumps(list(apps.values()), ensure_ascii=False)
 
     # Schedule -------------------------------------------------------------
@@ -415,14 +453,28 @@ class Main(star.Star):
 
         return await self._respond(action)
 
+    def _page_draft(self, app_id: str, params) -> Draft | None:
+        draft_id = params.get("draft_id")
+        if not draft_id:
+            return None
+        for (scope, key), draft in self.store.drafts.items():
+            if (
+                key == app_id
+                and scope[:2] == (request.username, params.get("session_id"))
+                and draft.draft_id == draft_id
+            ):
+                return draft
+        return None
+
     async def get_current(self, app_id: str):
         async def action():
-            current = await asyncio.to_thread(self.store.current, app_id)
+            draft = self._page_draft(app_id, request.query)
+            current = draft or await asyncio.to_thread(self.store.current, app_id)
             return {
                 "app": {**current.manifest, "buttons": _page_buttons(current.manifest)},
                 "html": current.html,
                 "data": await asyncio.to_thread(self.store.history, app_id, current),
-                "draft": app_id in self.store.drafts,
+                "draft": draft is not None,
             }
 
         return await self._respond(action)
@@ -433,9 +485,7 @@ class Main(star.Star):
             if not isinstance(body, dict):
                 raise AppError("请求体需是 JSON 对象。")
             async with self.store.lock:
-                draft = (
-                    self.store.drafts.get(app_id) if body.get("current", True) else None
-                )
+                draft = self._page_draft(app_id, body)
                 if draft:
                     await self._save(draft)
                 else:
@@ -474,8 +524,20 @@ class Main(star.Star):
             from astrbot.dashboard.api.chat import _feishu_turn
 
             turn = await _feishu_turn(request._request, request.auth_via == "jwt")
+            draft = self._page_draft(app_id, body)
+            user = (
+                json.dumps([request.username, draft.draft_id])
+                if draft
+                else request.username
+            )
             if "run_id" in body or "cursor" in body:
-                if set(body) - {"run_id", "cursor", "confirm"}:
+                if set(body) - {
+                    "run_id",
+                    "cursor",
+                    "confirm",
+                    "draft_id",
+                    "session_id",
+                }:
                     raise AppError(
                         "续跑只能提交运行凭据和确认决定，不能替换动作或参数。"
                     )
@@ -483,24 +545,22 @@ class Main(star.Star):
                     app_id,
                     body.get("run_id"),
                     body.get("cursor"),
-                    request.username,
+                    user,
                     body.get("confirm"),
                     turn=turn,
                 )
                 return {
                     **result,
-                    "data": await asyncio.to_thread(
-                        self.store.history, app_id, self.store.drafts.get(app_id)
-                    ),
+                    "data": await asyncio.to_thread(self.store.history, app_id, draft),
                 }
             return await self.press_button(
                 app_id,
                 str(body.get("button") or ""),
                 body.get("args") or {},
                 confirmed=body.get("confirmed") is True,
-                user=request.username,
+                user=user,
                 turn=turn,
-                current=body.get("current") is True,
+                draft=draft,
             )
 
         return await self._respond(action)
@@ -513,7 +573,7 @@ class Main(star.Star):
         *,
         confirmed: bool,
         user: str = "local",
-        current: bool = True,
+        draft: Draft | None = None,
         turn=None,
     ) -> dict:
         """Run the script of a page button registered in the app's manifest.
@@ -522,7 +582,6 @@ class Main(star.Star):
             AppError: Unknown app or button, an app not saved from local chat, or
                 a write button pressed without confirmation.
         """
-        draft = self.store.drafts.get(app_id) if current else None
         manifest = (
             draft.manifest if draft else await asyncio.to_thread(self.store.get, app_id)
         )

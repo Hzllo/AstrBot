@@ -175,12 +175,17 @@ def normalize_manifest(
     }
 
 
+type ChatScope = tuple[str, str, str, str]
+
+
 @dataclass
 class Draft:
     manifest: dict
     html: str
     sources: dict[str, str]
     records: list[dict] = field(default_factory=list)
+    scope: ChatScope | None = None
+    draft_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
 class AppStore:
@@ -189,11 +194,11 @@ class AppStore:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.lock = asyncio.Lock()
-        self.drafts: dict[str, Draft] = {}
+        self.drafts: dict[tuple[ChatScope, str], Draft] = {}
 
-    def current(self, app_id: str) -> Draft:
-        if app_id in self.drafts:
-            return self.drafts[app_id]
+    def current(self, app_id: str, scope: ChatScope | None = None) -> Draft:
+        if scope and (scope, app_id) in self.drafts:
+            return self.drafts[scope, app_id]
         record = self.get(app_id)
         return Draft(
             record,
@@ -334,6 +339,8 @@ class AppStore:
 
     def delete(self, app_id: str) -> dict:
         record = self.get(app_id)
-        self.drafts.pop(app_id, None)
+        for key in list(self.drafts):
+            if key[1] == app_id:
+                del self.drafts[key]
         shutil.rmtree(self._dir(app_id))
         return record

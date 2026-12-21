@@ -83,7 +83,7 @@ def read_args():
 
 def call_json(name, **args):
     """Decode JSON text when present, preserving other tool results."""
-    value = call_tool(name, **args)
+    value = _post("/tool", {"name": name, "args": args, "structured": True})
     if isinstance(value, str):
         try:
             return json.loads(value)
@@ -168,6 +168,7 @@ async def call_tool(
     *,
     allow_write: bool = False,
     turn: _FeishuTurn | None = None,
+    structured: bool = False,
 ):
     """Run one HaulBot tool for an app script, if its manifest and run allow it.
 
@@ -196,13 +197,16 @@ async def call_tool(
         result = await tool.call(
             SimpleNamespace(tool_call_timeout=TOOL_TIMEOUT), **args
         )
-        content = "\n".join(
-            getattr(part, "text", "") for part in getattr(result, "content", []) or []
-        )
+        parts = getattr(result, "content", None) or []
+        texts = [
+            part.text for part in parts if isinstance(getattr(part, "text", None), str)
+        ]
+        content = "\n".join(texts)
         if getattr(result, "isError", False):
             raise AppError(content or "工具返回执行错误。")
-        if getattr(result, "structuredContent", None) is not None:
-            return result.structuredContent
+        value = getattr(result, "structuredContent", None)
+        if value is not None and (structured or not texts):
+            return value
         return content
     if not tool.handler:
         raise AppError(f"工具 {name} 不能在脚本中调用。")
@@ -297,6 +301,7 @@ class AppRunner:
                     run_id,
                     allow_write=run_id in self._write_runs,
                     turn=turn,
+                    structured=body.get("structured") is True,
                 )
             except Exception as exc:
                 reason = str(exc) if isinstance(exc, AppError) else type(exc).__name__
@@ -499,7 +504,7 @@ class AppRunner:
         if records:
             if not last_line and not strict_json:
                 output = records[-1]["value"]
-            if draft and app_id in self.store.drafts:
+            if draft and (draft.scope, app_id) in self.store.drafts:
                 draft.records.extend(records)
             else:
                 await asyncio.to_thread(self.store.append_records, app_id, records)

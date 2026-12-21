@@ -929,7 +929,7 @@ test("theme changes preserve page data and ignore messages from other windows", 
 async function workbenchShell(context, initial = {}, onPost) {
   const { nodes } = presentation();
   nodes.set("notice", new Node());
-  const page = nodes.get("page"), renders = [], api = [], actions = [];
+  const page = nodes.get("page"), renders = [], api = [], actions = [], queries = [];
   let subscribe, sync;
   page.addEventListener = () => {};
   page.contentWindow = { postMessage() {} };
@@ -941,7 +941,7 @@ async function workbenchShell(context, initial = {}, onPost) {
       subscribe(callback) { subscribe = callback; callback(initial); },
       action(...args) { actions.push(args); throw Error("Preview must not send actions"); },
     },
-    async apiGet(path) { api.push(path); return initial; },
+    async apiGet(path, query) { api.push(path); queries.push(query); return initial; },
     async apiPost(...args) { api.push(args); if (onPost) return onPost(...args); throw Error("Unexpected business call"); },
   };
   const source = readFileSync(new URL("app.js", viewDir), "utf8").replace(/^import[^\n]+\n/, "");
@@ -956,7 +956,7 @@ async function workbenchShell(context, initial = {}, onPost) {
     parseApp, parseButtonResult, continueRun,
   });
   await Promise.resolve();
-  return { nodes, renders, api, actions, sync, publish: snapshot => subscribe(snapshot) };
+  return { nodes, renders, api, actions, queries, sync, publish: snapshot => subscribe(snapshot) };
 }
 
 test("preview subscription replaces the same page HTML without trial, save or business actions", async () => {
@@ -990,7 +990,9 @@ test("saved apps reopen through the original API and keep actual stored records"
 
 test("the card saves once and a failed refresh can rerun without a second save", async () => {
   let calls = 0;
-  const shell = await workbenchShell({ instance: "id", workbenchChange: { app_id: "id", current: true, change_id:"first" } }, {
+  const shell = await workbenchShell({ instance: "id", sessionId: "chat-a", workbenchChange: {
+    app_id: "id", current: true, change_id: "first", draft_id: "draft-a",
+  } }, {
     app: { buttons: [{ id: "read", label: "Refresh", write: false }] },
     html: "<p>Current</p>", draft: true, data: { app_id: "id", current: true },
   }, path => {
@@ -998,15 +1000,33 @@ test("the card saves once and a failed refresh can rerun without a second save",
     return ++calls === 1 ? { ok: false, error: "lookup failed" } : { ok: true, output: [], data: [] };
   });
   shell.nodes.get("action").value = "read";
+  assert.deepEqual({ ...shell.queries[0] }, { session_id: "chat-a", draft_id: "draft-a" });
   await shell.nodes.get("save").onclick();
+  assert.deepEqual(shell.api[1][1], shell.queries[0]);
   assert.equal(shell.actions[0].kind, "workbench:saved");
   await shell.nodes.get("execute").onclick();
   assert.equal(shell.nodes.get("notice").textContent, "lookup failed");
+  assert.equal(shell.api[2][1].draft_id, undefined);
   assert.equal(shell.nodes.get("save-state").textContent, "已保存");
   await shell.nodes.get("execute").onclick();
   assert.equal(shell.nodes.get("notice").textContent, "Refresh已完成");
   assert.deepEqual(shell.api.map(item => typeof item === "string" ? item : item[0]),
     ["apps/id/current", "apps/id/save", "apps/id/actions", "apps/id/actions"]);
+});
+
+test("the same app in another chat runs without the previous draft", async () => {
+  const shell = await workbenchShell({ instance: "id", sessionId: "A", workbenchChange: {
+    app_id: "id", current: true, change_id: "first", draft_id: "abc",
+  } }, { app: { buttons: [{ id: "read", write: false }] }, html: "<p>Draft</p>", draft: true },
+  () => ({ ok: true, output: [], data: [] }));
+  shell.nodes.get("action").value = "read";
+  await shell.nodes.get("execute").onclick();
+  assert.equal(shell.api[1][1].draft_id, "abc");
+  assert.equal(shell.api[1][1].session_id, "A");
+  await shell.sync({ instance: "id", sessionId: "B" });
+  assert.equal(shell.api[2], "apps/id");
+  await shell.nodes.get("execute").onclick();
+  assert.equal(shell.api[3][1].draft_id, undefined);
 });
 
 test("only matching live changes load the working copy, reopening uses the saved app", async () => {

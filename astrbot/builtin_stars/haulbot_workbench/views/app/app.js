@@ -413,7 +413,7 @@ async function runButton(message) {
     if (instance !== appId || generation !== pageGeneration) throw new Error("应用页面已变化，已停止继续执行。");
     // A flow writes only after a host-issued step confirmation, never on start.
     mayHaveWritten ||= Object.hasOwn(body, "button") ? !isFlow && button.write === true : body.confirm === true;
-    return bridge.apiPost(`apps/${appId}/actions`, body);
+    return bridge.apiPost(`apps/${appId}/actions`, { ...body, ...app.draft });
   };
   if (button.write && !(await confirmAction(button.confirm, `${button.label}（${appId} / ${button.id}）`, args, returnFocus))) throw new Error("已取消。");
   document.getElementById("run").replaceChildren();
@@ -422,7 +422,7 @@ async function runButton(message) {
   let result;
   try {
     result = parseButtonResult(
-      await post({ button: button.id, args, confirmed: button.write, ...(app.current ? { current: true } : {}) }),
+      await post({ button: button.id, args, confirmed: button.write }),
     );
     if (result.kind === "workbench_flow") {
       result = await continueRun(result, {
@@ -494,10 +494,10 @@ save.onclick = async () => {
   const page = app;
   saveState.textContent = "保存中…";
   try {
-    const result = await bridge.apiPost(`apps/${page.id}/save`, { current: page.current });
+    const result = await bridge.apiPost(`apps/${page.id}/save`, page.draft || {});
     if (!result?.saved) throw new Error("保存失败。");
     if (app === page) {
-      page.current = false;
+      page.draft = null;
       saveState.textContent = "已保存";
     }
     parent.postMessage({ channel: "astrbot-plugin-page", kind: "workbench:saved",
@@ -507,17 +507,18 @@ save.onclick = async () => {
   }
 };
 
-async function load(appId, change = {}) {
+async function load(appId, change = {}, sessionId) {
   const sequence = ++loadSequence;
   instance = appId;
   try {
-    const payload = await bridge.apiGet(`apps/${appId}${change.current ? "/current" : ""}`);
+    const draft = change.current ? { session_id: sessionId, draft_id: change.draft_id } : null;
+    const payload = await bridge.apiGet(`apps/${appId}${draft ? "/current" : ""}`, draft);
     if (sequence !== loadSequence) return;
     const result = parseApp(appId, payload);
     app = result.app;
-    app.current = payload.draft === true;
+    app.draft = payload.draft === true ? draft : null;
     document.getElementById("toolbar").hidden = false;
-    saveState.textContent = app.current ? "未保存" : "已保存";
+    saveState.textContent = app.draft ? "未保存" : "已保存";
     selection.replaceChildren();
     for (const button of app.buttons) {
       const option = element("option", "", button.label);
@@ -544,7 +545,7 @@ if (context.view) {
     render(String(data?.html || ""), [], hostTheme());
   });
 } else {
-  let lastChange;
+  let lastChange, lastSession;
   function sync(next) {
     const id = next.instance;
     if (!id) {
@@ -552,9 +553,10 @@ if (context.view) {
       return;
     }
     const change = next.workbenchChange?.app_id === id ? next.workbenchChange : undefined;
-    if (id === instance && change?.change_id === lastChange) return;
+    if (id === instance && change?.change_id === lastChange && lastSession === next.sessionId) return;
+    lastSession = next.sessionId;
     lastChange = change?.change_id;
-    return load(id, change);
+    return load(id, change, next.sessionId);
   }
   sync(context);
   bridge.onContext(sync);
