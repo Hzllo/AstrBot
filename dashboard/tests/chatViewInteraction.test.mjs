@@ -3,7 +3,47 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
+
+test("main and thread streams update a view in place without reviving older revisions", () => {
+  const source = readFileSync(new URL("../src/composables/useMessages.ts", import.meta.url), "utf8");
+  const ast = ts.createSourceFile("messages.ts", source, ts.ScriptTarget.Latest, true);
+  const declarations = new Map();
+  const visit = (node) => {
+    if (ts.isFunctionDeclaration(node)) declarations.set(node.name?.text, node.getText(ast));
+    ts.forEachChild(node, visit);
+  };
+  visit(ast);
+  const thread = readFileSync(new URL("../src/components/chat/ThreadPanel.vue", import.meta.url), "utf8");
+  const threadAst = ts.createSourceFile("thread.ts", thread.split('<script setup lang="ts">')[1].split("</script>")[0], ts.ScriptTarget.Latest, true);
+  const threadProcess = threadAst.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "processPayload");
+  for (const host of ["main", "thread"]) {
+    const records = reactive([{ content: { type: "bot", message: [{ type: "view", id: "draft", revision: 1, title: "Old" }] } }]);
+    const original = records[0].content.message[0];
+    const bot = { content: { type: "bot", message: [], isLoading: true } };
+    const context = vm.createContext({
+      exports: {}, messagesBySession: { session: records }, messages: ref(records),
+      messageContent: record => record.content,
+      markMessageStarted: record => { record.content.isLoading = false; },
+      ensureBotRecordVisible: () => { if (!records.includes(bot)) records.push(bot); },
+    });
+    vm.runInContext(ts.transpile(declarations.get("replaceViewPart") + "\n" +
+      (host === "main" ? declarations.get("processStreamPayload") : threadProcess.getText(threadAst))), context);
+    const process = host === "main"
+      ? payload => context.processStreamPayload(bot, payload, undefined, { sessionId: "session" })
+      : payload => context.processPayload(bot, undefined, payload);
+    process({ type: "view", data: { id: "draft", revision: 2, title: "Updated" } });
+    process({ type: "view", data: { id: "draft", revision: 1, title: "Stale" } });
+    assert.equal(records.length, 1);
+    assert.equal(records[0].content.message[0], original);
+    assert.equal(original.title, "Updated");
+    assert.equal(original.revision, 2);
+    assert.equal(bot.content.message.length, 0);
+    process({ type: "view", data: { id: "other-draft", revision: 1 } });
+    assert.equal(bot.content.message[0].id, "other-draft");
+    assert.equal(original.title, "Updated");
+  }
+});
 
 for (const reply of [false, true]) {
   test(`view actions preserve the source message and refresh sessions only for a saved reply: ${reply}`, async () => {
@@ -190,7 +230,7 @@ test("thread view callbacks keep the original message idle and do not scroll for
       node.expression.expression.getText(ast) === "provide" &&
       node.expression.arguments[0].getText(ast) === "viewActionKey",
   );
-  const original = { id: "original", content: { agentStats: { duration: 3 } } };
+  const original = { id: "original", content: { message: [{ type: "view", id: "reading", revision: 1 }], agentStats: { duration: 3 } } };
   const messages = ref([original]);
   const sending = ref(false);
   const activeBotRecord = ref(null);
@@ -203,6 +243,8 @@ test("thread view callbacks keep the original message idle and do not scroll for
     messages,
     sending,
     activeBotRecord,
+    watch,
+    props: { thread: { thread_id: "thread" } },
     viewActionKey: Symbol(),
     provide: (_key, handler) => {
       action = handler;
@@ -217,7 +259,7 @@ test("thread view callbacks keep the original message idle and do not scroll for
     },
   });
   vm.runInContext(ts.transpile(registration.getText(ast)), context);
-  action("reading", { interaction_id: "click-1" });
+  action("reading", { interaction_id: "click-1", expected_revision: 1 });
   assert.notEqual(activeBotRecord.value, messages.value[0]);
   payload({ type: "run_started" });
   payload({ type: "end" });
@@ -227,7 +269,7 @@ test("thread view callbacks keep the original message idle and do not scroll for
   assert.equal(activeBotRecord.value, null);
   assert.equal(sending.value, false);
 
-  action("reading", { interaction_id: "click-2" });
+  action("reading", { interaction_id: "click-2", expected_revision: 1 });
   payload({ type: "plain", data: "New reply" });
   assert.equal(messages.value.length, 2);
   assert.equal(activeBotRecord.value, messages.value[1]);

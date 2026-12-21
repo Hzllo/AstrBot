@@ -447,6 +447,8 @@
     "providerOfflineDraftHint": "The model for this run is offline. You can review and save this draft, or initialize again (unsaved results will be discarded)."
   },
   "account": {
+    "greeting": "{greeting}, {name}",
+    "permissionDetails": "Permission details",
     "title": "Current account",
     "name": "Name",
     "account": "Login account",

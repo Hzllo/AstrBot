@@ -2,7 +2,7 @@
     "memory": "Долговременная память",
     "welcome": "Обзор",
     "dashboard": "Статистика",
-    "platforms": "Боты",
+    "platforms": "Мои помощники",
     "feishuEmployee": "Подключить Feishu",
     "customWorkbench": "Пользовательская панель",
     "customWorkbenchAll": "Все приложения",
@@ -18,7 +18,7 @@
     },
     "subagent": "Управление субагентами",
     "toolUse": "Инструменты MCP",
-    "extension": "Плагины",
+    "extension": "Центр навыков",
     "extensionTabs": {
         "installed": "Плагины",
         "market": "Магазин плагинов",
@@ -26,7 +26,7 @@
         "skills": "Навыки",
         "components": "Управление поведением"
     },
-    "config": "Конфигурация",
+    "config": "Настройки помощника",
     "chat": "Чат",
     "backToNavigation": "Назад к навигации",
     "backToHome": "На главную",
@@ -51,7 +51,7 @@
     "drag": "Перетащить",
     "groups": {
         "more": "Дополнительно",
-        "system": "Система",
+        "system": "Список",
         "systemFunctions": "Системные функции",
         "extension": "Расширения"
     },

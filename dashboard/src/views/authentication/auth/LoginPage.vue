@@ -163,7 +163,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="login-page-container haulbot-shell">
+  <div class="login-page-container haulbot-shell" data-tauri-drag-region>
     <v-card class="login-card" elevation="1">
       <v-card-title>
         <div class="d-flex justify-space-between align-center w-100">

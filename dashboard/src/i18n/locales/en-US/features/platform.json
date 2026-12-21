@@ -2,7 +2,7 @@
   "title": "Platform Adapter Management",
   "subtitle": "Manage bot platform adapters to connect to different chat platforms",
   "adapters": "Platform Adapters",
-  "addAdapter": "Add Adapter",
+  "addAdapter": "Create my assistant",
   "emptyText": "No platform adapters yet, click Add Adapter to create one",
   "identity": {
     "nameLabel": "Bot name",
@@ -11,7 +11,7 @@
     "feishuBotDefaultName": "Feishu bot"
   },
   "workspace": {
-    "listTitle": "Bots",
+    "listTitle": "Assistants",
     "selectHint": "Select a bot to configure",
     "empty": "No bots yet. Create one to start configuring it.",
     "enabled": "Enable bot",

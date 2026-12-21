@@ -1103,12 +1103,6 @@ html {
   box-shadow: none !important;
 }
 
-html[data-astrbot-desktop-platform='macos'] .top-header,
-html[data-astrbot-desktop-platform='macos'] .top-header.chat-mode-header,
-html[data-astrbot-desktop-platform='macos'] .top-header.chat-mode-header.chat-mode-header--dark {
-  background: var(--astrbot-vibrancy-tint, transparent) !important;
-}
-
 /* Keep the toolbar in the normal flow so the content area sits below it instead of
    scrolling underneath a floating bar. */
 .top-header {

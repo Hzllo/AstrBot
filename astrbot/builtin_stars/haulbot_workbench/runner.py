@@ -45,12 +45,11 @@ def call_json(name, **args):
             raise ValueError(f"{name} 返回的文本不是有效 JSON：{exc}") from exc
     if not isinstance(value, (dict, list)):
         raise ValueError(f"{name} 需返回 JSON 对象或数组，实际为 {type(value).__name__}")
-    if isinstance(value, dict) and "items" in value and not isinstance(value["items"], list):
-        raise ValueError(f"{name} 的 items 需是数组")
     return value
 '''
 
-HELPER = '''"""HaulBot app helper: call confirmed HaulBot tools and this app's data."""
+HELPER = (
+    '''"""HaulBot app helper: call confirmed HaulBot tools and this app's data."""
 
 import json
 import os
@@ -98,7 +97,9 @@ def read_args():
     """Return the JSON arguments of this run."""
     raw = os.environ.get("HAULBOT_APP_ARGS") or "{}"
     return json.loads(raw)
-''' + CALL_JSON
+'''
+    + CALL_JSON
+)
 
 
 ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR")
@@ -303,10 +304,6 @@ class AppRunner:
                     if isinstance(result, str):
                         result = json.loads(result)
                     if not isinstance(result, (dict, list)):
-                        raise ValueError
-                    if isinstance(result, dict) and "items" in result and not isinstance(
-                        result["items"], list
-                    ):
                         raise ValueError
                     json.dumps(result, allow_nan=False)
             except Exception as exc:

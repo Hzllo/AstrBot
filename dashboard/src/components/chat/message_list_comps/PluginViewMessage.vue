@@ -16,7 +16,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted } from "vue";
+import { computed, inject, onMounted, watch } from "vue";
 import { ArrowUpRight, PanelsTopLeft } from "@lucide/vue";
 import type { MessagePart } from "@/composables/useMessages";
 import { viewActionKey, workbenchKey } from "@/utils/chatViews";
@@ -43,6 +43,12 @@ onMounted(() => {
       props.part.workbenchLive === true ? "live" : "history",
     );
 });
+watch(
+  [() => props.part.id, () => props.part.revision, () => props.part.title],
+  () => {
+    if (inWorkbench.value) workbench?.open(props.part, action, "history");
+  },
+);
 </script>
 
 <style scoped>

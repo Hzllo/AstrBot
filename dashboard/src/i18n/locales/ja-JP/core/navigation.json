@@ -2,7 +2,7 @@
   "memory": "長期メモリ",
   "welcome": "概要",
   "dashboard": "ダッシュボード",
-  "platforms": "ボット",
+  "platforms": "マイアシスタント",
   "feishuEmployee": "Feishu に接続",
   "customWorkbench": "カスタムワークベンチ",
   "customWorkbenchAll": "すべてのアプリ",
@@ -18,7 +18,7 @@
   },
   "subagent": "サブエージェント管理",
   "toolUse": "MCP",
-  "extension": "プラグイン",
+  "extension": "スキルセンター",
   "extensionTabs": {
     "installed": "プラグイン",
     "market": "プラグインマーケット",
@@ -26,7 +26,7 @@
     "skills": "スキル",
     "components": "ハンドラー管理"
   },
-  "config": "設定ファイル",
+  "config": "アシスタント設定",
   "chat": "チャット",
   "backToNavigation": "ナビゲーションに戻る",
   "backToHome": "ホームに戻る",
@@ -51,7 +51,7 @@
   "drag": "ドラッグ",
   "groups": {
     "more": "その他の機能",
-    "system": "システム",
+    "system": "リスト",
     "systemFunctions": "システム機能",
     "extension": "拡張機能"
   },

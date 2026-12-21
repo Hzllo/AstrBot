@@ -40,7 +40,7 @@
               <span>{{ t(state.data.account.authorized ? 'employeeConnected' : 'notAuthorized') }}</span>
               <span class="text-medium-emphasis ml-2">{{ state.data.account.name || t('unknownAccount') }}</span>
               <p v-if="!state.data.account.authorized" class="text-body-2 text-medium-emphasis mt-2">
-                {{ t('connectHint') }} <router-link to="/feishu-employee">{{ t('manageBots') }}</router-link>
+                {{ t('connectHint') }} <router-link :to="{ name: 'FeishuEmployee' }">{{ t('manageBots') }}</router-link>
               </p>
             </div>
           </li>
@@ -61,7 +61,7 @@
                   class="virtual-person-range" :disabled="Boolean(state.busy) || locked" variant="outlined" density="compact" hide-details />
               </div>
               <p v-if="!selectedProvider" class="text-body-2 virtual-person-warning-text">
-                {{ t('modelHint') }} <router-link to="/providers">{{ t('manageModels') }}</router-link>
+                {{ t('modelHint') }} <router-link :to="{ name: 'Providers' }">{{ t('manageModels') }}</router-link>
               </p>
             </div>
           </li>

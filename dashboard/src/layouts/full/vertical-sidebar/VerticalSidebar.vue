@@ -3,8 +3,9 @@ import { ref, shallowRef, computed, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useCustomizerStore } from '../../../stores/customizer';
 import { useMobileDrawerStore } from '@/stores/mobileDrawer';
+import { useChatHeaderStore } from '@/stores/chatHeader';
 import { useI18n } from '@/i18n/composables';
-import sidebarItems, { EXTENSION_GROUP_KEY, customWorkbenchItem } from './sidebarItem';
+import sidebarItems, { EXTENSION_GROUP_KEY, SYSTEM_FUNCTIONS_GROUP_KEY, customWorkbenchItem } from './sidebarItem';
 import { useCustomWorkbenchApps } from '@/composables/useCustomWorkbenchApps';
 import NavItem from './NavItem.vue';
 import { usePluginSidebarItems } from '@/composables/usePluginSidebarItems';
@@ -20,6 +21,7 @@ const customizer = useCustomizerStore();
 const route = useRoute();
 const router = useRouter();
 const mobileDrawer = useMobileDrawerStore();
+const chatHeader = useChatHeaderStore();
 const commonStore = useCommonStore();
 const { pluginItems, pluginGroups } = usePluginSidebarItems();
 const { apps: customWorkbenchApps, refresh: refreshCustomWorkbenchApps } = useCustomWorkbenchApps();
@@ -33,10 +35,11 @@ function buildSidebarMenu() {
     ? pluginGroups.value
     : (pluginItems.value?.children ?? []);
   const items = [...sidebarItems];
-  // Saved custom workbench apps sit below Chat in the System group.
+  // Saved custom workbench apps sit below Chat in the checklist.
   const chatIndex = items.findIndex((item) => item.to === '/chat');
   items.splice(chatIndex + 1, 0, customWorkbenchItem(customWorkbenchApps.value));
-  return [...items, ...tail];
+  items.splice(items.findIndex((item) => item.header === SYSTEM_FUNCTIONS_GROUP_KEY), 0, ...tail);
+  return items;
 }
 
 // Group plugin views by plugin under the extensions group; off by default.
@@ -228,6 +231,7 @@ function toggleSidebar() {
 <template>
   <v-navigation-drawer
     :model-value="isMobile ? mobileDrawer.open : true"
+    :inert="(isMobile && !mobileDrawer.open) || (isChatNavigation && chatHeader.workbenchOverlay) || undefined"
     @update:model-value="isMobile && mobileDrawer.SET($event)"
     :permanent="!isMobile"
     :temporary="isMobile"

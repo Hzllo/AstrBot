@@ -32,7 +32,7 @@ const isOnboardingRoute = computed(() => route.meta.chatWorkspace === "onboardin
 const isPluginViewRoute = computed(
   () => route.path.startsWith("/plugin-view/") || route.path.startsWith("/plugin-page/"),
 );
-const isProviderPageRoute = computed(() => route.path === "/providers");
+const isProviderPageRoute = computed(() => route.name === "Providers");
 const isPlatformPageRoute = computed(() => route.path === "/platforms");
 const isViewportLockedRoute = computed(
   () =>
@@ -315,41 +315,17 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-/* macOS desktop vibrancy shows through the shared translucent materials. */
+/* Window chrome lets the shared shell gradient show through in both themes. */
 :global(html) {
   /* Shared chrome background for the top toolbar and the sidebars, so the
      header and sidebar always read as one surface in both themes. */
   --astrbot-chrome-bg: transparent;
 }
 
-:global(html .v-application.v-theme--PurpleThemeDark) {
-  --astrbot-chrome-bg: transparent;
-}
-
-:global(html[data-astrbot-desktop-platform='macos']) {
-  /* Tint the native window material without replacing it. */
-  --astrbot-vibrancy-tint: rgba(209, 231, 246, 0.32);
-}
-
-:global(html[data-astrbot-desktop-platform='macos'] .v-application.v-theme--PurpleThemeDark) {
-  --astrbot-vibrancy-tint: rgba(15, 30, 45, 0.64);
-}
-
-/* Extend the sidebar surface behind every corner and the right/bottom gaps. */
-:global(html:not([data-astrbot-desktop-platform='macos']) .v-main) {
-  background: var(--astrbot-chrome-bg) !important;
-}
-
 :global(html[data-astrbot-desktop-platform='macos']),
 :global(html[data-astrbot-desktop-platform='macos'] body),
-:global(html[data-astrbot-desktop-platform='macos'] .v-application),
 :global(html[data-astrbot-desktop-platform='macos'] .v-application__wrap) {
   background: transparent !important;
-}
-
-/* Keep the macOS tint continuous behind the sidebar and the card gaps. */
-:global(html[data-astrbot-desktop-platform='macos'] .v-main) {
-  background: var(--astrbot-vibrancy-tint, transparent) !important;
 }
 
 /* Navigation lists inherit the shared shell background. */

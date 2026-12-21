@@ -2,7 +2,7 @@
   "memory": "Long-term Memory",
   "welcome": "Overview",
   "dashboard": "Dashboard",
-  "platforms": "Platforms",
+  "platforms": "My assistants",
   "feishuEmployee": "Connect Feishu",
   "customWorkbench": "Custom workbench",
   "customWorkbenchAll": "All apps",
@@ -18,13 +18,13 @@
   },
   "subagent": "Subagent Management",
   "toolUse": "MCP Tools",
-  "config": "Config",
+  "config": "Assistant settings",
   "chat": "Chat",
   "backToNavigation": "Back to navigation",
   "backToHome": "Back to home",
   "options": "Options",
   "cron": "Future Tasks",
-  "extension": "Extensions",
+  "extension": "Skill Center",
   "extensionTabs": {
     "installed": "Plugins",
     "market": "Plugin Market",
@@ -51,7 +51,7 @@
   "drag": "Drag",
   "groups": {
     "more": "More Features",
-    "system": "System",
+    "system": "List",
     "systemFunctions": "System functions",
     "extension": "Extensions"
   },

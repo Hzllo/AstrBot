@@ -128,6 +128,7 @@ class _FeishuTurn:
 
 def can_share_login(original: Any, incoming: Any) -> bool:
     """Steering executes with the original event's authority."""
+
     def identity(event):
         extra = getattr(event, "get_extra", None)
         if not extra:
@@ -388,7 +389,13 @@ class AstrMessageEvent(abc.ABC):
         )
 
     def view_result(
-        self, *, data: dict, name: str | None = None, text: str = "", title: str = ""
+        self,
+        *,
+        data: dict,
+        name: str | None = None,
+        text: str = "",
+        title: str = "",
+        instance_id: str | None = None,
     ):
         """Create a named card or update the current interaction's card.
 
@@ -397,6 +404,7 @@ class AstrMessageEvent(abc.ABC):
             name: Registered view name for creation; omit to update a card.
             text: Model-visible text and fallback for a newly created card.
             title: Display title for a new view, including its workbench tab.
+            instance_id: Host-selected stable instance to create or replace in this context.
 
         Returns:
             A ViewResult to yield from a handler or return from a tool.
@@ -410,7 +418,9 @@ class AstrMessageEvent(abc.ABC):
             raise ValueError("A view update requires a UI interaction and no text.")
         if name is not None and (not name or not text.strip()):
             raise ValueError("Creating a view requires a name and fallback text.")
-        return ViewResult(name=name, data=data, text=text, title=title)
+        return ViewResult(
+            name=name, data=data, text=text, title=title, instance_id=instance_id
+        )
 
     def get_message_type(self) -> MessageType:
         """获取消息类型。"""

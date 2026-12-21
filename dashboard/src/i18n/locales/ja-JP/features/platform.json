@@ -2,7 +2,7 @@
   "title": "ボット",
   "subtitle": "プラットフォームアダプターのインスタンスを管理し、さまざまなメッセージプラットフォームに接続します",
   "adapters": "プラットフォームアダプター",
-  "addAdapter": "ボットを作成",
+  "addAdapter": "自分のアシスタントを作成",
   "emptyText": "プラットフォームアダプターがありません。「ボットを作成」をクリックして追加してください",
   "identity": {
     "nameLabel": "ボット名",
@@ -11,7 +11,7 @@
     "feishuBotDefaultName": "Feishu ボット"
   },
   "workspace": {
-    "listTitle": "ボット",
+    "listTitle": "アシスタント",
     "selectHint": "設定するボットを選択してください",
     "empty": "ボットがありません。作成すると設定を開始できます。",
     "enabled": "ボットを有効化",

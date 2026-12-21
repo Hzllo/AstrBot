@@ -92,6 +92,7 @@ DASHBOARD_SESSION_DAYS = 3
 DASHBOARD_JWT_COOKIE_MAX_AGE = DASHBOARD_SESSION_DAYS * 24 * 60 * 60
 TMS_API_BASE_URL = "https://tms.haulgonb.com/api"
 DATA_API_BASE_URL = "https://data.haulgonb.com"
+TMS_MCP_BASE_URL = ""
 TMS_BASE_URL_ENV = "HAULBOT_TMS_BASE_URL"
 DATA_BASE_URL_ENV = "HAULBOT_DATA_BASE_URL"
 HAULBOT_USE_PERMISSION = "haulbot:use"
@@ -227,7 +228,11 @@ class AuthService:
             snapshot = await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None)
             if verified_claims.get("auth_source") == "tms":
                 user_id = verified_claims.get("tms_user_id")
-                if not user_id or not isinstance(snapshot, dict) or snapshot.get("userId") != user_id:
+                if (
+                    not user_id
+                    or not isinstance(snapshot, dict)
+                    or snapshot.get("userId") != user_id
+                ):
                     return None
             elif snapshot is not None or not is_local_login_enabled(self.config):
                 return None
@@ -652,9 +657,9 @@ class AuthService:
                 grant = json.dumps(
                     [mcp_token, token_received_wall, token_received_wall + lifetime]
                 )
-                snapshot[_MCP_RESUME] = self._mcp_cipher(claims).encrypt(
-                    grant.encode()
-                ).decode()
+                snapshot[_MCP_RESUME] = (
+                    self._mcp_cipher(claims).encrypt(grant.encode()).decode()
+                )
             await sp.global_put(TMS_ACCOUNT_SNAPSHOT_KEY, snapshot)
             if generation != self._identity_generation:
                 return self.error("登录已失效，请重新登录", status_code=401)
@@ -664,7 +669,7 @@ class AuthService:
                     mcp_token,
                     lifetime,
                     token_received_at,
-                    data_base_url(),
+                    TMS_MCP_BASE_URL or data_base_url(),
                 )
         return AuthServiceResult(
             data={
@@ -815,7 +820,11 @@ class AuthService:
         now = time.time()
         if issued <= now < deadline <= claims["exp"]:
             manager.start(
-                manager.generation, token, deadline - now, received_at, data_base_url()
+                manager.generation,
+                token,
+                deadline - now,
+                received_at,
+                TMS_MCP_BASE_URL or data_base_url(),
             )
 
     async def account_info(self, payload: dict) -> AuthServiceResult:

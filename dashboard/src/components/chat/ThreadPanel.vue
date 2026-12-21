@@ -74,6 +74,7 @@ import {
   normalizeMessageParts,
   parseJsonSafe,
   payloadText,
+  replaceViewPart,
   upsertToolCall,
   type ChatRecord,
   type MessagePart,
@@ -115,15 +116,19 @@ provide(viewActionKey, (viewId, input) => {
   let visible = false;
   activeBotRecord.value = botRecord;
   sending.value = true;
+  let currentThread = true;
+  const stopThread = watch(() => props.thread?.thread_id, () => { currentThread = false; }, { flush: "sync" });
   return streamViewAction(viewId, input, (payload) => {
+    if (!currentThread) return;
     if (payload.type === "run_started") return;
+    if (processPayload(botRecord, undefined, payload)) return;
     if (!visible && payload.type !== "end" && payload.type !== "user_message_saved") {
       messages.value.push(botRecord);
       visible = true;
     }
-    processPayload(botRecord, undefined, payload);
     if (visible) scrollToBottom();
   }, () => {
+    stopThread();
     sending.value = false;
     activeBotRecord.value = null;
   });
@@ -351,6 +356,11 @@ function processPayload(
   const type = normalized?.type || normalized?.t;
   const chainType = normalized?.chain_type;
   const data = normalized?.data ?? "";
+
+  if (type === "view" && data && typeof data === "object" && replaceViewPart(
+    messages.value,
+    { ...data, type: "view" },
+  )) return true;
 
   if (type === "session_id" || type === "session_bound") return;
 

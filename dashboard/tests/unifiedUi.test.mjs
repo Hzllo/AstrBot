@@ -22,10 +22,45 @@ const sharedRules = cssRules(sass.compileString(read('../src/scss/_haulbot.scss'
 const componentRules = path => cssRules(parse(read(path)).descriptor.styles.map(style => style.content).join('\n'));
 const declaration = (rule, property) => rule.nodes.find(node => node.prop === property);
 
+test('macOS keeps the shared shell gradient and translucent panel instead of masking them', () => {
+  const shell = sharedRules.find(rule => rule.selector === '.haulbot-shell.v-application, .haulbot-shell.login-page-container');
+  assert.equal(declaration(shell, 'background').value, 'var(--haulbot-shell-background)');
+  const light = sharedRules.find(rule => rule.selector === '.v-theme--PurpleTheme');
+  assert.match(declaration(light, '--haulbot-shell-background').value, /radial-gradient.*linear-gradient/s);
+  assert.match(declaration(light, '--haulbot-glass-panel').value, /rgba\([^)]*,\s*0?\.68\)/);
+  const layout = componentRules('../src/layouts/full/FullLayout.vue');
+  const panel = layout.find(rule => rule.selector === ':global(.page-wrapper::before)');
+  assert.equal(declaration(panel, 'background').value, 'var(--haulbot-glass-panel)');
+  const platformBackgrounds = layout.filter(rule => rule.selector.includes("data-astrbot-desktop-platform='macos'") && declaration(rule, 'background'));
+  assert.ok(platformBackgrounds.length);
+  assert.ok(platformBackgrounds.every(rule => !rule.selector.split(',').some(selector => /\s\.v-application\)\s*$/.test(selector))));
+});
+
+test('login marks only its blank container as a native drag target', () => {
+  const template = parse(read('../src/views/authentication/auth/LoginPage.vue')).descriptor.template;
+  assert.ok(template.ast.children.find(node => node.tag === 'div').props.some(prop => prop.name === 'data-tauri-drag-region'));
+  assert.equal((template.content.match(/data-tauri-drag-region/g) || []).length, 1);
+});
+
+test('assistant entry labels use their scoped translations in both create states', () => {
+  const nav = JSON.parse(read('../src/i18n/locales/zh-CN/core/navigation.json'));
+  const platform = JSON.parse(read('../src/i18n/locales/zh-CN/features/platform.json'));
+  assert.equal(nav.platforms, '我的助理');
+  assert.equal(platform.workspace.listTitle, '助理');
+  assert.equal(platform.addAdapter, '创建我的助理');
+  const page = read('../src/views/PlatformPage.vue');
+  assert.equal((page.match(/tm\("addAdapter"\)/g) || []).length, 2);
+  assert.match(page, /tm\("workspace.listTitle"\)/);
+});
+
 test('chat focus belongs to the rounded input shell while other controls keep visible keyboard focus', () => {
   const focus = sharedRules.find(rule => rule.selector.includes(':focus-visible'));
   assert.match(focus.selector, /:focus-visible:not\(\.chat-textarea\)/);
+  assert.match(focus.selector, /:not\(:where\(\.v-field input, \.v-field textarea\)\)/);
   assert.match(declaration(focus, 'outline').value, /^2px solid/);
+  const native = sharedRules.find(rule => rule.selector.startsWith(':where(.haulbot-shell)'));
+  assert.match(native.selector, /:where\(input, textarea, select\)/);
+  assert.equal(declaration(native, 'border-radius').value, 'var(--astrbot-radius-control)');
   const shell = sharedRules.find(rule => rule.selector.includes('.input-container:focus-within'));
   assert.match(declaration(shell, 'outline').value, /^2px solid/);
   const input = componentRules('../src/components/chat/ChatInput.vue');
@@ -252,28 +287,46 @@ test('standalone chat dimensions have one owner regardless of lazy stylesheet or
   assert.ok(container.nodes.some(node => node.prop === 'box-sizing' && node.value === 'border-box'));
 });
 
-test('account layout retains all permissions and keeps the user ID private until requested', async () => {
-  const permissions = Array.from({ length: 73 }, (_, i) => `permission-${i}`);
+test('account greeting follows local time and the dialog keeps every current permission readable', async () => {
+  const longPermission = `permission.${'long_identifier_'.repeat(30)}`;
+  const permissions = [...Array.from({ length: 72 }, (_, i) => `permission-${i}`), longPermission];
   const account = ref({ source: 'tms', tms_user: {
     username: 'Operator', account: 'operator', userId: 'private-user-id', userType: 1,
     permissions, login_at: '2026-12-20T00:00:00Z', expires_at: '2026-12-23T00:00:00Z',
   } });
   const component = vueSetup('components/overview/TmsAccountCard.vue', {
     useAuthStore: () => ({ get account() { return account.value; }, loadAccount() {} }),
-    copyToClipboard: async () => true,
+    useI18n: () => ({ t: key => key }),
   });
-  assert.doesNotMatch(await renderUi(component), /private-user-id|permission-72/);
+  for (const [hour, greeting] of [[0, '晚上好'], [4, '晚上好'], [5, '早上好'], [11, '早上好'], [12, '下午好'], [17, '下午好'], [18, '晚上好'], [23, '晚上好']]) {
+    component.binding.hour.value = hour;
+    const home = await renderUi(component);
+    assert.ok(home.includes(`${greeting}，Operator`));
+    assert.match(home, /权限明细/);
+    assert.match(home, /73 项/);
+    assert.doesNotMatch(home, /private-user-id|permission-71|role="dialog"/);
+  }
   component.binding.showPermissions.value = true;
   const html = await renderUi(component);
   assert.equal((html.match(/<li>/g) || []).length, 73);
-  assert.match(html, /permission-72/);
-  assert.match(html, /aria-expanded="true"/);
+  assert.ok(html.includes(longPermission));
+  assert.match(html, /role="dialog"/);
+  assert.match(html, /id="tms-permissions-title"/);
+  assert.match(html, /id="tms-permissions-account"[^>]*>Operator/);
   assert.doesNotMatch(html, /private-user-id/);
-  component.binding.showUserId.value = true;
-  assert.match(await renderUi(component), /private-user-id/);
-  account.value = { source: 'local' };
+  account.value.tms_user.permissions.push('permission-new');
+  account.value.tms_user.username = 'Current operator';
+  const refreshed = await renderUi(component);
+  assert.match(refreshed, /74 项/);
+  assert.match(refreshed, /permission-new/);
+  assert.doesNotMatch(refreshed, />Operator/);
+  component.binding.showPermissions.value = false;
+  assert.doesNotMatch(await renderUi(component), /role="dialog"|permission-new/);
+  account.value = { source: 'local', username: 'local-operator' };
   const local = await renderUi(component);
-  assert.doesNotMatch(local, /permission-72|private-user-id/);
+  assert.match(local, /local-operator/);
+  assert.match(local, /本地应急账号/);
+  assert.doesNotMatch(local, /permission-new|private-user-id|权限明细/);
 });
 
 test('explicit configuration actions retain confirm, discard and close results', async () => {

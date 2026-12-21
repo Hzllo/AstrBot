@@ -12,9 +12,7 @@
       #notice.info { display: block; background: color-mix(in srgb, var(--astrbot-color-primary, #3c96ca) 12%, transparent); color: var(--astrbot-color-text, inherit); }
       body, #page { background: var(--astrbot-color-background, Canvas); color: var(--astrbot-color-text, CanvasText); }
       #page { flex: 1; width: 100%; border: 0; }
-      #save-preview { max-height: 32%; overflow: auto; overflow-wrap: anywhere; }
-      #save-preview button { background: var(--astrbot-color-primary, Highlight); color: var(--astrbot-color-on-primary, HighlightText); border: 0; padding: 6px 12px; border-radius: 6px; cursor: pointer; }
-      #save-preview button:disabled { opacity: .6; cursor: default; }
+      #save-preview { flex: 0 0 auto; padding: 8px 12px; }
       #confirm { display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); align-items: center; justify-content: center; }
       #confirm.open { display: flex; }
       #confirm > div { background: color-mix(in srgb, var(--astrbot-color-surface, Canvas) 94%, transparent); color: var(--astrbot-color-text, inherit); padding: 20px 24px; border-radius: 28px; max-width: 400px; border: 1px solid var(--astrbot-color-border, #d0d0d0); backdrop-filter: blur(28px); box-shadow: 0 12px 34px rgba(0, 0, 0, 0.2); }
@@ -29,7 +27,7 @@
   </head>
   <body>
     <div id="notice" role="status"></div>
-    <section id="save-preview" hidden aria-label="保存前确认"></section>
+    <section id="save-preview" hidden aria-label="保存清单"></section>
     <section id="run" class="wb-run" hidden aria-live="polite" aria-label="本次运行"></section>
     <iframe id="page" title="页面" sandbox="allow-scripts"></iframe>
     <div id="confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-title">

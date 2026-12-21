@@ -2,7 +2,7 @@
   "title": "机器人",
   "subtitle": "管理平台适配器实例，连接到不同的消息平台",
   "adapters": "平台适配器",
-  "addAdapter": "创建机器人",
+  "addAdapter": "创建我的助理",
   "emptyText": "暂无平台适配器，点击 创建机器人 添加",
   "identity": {
     "nameLabel": "机器人名称",
@@ -11,7 +11,7 @@
     "feishuBotDefaultName": "飞书机器人"
   },
   "workspace": {
-    "listTitle": "机器人",
+    "listTitle": "助理",
     "selectHint": "选择一个机器人进行配置",
     "empty": "还没有机器人，创建后即可开始配置。",
     "enabled": "启用机器人",

@@ -27,9 +27,12 @@ const MainRoutes = {
       component: () => import('@/views/CustomWorkbenchPage.vue'),
     },
     {
-      name: 'FeishuEmployee',
       path: '/feishu-employee',
-      component: () => import('@/views/FeishuEmployeePage.vue'),
+      redirect: (to: RouteLocationNormalized) => ({
+        name: 'FeishuEmployee',
+        query: to.query,
+        hash: to.hash
+      }),
     },
     {
       name: 'LongTermMemory',
@@ -99,6 +102,12 @@ const MainRoutes = {
           meta: { extensionTab: 'components' }
         },
         {
+          name: 'FeishuEmployee',
+          path: 'feishu-employee',
+          component: () => import('@/views/FeishuEmployeePage.vue'),
+          meta: { extensionTab: 'feishu-employee' }
+        },
+        {
           name: EXTENSION_DETAILS_ROUTE_NAME,
           path: 'plugins/:pluginId',
           component: () => import('@/views/ExtensionPage.vue'),
@@ -162,9 +171,12 @@ const MainRoutes = {
       component: () => import('@/views/PlatformPage.vue')
     },
     {
-      name: 'Providers',
       path: '/providers',
-      component: () => import('@/views/ProviderPage.vue')
+      redirect: (to: RouteLocationNormalized) => ({
+        name: 'Providers',
+        query: to.query,
+        hash: to.hash
+      })
     },
     {
       name: 'Configs',
@@ -338,7 +350,15 @@ const MainRoutes = {
     {
       name: 'Settings',
       path: '/settings',
-      component: () => import('@/views/Settings.vue')
+      component: () => import('@/views/Settings.vue'),
+      children: [
+        {
+          name: 'Providers',
+          path: 'providers',
+          component: () => import('@/views/ProviderPage.vue'),
+          meta: { settingsSection: 'providers' }
+        }
+      ]
     },
     {
       name: 'About',

@@ -1103,10 +1103,12 @@ function showError(error) {
 
 <style scoped>
 .bot-editor {
+  container: platform-editor / inline-size;
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
 }
 
@@ -1386,14 +1388,6 @@ function showError(error) {
   .bot-editor__section {
     padding: 18px 16px;
   }
-
-  .route-builder__controls {
-    grid-template-columns: 1fr;
-  }
-
-  .route-builder__controls :deep(.v-btn) {
-    width: 100%;
-  }
 }
 
 @media (max-width: 600px) {
@@ -1406,7 +1400,13 @@ function showError(error) {
     width: 100%;
   }
 
-  .bot-editor__section-head,
+  .bot-editor__section-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}
+
+@container platform-editor (max-width: 600px) {
   .route-default-card {
     align-items: stretch;
     flex-direction: column;
@@ -1417,9 +1417,14 @@ function showError(error) {
     min-width: 0;
   }
 
+  .route-builder__controls,
   .route-binding,
   .route-pattern {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .route-builder__controls :deep(.v-btn) {
+    width: 100%;
   }
 
   .route-binding__arrow {

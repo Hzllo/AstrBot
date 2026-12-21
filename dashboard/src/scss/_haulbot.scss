@@ -146,7 +146,8 @@
 
   .v-btn:active:not(:disabled), button:active:not(:disabled) { scale: .98; }
 
-  :focus-visible:not(.chat-textarea) {
+  // Vuetify fields draw their focus border around the label notch, not the native input.
+  :focus-visible:not(.chat-textarea):not(:where(.v-field input, .v-field textarea)) {
     outline: 2px solid rgb(var(--v-theme-primary));
     outline-offset: 3px;
   }
@@ -248,6 +249,11 @@
   .knowledge-base-view .kb-count {
     color: rgba(var(--v-theme-on-surface), .62);
   }
+}
+
+// Native editors share control corners without overriding component-owned shapes.
+:where(.haulbot-shell) :where(input, textarea, select):not(:where(.chat-textarea, .v-field input, .v-field textarea)) {
+  border-radius: var(--astrbot-radius-control);
 }
 
 .haulbot-chatbox #container {

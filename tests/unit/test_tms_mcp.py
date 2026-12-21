@@ -666,6 +666,38 @@ async def test_login_requests_own_mcp_token_and_preserves_model_memory_bootstrap
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mcp_base", ["", "https://mcp-only.example.test/"])
+async def test_login_and_resume_share_independent_mcp_origin_without_changing_data(
+    runtime, auth, monkeypatch, mcp_base
+):
+    assert auth_service.TMS_MCP_BASE_URL == ""
+    monkeypatch.setattr(auth_service, "TMS_MCP_BASE_URL", mcp_base)
+    monkeypatch.setenv("ASTRBOT_DESKTOP_CLIENT", "1")
+    monkeypatch.setenv("HAULBOT_DATA_BASE_URL", "https://ignored-data.example.test")
+    monkeypatch.setenv("HAULBOT_TMS_BASE_URL", "https://ignored-tms.example.test/api")
+    expected_mcp = (mcp_base or auth_service.DATA_API_BASE_URL).rstrip("/") + "/admin/mcp"
+
+    result = await login(auth)
+    assert result.status == "ok"
+    await runtime.manager._connect_task
+    assert runtime.connections[0][1]["url"] == expected_mcp
+    assert str(auth.requests[0].url).startswith(auth_service.TMS_API_BASE_URL + "/")
+    assert str(auth.requests[1].url).startswith(auth_service.TMS_API_BASE_URL + "/")
+    assert str(auth.requests[2].url) == auth_service.DATA_API_BASE_URL + "/haulbot/bootstrap"
+    claims = jwt.decode(
+        result.jwt_token, auth.service.config["dashboard"]["jwt_secret"], algorithms=["HS256"]
+    )
+    await runtime.manager.clear()
+    runtime.manager = ftm.TmsMCPManager(runtime.tools)
+    service = AuthService(auth.service.db, auth.service.config, tms_mcp=runtime.manager)
+    assert (await service.account_info(claims)).status == "ok"
+    await runtime.manager._connect_task
+    assert len(runtime.connections) == 2
+    assert runtime.connections[1][1]["url"] == expected_mcp
+    assert len(auth.requests) == 3
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "overrides", [{"password": ""}, {"source": "local"}, {"source": "invalid"}]
 )

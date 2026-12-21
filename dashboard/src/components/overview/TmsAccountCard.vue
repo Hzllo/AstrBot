@@ -1,94 +1,78 @@
 <template>
   <section v-if="account" class="tms-account-card">
-    <header class="tms-account-header">
-      <v-icon size="24" color="primary" aria-hidden="true">mdi-account-circle-outline</v-icon>
-      <h2>{{ tm('account.title') }}</h2>
-    </header>
-
-    <p v-if="account.source === 'local'" class="mt-3">{{ tm('account.local') }}</p>
-
-    <div v-else class="tms-account-details">
-    <dl class="tms-account-fields">
-      <dt>{{ tm('account.name') }}</dt>
-      <dd>{{ user!.username }}</dd>
-      <dt>{{ tm('account.account') }}</dt>
-      <dd>{{ user!.account }}</dd>
-      <dt>{{ tm('account.userId') }}</dt>
-      <dd>
-        <template v-if="showUserId">
-          <code>{{ user!.userId }}</code>
-          <v-btn size="x-small" variant="text" @click="copyUserId">
-            {{ tm(copied ? 'account.copied' : 'account.copy') }}
-          </v-btn>
-        </template>
-        <v-btn v-else size="x-small" variant="text" @click="showUserId = true">{{ tm('account.showUserId') }}</v-btn>
-      </dd>
-      <dt>{{ tm('account.userType') }}</dt>
-      <dd>{{ user!.userType === 1 ? tm('account.tmsAdmin') : user!.userType }}</dd>
-      <dt>{{ tm('account.loginAt') }}</dt>
-      <dd>{{ formatTime(user!.login_at) }}</dd>
-      <dt>{{ tm('account.expiresAt') }}</dt>
-      <dd>{{ formatTime(user!.expires_at) }}</dd>
-    </dl>
-    <section class="tms-account-permission-panel" :aria-label="tm('account.permissions')">
-      <div class="tms-account-permission-heading">
-        <h3>{{ tm('account.permissions') }} <span>{{ tm('account.permissionCount', { count: user!.permissions.length }) }}</span></h3>
-        <v-btn size="small" variant="text" :aria-expanded="showPermissions" aria-controls="tms-account-permissions" @click="showPermissions = !showPermissions">
-          {{ tm(showPermissions ? 'account.hidePermissions' : 'account.showPermissions') }}
+    <h2 class="tms-account-greeting">{{ tm('account.greeting', { greeting: tm(`greeting.${greetingPeriod}`), name: accountName }) }}</h2>
+    <v-dialog
+      v-if="user"
+      v-model="showPermissions"
+      max-width="640"
+      scrollable
+      aria-labelledby="tms-permissions-title"
+      aria-describedby="tms-permissions-account"
+    >
+      <template #activator="{ props: activatorProps }">
+        <v-btn v-bind="activatorProps" size="small" color="primary" variant="tonal" rounded="control" append-icon="mdi-chevron-right">
+          {{ tm('account.permissionDetails') }}
+          <span class="tms-permission-count">{{ tm('account.permissionCount', { count: permissions.length }) }}</span>
         </v-btn>
-      </div>
-      <ul v-if="showPermissions" id="tms-account-permissions" class="tms-account-permissions">
-        <li v-for="permission in user!.permissions" :key="permission"><code>{{ permission }}</code></li>
-      </ul>
-    </section>
-    </div>
+      </template>
+      <v-card class="tms-permissions-dialog">
+        <v-card-title class="text-h3 pa-4 pb-0 pl-6 tms-permissions-heading">
+          <div class="tms-permissions-title">
+            <span id="tms-permissions-title">{{ tm('account.permissionDetails') }}</span>
+            <v-chip size="small" color="primary" variant="tonal">{{ tm('account.permissionCount', { count: permissions.length }) }}</v-chip>
+          </div>
+          <v-btn icon="mdi-close" size="small" variant="tonal" rounded="control" :aria-label="t('core.common.close')" @click="showPermissions = false" />
+        </v-card-title>
+        <p id="tms-permissions-account" class="tms-permissions-account">{{ accountName }}</p>
+        <v-divider />
+        <v-card-text class="tms-permissions-scroll" tabindex="0" role="region" :aria-label="tm('account.permissions')">
+          <ul class="tms-account-permissions">
+            <li v-for="(permission, index) in permissions" :key="index"><code>{{ permission }}</code></li>
+          </ul>
+        </v-card-text>
+      </v-card>
+    </v-dialog>
+    <span v-else class="text-body-2 text-medium-emphasis">{{ tm('account.local') }}</span>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
-import { useModuleI18n } from '@/i18n/composables';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { useAuthStore } from '@/stores/auth';
-import { copyToClipboard } from '@/utils/clipboard';
 
 const { tm } = useModuleI18n('features/welcome');
+const { t } = useI18n();
 const authStore = useAuthStore();
 const account = computed(() => authStore.account);
 const user = computed(() => (authStore.account?.source === 'tms' ? authStore.account.tms_user : null));
-const showUserId = ref(false);
+const accountName = computed(() => account.value?.source === 'tms' ? account.value.tms_user.username : account.value?.username || '');
+const permissions = computed(() => user.value?.permissions || []);
 const showPermissions = ref(false);
-const copied = ref(false);
-
-function formatTime(value: string) {
-  return new Date(value).toLocaleString();
-}
-
-async function copyUserId() {
-  copied.value = await copyToClipboard(user.value?.userId || '');
-}
+const hour = ref(new Date().getHours());
+const greetingPeriod = computed(() => hour.value >= 5 && hour.value < 12 ? 'morning' :
+  hour.value >= 12 && hour.value < 18 ? 'afternoon' : 'evening');
+let clockTimer: ReturnType<typeof setInterval>;
 
 onMounted(() => {
   void authStore.loadAccount();
+  clockTimer = setInterval(() => { hour.value = new Date().getHours(); }, 60_000);
 });
+onUnmounted(() => clearInterval(clockTimer));
 </script>
 
 <style scoped>
-.tms-account-card { margin-bottom: 20px; padding: 20px; border: 1px solid rgba(var(--v-theme-primary), .08); border-radius: 18px; background: rgb(var(--v-theme-surface)); }
-.tms-account-header { display: flex; align-items: center; gap: 12px; }
-.tms-account-header h2 { font-size: 18px; font-weight: 700; }
-.tms-account-details { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr); gap: 28px; margin-top: 20px; padding-top: 16px; border-top: 1px solid rgba(var(--v-theme-on-surface), .08); }
-.tms-account-fields { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 0; }
-.tms-account-fields dt { color: rgba(var(--v-theme-on-surface), .62); }
-.tms-account-fields dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.tms-account-permission-panel { min-width: 0; padding-inline-start: 24px; border-inline-start: 1px solid rgba(var(--v-theme-on-surface), .08); }
-.tms-account-permission-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-.tms-account-permission-heading h3 { font-size: 15px; }
-.tms-account-permission-heading h3 span { font-size: 13px; font-weight: 400; color: rgba(var(--v-theme-on-surface), .62); }
-.tms-account-permissions { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px 16px; margin: 12px 0 0; padding: 0; list-style: none; }
-.tms-account-permissions li { min-width: 0; display: flex; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
-.tms-account-permissions li::before { content: '✓'; color: rgb(var(--v-theme-success)); }
-@media (max-width: 900px) {
-  .tms-account-details { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-  .tms-account-permission-panel { padding: 16px 0 0; border-inline-start: 0; border-top: 1px solid rgba(var(--v-theme-on-surface), .08); }
-}
+.tms-account-card { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; padding: 12px 16px; border: 1px solid rgba(var(--v-theme-primary), .08); border-radius: 18px; background: rgb(var(--v-theme-surface)); }
+.tms-account-greeting { min-width: 0; overflow-wrap: anywhere; font-size: 16px; font-weight: 600; }
+.tms-permission-count { margin-inline-start: 10px; color: rgba(var(--v-theme-on-surface), .62); font-weight: 400; }
+.tms-permissions-dialog { max-height: min(700px, calc(100dvh - 48px)); }
+.tms-permissions-heading { display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto; gap: 16px; }
+.tms-permissions-title { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; min-width: 0; white-space: normal; }
+.tms-permissions-account { flex: 0 0 auto; margin: 4px 24px 16px; color: rgba(var(--v-theme-on-surface), .62); overflow-wrap: anywhere; }
+.tms-permissions-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.tms-permissions-scroll:focus-visible { outline: 2px solid rgb(var(--v-theme-primary)); outline-offset: -2px; }
+.tms-account-permissions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 0; padding: 0; list-style: none; }
+.tms-account-permissions li { min-width: 0; padding: 10px 12px; border-radius: 8px; }
+.tms-account-permissions li:nth-child(even) { background: rgba(var(--v-theme-primary), .04); }
+.tms-account-permissions code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; }
 </style>

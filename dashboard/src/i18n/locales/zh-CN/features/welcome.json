@@ -6,7 +6,7 @@
     "description": "从今天的第一票订单开始，让 HaulBot 帮你理清信息、梳理进度——少翻几次消息，多掌握一步。"
   },
   "greeting": {
-    "morning": "上午好",
+    "morning": "早上好",
     "afternoon": "下午好",
     "evening": "晚上好",
     "newYear": "新年快乐！"
@@ -447,6 +447,8 @@
     "providerOfflineDraftHint": "本轮模型已下线：可以先查看并保存这份草稿，或重新初始化（会丢弃未保存的结果）。"
   },
   "account": {
+    "greeting": "{greeting}，{name}",
+    "permissionDetails": "权限明细",
     "title": "当前账号",
     "name": "姓名",
     "account": "登录账号",

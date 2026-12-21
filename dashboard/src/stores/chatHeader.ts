@@ -11,6 +11,7 @@ export const useChatHeaderStore = defineStore("chatHeader", {
     projectId: "",
     workspaceFilesOpen: false,
     workbenchWidth: null as number | null,
+    workbenchOverlay: false,
     // A bot session uses the bot's configured model, so no model picker is shown.
     botSession: false,
   }),
@@ -43,6 +44,7 @@ export const useChatHeaderStore = defineStore("chatHeader", {
       this.workspaceFilesOpen = Boolean(open && this.projectId);
     },
     CLEAR_CONTEXT() {
+      this.workbenchOverlay = false;
       this.title = "";
       this.subtitle = "";
       this.projectId = "";

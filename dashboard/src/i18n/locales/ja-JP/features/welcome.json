@@ -447,6 +447,8 @@
     "providerOfflineDraftHint": "今回のモデルは利用停止になりました。この草稿を確認して保存するか、再初期化できます（未保存の結果は破棄されます）。"
   },
   "account": {
+    "greeting": "{name}さん、{greeting}",
+    "permissionDetails": "権限の詳細",
     "title": "現在のアカウント",
     "name": "氏名",
     "account": "ログインアカウント",

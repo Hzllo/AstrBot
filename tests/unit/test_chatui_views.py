@@ -313,6 +313,179 @@ def views(tmp_path, monkeypatch, database):
     return store, event, plugin, record
 
 
+@pytest.mark.asyncio
+async def test_stable_view_instance_updates_stream_and_history_once(views):
+    store, event, plugin, record = views
+    store.bind_message(
+        record["id"],
+        "1",
+        platform_id="webchat",
+        session_id="session-1",
+        history_platform_id="webchat",
+    )
+    await core_views.emit_view(
+        event,
+        __name__,
+        event.view_result(
+            name="results",
+            instance_id=record["id"],
+            data={"items": [3], "title": "Renamed view"},
+            text="Latest items",
+            title="Renamed view",
+        ),
+    )
+    current = store.get(record["id"])
+    assert current["revision"] == 2 and current["message_id"] == "1"
+    assert current["run_id"] == record["run_id"]
+    assert ViewStore(store.path).get(record["id"])["data"] == {
+        "items": [3],
+        "title": "Renamed view",
+    }
+    component = event.send.await_args.args[0].chain[0]
+    part = await serialize_webchat_view(component, "session-1", "webchat")
+    assert part["id"] == record["id"] and part["revision"] == 2
+    assert part["title"] == "Renamed view"
+    history = [
+        {
+            "id": ident,
+            "content": {
+                "message": [
+                    {
+                        "type": "view",
+                        "id": record["id"],
+                        "revision": 1,
+                        "title": "Old title",
+                    }
+                ]
+            },
+        }
+        for ident in (2, 1)
+    ]
+    await object.__new__(ChatService).refresh_history_views(
+        history, "alice", "session-1", "webchat"
+    )
+    assert history[0]["content"]["message"] == []
+    assert history[1]["content"]["message"] == [
+        {
+            "type": "view",
+            "id": record["id"],
+            "revision": 2,
+            "text": "Latest items",
+            "title": "Renamed view",
+        }
+    ]
+    # An older history page still resolves the canonical card at the current revision.
+    await object.__new__(ChatService).refresh_history_views(
+        history[1:], "alice", "session-1", "webchat"
+    )
+    assert history[1]["content"]["message"][0]["revision"] == 2
+    assert store.history_versions("bob", "session-1", "webchat") == {}
+    with store.connect() as db:
+        assert db.execute("SELECT count(*) FROM interactive_views").fetchone()[0] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("snapshot", [{}, {"title": None}, {"title": ""}])
+async def test_snapshot_without_title_preserves_original_live_and_history_title(
+    views, snapshot
+):
+    store, event, _, record = views
+    await core_views.emit_view(
+        event,
+        __name__,
+        event.view_result(
+            name="results",
+            instance_id=record["id"],
+            data={"items": [3], **snapshot},
+            title="Original title",
+            text="Current items",
+        ),
+    )
+    component = event.send.await_args.args[0].chain[0]
+    part = await serialize_webchat_view(component, "session-1", "webchat")
+    assert part["title"] == "Original title"
+    assert (
+        ViewStore(store.path).history_versions("alice", "session-1", "webchat")[
+            record["id"]
+        ]["title"]
+        is None
+    )
+    history = [
+        {
+            "id": 1,
+            "content": {
+                "message": [
+                    {"type": "view", "id": record["id"], "title": "Original title"}
+                ]
+            },
+        }
+    ]
+    await object.__new__(ChatService).refresh_history_views(
+        history, "alice", "session-1", "webchat"
+    )
+    assert history[0]["content"]["message"][0]["title"] == "Original title"
+    assert ViewStore(store.path).get(record["id"])["data"] == {"items": [3], **snapshot}
+
+
+@pytest.mark.parametrize(
+    "field", ["owner", "session_id", "platform_id", "history_platform_id", "module"]
+)
+def test_stable_instance_cannot_replace_another_context(views, field):
+    store, event, plugin, record = views
+    scope = {
+        key: record[key]
+        for key in (
+            "owner",
+            "session_id",
+            "platform_id",
+            "history_platform_id",
+            "run_id",
+        )
+    }
+    module = __name__
+    if field == "module":
+        module = "another.plugin"
+    else:
+        scope[field] = "other"
+    with pytest.raises(ViewError, match="another context"):
+        store.create(
+            module,
+            plugin.views[0],
+            event.view_result(
+                name="results", instance_id=record["id"], data={}, text="Cannot replace"
+            ),
+            **scope,
+        )
+    assert store.get(record["id"])["revision"] == 1
+
+
+def test_stable_instance_cannot_replace_during_a_ui_action(views):
+    store, event, plugin, record = views
+    store.begin(
+        record["id"],
+        ViewActionRequest(
+            action_id="demo:select",
+            interaction_id="pending",
+            expected_revision=1,
+            data={},
+        ),
+    )
+    with pytest.raises(ViewError, match="still pending"):
+        store.create(
+            __name__,
+            plugin.views[0],
+            event.view_result(
+                name="results", instance_id=record["id"], data={}, text="Cannot replace"
+            ),
+            owner="alice",
+            session_id="session-1",
+            platform_id="webchat",
+            history_platform_id="webchat",
+            run_id="another-run",
+        )
+    assert store.get(record["id"])["revision"] == 1
+
+
 def test_create_and_update_contract_and_button_isolation(views):
     _, event, _, record = views
     with pytest.raises(ValueError):
@@ -691,7 +864,8 @@ def test_disabled_version_and_escaping_resources_rejected(views, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_routes_check_owner_source_and_declared_actions(views):
+async def test_routes_check_owner_source_and_declared_actions(views, monkeypatch):
+    monkeypatch.setattr(chat_routes, "_feishu_turn", AsyncMock(return_value=None))
     store, _, plugin, record = views
     store.bind_message(
         record["id"],

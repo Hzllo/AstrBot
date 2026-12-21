@@ -1,5 +1,5 @@
 <template>
-    <div class="settings-page">
+    <div class="settings-page" :class="{ 'settings-page--providers': activeSettingsSection === 'providers' }">
         <header class="settings-page__header">
             <h1 class="settings-page__title">{{ tm('page.title') }}</h1>
         </header>
@@ -16,15 +16,16 @@
                         'settings-nav__item--divider': item.dividerBefore
                     }"
                     :aria-pressed="activeSettingsSection === item.id"
-                    @click="activeSettingsSection = item.id"
+                    @click="selectSettingsSection(item.id)"
                 >
                     <span class="settings-nav__icon" :class="item.icon" aria-hidden="true"></span>
                     <span>{{ item.label }}</span>
                 </button>
             </nav>
 
-            <main class="settings-main pe-3">
-            <v-form ref="systemConfigForm" @submit.prevent>
+            <main class="settings-main pe-3" :class="{ 'settings-main--providers': activeSettingsSection === 'providers' }">
+            <RouterView v-if="activeSettingsSection === 'providers'" />
+            <v-form v-show="activeSettingsSection !== 'providers'" ref="systemConfigForm" @submit.prevent>
                 <v-slide-y-reverse-transition>
                     <div v-if="systemConfigRestartRequired" class="system-config-restart-bar" role="status">
                         <div class="system-config-restart-bar__inner">
@@ -512,6 +513,7 @@
 
 <script setup>
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { RouterView, useRoute, useRouter } from 'vue-router';
 import { apiKeyApi, systemConfigApi } from '@/api/v1';
 import AstrBotConfigV4 from '@/components/shared/AstrBotConfigV4.vue';
 import WaitingForRestart from '@/components/shared/WaitingForRestart.vue';
@@ -539,6 +541,8 @@ const toastStore = useToastStore();
 const customizer = useCustomizerStore();
 const confirmDialog = useConfirmDialog();
 const theme = useTheme();
+const route = useRoute();
+const router = useRouter();
 
 const getStoredColor = (key, fallback) => {
     const stored = typeof window !== 'undefined' ? localStorage.getItem(key) : null;
@@ -661,6 +665,7 @@ const apiKeyScopeOrder = availableScopes.flatMap((scope) => [
 
 const settingsNavItems = computed(() => [
     { id: 'general', label: tm('sections.general.title'), icon: 'mdi mdi-tune-variant' },
+    { id: 'providers', label: t('core.navigation.providers'), icon: 'mdi mdi-cube-outline' },
     { id: 'appearance', label: tm('sections.appearance.title'), icon: 'mdi mdi-palette-outline' },
     { id: 'network', label: tm('sections.network.title'), icon: 'mdi mdi-lan-connect' },
     { id: 'security', label: tm('sections.security.title'), icon: 'mdi mdi-shield-lock-outline' },
@@ -668,6 +673,25 @@ const settingsNavItems = computed(() => [
     { id: 'openapi', label: tm('sections.openapi.title'), icon: 'mdi mdi-api' },
     { id: 'resources', label: tm('sections.resources.title'), icon: 'mdi mdi-information-outline', dividerBefore: true }
 ]);
+
+function selectSettingsSection(id) {
+    if (id === 'providers') {
+        void router.push({ name: 'Providers', query: route.query });
+    } else if (route.meta.settingsSection === 'providers') {
+        void router.push({ name: 'Settings', hash: id === 'general' ? '#system-config' : `#settings-${id}` });
+    } else {
+        activeSettingsSection.value = id;
+    }
+}
+
+watch(
+    [() => route.meta.settingsSection, () => route.hash],
+    ([section, hash]) => {
+        activeSettingsSection.value = section === 'providers' ? 'providers' :
+            settingsNavItems.value.find((item) => item.id !== 'providers' && hash === `#settings-${item.id}`)?.id || 'general';
+    },
+    { immediate: true }
+);
 
 const resourceItems = computed(() => [
     {
@@ -1131,20 +1155,6 @@ onMounted(async () => {
     serverClockTimer.value = window.setInterval(() => {
         serverClockTickMs.value = performance.now();
     }, 1000);
-    const hash = window.location.hash;
-    if (hash.includes('settings-appearance')) {
-        activeSettingsSection.value = 'appearance';
-    } else if (hash.includes('settings-network')) {
-        activeSettingsSection.value = 'network';
-    } else if (hash.includes('settings-security')) {
-        activeSettingsSection.value = 'security';
-    } else if (hash.includes('settings-maintenance')) {
-        activeSettingsSection.value = 'maintenance';
-    } else if (hash.includes('settings-openapi')) {
-        activeSettingsSection.value = 'openapi';
-    } else if (hash.includes('settings-resources')) {
-        activeSettingsSection.value = 'resources';
-    }
 });
 
 onUnmounted(() => {
@@ -1173,6 +1183,16 @@ onUnmounted(() => {
 
 .settings-page__header {
     margin-bottom: 28px;
+}
+
+.settings-page--providers {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+}
+
+.settings-main.settings-main--providers {
+    overflow: hidden;
 }
 
 .settings-page__title {

@@ -58,13 +58,14 @@ class ViewSpec(BaseModel):
 
 
 class ViewResult(BaseModel):
-    """Create a named card, or replace the current interaction's card data."""
+    """Create/revise a scoped named instance, or update the current interaction."""
 
     model_config = ConfigDict(extra="forbid")
     name: str | None = None
     data: dict[str, Any]
     text: str = ""
     title: str = Field(default="", max_length=200)
+    instance_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
     @model_validator(mode="after")
     def validate_operation(self):
@@ -82,6 +83,8 @@ class ViewResult(BaseModel):
             raise ValueError("A view update cannot replace the tool's text result.")
         if self.name is None and self.title:
             raise ValueError("A view update cannot replace its title.")
+        if self.name is None and self.instance_id:
+            raise ValueError("An interaction update cannot select another instance.")
         return self
 
     @field_validator("data")
@@ -184,12 +187,12 @@ def resolve_view_spec(
 
 
 async def emit_view(event: AstrMessageEvent, module: str, result: ViewResult) -> None:
-    """Send a new card from either a tool or a message handler.
+    """Send a new or revised instance from a tool or message handler.
 
     Args:
         event: Source message event.
         module: Plugin module owning the handler.
-        result: Named card creation result.
+        result: Named instance data, optionally selecting a stable host-owned ID.
     """
     _, spec = resolve_view_spec(module, result.name)
     if not event.platform_meta.support_ui_interaction:
@@ -251,7 +254,7 @@ class ViewStore:
         history_platform_id: str,
         run_id: str,
     ) -> dict:
-        """Persist a card created by a plugin message or tool handler.
+        """Persist or revise a scoped card from a plugin message or tool handler.
 
         Args:
             module: Owning plugin module.
@@ -267,7 +270,7 @@ class ViewStore:
             A serialized view snapshot.
         """
         record = {
-            "id": uuid.uuid4().hex,
+            "id": result.instance_id or uuid.uuid4().hex,
             "owner": owner,
             "session_id": session_id,
             "platform_id": platform_id,
@@ -282,6 +285,48 @@ class ViewStore:
             "run_id": run_id,
         }
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            previous = db.execute(
+                "SELECT * FROM interactive_views WHERE id=?", (record["id"],)
+            ).fetchone()
+            if previous:
+                if any(
+                    previous[field] != record[field]
+                    for field in (
+                        "owner",
+                        "session_id",
+                        "platform_id",
+                        "history_platform_id",
+                        "module",
+                        "name",
+                        "version",
+                    )
+                ):
+                    raise ViewError(
+                        "FORBIDDEN", "This view belongs to another context."
+                    )
+                if db.execute(
+                    "SELECT 1 FROM interactive_view_actions WHERE view_id=? AND status='running'",
+                    (record["id"],),
+                ).fetchone():
+                    raise ViewError(
+                        "ACTION_IN_PROGRESS", "A view action is still pending."
+                    )
+                record.update(
+                    revision=previous["revision"] + 1,
+                    message_id=previous["message_id"],
+                    run_id=previous["run_id"],
+                )
+                db.execute(
+                    "UPDATE interactive_views SET data=?,text=?,revision=? WHERE id=?",
+                    (
+                        json.dumps(record["data"], ensure_ascii=False),
+                        record["text"],
+                        record["revision"],
+                        record["id"],
+                    ),
+                )
+                return record
             stored = {**record, "data": json.dumps(record["data"], ensure_ascii=False)}
             db.execute(
                 "INSERT INTO interactive_views VALUES "
@@ -338,6 +383,20 @@ class ViewStore:
                 "AND platform_id=? AND session_id=? AND history_platform_id=?",
                 (message_id, view_id, platform_id, session_id, history_platform_id),
             )
+
+    def history_versions(
+        self, owner: str, session_id: str, history_platform_id: str
+    ) -> dict[str, dict]:
+        """Return scoped current versions and canonical source messages for history."""
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT id,revision,text,message_id,"
+                "NULLIF(CASE WHEN json_type(data,'$.title')='text' THEN json_extract(data,'$.title') END,'') AS title "
+                "FROM interactive_views "
+                "WHERE owner=? AND session_id=? AND history_platform_id=? AND platform_id='webchat'",
+                (owner, session_id, history_platform_id),
+            ).fetchall()
+        return {row["id"]: dict(row) for row in rows}
 
     def begin(self, view_id: str, request: ViewActionRequest) -> dict | None:
         """Reserve an action or return its already recorded outcome.

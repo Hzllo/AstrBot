@@ -96,9 +96,12 @@ async def serialize_webchat_view(
     return {
         "type": "view",
         "id": view.view_id,
+        "revision": record["revision"],
         "name": spec.name,
-        "text": view.fallback_text,
-        "title": view.title,
+        "text": record["text"],
+        "title": record["data"].get("title")
+        if isinstance(record["data"].get("title"), str) and record["data"]["title"]
+        else view.title,
         "target": spec.target,
         "view_metadata": {
             "name": spec.name,

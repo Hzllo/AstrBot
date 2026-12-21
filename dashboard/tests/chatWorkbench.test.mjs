@@ -3,8 +3,95 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
-import { parse } from "vue/compiler-sfc";
-import { computed, reactive, ref, watch, nextTick, effectScope } from "vue";
+import { compileStyle, parse } from "vue/compiler-sfc";
+import { computed, createSSRApp, reactive, ref, watch, nextTick, effectScope } from "vue";
+import { renderToString } from "vue/server-renderer";
+
+test("expanded tab headers cover background text using the active theme without changing hit geometry", () => {
+  const { descriptor } = parse(readFileSync(
+    new URL("../src/components/chat/ChatWorkbench.vue", import.meta.url), "utf8",
+  ));
+  const css = compileStyle({ source: descriptor.styles[0].content, id: "workbench-material", scoped: true });
+  assert.deepEqual(css.errors, []);
+  const rules = [];
+  css.rawResult.root.walkRules(rule => rules.push(rule));
+  const material = rules.find(rule => rule.selector ===
+    ".chat-workbench.expanded .workbench-header[data-v-workbench-material]");
+  assert.ok(material, "only the expanded panel owns the opaque header material");
+  assert.deepEqual(material.nodes.filter(node => node.type === "decl").map(node => [node.prop, node.value]),
+    [["background", "rgb(var(--v-theme-surface))"]]);
+  const header = rules.find(rule => rule.selector === ".workbench-header[data-v-workbench-material]");
+  assert.equal(header.nodes.find(node => node.prop === "color").value, "rgb(var(--v-theme-on-surface))");
+});
+
+test("floating workbenches clear the shell toolbar while standalone and split layouts retain their bounds", async () => {
+  const { descriptor } = parse(readFileSync(
+    new URL("../src/components/chat/ChatWorkbench.vue", import.meta.url), "utf8",
+  ));
+  const opening = descriptor.template.content.match(/<aside\b[\s\S]*?>/)[0];
+  for (const headerTarget of [undefined, "#chat-workbench-header"]) {
+    for (const open of [false, true]) for (const expanded of [false, true]) {
+      const html = await renderToString(createSSRApp({
+        template: `${opening}</aside>`,
+        setup: () => ({ headerTarget, open, expanded, resizing: false, tm: key => key }),
+      }));
+      assert.equal(html.includes("chat-workbench--with-header"), Boolean(headerTarget));
+      assert.equal(html.includes("display:none"), !open);
+    }
+  }
+  const css = compileStyle({ source: descriptor.styles[0].content, id: "workbench-layout" });
+  assert.deepEqual(css.errors, []);
+  const rules = [];
+  css.rawResult.root.walkRules(rule => rules.push(rule));
+  const value = (rule, property) => rule.nodes.find(node => node.prop === property)?.value;
+  const belowToolbar = rules.find(rule => rule.selector === ".chat-workbench.chat-workbench--with-header");
+  assert.equal(belowToolbar.parent.name, "media");
+  assert.equal(belowToolbar.parent.params, "(max-width: 959.98px)");
+  assert.equal(value(belowToolbar, "top"), "var(--astrbot-toolbar-height, 42px)");
+  assert.equal(value(belowToolbar, "height"), "calc(100dvh - var(--astrbot-toolbar-height, 42px))");
+  assert.ok(Number(value(belowToolbar, "z-index")) < 2000,
+    "the visible shell controls must open Vuetify menus above the workbench");
+  const mobile = rules.find(rule => rule.selector === ".chat-workbench" && rule.parent === belowToolbar.parent);
+  assert.equal(value(mobile, "inset"), "0");
+  assert.equal(value(mobile, "height"), "100dvh");
+  const expanded = rules.find(rule => rule.selector === ".chat-workbench.expanded");
+  assert.equal(value(expanded, "inset"), "0");
+  const expandedBelowToolbar = rules.find(rule => rule.selector === ".chat-workbench.expanded.chat-workbench--with-header");
+  assert.equal(expandedBelowToolbar.parent.type, "root");
+  for (const property of ["top", "height", "z-index"]) {
+    assert.equal(value(expandedBelowToolbar, property), value(belowToolbar, property));
+  }
+  assert.ok(rules.indexOf(expandedBelowToolbar) > rules.indexOf(expanded));
+  const split = rules.find(rule => rule.selector === ".chat-workbench" && rule.parent.type === "root");
+  assert.equal(value(split, "position"), "relative");
+  assert.equal(value(split, "height"), "100%");
+  assert.ok(rules.indexOf(belowToolbar) > rules.indexOf(expanded));
+});
+
+test("workbench cards are visible only while their panel and tab are active", async () => {
+  const { descriptor } = parse(readFileSync(
+    new URL("../src/components/chat/ChatWorkbench.vue", import.meta.url), "utf8",
+  ));
+  const card = descriptor.template.content.match(/<PluginViewCard\b[\s\S]*?\/>/)[0]
+    .replace(/\s+v-else(?=\s|>)/, "");
+  const tabs = [{ part: { id: 1 } }, { part: { id: "second" } }];
+  for (const [open, activeId, expected] of [
+    [true, "1", [true, false]], [false, "1", [false, false]],
+    [true, "second", [false, true]], [false, "second", [false, false]],
+    [true, "1", [true, false]],
+  ]) {
+    const states = [];
+    await renderToString(createSSRApp({
+      template: `<div v-for="tab in tabs" :key="tab.part.id">${card}</div>`,
+      components: { PluginViewCard: {
+        props: ["part", "visible", "workbench", "isDark", "actionHandler"],
+        setup(props) { states.push(props.visible); return () => null; },
+      } },
+      setup: () => ({ tabs, open, activeId, isDark: false }),
+    }));
+    assert.deepEqual(states, expected);
+  }
+});
 
 function setup(storage = new Map(), username = "alice") {
   const scope = effectScope();
@@ -114,6 +201,39 @@ test("workbench tabs stay in their session and closed tabs do not reopen on mess
   assert.equal(state.value.tabs.length, 0);
   assert.equal(state.value.open, false);
   stop();
+});
+
+test("revised message copies refresh an existing workbench tab without reopening dismissed views", async () => {
+  const app = setup();
+  const scope = effectScope();
+  const props = reactive({ part: { type: "view", id: "draft", title: "Old", revision: 1, target: "chat_workbench", workbenchLive: true } });
+  const { descriptor } = parse(readFileSync(new URL("../src/components/chat/message_list_comps/PluginViewMessage.vue", import.meta.url), "utf8"));
+  const ast = ts.createSourceFile("message.ts", descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true);
+  let mount;
+  const workbenchKey = Symbol();
+  const context = vm.createContext({
+    computed, watch, defineProps: () => props,
+    workbenchKey, viewActionKey: Symbol(),
+    inject: key => key === workbenchKey ? app.host : undefined,
+    onMounted: callback => { mount = callback; },
+    useI18n: () => ({ locale: ref("en-US") }),
+    useModuleI18n: () => ({ tm: key => key }),
+  });
+  scope.run(() => vm.runInContext(ts.transpile(ast.statements
+    .filter(node => !ts.isImportDeclaration(node)).map(node => node.getText(ast)).join("\n")), context));
+  mount();
+  app.state.value.open = false;
+  props.part = { ...props.part, title: "Updated", revision: 2 };
+  await nextTick();
+  assert.equal(app.state.value.tabs.length, 1);
+  assert.equal(app.state.value.tabs[0].part.title, "Updated");
+  assert.equal(app.state.value.open, false);
+  app.closeTab("draft");
+  props.part = { ...props.part, title: "Later", revision: 3 };
+  await nextTick();
+  assert.equal(app.state.value.tabs.length, 0);
+  scope.stop();
+  app.stop();
 });
 
 test("reload restores open tabs, order, active selection, hidden state, and width without reviving closed tabs", async () => {

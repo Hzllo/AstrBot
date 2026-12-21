@@ -14,6 +14,7 @@
       class="chat-sidebar"
       :class="{ collapsed: isSidebarCollapsed, 'sidebar-page-navigation': sidebarNavigation, 'chat-sidebar--paired': pairedNavigation, resizing: sidebarResizing }"
       :model-value="isMobile ? mobileDrawer.open : true"
+      :inert="(isMobile && !mobileDrawer.open) || (workbenchVisible && chatHeader.workbenchOverlay) || undefined"
       @update:model-value="isMobile && mobileDrawer.SET($event)"
       :permanent="!isMobile"
       :temporary="isMobile"
@@ -329,6 +330,7 @@
     <div
       v-if="!isOnboardingWorkspace && !isMobile && !isSidebarCollapsed"
       class="chat-sidebar-resize-handle"
+      :inert="(workbenchVisible && chatHeader.workbenchOverlay) || undefined"
       :class="{ resizing: sidebarResizing }"
       role="separator"
       tabindex="0"
@@ -360,6 +362,7 @@
 
     <main
       class="chat-main"
+      :inert="(workbenchVisible && chatHeader.workbenchOverlay) || undefined"
       :class="{
         'empty-chat': isEmptyChat,
         'has-side-panel':
@@ -736,6 +739,7 @@
       @select="workbench.activeId = $event"
       @close-tab="closeWorkbenchTab"
       @resize="chatHeader.workbenchWidth = $event"
+      @overlay-change="chatHeader.workbenchOverlay = $event"
       @new-tab="openWorkbenchPage()"
       @open-page="openWorkbenchPage"
       @close="workbench.open = false"
@@ -859,8 +863,10 @@ const mobileDrawer = useMobileDrawerStore();
    top toolbar only while the chat page is actually visible. */
 watch(
   () => props.active,
-  (active) =>
-    headerContext.SET_COMPONENT(active ? markRaw(ChatToolbarContext) : null),
+  (active) => {
+    headerContext.SET_COMPONENT(active ? markRaw(ChatToolbarContext) : null);
+    if (!active) chatHeader.workbenchOverlay = false;
+  },
   { immediate: true },
 );
 onUnmounted(() => headerContext.SET_COMPONENT(null));

@@ -47,7 +47,7 @@ export function renderUi(component) {
     'TmsAccountCard', 'TmsProviderNotice', 'MemoryNotice', 'VirtualPersonCard', 'AddNewPlatform'].map(name => [name, surface('div')]));
   Object.assign(components, {
     VIcon: surface('i'), VChip: surface('span'), VProgressCircular: surface('span'), VCardTitle: surface('h2'), VForm: surface('form'),
-    VDialog: { props: ['modelValue'], setup: (props, { slots }) => () => props.modelValue ? h('div', { role: 'dialog' }, slots.default?.()) : null },
+    VDialog: { props: ['modelValue'], setup: (props, { slots }) => () => [slots.activator?.({ props: { 'aria-haspopup': 'dialog' } }), props.modelValue ? h('div', { role: 'dialog' }, slots.default?.()) : null] },
     VBtn: { props: ['to', 'disabled', 'loading'], setup: (props, { attrs, slots }) => () => h(props.to ? 'a' : 'button', {
       ...attrs, href: props.to, disabled: Boolean(props.disabled || props.loading),
     }, slots.default?.()) },

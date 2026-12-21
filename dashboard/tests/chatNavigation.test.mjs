@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { computed, createSSRApp, ref } from 'vue';
+import { computed, createSSRApp, effectScope, nextTick, reactive, ref, watch } from 'vue';
 import { parse } from 'vue/compiler-sfc';
 import { renderToString } from 'vue/server-renderer';
 import { createServer } from 'vite';
@@ -18,6 +18,62 @@ function stubComponents(route) {
   };
 }
 
+test('closed mobile navigation drawers are inert and regain interaction when shown', async () => {
+  for (const file of ['components/chat/Chat.vue', 'layouts/full/vertical-sidebar/VerticalSidebar.vue']) {
+    const { descriptor } = parse(readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'));
+    const opening = descriptor.template.content.match(/<v-navigation-drawer\b[\s\S]*?>/)[0];
+    const drawer = parse(`<template>${opening}</v-navigation-drawer></template>`).descriptor.template.ast.children[0];
+    const inert = drawer.props.find(prop => prop.name === 'bind' && prop.arg?.content === 'inert');
+    assert.ok(inert, `${file} must disable its offscreen controls together`);
+    for (const [isMobile, open] of [[true, false], [true, true], [true, false], [false, false], [false, true], [true, true]]) {
+      const html = await renderToString(createSSRApp({
+        template: `<aside :inert="${inert.exp.content}"><button>Sidebar action</button></aside>`,
+        setup: () => ({ isMobile, mobileDrawer: { open }, workbenchVisible: false,
+          isChatNavigation: false, chatHeader: { workbenchOverlay: false } }),
+      }));
+      assert.equal(/\sinert(?:[ =>])/.test(html), isMobile && !open);
+      assert.ok(html.includes('<button>Sidebar action</button>'), 'hide controls without losing mounted sidebar state');
+    }
+  }
+});
+
+test('provider settings navigation follows direct routes and returns to the chosen settings section', async (t) => {
+  const { descriptor } = parse(readFileSync(new URL('../src/views/Settings.vue', import.meta.url), 'utf8'));
+  const ast = ts.createSourceFile('settings.js', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true);
+  const names = new Set(['activeSettingsSection', 'settingsNavItems']);
+  const statements = ast.statements.filter(node =>
+    ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => names.has(declaration.name.getText(ast))) ||
+    ts.isFunctionDeclaration(node) && node.name?.text === 'selectSettingsSection' ||
+    ts.isExpressionStatement(node) && ts.isCallExpression(node.expression) && node.expression.expression.getText(ast) === 'watch' &&
+      node.expression.arguments[0].getText(ast).includes('route.meta.settingsSection'));
+  const route = reactive({ meta: { settingsSection: 'providers' }, hash: '#models', query: { type: 'embedding' } });
+  const navigations = [];
+  const context = vm.createContext({ ref, computed, watch, route,
+    router: { push: to => { navigations.push(to); return Promise.resolve(); } }, tm: key => key, t: key => key });
+  const scope = effectScope();
+  t.after(() => scope.stop());
+  scope.run(() => vm.runInContext(statements.map(node => node.getText(ast)).join('\n') +
+    '\nglobalThis.state = { activeSettingsSection, settingsNavItems, selectSettingsSection };', context));
+  const state = context.state;
+  assert.equal(state.settingsNavItems.value.slice(0, 3).map(item => item.id).join(','), 'general,providers,appearance');
+  assert.equal(state.activeSettingsSection.value, 'providers');
+  state.selectSettingsSection('appearance');
+  assert.equal(navigations.at(-1).name, 'Settings');
+  assert.equal(navigations.at(-1).hash, '#settings-appearance');
+  route.meta = {};
+  route.hash = '#settings-appearance';
+  await nextTick();
+  assert.equal(state.activeSettingsSection.value, 'appearance');
+  state.selectSettingsSection('network');
+  assert.equal(state.activeSettingsSection.value, 'network');
+  state.selectSettingsSection('providers');
+  assert.equal(navigations.at(-1).name, 'Providers');
+  assert.equal(navigations.at(-1).query.type, 'embedding');
+  route.meta.settingsSection = 'providers';
+  await nextTick();
+  assert.equal(state.activeSettingsSection.value, 'providers');
+});
+
 test('leaving a ChatUI workspace restores ordinary chat or the last conversation', async (t) => {
   const vite = await createServer({
     configFile: false,
@@ -26,20 +82,59 @@ test('leaving a ChatUI workspace restores ordinary chat or the last conversation
     server: { middlewareMode: true, hmr: false, watch: null },
   });
   t.after(() => vite.close());
-  const [main, chatbox, navigation] = await Promise.all([
+  const [main, chatbox, navigation, sidebar] = await Promise.all([
     vite.ssrLoadModule('/src/router/MainRoutes.ts'),
     vite.ssrLoadModule('/src/router/ChatBoxRoutes.ts'),
     vite.ssrLoadModule('/src/router/chatNavigation.ts'),
+    vite.ssrLoadModule('/src/layouts/full/vertical-sidebar/sidebarItem.ts'),
   ]);
+  const sidebarScript = parse(readFileSync(new URL('../src/layouts/full/vertical-sidebar/VerticalSidebar.vue', import.meta.url), 'utf8')).descriptor.scriptSetup.content;
+  const sidebarAst = ts.createSourceFile('sidebar.js', sidebarScript, ts.ScriptTarget.Latest, true);
+  const menuBuilder = sidebarAst.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'buildSidebarMenu');
+  const pluginView = { title: 'Custom view', to: '/plugin-view/demo/custom' };
+  const sidebarContext = vm.createContext({
+    sidebarItems: sidebar.default,
+    SYSTEM_FUNCTIONS_GROUP_KEY: sidebar.SYSTEM_FUNCTIONS_GROUP_KEY,
+    customWorkbenchItem: sidebar.customWorkbenchItem,
+    customWorkbenchApps: { value: [{ id: 'saved-app', name: 'My app' }] },
+    groupByPlugin: { value: false },
+    pluginItems: { value: { children: [pluginView] } },
+    pluginGroups: { value: [{ title: 'Demo', children: [pluginView] }] },
+  });
+  vm.runInContext(ts.transpile(menuBuilder.getText(sidebarAst)), sidebarContext);
+  for (const grouped of [false, true]) {
+    sidebarContext.groupByPlugin.value = grouped;
+    const items = sidebarContext.buildSidebarMenu();
+    assert.equal(items.filter(item => item.header).map(item => item.header).join(','),
+      [sidebar.SYSTEM_GROUP_KEY, sidebar.EXTENSION_GROUP_KEY, sidebar.SYSTEM_FUNCTIONS_GROUP_KEY].join(','));
+    const groups = new Map();
+    let current;
+    for (const item of items) {
+      if (item.header) { current = []; groups.set(item.header, current); }
+      else current.push(item);
+    }
+    assert.equal(groups.get(sidebar.SYSTEM_FUNCTIONS_GROUP_KEY).map(item => item.to).join(','), '/config,/extension,/data');
+    assert.ok(groups.get(sidebar.EXTENSION_GROUP_KEY).some(item => item.to === pluginView.to || item.children?.includes(pluginView)));
+    assert.equal(groups.get(sidebar.SYSTEM_GROUP_KEY).map(item => item.to || item.value).join(','), '/welcome,/chat,custom-workbench,/platforms');
+  }
   const { LAST_BOT_ROUTE_KEY, LAST_CHAT_ROUTE_KEY, resolveModeRoute } = navigation;
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [stubComponents(main.default), stubComponents(chatbox.default)],
   });
   const connection = router.resolve({ name: 'FeishuEmployee' });
-  assert.equal(connection.path, '/feishu-employee');
+  assert.equal(connection.path, '/extension/feishu-employee');
+  assert.equal(connection.meta.extensionTab, 'feishu-employee');
+  assert.ok(connection.matched.some(record => record.path === '/extension'));
   assert.equal(connection.meta.requiresAuth, true);
   assert.equal(connection.params.conversationId, undefined);
+  await router.push('/feishu-employee?source=bookmark#authorization');
+  assert.equal(router.currentRoute.value.fullPath, '/extension/feishu-employee?source=bookmark#authorization');
+  await router.push('/providers?type=embedding#models');
+  assert.equal(router.currentRoute.value.fullPath, '/settings/providers?type=embedding#models');
+  assert.equal(router.currentRoute.value.meta.settingsSection, 'providers');
+  assert.ok(router.currentRoute.value.matched.some(record => record.name === 'Settings'));
+  assert.equal(router.currentRoute.value.meta.requiresAuth, true);
   const cached = new Map();
   const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
   Object.defineProperty(globalThis, 'sessionStorage', {

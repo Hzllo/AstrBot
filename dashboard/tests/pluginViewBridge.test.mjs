@@ -145,6 +145,27 @@ for (const target of ["chat_message", "chat_workbench", "chat_workbench_with_lau
   });
 }
 
+test("workbench visibility reaches context subscribers while hidden snapshots stay current on reopen", async () => {
+  const env = setupBridge("chat_workbench_with_launcher");
+  const seen = [];
+  env.bridge.onContext(context => seen.push([context.visible, context.view.revision, context.view.data.count]));
+  env.deliver({ kind: "context", context: { ...env.context, visible: false } });
+  assert.equal((await env.bridge.ready()).visible, false);
+  env.deliver({ kind: "context", context: {
+    visible: false, view: { id: "reading", revision: 2, data: { count: 24 } },
+  } });
+  env.deliver({ kind: "context", context: { visible: true } });
+  env.deliver({ kind: "context", context: { visible: false } });
+  env.deliver({ kind: "context", context: {
+    visible: false, view: { id: "reading", revision: 3, data: { count: 25 } },
+  } });
+  env.deliver({ kind: "context", context: { visible: true } });
+  assert.deepEqual(seen, [
+    [false, 1, 0], [false, 2, 24], [true, 2, 24],
+    [false, 2, 24], [false, 3, 25], [true, 3, 25],
+  ]);
+});
+
 test("chat actions use the shared request protocol and apply snapshots before settling", async () => {
   const env = setupBridge();
   env.deliver({ kind: "context", context: env.context });
@@ -289,6 +310,42 @@ test("launcher views receive session changes and use plugin APIs without a messa
   await assert.rejects(harness.bridge.view.action("run"), {code: "UNSUPPORTED_CAPABILITY"});
   harness.deliver({kind: "context", context: {sessionId: "session-two"}});
   assert.equal(harness.bridge.getContext().sessionId, "session-two");
+});
+
+test("saved app hosts send instance without view and unwrap API responses only once", async () => {
+  const host = await readFile(new URL("../src/components/plugins/PluginViewFrame.vue", import.meta.url), "utf8");
+  const messages = [], responses = [], calls = [];
+  const payload = { app: { id: "saved-app" }, html: "<p>Saved result</p>", data: [{ value: 1 }], buttons: [] };
+  const context = vm.createContext({
+    plugin: { value: { name: "haulbot_workbench", i18n: {} } },
+    page: { value: { name: "app" } },
+    props: { target: "chat_workbench_with_launcher", instance: "saved-app", sessionId: "session" },
+    pluginDisplayName: plugin => plugin.name,
+    localizedPageTitle: { value: "Saved app" }, locale: { value: "en-US" },
+    toPostMessageData: value => value,
+    workbenchLinks: { token: "link-token" },
+    theme: { global: { current: { value: { dark: false, colors: {} } } } },
+    postToIframe: message => messages.push(message),
+    sendBridgeResponse: (...args) => responses.push(args),
+    buildPluginApiPath: endpoint => `/scoped/${endpoint}`,
+    axios: Object.fromEntries(["get", "post"].map(method => [method, async (...args) => {
+      calls.push([method, ...args]);
+      return { data: { status: "ok", data: payload } };
+    }])),
+  });
+  vm.runInContext(host.slice(host.indexOf("const sendIframeContext ="), host.indexOf("const handleWindowMessage =")) +
+    "\nsendIframeContext();", context);
+  assert.equal(messages[0].context.instance, "saved-app");
+  assert.equal(messages[0].context.pageName, "app");
+  assert.equal(Object.hasOwn(messages[0].context, "view"), false);
+  for (const action of ["api:get", "api:post"]) {
+    context.request = { requestId: action, action, endpoint: "apps/saved-app", body: { confirmed: true } };
+    await vm.runInContext("handleBridgeRequest(request)", context);
+    assert.deepEqual(responses.at(-1), [action, true, payload]);
+    assert.equal(responses.at(-1)[2].data, payload.data, "application data must not replace the response object");
+  }
+  assert.equal(calls[0][1], "/scoped/apps/saved-app");
+  assert.equal(calls[1][2], context.request.body);
 });
 
 

@@ -6,7 +6,18 @@ import pytest
 
 from astrbot.core.message.interactive_ui import view_store
 from astrbot.core.platform_message_history_mgr import PlatformMessageHistoryManager
-from astrbot.dashboard.services.chat_service import ChatRunState, ChatService
+from astrbot.dashboard.services.chat_service import (
+    BotMessageAccumulator,
+    ChatRunState,
+    ChatService,
+)
+
+
+def test_repeated_view_versions_replace_one_part_and_reject_stale_revisions():
+    reply = BotMessageAccumulator()
+    for revision in (1, 3, 2):
+        reply.add_part({"type": "view", "id": "draft", "revision": revision})
+    assert reply.build_message_parts() == [{"type": "view", "id": "draft", "revision": 3}]
 
 
 @pytest.mark.asyncio

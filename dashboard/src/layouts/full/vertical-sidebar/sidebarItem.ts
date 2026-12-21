@@ -3,13 +3,11 @@ import {
   BookSearch,
   Brain,
   Bot,
-  Box,
   Clock3,
   Database,
   House,
   LayoutDashboard,
   Heart,
-  Link2,
   Puzzle,
   SlidersHorizontal,
 } from '@lucide/vue';
@@ -66,6 +64,7 @@ export function customWorkbenchItem(apps: Array<{ id: string; name: string }>): 
 
 export const SYSTEM_GROUP_KEY = 'core.navigation.groups.system';
 export const EXTENSION_GROUP_KEY = 'core.navigation.groups.extension';
+export const SYSTEM_FUNCTIONS_GROUP_KEY = 'core.navigation.groups.systemFunctions';
 
 // 注意：这个文件现在包含i18n键值而不是直接的文本
 // 在组件中使用时需要通过t()函数进行翻译
@@ -88,34 +87,6 @@ const sidebarItem: menu[] = [
     title: 'core.navigation.platforms',
     icon: markRaw(Bot),
     to: '/platforms',
-  },
-  {
-    title: 'core.navigation.feishuEmployee',
-    icon: markRaw(Link2),
-    to: '/feishu-employee',
-  },
-  {
-    title: 'core.navigation.config',
-    icon: markRaw(SlidersHorizontal),
-    to: '/config',
-  },
-  {
-    header: 'core.navigation.groups.systemFunctions',
-  },
-  {
-    title: 'core.navigation.providers',
-    icon: markRaw(Box),
-    to: '/providers',
-  },
-  {
-    title: 'core.navigation.extension',
-    icon: markRaw(Puzzle),
-    to: '/extension',
-  },
-  {
-    title: 'core.navigation.data',
-    icon: markRaw(Database),
-    to: '/data'
   },
   {
     header: EXTENSION_GROUP_KEY,
@@ -141,6 +112,24 @@ const sidebarItem: menu[] = [
     title: 'core.navigation.memory',
     icon: markRaw(Brain),
     to: '/memory',
+  },
+  {
+    header: SYSTEM_FUNCTIONS_GROUP_KEY,
+  },
+  {
+    title: 'core.navigation.config',
+    icon: markRaw(SlidersHorizontal),
+    to: '/config',
+  },
+  {
+    title: 'core.navigation.extension',
+    icon: markRaw(Puzzle),
+    to: '/extension',
+  },
+  {
+    title: 'core.navigation.data',
+    icon: markRaw(Database),
+    to: '/data'
   },
 ];
 

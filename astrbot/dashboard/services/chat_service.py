@@ -255,6 +255,12 @@ class BotMessageAccumulator:
         if not part:
             return
         self._flush_pending_text()
+        if part.get("type") == "view" and part.get("id"):
+            for index, previous in enumerate(self.parts):
+                if previous.get("type") == "view" and previous.get("id") == part["id"]:
+                    if part.get("revision", 1) >= previous.get("revision", 1):
+                        self.parts[index] = part
+                    return
         self.parts.append(part)
 
     def build_message_parts(self, *, final: bool = False) -> list[dict]:
@@ -663,6 +669,48 @@ class ChatRunState:
 
 
 class ChatService:
+    async def refresh_history_views(
+        self,
+        history: list[dict],
+        username: str,
+        session_id: str,
+        history_platform_id: str,
+    ) -> None:
+        """Keep one reference at its source message, with the latest stored revision."""
+        if not any(
+            part.get("type") == "view"
+            for row in history
+            for part in row.get("content", {}).get("message", [])
+        ):
+            return
+        from astrbot.core.message.interactive_ui import view_store
+
+        versions = await asyncio.to_thread(
+            view_store.history_versions, username, session_id, history_platform_id
+        )
+        seen = set()
+        for row in history:
+            parts = []
+            for part in row.get("content", {}).get("message", []):
+                if part.get("type") == "view" and (
+                    version := versions.get(part.get("id"))
+                ):
+                    if (
+                        version["message_id"]
+                        and str(row["id"]) != version["message_id"]
+                    ) or part["id"] in seen:
+                        continue
+                    seen.add(part["id"])
+                    part = {
+                        **part,
+                        "revision": version["revision"],
+                        "text": version["text"],
+                    }
+                    if version["title"]:
+                        part["title"] = version["title"]
+                parts.append(part)
+            row["content"] = {**row["content"], "message": parts}
+
     async def get_chat_view(self, username: str, view_id: str):
         """Authorize a live view against its source message and session config.
 
@@ -2404,6 +2452,7 @@ class ChatService:
         )
 
         history = [serialize_history_entry(record) for record in history_ls]
+        await self.refresh_history_views(history, username, session_id, platform_id)
         linked = any(
             row.get("turn_id") or row.get("context_event_id") for row in history
         )
@@ -2539,6 +2588,7 @@ class ChatService:
             page_size=1000,
         )
         history = [serialize_history_entry(record) for record in history_ls]
+        await self.refresh_history_views(history, username, thread_id, "webchat_thread")
         linked = any(
             row.get("turn_id") or row.get("context_event_id") for row in history
         )

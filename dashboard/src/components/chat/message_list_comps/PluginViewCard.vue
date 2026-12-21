@@ -9,10 +9,11 @@
       :title="viewTitle()"
     />
     <div v-else class="plugin-view-fallback">
-      <p>{{ part.text }}</p>
+      <p v-if="!workbench">{{ part.text }}</p>
       <span v-if="error" role="status">{{ tm("pluginView.unavailable") }}</span>
       <span v-else>{{ tm("pluginView.loading") }}</span>
     </div>
+    <span v-if="srcdoc && error" role="status">{{ tm("pluginView.unavailable") }}</span>
   </div>
 </template>
 
@@ -30,6 +31,7 @@ const props = defineProps<{
   part: MessagePart;
   isDark?: boolean;
   workbench?: boolean;
+  visible?: boolean;
   actionHandler?: ViewActionHandler;
 }>();
 const frame = ref<HTMLIFrameElement>();
@@ -68,6 +70,45 @@ function send(message: Record<string, unknown>) {
   );
 }
 
+function sendContext() {
+  send({
+    kind: "context",
+    context: {
+      ...viewContext,
+      pageTitle: viewTitle(),
+      target: viewContext.target || props.part.target || "chat_message",
+      view: { id: String(props.part.id), ...snapshot },
+      workbenchLinkToken: workbenchLinks.token,
+      isDark: props.isDark ?? theme.global.current.value.dark,
+      themeColors: { ...theme.global.current.value.colors },
+      locale: locale.value,
+      ...(props.workbench ? { visible: props.visible === true } : {}),
+    },
+  });
+}
+
+async function refreshSnapshot() {
+  if (!snapshot || props.part.revision == null || props.part.revision <= snapshot.revision) return;
+  try {
+    const response = await fetchWithAuth(
+      `/api/v1/chat/views/${encodeURIComponent(String(props.part.id))}`,
+    );
+    if (!response.ok) throw new Error("View unavailable.");
+    const { data } = await response.json();
+    if (disposed || data.revision < snapshot.revision) return;
+    if (data.view_metadata) props.part.view_metadata = data.view_metadata;
+    if (data.title) props.part.title = data.title;
+    snapshot = { data: data.data, revision: data.revision };
+    viewContext = { ...viewContext, ...data.context };
+    error.value = false;
+    sendContext();
+  } catch {
+    if (!disposed) error.value = true;
+  }
+}
+
+watch(() => props.part.revision, refreshSnapshot);
+
 async function receive(event: MessageEvent) {
   if (
     event.source !== frame.value?.contentWindow ||
@@ -84,19 +125,7 @@ async function receive(event: MessageEvent) {
     return;
   }
   if (message.kind === "ready" && snapshot) {
-    send({
-      kind: "context",
-      context: {
-        ...viewContext,
-        pageTitle: viewTitle(),
-        target: viewContext.target || props.part.target || "chat_message",
-        view: { id: String(props.part.id), ...snapshot },
-        workbenchLinkToken: workbenchLinks.token,
-        isDark: props.isDark ?? theme.global.current.value.dark,
-        themeColors: { ...theme.global.current.value.colors },
-        locale: locale.value,
-      },
-    });
+    sendContext();
   } else if (message.kind === "resize" && message.session === session) {
     if (typeof message.height === "number" && Number.isFinite(message.height))
       height.value = Math.max(80, Math.min(1000, message.height));
@@ -110,7 +139,7 @@ async function receive(event: MessageEvent) {
       const action = props.actionHandler || runAction;
       if (!action) throw new Error("This chat cannot handle view actions.");
       const receipt = await action(String(props.part.id), message.input);
-      if (receipt.snapshot) snapshot = receipt.snapshot;
+      if (receipt.snapshot && (!snapshot || receipt.snapshot.revision >= snapshot.revision)) snapshot = receipt.snapshot;
       send({
         kind: "response",
         requestId: message.requestId,
@@ -121,7 +150,7 @@ async function receive(event: MessageEvent) {
           : undefined,
       });
     } catch (failure: any) {
-      if (failure.snapshot) snapshot = failure.snapshot;
+      if (failure.snapshot && (!snapshot || failure.snapshot.revision >= snapshot.revision)) snapshot = failure.snapshot;
       send({
         kind: "response",
         requestId: message.requestId,
@@ -139,7 +168,7 @@ async function receive(event: MessageEvent) {
 }
 
 watch(
-  () => [props.isDark, locale.value, theme.global.current.value],
+  () => [props.isDark, props.visible, locale.value, theme.global.current.value],
   () => {
     if (snapshot)
       send({
@@ -149,10 +178,11 @@ watch(
           themeColors: { ...theme.global.current.value.colors },
           locale: locale.value,
           pageTitle: viewTitle(),
+          ...(props.workbench ? { visible: props.visible === true } : {}),
         },
       });
   },
-  { deep: true },
+  { deep: true, flush: "post" },
 );
 
 onMounted(async () => {
@@ -170,6 +200,7 @@ onMounted(async () => {
     const bridgeSource = await bridgeResponse.text();
     if (disposed) return;
     if (data.view_metadata) props.part.view_metadata = data.view_metadata;
+    if (data.title) props.part.title = data.title;
     snapshot = { data: data.data, revision: data.revision };
     viewContext = {
       ...data.context,
@@ -185,6 +216,7 @@ onMounted(async () => {
     script.textContent = bridgeSource;
     document.head.prepend(base, script);
     srcdoc.value = "<!doctype html>" + document.documentElement.outerHTML;
+    await refreshSnapshot();
   } catch {
     error.value = true;
   }

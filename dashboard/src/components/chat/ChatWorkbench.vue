@@ -4,7 +4,7 @@
       v-show="open"
       ref="panel"
       class="chat-workbench chat-side-panel"
-      :class="{ expanded, resizing }"
+      :class="{ expanded, resizing, 'chat-workbench--with-header': headerTarget }"
       :aria-label="tm('workbench.title')"
       @keydown.esc="expanded ? (expanded = false) : emit('close')"
     >
@@ -151,6 +151,7 @@
           :part="tab.part"
           :is-dark="isDark"
           :action-handler="tab.action"
+          :visible="open && String(tab.part.id) === activeId"
           workbench
         />
       </div>
@@ -159,7 +160,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
+import { nextTick, onBeforeUnmount, ref, watch } from "vue";
 import "./chatPanelTransition.css";
 import { useDisplay } from "vuetify";
 import {
@@ -204,6 +205,7 @@ const emit = defineEmits<{
   "close-tab": [id: string];
   close: [];
   resize: [width: number];
+  "overlay-change": [overlay: boolean];
   "new-tab": [];
   "open-page": [view: WorkbenchView];
 }>();
@@ -257,6 +259,12 @@ function resizeByKeyboard(delta: number) {
   );
 }
 const { smAndDown } = useDisplay();
+watch(
+  () => Boolean(props.open && (expanded.value || smAndDown.value)),
+  (overlay) => emit("overlay-change", overlay),
+  { immediate: true },
+);
+onBeforeUnmount(() => emit("overlay-change", false));
 const { tm } = useModuleI18n("features/chat");
 
 // Views that New workbench offers. Reloaded each time the workbench opens, so
@@ -338,6 +346,11 @@ async function navigateTabs(event: KeyboardEvent, id: string) {
   height: 100dvh;
   z-index: 2400;
 }
+.chat-workbench.expanded.chat-workbench--with-header {
+  top: var(--astrbot-toolbar-height, 42px);
+  height: calc(100dvh - var(--astrbot-toolbar-height, 42px));
+  z-index: 1300;
+}
 .workbench-header {
   display: flex;
   align-items: center;
@@ -348,6 +361,9 @@ async function navigateTabs(event: KeyboardEvent, id: string) {
   gap: 8px;
   color: rgb(var(--v-theme-on-surface));
   -webkit-app-region: no-drag;
+}
+.chat-workbench.expanded .workbench-header {
+  background: rgb(var(--v-theme-surface));
 }
 .workbench-controls {
   display: flex;
@@ -467,6 +483,11 @@ button:focus-visible {
     height: 100dvh;
     z-index: 2400;
     border: 0;
+  }
+  .chat-workbench.chat-workbench--with-header {
+    top: var(--astrbot-toolbar-height, 42px);
+    height: calc(100dvh - var(--astrbot-toolbar-height, 42px));
+    z-index: 1300;
   }
   .chat-workbench.chat-panel-enter-active,
   .chat-workbench.chat-panel-leave-active {

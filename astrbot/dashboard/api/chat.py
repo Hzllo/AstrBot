@@ -180,6 +180,9 @@ async def get_chat_view(
                 "data": record["data"],
                 "revision": record["revision"],
                 "text": record["text"],
+                "title": record["data"].get("title")
+                if isinstance(record["data"].get("title"), str)
+                else None,
                 "context": {
                     "pluginName": plugin.name,
                     "displayName": plugin.display_name or plugin.name,

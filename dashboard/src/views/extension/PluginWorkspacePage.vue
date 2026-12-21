@@ -31,6 +31,12 @@ const tabs = computed(() => [
     icon: "mdi-wrench-outline",
     routeName: "ExtensionComponents",
   },
+  {
+    value: "feishu-employee",
+    label: t("core.navigation.feishuEmployee"),
+    icon: "mdi-link-variant",
+    routeName: "FeishuEmployee",
+  },
 ]);
 
 const activeTab = computed(() =>

@@ -21,6 +21,7 @@ export function buildChatRequestFlags(
 }
 
 export interface MessagePart {
+  revision?: number;
   view_metadata?: {
     name: string;
     title: string;
@@ -177,6 +178,22 @@ interface UseMessagesOptions {
   currentSessionId: Ref<string>;
   onSessionsChanged?: () => Promise<void> | void;
   onStreamUpdate?: (sessionId: string) => void;
+}
+
+export function replaceViewPart(records: ChatRecord[], part: MessagePart) {
+  if (part.type !== "view" || typeof part.id !== "string" || !part.id) return false;
+  for (const record of records) {
+    const parts = record.content?.message;
+    if (!Array.isArray(parts)) continue;
+    const existing = parts.find((candidate) => candidate.type === "view" && candidate.id === part.id);
+    if (!existing) continue;
+    if (part.revision == null || existing.revision == null || part.revision >= existing.revision) {
+      // Keep the same object so open workbench tabs receive the new title and revision.
+      Object.assign(existing, part);
+    }
+    return true;
+  }
+  return false;
 }
 
 export function useMessages(options: UseMessagesOptions) {
@@ -1286,6 +1303,11 @@ export function useMessages(options: UseMessagesOptions) {
     const msgType = normalized?.type || normalized?.t;
     const chainType = normalized?.chain_type;
     const data = normalized?.data ?? "";
+
+    if (msgType === "view" && data && typeof data === "object" && replaceViewPart(
+      connection ? messagesBySession[connection.sessionId] || [botRecord] : [botRecord],
+      { ...data, type: "view", workbenchLive: true },
+    )) return;
 
     if (msgType === "follow_up_captured") {
       if (connection) {

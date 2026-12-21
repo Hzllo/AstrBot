@@ -2,7 +2,7 @@
   "memory": "长期记忆",
   "welcome": "总览",
   "dashboard": "数据统计",
-  "platforms": "机器人",
+  "platforms": "我的助理",
   "feishuEmployee": "连接飞书",
   "customWorkbench": "自定义工作台",
   "customWorkbenchAll": "全部应用",
@@ -18,7 +18,7 @@
   },
   "subagent": "子代理管理",
   "toolUse": "MCP",
-  "extension": "插件",
+  "extension": "技能中心",
   "extensionTabs": {
     "installed": "插件",
     "market": "插件市场",
@@ -26,7 +26,7 @@
     "skills": "技能",
     "components": "管理行为"
   },
-  "config": "配置文件",
+  "config": "助手配置",
   "chat": "聊天",
   "backToNavigation": "返回导航",
   "backToHome": "返回主页",
@@ -51,7 +51,7 @@
   "drag": "拖拽",
   "groups": {
     "more": "更多功能",
-    "system": "系统",
+    "system": "清单",
     "systemFunctions": "系统功能",
     "extension": "扩展功能"
   },
