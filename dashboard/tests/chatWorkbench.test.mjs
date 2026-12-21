@@ -231,6 +231,48 @@ test("an edit received after close is delivered once on the original card, witho
   assert.equal(app.state.value.tabs[0].workbenchChange, undefined);
 });
 
+test("a historical card delivers a snapshot-only draft once and ordinary reopens use the saved app", async t => {
+  let change = { change_id: "A", current: false };
+  const app = setup(undefined, undefined, { fetchWithAuth: async () => appSnapshot(change) });
+  t.after(app.stop);
+  await app.host.open(appCard);
+  change = { change_id: "B", current: true, draft_id: "draft-B" };
+  await app.host.open(appCard);
+  assert.equal(app.state.value.tabs.length, 1);
+  assert.equal(app.state.value.tabs[0].workbenchChange.draft_id, "draft-B");
+  app.closeTab(app.state.value.activeId);
+  change = { change_id: "C", current: true, draft_id: "draft-C" };
+  app.session.value = "two";
+  await app.host.open(appCard);
+  assert.equal(app.state.value.tabs[0].workbenchChange, undefined);
+  app.session.value = "one";
+  await app.host.open(appCard);
+  const tab = app.state.value.tabs[0];
+  assert.equal(tab.workbenchChange.current, true);
+  assert.equal(tab.workbenchChange.draft_id, "draft-C");
+  app.closeTab(app.state.value.activeId);
+  await app.host.open(appCard, undefined, "live");
+  await app.host.open(appCard);
+  assert.equal(app.state.value.tabs[0].workbenchChange, undefined);
+});
+
+test("a newer authenticated snapshot supersedes a live draft while the tab is closed", async t => {
+  let change = { change_id: "A", current: false };
+  const app = setup(undefined, undefined, { fetchWithAuth: async () => appSnapshot(change) });
+  t.after(app.stop);
+  await app.host.open(appCard);
+  app.closeTab(app.state.value.activeId);
+  change = { change_id: "B", current: true };
+  await app.host.open(appCard, undefined, "live");
+  assert.equal(app.state.value.tabs.length, 0);
+  change = { change_id: "C", current: true };
+  await app.host.open(appCard);
+  assert.equal(app.state.value.tabs[0].workbenchChange.change_id, "C");
+  app.closeTab(app.state.value.activeId);
+  await app.host.open(appCard);
+  assert.equal(app.state.value.tabs[0].workbenchChange, undefined);
+});
+
 test("a pending edit stays with its session and reuses a launcher tab only after a verified click", async t => {
   let change = { change_id: "edit", current: true };
   const app = setup(undefined, undefined, { fetchWithAuth: async () => appSnapshot(change) });

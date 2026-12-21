@@ -230,15 +230,17 @@ export function useChatWorkbench(
           const fresh = live && previous?.id !== change.change_id;
           const canOpen = automatic !== "history" && !(automatic && (seen || tab)) &&
             (card || active === current.activeId) && wasOpen === current.open;
-          // A closed tab has not consumed the edit. Recheck its id on the next card click.
-          const resume = !automatic && canOpen && previous?.pending && previous.id === change.change_id;
-          if (fresh || resume) {
+          // A card snapshot can advance without a live message. Remember manual reads too.
+          const clicked = !automatic && canOpen;
+          const resume = clicked && change.current === true && previous &&
+            (previous.pending || previous.id !== change.change_id);
+          if (fresh || clicked) {
             lastChanges.set(key, {
               id: change.change_id,
               pending: !tab && !canOpen && change.current === true,
             });
             if (fresh && change.saved) notifyWorkbenchSaved();
-            if (tab?.page) {
+            if (tab?.page && (fresh || resume)) {
               tab.workbenchChange = change;
               tab.part.title = tab.page.title = page.title;
             }
