@@ -612,6 +612,9 @@ async def test_resume_requires_current_grant_and_session(
         assert auth.storage == {}
     await service.account_info(claims)
     assert runtime.manager._connect_task is None and runtime.connections == []
+    status = runtime.manager.status()
+    assert status["state"] == ("expired" if case == "expired" else "signed_out")
+    assert not status["connected"] and status["tools"] == []
 
 
 @pytest.mark.asyncio

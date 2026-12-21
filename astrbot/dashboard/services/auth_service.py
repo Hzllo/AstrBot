@@ -816,14 +816,15 @@ class AuthService:
             )
         except (InvalidToken, ValueError, TypeError):
             return
-        received_at = time.monotonic()
+        monotonic_now = time.monotonic()
         now = time.time()
-        if issued <= now < deadline <= claims["exp"]:
+        if issued <= now and issued < deadline <= claims["exp"]:
+            # Preserve the original grant age so start() also reports expired grants.
             manager.start(
                 manager.generation,
                 token,
-                deadline - now,
-                received_at,
+                deadline - issued,
+                monotonic_now - (now - issued),
                 TMS_MCP_BASE_URL or data_base_url(),
             )
 
