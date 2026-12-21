@@ -2,8 +2,7 @@
 
 Each run gets its own token, bound to one app and revoked when the run ends or
 the app is deleted. Scripts call tools only through this entry, so they hold no
-account secrets; the tools they may call are those the user confirmed in the
-app's manifest.
+account secrets; the manifest lists the tools available for each run.
 """
 
 import asyncio
@@ -22,9 +21,9 @@ from types import SimpleNamespace
 from aiohttp import web
 
 from astrbot import logger
-from astrbot.core.platform.astr_message_event import CHATUI_ORIGIN_EXTRA
+from astrbot.core.platform.astr_message_event import CHATUI_ORIGIN_EXTRA, _FeishuTurn
 
-from .store import SCRIPT_FILE, AppError, AppStore
+from .store import SCRIPT_FILE, AppError, AppStore, Draft
 
 SCRIPT_TIMEOUT = 120
 MAX_OUTPUT = 1024 * 1024
@@ -34,22 +33,7 @@ KNOWN_WRITE_TOOLS = {"feishu_send_message"}
 # Tools of this plugin are for the chat model, never for app scripts.
 BLOCKED_TOOLS_PREFIX = "workbench_"
 
-CALL_JSON = '''
-def call_json(name, **args):
-    """Read an object or array, including tools returning JSON as text."""
-    value = _post("/tool", {"name": name, "args": args, "structured": True})
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except ValueError as exc:
-            raise ValueError(f"{name} 返回的文本不是有效 JSON：{exc}") from exc
-    if not isinstance(value, (dict, list)):
-        raise ValueError(f"{name} 需返回 JSON 对象或数组，实际为 {type(value).__name__}")
-    return value
-'''
-
-HELPER = (
-    '''"""HaulBot app helper: call confirmed HaulBot tools and this app's data."""
+HELPER = '''"""HaulBot app helper: call registered HaulBot tools and this app's data."""
 
 import json
 import os
@@ -72,14 +56,12 @@ def _post(path, body):
     except urllib.error.HTTPError as error:
         result = json.loads(error.read().decode() or "{}")
     if not result.get("ok"):
-        if body.get("structured") is True:
-            raise ValueError(result.get("error") or "JSON 工具调用失败")
         raise RuntimeError(result.get("error") or "HaulBot call failed")
     return result.get("result")
 
 
 def call_tool(name, **args):
-    """Call a HaulBot tool listed in this app's manifest; returns its text result."""
+    """Call a HaulBot tool listed in this app's manifest; returns its actual result."""
     return _post("/tool", {"name": name, "args": args})
 
 
@@ -97,9 +79,18 @@ def read_args():
     """Return the JSON arguments of this run."""
     raw = os.environ.get("HAULBOT_APP_ARGS") or "{}"
     return json.loads(raw)
+
+
+def call_json(name, **args):
+    """Decode JSON text when present, preserving other tool results."""
+    value = call_tool(name, **args)
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            pass
+    return value
 '''
-    + CALL_JSON
-)
 
 
 ENV_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR")
@@ -140,16 +131,20 @@ async def _read_tail(stream, limit: int) -> bytes:
 
 
 class AppToolEvent:
-    """The event an app script's tool call runs with.
+    """Bind a host-only login handle to this invocation, never to the subprocess."""
 
-    The app was written in the local ChatUI and its tools were confirmed by the
-    user when it was saved, so it counts as local chat for local-only tools.
-    """
-
-    def __init__(self, app_id: str, run_id: str) -> None:
+    def __init__(self, app_id: str, run_id: str, turn: _FeishuTurn | None) -> None:
         self.unified_msg_origin = f"haulbot_workbench:FriendMessage:{app_id}"
         self.message_obj = SimpleNamespace(message_id=run_id)
-        self._extras = {CHATUI_ORIGIN_EXTRA: True}
+        self._extras = {
+            CHATUI_ORIGIN_EXTRA: True,
+            "feishu_turn": turn,
+            "report_tool_error": self.report_error,
+        }
+
+    @staticmethod
+    def report_error(message: str) -> None:
+        raise AppError(message)
 
     def get_extra(self, key: str, default=None):
         return self._extras.get(key, default)
@@ -172,7 +167,7 @@ async def call_tool(
     run_id: str,
     *,
     allow_write: bool = False,
-    structured: bool = False,
+    turn: _FeishuTurn | None = None,
 ):
     """Run one HaulBot tool for an app script, if its manifest and run allow it.
 
@@ -201,23 +196,23 @@ async def call_tool(
         result = await tool.call(
             SimpleNamespace(tool_call_timeout=TOOL_TIMEOUT), **args
         )
-        if structured:
-            if getattr(result, "isError", False):
-                raise AppError(f"工具 {name} 返回执行错误。")
-            if getattr(result, "structuredContent", None) is not None:
-                return result.structuredContent
-        return "\n".join(
+        content = "\n".join(
             getattr(part, "text", "") for part in getattr(result, "content", []) or []
         )
+        if getattr(result, "isError", False):
+            raise AppError(content or "工具返回执行错误。")
+        if getattr(result, "structuredContent", None) is not None:
+            return result.structuredContent
+        return content
     if not tool.handler:
         raise AppError(f"工具 {name} 不能在脚本中调用。")
-    result = tool.handler(AppToolEvent(manifest["id"], run_id), **args)
+    result = tool.handler(AppToolEvent(manifest["id"], run_id, turn), **args)
     if inspect.isasyncgen(result):
         values = [value async for value in result if value is not None]
-        result = values[0] if values else None
+        result = values[0] if len(values) == 1 else values or None
     elif inspect.isawaitable(result):
         result = await result
-    return result if isinstance(result, str | dict | list | None) else str(result)
+    return result
 
 
 class AppRunner:
@@ -227,6 +222,7 @@ class AppRunner:
         self.store = store
         self.tool_manager = tool_manager
         self.tokens: dict[str, tuple[str, str]] = {}
+        self._calls: dict[str, tuple[Draft | None, _FeishuTurn | None]] = {}
         self._pending_records: dict[str, list[dict]] = {}
         self._run_errors: dict[str, str] = {}
         self._pending_bytes: dict[str, int] = {}
@@ -288,33 +284,26 @@ class AppRunner:
         async def action(app_id, run_id, body):
             if run_id in self._prepare_runs:
                 raise AppError("流程规则脚本不能调用工具，只能处理本次输入。")
-            structured = body.get("structured") is True
+            draft, turn = self._calls.get(run_id, (None, None))
             name = str(body.get("name") or "")
             try:
-                result = await call_tool(
+                return await call_tool(
                     self.tool_manager,
-                    await asyncio.to_thread(self.store.get, app_id),
+                    draft.manifest
+                    if draft
+                    else await asyncio.to_thread(self.store.get, app_id),
                     name,
-                    body.get("args") or {},
+                    body.get("args", {}),
                     run_id,
                     allow_write=run_id in self._write_runs,
-                    structured=structured,
+                    turn=turn,
                 )
-                if structured:
-                    if isinstance(result, str):
-                        result = json.loads(result)
-                    if not isinstance(result, (dict, list)):
-                        raise ValueError
-                    json.dumps(result, allow_nan=False)
             except Exception as exc:
-                if not structured:
-                    raise
-                # A script may catch the exception and emit an empty fallback.
-                message = f"工具 {name} 的 JSON 结果无效。"
+                reason = str(exc) if isinstance(exc, AppError) else type(exc).__name__
+                message = f"调用工具 {name} 失败：{reason}"
                 if run_id in self._pending_records:
                     self._run_errors.setdefault(run_id, message)
                 raise AppError(message) from exc
-            return result
 
         return await self._respond(request, action)
 
@@ -322,7 +311,8 @@ class AppRunner:
         async def action(app_id, run_id, _body):
             if run_id in self._prepare_runs:
                 raise AppError("流程规则脚本不能读取历史，只能处理本次输入。")
-            history = await asyncio.to_thread(self.store.read_data, app_id)
+            draft, _ = self._calls.get(run_id, (None, None))
+            history = await asyncio.to_thread(self.store.history, app_id, draft)
             return history + self._pending_records.get(run_id, [])
 
         return await self._respond(
@@ -365,6 +355,8 @@ class AppRunner:
         strict_json: bool = False,
         prepare: bool = False,
         sources: dict[str, str] | None = None,
+        draft: Draft | None = None,
+        turn: _FeishuTurn | None = None,
     ) -> dict:
         """Run one registered script of an app; its JSON output is appended as data.
 
@@ -381,11 +373,16 @@ class AppRunner:
         Returns:
             ``{"ok", "output", "error"}`` with the parsed output when valid JSON.
         """
-        path = await asyncio.to_thread(self.store.script_path, app_id, script)
-        app_dir = await asyncio.to_thread(self.store.app_dir, app_id)
+        if draft:
+            sources = draft.sources
+            if script not in sources:
+                raise AppError(f"脚本 {script} 不在应用清单中。")
+        else:
+            path = await asyncio.to_thread(self.store.script_path, app_id, script)
+            app_dir = path.parent.parent
         await self._ensure_server()
         temporary = (
-            await asyncio.to_thread(TemporaryDirectory, prefix="haulbot-flow-")
+            await asyncio.to_thread(TemporaryDirectory, prefix="haulbot-workbench-")
             if sources is not None
             else None
         )
@@ -396,6 +393,7 @@ class AppRunner:
         command = [sys.executable, str(path)]
         token, run_id = secrets.token_urlsafe(32), secrets.token_hex(8)
         self.tokens[token] = (app_id, run_id)
+        self._calls[run_id] = (draft, turn)
         if allow_write:
             self._write_runs.add(run_id)
         if prepare:
@@ -431,7 +429,7 @@ class AppRunner:
             await asyncio.to_thread(prepare_files)
             process = await asyncio.create_subprocess_exec(
                 *command,
-                cwd=str(app_dir),
+                cwd=str(module_dir if draft else app_dir),
                 env=env,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
@@ -463,6 +461,7 @@ class AppRunner:
                 raise
         finally:
             self.tokens.pop(token, None)
+            self._calls.pop(run_id, None)
             self._write_runs.discard(run_id)
             self._prepare_runs.discard(run_id)
             records = self._pending_records.pop(run_id)
@@ -495,10 +494,15 @@ class AppRunner:
                 }
             output = last_line
         # A script that appended its own records is not recorded twice.
+        if not records and output is not None and not prepare:
+            records.append(self.store.data_record(output))
         if records:
-            await asyncio.to_thread(self.store.append_records, app_id, records)
-        elif output is not None and not prepare:
-            await asyncio.to_thread(self.store.append_data, app_id, output)
+            if not last_line and not strict_json:
+                output = records[-1]["value"]
+            if draft and app_id in self.store.drafts:
+                draft.records.extend(records)
+            else:
+                await asyncio.to_thread(self.store.append_records, app_id, records)
         return {"ok": True, "output": output, "error": ""}
 
     async def close(self) -> None:

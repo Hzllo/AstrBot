@@ -1,11 +1,13 @@
 """Saved workbench apps: page, scripts, manifest and append-only data."""
 
 import ast
+import asyncio
 import importlib.util
 import json
 import re
 import shutil
 import uuid
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -154,7 +156,9 @@ def normalize_manifest(
         try:
             minute, hour, day, month, weekday = cron.split()
             CronTrigger.from_crontab(
-                " ".join((minute, hour, day, month, _normalize_crontab_day_of_week(weekday)))
+                " ".join(
+                    (minute, hour, day, month, _normalize_crontab_day_of_week(weekday))
+                )
             )
         except (TypeError, ValueError) as exc:
             raise AppError("定时更新的 cron 表达式无效。") from exc
@@ -171,11 +175,40 @@ def normalize_manifest(
     }
 
 
+@dataclass
+class Draft:
+    manifest: dict
+    html: str
+    sources: dict[str, str]
+    records: list[dict] = field(default_factory=list)
+
+
 class AppStore:
     """File-backed apps, one directory each; deleting it removes everything."""
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.lock = asyncio.Lock()
+        self.drafts: dict[str, Draft] = {}
+
+    def current(self, app_id: str) -> Draft:
+        if app_id in self.drafts:
+            return self.drafts[app_id]
+        record = self.get(app_id)
+        return Draft(
+            record,
+            self.html(app_id),
+            {
+                name: (self._dir(app_id) / "scripts" / name).read_text("utf-8")
+                for name in record["scripts"]
+            },
+        )
+
+    def history(self, app_id: str, draft: Draft | None) -> list[dict]:
+        if not draft:
+            return self.read_data(app_id)
+        saved = self.read_data(app_id) if "created_at" in draft.manifest else []
+        return saved + draft.records
 
     def _dir(self, app_id: str) -> Path:
         if not APP_ID.match(str(app_id)):
@@ -205,7 +238,9 @@ class AppStore:
             path = self._dir(app_id)
             previous = self.get(app_id)
         else:
-            app_id = uuid.uuid4().hex
+            app_id = manifest.get("id") or uuid.uuid4().hex
+            if not APP_ID.fullmatch(app_id) or (self.root / app_id).exists():
+                raise AppError("应用 ID 无效。")
             path = self.root / app_id
             previous = {"created_at": _now()}
         record = {
@@ -299,5 +334,6 @@ class AppStore:
 
     def delete(self, app_id: str) -> dict:
         record = self.get(app_id)
+        self.drafts.pop(app_id, None)
         shutil.rmtree(self._dir(app_id))
         return record

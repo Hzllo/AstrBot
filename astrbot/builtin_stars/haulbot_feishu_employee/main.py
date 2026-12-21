@@ -121,20 +121,27 @@ class Main(star.Star):
         from astrbot.core.pipeline.waking_check.stage import _ExternalAdminTurn
         from astrbot.core.platform.astr_message_event import _FeishuTurn
 
+        def failed(message: str) -> str:
+            # A script caller can distinguish an error from ordinary tool text.
+            report = event.get_extra("report_tool_error")
+            if callable(report):
+                report(message)
+            return message
+
         key = "feishu_turn"
         turn = event.get_extra(key)
         if turn is None:
             key = "_external_admin_turn"
             turn = event.get_extra(key)
             if not isinstance(turn, _ExternalAdminTurn) or turn.event() is not event:
-                return SESSION_REQUIRED
+                return failed(SESSION_REQUIRED)
         elif not isinstance(turn, _FeishuTurn):
-            return SESSION_REQUIRED
+            return failed(SESSION_REQUIRED)
         if not turn.current():
-            return SESSION_REQUIRED
+            return failed(SESSION_REQUIRED)
         connection = getattr(self, "connection", None)
         if connection is None or connection._closed:
-            return TOOL_ERRORS["WORKER_FAILED"]
+            return failed(TOOL_ERRORS["WORKER_FAILED"])
         try:
             await connection.cli_identity(turn)
             if event.get_extra(key) is not turn:
@@ -145,17 +152,21 @@ class Main(star.Star):
                 raise ValueError("Owner turn changed.")
         except (WorkerError, TimeoutError, OSError, ValueError) as exc:
             if cli:
-                return "飞书未返回可确认的结果，请核对官方状态；不要自动重试或更换通道。"
+                return failed(
+                    "飞书未返回可确认的结果，请核对官方状态；不要自动重试或更换通道。"
+                )
             if not isinstance(exc, WorkerError):
-                return TOOL_ERRORS["DELIVERY_UNCERTAIN"] if send else TOOL_FAILED
+                return failed(
+                    TOOL_ERRORS["DELIVERY_UNCERTAIN"] if send else TOOL_FAILED
+                )
             if send and (
                 exc.code in UNCERTAIN_SEND_CODES
                 or isinstance(exc.__cause__, (TimeoutError, ConnectionError))
             ):
-                return TOOL_ERRORS["DELIVERY_UNCERTAIN"]
-            return TOOL_ERRORS.get(exc.code, TOOL_FAILED)
+                return failed(TOOL_ERRORS["DELIVERY_UNCERTAIN"])
+            return failed(TOOL_ERRORS.get(exc.code, TOOL_FAILED))
         if send and not (isinstance(result, dict) and result.get("message_id")):
-            return TOOL_ERRORS["DELIVERY_UNCERTAIN"]
+            return failed(TOOL_ERRORS["DELIVERY_UNCERTAIN"])
         return json.dumps(result, ensure_ascii=False)
 
     @filter.llm_tool(name="feishu_search_targets")

@@ -11,7 +11,7 @@ import time
 from jsonschema import Draft202012Validator, SchemaError, ValidationError
 
 from .runner import BLOCKED_TOOLS_PREFIX, KNOWN_WRITE_TOOLS, AppRunner
-from .store import ITEM_ID, AppError, AppStore
+from .store import ITEM_ID, AppError, AppStore, Draft
 
 MAX_STEPS = 20
 MAX_ITEMS = 500
@@ -115,7 +115,7 @@ class FlowRunner:
     def normalize(
         self, manifest: dict, scripts: dict, workflows: object, app_id: str
     ) -> dict:
-        """Resolve references and read/write properties before save confirmation."""
+        """Resolve references and read/write properties before use."""
         if not isinstance(workflows, dict) or len(workflows) > 30:
             raise AppError("workflows 需是以按钮 id 为键的对象。")
         normalized = {}
@@ -224,8 +224,9 @@ class FlowRunner:
         return normalized
 
     def _verify(self, state: dict) -> tuple[dict, dict]:
-        app = self.store.get(state["app_id"])
-        sources = self._sources(app)
+        draft = state["draft"]
+        app = draft.manifest if draft else self.store.get(state["app_id"])
+        sources = draft.sources if draft else self._sources(app)
         if digest(sources) != app.get("workflow_sources_hash"):
             raise AppError("D 规则源码已变化，需重新保存确认。")
         if (
@@ -249,19 +250,33 @@ class FlowRunner:
             }
         return sources, targets
 
-    async def start(self, app_id: str, button_id: str, args: dict, user: str) -> dict:
+    async def start(
+        self,
+        app_id: str,
+        button_id: str,
+        args: dict,
+        user: str,
+        *,
+        draft: Draft | None = None,
+        turn=None,
+    ) -> dict:
         now = time.monotonic()
         self.runs = {
             key: run for key, run in self.runs.items() if now - run["created"] < RUN_TTL
         }
         if len(self.runs) >= 100:
             raise AppError("运行记录已满，请稍后再执行。")
-        app = await asyncio.to_thread(self.store.get, app_id)
-        sources = await asyncio.to_thread(self._sources, app)
+        app = (
+            draft.manifest if draft else await asyncio.to_thread(self.store.get, app_id)
+        )
+        sources = (
+            draft.sources if draft else await asyncio.to_thread(self._sources, app)
+        )
         steps = copy.deepcopy(app["workflows"][button_id]["steps"])
         state = {
             "app_id": app_id,
             "user": user,
+            "draft": draft,
             "created": now,
             "definition": digest({"app": app, "scripts": sources}),
             "run_id": secrets.token_hex(16),
@@ -277,10 +292,17 @@ class FlowRunner:
             "waiting": False,
         }
         self.runs[state["run_id"]] = state
-        return await self._advance(state)
+        return await self._advance(state, turn=turn)
 
     async def resume(
-        self, app_id: str, run_id: str, cursor: str, user: str, confirm=None
+        self,
+        app_id: str,
+        run_id: str,
+        cursor: str,
+        user: str,
+        confirm=None,
+        *,
+        turn=None,
     ) -> dict:
         if not isinstance(run_id, str):
             raise AppError("运行凭据无效或已消费，待核对，请勿重试。")
@@ -301,7 +323,7 @@ class FlowRunner:
             raise AppError("当前步骤不是写入确认。")
         # No await between comparing and consuming: concurrent submissions lose.
         state["cursor"] = None
-        return await self._advance(state, confirm=confirm)
+        return await self._advance(state, confirm=confirm, turn=turn)
 
     def _record(
         self,
@@ -343,6 +365,7 @@ class FlowRunner:
             allow_write=False,
             strict_json=True,
             prepare=True,
+            draft=state["draft"],
             sources=sources,
         )
         output = result["output"]
@@ -636,7 +659,7 @@ class FlowRunner:
                 business_id=receipt,
             )
 
-    async def _advance(self, state: dict, confirm=None) -> dict:
+    async def _advance(self, state: dict, confirm=None, *, turn=None) -> dict:
         step = state["steps"][min(state["index"], len(state["steps"]) - 1)]
         item = {"item_key": "run", "input": {}}
         try:
@@ -694,12 +717,14 @@ class FlowRunner:
                     allow_write=step["write"],
                     strict_json=True,
                     sources=target["sources"],
+                    turn=turn,
                 )
                 if not result["ok"]:
                     raise AppError(
                         "写入回执未知，待核对，请勿重试。"
                         if step["write"]
-                        else "本次动作执行失败或未显式返回 JSON。"
+                        else result.get("error")
+                        or "本次动作执行失败或未显式返回 JSON。"
                     )
                 self._accept(state, step, item, result["output"])
                 break

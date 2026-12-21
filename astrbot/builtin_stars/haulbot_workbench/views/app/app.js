@@ -7,9 +7,9 @@ const bridge = window.AstrBotPluginView;
 const frame = document.getElementById("page");
 const notice = document.getElementById("notice");
 const CHANNEL = "haulbot-app";
-let app = null; // { id, buttons, workflows? } for a saved app, null in a preview
+let app = null;
 let instance = null;
-let busy = false;
+let loadSequence = 0;
 const uncertainActions = new Set();
 let generation = 0;
 let linkSequence = 0;
@@ -323,7 +323,7 @@ function renderPreview(data) {
   root.replaceChildren();
   root.hidden = !data?.manifest;
   if (!data?.manifest) return;
-  root.append(element("h2", "", "保存前确认"));
+  root.append(element("h2", "", "应用详情"));
   detail(root, "应用清单与按钮、脚本、工具、定时任务", data.manifest);
   for (const [button, workflow] of Object.entries(data.manifest.workflows || {})) {
     root.append(element("h3", "", `按钮 ${button} 的 D 引用动作（按执行顺序）`));
@@ -393,7 +393,7 @@ function confirmAction(text, action, args, returnFocus) {
 }
 
 async function runButton(message) {
-  if (!app) throw new Error("预览中不能执行按钮，保存到自定义工作台后可用。");
+  if (!app) throw new Error("工作台尚未加载。");
   const button = app.buttons.find((item) => item.id === message.button);
   if (!button) throw new Error("按钮不在应用清单中。");
   const actionKey = `${app.id}/${button.id}`;
@@ -422,7 +422,7 @@ async function runButton(message) {
   let result;
   try {
     result = parseButtonResult(
-      await post({ button: button.id, args, confirmed: button.write }),
+      await post({ button: button.id, args, confirmed: button.write, ...(app.current ? { current: true } : {}) }),
     );
     if (result.kind === "workbench_flow") {
       result = await continueRun(result, {
@@ -442,7 +442,7 @@ async function runButton(message) {
   }
   if (pageGeneration === generation) reply({ type: "data", data: result.data });
   if (!result.ok) throw new Error(result.error || "脚本执行失败。");
-  show("", "");
+  if (pageGeneration === generation) show("info", `${button.label}已完成`);
   return result.output;
 }
 
@@ -464,11 +464,6 @@ window.addEventListener("message", async (event) => {
     return;
   }
   if (message.type !== "run") return;
-  if (busy) {
-    reply({ type: "result", id: message.id, ok: false, error: "已有动作执行中。" });
-    return;
-  }
-  busy = true;
   const pageGeneration = generation;
   try {
     const result = await runButton(message);
@@ -478,21 +473,63 @@ window.addEventListener("message", async (event) => {
       show("error", error.message);
       reply({ type: "result", id: message.id, ok: false, error: error.message });
     }
-  } finally {
-    busy = false;
   }
 });
 
-async function load(appId) {
+const selection = document.getElementById("action");
+const execute = document.getElementById("execute");
+const saveState = document.getElementById("save-state");
+const save = document.getElementById("save");
+
+execute.onclick = async () => {
+  const pageGeneration = generation;
+  try {
+    await runButton({ button: selection.value });
+  } catch (error) {
+    if (generation === pageGeneration) show("error", error.message);
+  }
+};
+
+save.onclick = async () => {
+  const page = app;
+  saveState.textContent = "保存中…";
+  try {
+    const result = await bridge.apiPost(`apps/${page.id}/save`, { current: page.current });
+    if (!result?.saved) throw new Error("保存失败。");
+    if (app === page) {
+      page.current = false;
+      saveState.textContent = "已保存";
+    }
+    parent.postMessage({ channel: "astrbot-plugin-page", kind: "workbench:saved",
+      token: bridge.getContext().workbenchLinkToken, app_id: page.id }, "*");
+  } catch (error) {
+    if (app === page) saveState.textContent = error.message || "保存失败。";
+  }
+};
+
+async function load(appId, change = {}) {
+  const sequence = ++loadSequence;
   instance = appId;
   try {
-    const result = parseApp(appId, await bridge.apiGet(`apps/${appId}`));
-    if (instance !== appId) return;
+    const payload = await bridge.apiGet(`apps/${appId}${change.current ? "/current" : ""}`);
+    if (sequence !== loadSequence) return;
+    const result = parseApp(appId, payload);
     app = result.app;
-    show("", "");
+    app.current = payload.draft === true;
+    document.getElementById("toolbar").hidden = false;
+    saveState.textContent = app.current ? "未保存" : "已保存";
+    selection.replaceChildren();
+    for (const button of app.buttons) {
+      const option = element("option", "", button.label);
+      option.value = button.id;
+      selection.append(option);
+    }
+    selection.hidden = app.buttons.length < 2;
+    execute.hidden = !app.buttons.length;
+    show(change.ok === false ? "error" : "info", change.error || (change.ok ? "运行完成" : ""));
     render(result.html, result.data, hostTheme());
   } catch (error) {
-    if (instance === appId) show("error", error.message || "应用加载失败。");
+    if (sequence === loadSequence) show("error", error.message || "应用加载失败。");
   }
 }
 
@@ -501,14 +538,24 @@ const updateTheme = () => reply({ type: "theme", theme: hostTheme() });
 frame.addEventListener("load", updateTheme);
 bridge.onContext(updateTheme);
 if (context.view) {
-  show("info", "预览：保存到自定义工作台后，按钮和定时更新才会生效。");
   bridge.view.subscribe(({ data }) => {
+    if (data?.app_id) return;
     renderPreview(data);
     render(String(data?.html || ""), [], hostTheme());
   });
 } else {
-  bridge.onContext((next) => {
-    if (next.instance && next.instance !== instance) load(next.instance);
-    else if (!next.instance) show("info", "请从“新工作台”或左侧“自定义工作台”打开一个应用。");
-  });
+  let lastChange;
+  function sync(next) {
+    const id = next.instance;
+    if (!id) {
+      show("info", "请从“新工作台”或左侧“自定义工作台”打开一个应用。");
+      return;
+    }
+    const change = next.workbenchChange?.app_id === id ? next.workbenchChange : undefined;
+    if (id === instance && change?.change_id === lastChange) return;
+    lastChange = change?.change_id;
+    return load(id, change);
+  }
+  sync(context);
+  bridge.onContext(sync);
 }

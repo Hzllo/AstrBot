@@ -34,6 +34,9 @@ def event(local: bool):
     return SimpleNamespace(
         get_extra=lambda key, default=None: extras.get(key, default),
         view_result=lambda **kwargs: kwargs,
+        get_session_id=lambda: "session",
+        get_platform_id=lambda: "webchat",
+        get_sender_id=lambda: "user",
     )
 
 
@@ -85,7 +88,6 @@ async def save(plugin, local=True, **changes):
     arguments = {
         "name": "群消息日报",
         "html": "<div id=app></div>",
-        "user_confirmed": True,
         "scripts": {"collect.py": COLLECT, "report.py": REPORT},
         "buttons": [
             {"id": "refresh", "label": "刷新", "script": "collect.py"},
@@ -101,7 +103,8 @@ async def save(plugin, local=True, **changes):
         "schedule": {"script": "collect.py", "cron": "0 18 * * *"},
         **changes,
     }
-    return await plugin.workbench_save_app(event(local), **arguments)
+    result = await plugin.workbench_save_app(event(local), **arguments)
+    return result["text"] if isinstance(result, dict) else result
 
 
 @pytest.mark.asyncio
@@ -112,12 +115,11 @@ async def test_only_local_user_chat_can_create_and_save_apps(plugin):
     assert await save(plugin, local=False) == LOCAL_ONLY
     assert await plugin.workbench_list_apps(event(False)) == LOCAL_ONLY
     assert plugin.store.all() == []
-    # Saving waits for the user's consent to the listed manifest.
-    assert "user_confirmed" in await save(plugin, user_confirmed=False)
-    assert plugin.store.all() == []
-
     preview = await plugin.workbench_preview_app(event(True), "日报", "<b>x</b>")
-    assert preview["name"] == "app" and preview["data"]["html"] == "<b>x</b>"
+    assert (
+        preview["name"] == "app" and preview["data"]["app_id"] != preview["instance_id"]
+    )
+    assert plugin.store.all() == []
     saved = json.loads(await save(plugin))
     (app,) = plugin.store.all()
     assert app["id"] == saved["app_id"] and app["origin"] == "chatui"
@@ -198,7 +200,6 @@ def test_only_python_scripts_are_accepted():
 async def test_save_returns_script_problems_to_the_model(plugin):
     result = await save(
         plugin,
-        user_confirmed=False,
         scripts={"collect.py": COLLECT, "report.py": "import yaml_x_missing\n"},
     )
     assert "report.py 第 1 行" in result and "yaml_x_missing" in result
@@ -250,123 +251,6 @@ async def test_buttons_run_only_registered_scripts_and_writes_need_confirmation(
     # Its own append_data is recorded once; the printed text is not added again.
     assert [record["value"] for record in result["data"]].count("done") == 0
     assert plugin.runner.tokens == {}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("retry", ["omitted", "empty", "old_confirmation"])
-async def test_new_flow_draft_survives_repeated_invalid_changes_and_recovers(
-    plugin, retry
-):
-    flow = await flow_setup(plugin)
-    arguments = {**flow.arguments, "name": "Draft D"}
-    await plugin.workbench_save_app(event(True), user_confirmed=False, **arguments)
-    count = len(plugin.store.all())
-    for workflows in ({"run": {"steps": []}}, "not JSON"):
-        result = await plugin.workbench_save_app(
-            event(True), user_confirmed=True, **{**arguments, "workflows": workflows}
-        )
-        assert isinstance(result, str) and not result.startswith("{")
-    retried = {**arguments}
-    if retry == "omitted":
-        retried.pop("workflows")
-    elif retry == "empty":
-        retried["workflows"] = {}
-    result = await plugin.workbench_save_app(
-        event(True), user_confirmed=True, **retried
-    )
-    assert isinstance(result, dict) and result["data"]["manifest"]["workflows"]
-    assert len(plugin.store.all()) == count
-    assert not any(app["name"] == "Draft D" for app in plugin.store.all())
-    # A separate new app may reuse the scripts without inheriting this draft.
-    ordinary = json.loads(
-        await plugin.workbench_save_app(
-            event(True),
-            user_confirmed=True,
-            **{
-                key: value
-                for key, value in {**arguments, "name": "Independent ordinary"}.items()
-                if key != "workflows"
-            },
-        )
-    )
-    assert ordinary["saved"] is True
-    assert not plugin.store.get(ordinary["app_id"]).get("workflows")
-    preview = await plugin.workbench_save_app(
-        event(True), user_confirmed=False, **arguments
-    )
-    saved = json.loads(
-        await plugin.workbench_save_app(event(True), user_confirmed=True, **arguments)
-    )
-    record = plugin.store.get(saved["app_id"])
-    assert record["workflows"] == preview["data"]["manifest"]["workflows"]
-    assert len(plugin.store.all()) == count + 2
-    assert all(
-        app.get("workflows") for app in plugin.store.all() if app["name"] == "Draft D"
-    )
-
-
-@pytest.mark.asyncio
-async def test_new_flow_draft_concurrent_missing_confirmations_cannot_save_ordinary_and_recovers(
-    plugin,
-):
-    flow = await flow_setup(plugin)
-    arguments = {**flow.arguments, "name": "Concurrent D"}
-    await plugin.workbench_save_app(event(True), user_confirmed=False, **arguments)
-    count = len(plugin.store.all())
-    omitted = {key: value for key, value in arguments.items() if key != "workflows"}
-    results = await asyncio.gather(
-        *[
-            plugin.workbench_save_app(event(True), user_confirmed=True, **omitted)
-            for _ in range(2)
-        ]
-    )
-    assert all(
-        isinstance(result, dict) and result["data"]["manifest"]["workflows"]
-        for result in results
-    )
-    assert len(plugin.store.all()) == count
-    assert not any(app["name"] == "Concurrent D" for app in plugin.store.all())
-    # Rejected edits invalidate the approval without clearing the flow marker.
-    invalid = {**arguments, "workflows": {"run": {"steps": []}}}
-    assert isinstance(
-        await plugin.workbench_save_app(event(True), user_confirmed=True, **invalid),
-        str,
-    )
-    stale = await plugin.workbench_save_app(
-        event(True), user_confirmed=True, **arguments
-    )
-    assert isinstance(stale, dict) and len(plugin.store.all()) == count
-    await plugin.workbench_save_app(event(True), user_confirmed=False, **arguments)
-    saved = json.loads(
-        await plugin.workbench_save_app(event(True), user_confirmed=True, **arguments)
-    )
-    assert plugin.store.get(saved["app_id"])["workflows"]
-    assert len(plugin.store.all()) == count + 1
-    ordinary = json.loads(await save(plugin, name="Unrelated ordinary", schedule=None))
-    assert ordinary["saved"] is True and not plugin.store.get(ordinary["app_id"]).get(
-        "workflows"
-    )
-
-
-@pytest.mark.asyncio
-async def test_waiting_missing_confirmation_keeps_flow_context_after_other_call_saves(
-    plugin,
-):
-    flow = await flow_setup(plugin)
-    arguments = {**flow.arguments, "name": "Queued D"}
-    await plugin.workbench_save_app(event(True), user_confirmed=False, **arguments)
-    count = len(plugin.store.all())
-    omitted = {key: value for key, value in arguments.items() if key != "workflows"}
-    saved, waiting = await asyncio.gather(
-        plugin.workbench_save_app(event(True), user_confirmed=True, **arguments),
-        plugin.workbench_save_app(event(True), user_confirmed=True, **omitted),
-    )
-    assert json.loads(saved)["saved"] is True
-    assert isinstance(waiting, dict) and waiting["data"]["manifest"]["workflows"]
-    assert len(plugin.store.all()) == count + 1
-    assert all(
-        app.get("workflows") for app in plugin.store.all() if app["name"] == "Queued D"
-    )
 
 
 @pytest.mark.asyncio
@@ -475,7 +359,7 @@ async def test_write_tools_run_only_from_a_confirmed_write_button_or_schedule(pl
     assert not result["ok"] and "写操作按钮确认" in result["error"]
     # Neither can the chat model's run tool.
     result = json.loads(
-        await plugin.workbench_run_app_script(event(True), app_id, "send.py")
+        (await plugin.workbench_run_app_script(event(True), app_id, "send.py"))["text"]
     )
     assert not result["ok"] and "写操作按钮确认" in result["error"]
     assert plugin.tools.calls == []
@@ -486,15 +370,6 @@ async def test_write_tools_run_only_from_a_confirmed_write_button_or_schedule(pl
     await plugin._run_scheduled(app_id, "send.py")
     assert plugin.tools.calls[-1] == ("send", "日报")
     assert plugin.runner._write_runs == set()
-
-
-@pytest.mark.asyncio
-async def test_saving_first_returns_the_scripts_for_the_user_to_confirm(plugin):
-    pending = json.loads(await save(plugin, user_confirmed=False))
-    assert pending["saved"] is False
-    assert pending["script_sources"]["collect.py"] == COLLECT
-    assert pending["manifest"]["buttons"][1]["write"] is True
-    assert plugin.store.all() == []
 
 
 @pytest.mark.asyncio
@@ -575,6 +450,8 @@ async def test_dashboard_api_accepts_only_the_login_session(plugin):
         for handler, params, body in (
             (plugin.list_apps, {}, b"{}"),
             (plugin.get_app, {"app_id": app_id}, b"{}"),
+            (plugin.save_current, {"app_id": app_id}, b"{}"),
+            (plugin.get_current, {"app_id": app_id}, b"{}"),
             (plugin.rename_app, {"app_id": app_id}, b'{"name": "x"}'),
             (plugin.delete_app, {"app_id": app_id}, b"{}"),
             (
@@ -590,6 +467,26 @@ async def test_dashboard_api_accepts_only_the_login_session(plugin):
 
     response = await call(plugin.list_apps, "jwt", "haulbot")
     assert json.loads(response.body)["data"][0]["id"] == app_id
+    view = await plugin.workbench_preview_app(
+        event(True), "No buttons", "<p>A</p>", scripts={"r.py": REPORT}
+    )
+    new_id = view["data"]["app_id"]
+
+    async def invoke(handler, body=b"{}"):
+        response = await call(handler, "jwt", "haulbot", body=body, app_id=new_id)
+        assert response.status_code == 200
+        return json.loads(response.body)["data"]
+
+    draft = await invoke(plugin.get_current)
+    (button,) = draft["app"]["buttons"]
+    assert draft["draft"] and not button["write"]
+    assert (await plugin.press_button(new_id, button["id"], {}, confirmed=False))["ok"]
+    assert (await invoke(plugin.save_current, b'{"current":true}'))["saved"]
+    await plugin.workbench_preview_app(event(True), app_id=new_id, html="<p>B</p>")
+    await invoke(plugin.save_current, b'{"current":false}')
+    saved = await invoke(plugin.get_app)
+    assert saved["html"] == "<p>A</p>" and saved["data"][0]["value"] == {"orders": 12}
+    assert (await invoke(plugin.get_current))["html"] == "<p>B</p>"
 
 
 QUERY = """import json, haulbot_app
@@ -789,13 +686,8 @@ async def flow_setup(
         "tools": [],
         "workflows": {"run": {"steps": steps}},
     }
-    preview = await plugin.workbench_save_app(
-        event(True), user_confirmed=False, **arguments
-    )
-    assert preview["name"] == "app" and preview["data"]["title"] == "D"
-    saved = json.loads(
-        await plugin.workbench_save_app(event(True), user_confirmed=True, **arguments)
-    )
+    view = await plugin.workbench_save_app(event(True), **arguments)
+    saved = json.loads(view["text"])
     assert saved["saved"] is True
     return SimpleNamespace(
         id=saved["app_id"],
@@ -803,7 +695,6 @@ async def flow_setup(
         b=app_b,
         c=app_c,
         calls=calls,
-        preview=preview,
         arguments=arguments,
     )
 
@@ -827,67 +718,6 @@ async def finish_flow(plugin, flow, *, confirm=True):
             return result
         result = await next_flow(plugin, flow, result, confirm)
     raise AssertionError("Flow did not finish")
-
-
-@pytest.mark.asyncio
-async def test_flow_real_chat_preview_and_changed_confirmation_reopens_view(plugin):
-    from astrbot.core.platform.astr_message_event import AstrMessageEvent
-
-    flow = await flow_setup(plugin)
-    data = flow.preview["data"]
-    assert data["html"] == flow.arguments["html"]
-    assert data["script_sources"] == flow.arguments["scripts"]
-    assert set(data["script_sources"]) == {
-        "prepare_A.py",
-        "prepare_B.py",
-        "prepare_C.py",
-    }
-    pending = json.loads(flow.preview["text"])
-    assert pending["manifest"] == data["manifest"]
-    steps = data["manifest"]["workflows"]["run"]["steps"]
-    assert [step["write"] for step in steps] == [False, False, True]
-    assert all(len(step["definition_hash"]) == 64 for step in steps)
-    stored = plugin.store.get(flow.id)
-    assert stored["workflows"] == data["manifest"]["workflows"]
-    local_event = event(True)
-    local_event.view_result = lambda **kwargs: AstrMessageEvent.view_result(
-        local_event, **kwargs
-    )
-    actual_view = await plugin.workbench_save_app(
-        local_event, user_confirmed=False, **flow.arguments
-    )
-    assert (
-        actual_view.data == data
-        and actual_view.name == "app"
-        and actual_view.title == "D"
-    )
-    # A confirmed call without an exact preceding preview cannot silently save.
-    changed = {**flow.arguments, "app_id": flow.id}
-    first = await plugin.workbench_save_app(
-        event(True), user_confirmed=False, **changed
-    )
-    altered = {**changed, "html": "<p>Changed</p>"}
-    reopened = await plugin.workbench_save_app(
-        event(True), user_confirmed=True, **altered
-    )
-    assert reopened["data"]["html"] == "<p>Changed</p>"
-    assert plugin.store.html(flow.id) == first["data"]["html"]
-    assert json.loads(
-        await plugin.workbench_save_app(event(True), user_confirmed=True, **altered)
-    )["saved"]
-    # Changes in an original action also invalidate a D preview.
-    await plugin.workbench_save_app(event(True), user_confirmed=False, **altered)
-    plugin.store.update(
-        flow.c,
-        buttons=[{**plugin.store.get(flow.c)["buttons"][0], "label": "Changed action"}],
-    )
-    reopened = await plugin.workbench_save_app(
-        event(True), user_confirmed=True, **altered
-    )
-    assert (
-        reopened["data"]["manifest"]["workflows"]["run"]["steps"][-1]["label"]
-        == "Changed action"
-    )
 
 
 @pytest.mark.asyncio
@@ -1195,9 +1025,7 @@ async def test_flow_save_rejects_invalid_or_recursive_references(plugin, mutatio
             "type": "object",
             "$ref": "https://invalid.example/schema",
         }
-    result = await plugin.workbench_save_app(
-        event(True), user_confirmed=False, **arguments
-    )
+    result = await plugin.workbench_save_app(event(True), **arguments)
     assert isinstance(result, str)
     assert len(plugin.store.all()) == 4
 
@@ -1205,8 +1033,13 @@ async def test_flow_save_rejects_invalid_or_recursive_references(plugin, mutatio
 @pytest.mark.asyncio
 async def test_flow_api_keeps_original_envelope_and_rejects_client_target_replacement(
     plugin,
+    monkeypatch,
 ):
     from starlette.requests import Request
+
+    monkeypatch.setattr(
+        "astrbot.dashboard.api.chat._feishu_turn", AsyncMock(return_value=None)
+    )
 
     from astrbot.api.web import PluginRequest, bind_request_context
 
@@ -1247,13 +1080,8 @@ async def test_flow_api_keeps_original_envelope_and_rejects_client_target_replac
 
 async def resave_flow(plugin, flow):
     arguments = {**flow.arguments, "app_id": flow.id}
-    preview = await plugin.workbench_save_app(
-        event(True), user_confirmed=False, **arguments
-    )
-    assert preview["data"]["manifest"]["workflows"]
-    assert json.loads(
-        await plugin.workbench_save_app(event(True), user_confirmed=True, **arguments)
-    )["saved"]
+    view = await plugin.workbench_save_app(event(True), **arguments)
+    assert json.loads(view["text"])["saved"]
 
 
 @pytest.mark.asyncio
@@ -1275,86 +1103,16 @@ async def test_flow_rejects_wrong_or_invalid_input_key_before_write_confirmation
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("replacement", [None, {}, {"run": {"steps": []}}])
-@pytest.mark.parametrize("existing", [False, True])
-async def test_flow_preview_missing_empty_or_changed_workflows_cannot_drop_flow(
-    plugin,
-    replacement,
-    existing,
-):
+async def test_save_page_only_retains_flow_and_sources(plugin):
     flow = await flow_setup(plugin)
-    arguments = {**flow.arguments, **({"app_id": flow.id} if existing else {})}
-    await plugin.workbench_save_app(event(True), user_confirmed=False, **arguments)
-    changed = {**arguments}
-    if replacement is None:
-        changed.pop("workflows")
-    else:
-        changed["workflows"] = replacement
-    previous_app = plugin.store.get(flow.id)
-    response = await plugin.workbench_save_app(
-        event(True), user_confirmed=True, **changed
+    original = plugin.store.current(flow.id)
+    view = await plugin.workbench_save_app(
+        event(True), app_id=flow.id, html="<p>Updated</p>"
     )
-    assert plugin.store.get(flow.id) == previous_app
-    assert len(plugin.store.all()) == 4
-    if replacement is None or replacement == {}:
-        assert response["data"]["manifest"]["workflows"]
-    else:
-        assert isinstance(response, str) and "流程需包含" in response
-        # Even a rejected change consumes the previous approval.
-        response = await plugin.workbench_save_app(
-            event(True), user_confirmed=True, **arguments
-        )
-        assert isinstance(response, dict) and response["data"]["manifest"]["workflows"]
-
-
-@pytest.mark.asyncio
-async def test_flow_preview_workflow_rule_change_requires_exact_new_preview(plugin):
-    flow = await flow_setup(plugin)
-    arguments = {**flow.arguments, "app_id": flow.id}
-    await plugin.workbench_save_app(event(True), user_confirmed=False, **arguments)
-    changed = copy.deepcopy(arguments)
-    changed["workflows"]["run"]["steps"][0]["rules"] = "Changed source rule"
-    response = await plugin.workbench_save_app(
-        event(True), user_confirmed=True, **changed
-    )
-    assert (
-        response["data"]["manifest"]["workflows"]["run"]["steps"][0]["rules"]
-        == "Changed source rule"
-    )
-    assert (
-        plugin.store.get(flow.id)["workflows"]["run"]["steps"][0]["rules"]
-        != "Changed source rule"
-    )
-    reverted = await plugin.workbench_save_app(
-        event(True), user_confirmed=True, **arguments
-    )
-    assert isinstance(reverted, dict)
-
-
-@pytest.mark.asyncio
-async def test_existing_flow_without_pending_preview_cannot_be_cleared_by_omission(
-    plugin,
-):
-    flow = await flow_setup(plugin)
-    arguments = {
-        key: value for key, value in flow.arguments.items() if key != "workflows"
-    }
-    response = await plugin.workbench_save_app(
-        event(True), user_confirmed=True, app_id=flow.id, **arguments
-    )
-    assert (
-        response["data"]["manifest"]["workflows"]
-        == plugin.store.get(flow.id)["workflows"]
-    )
-    # Another conversation cannot consume this preview's confirmation.
-    other = event(True)
-    other.unified_msg_origin = "another-conversation"
-    response = await plugin.workbench_save_app(
-        other, user_confirmed=True, app_id=flow.id, **flow.arguments
-    )
-    assert isinstance(response, dict)
-    ordinary = json.loads(await save(plugin, schedule=None))
-    assert ordinary["saved"] is True
+    assert view["data"]["app_id"] == flow.id
+    saved = plugin.store.current(flow.id)
+    assert saved.manifest["workflows"] == original.manifest["workflows"]
+    assert saved.sources == original.sources and saved.html == "<p>Updated</p>"
 
 
 @pytest.mark.asyncio
@@ -1408,7 +1166,6 @@ async def test_flow_concurrent_save_cannot_replace_verified_entry_or_dependency(
     monkeypatch,
     phase,
 ):
-    from pathlib import Path
 
     from astrbot.builtin_stars.haulbot_workbench import runner
 
@@ -1484,127 +1241,10 @@ print(json.dumps(haulbot_app.call_tool("commit_record", **args)))
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "order", ["full_full", "missing_full", "same_digest_new_version", "stale_invalid"]
-)
-async def test_queued_confirmation_cannot_approve_a_later_preview(
-    plugin, monkeypatch, order
-):
-    import threading
-
-    flow = await flow_setup(plugin)
-    arguments = {**flow.arguments, "name": "Versioned draft"}
-    await plugin.workbench_save_app(event(True), user_confirmed=False, **arguments)
-    if order in ("full_full", "missing_full"):
-        invalid = {**arguments, "workflows": {"run": {"steps": []}}}
-        assert isinstance(
-            await plugin.workbench_save_app(
-                event(True), user_confirmed=True, **invalid
-            ),
-            str,
-        )
-    count = len(plugin.store.all())
-    entered, release = threading.Event(), threading.Event()
-    normalize = plugin._flows().normalize
-    block_next = True
-
-    def blocked_normalize(*args):
-        nonlocal block_next
-        if block_next:
-            block_next = False
-            entered.set()
-            assert release.wait(5), "test did not release normalization"
-        return normalize(*args)
-
-    monkeypatch.setattr(plugin._flows(), "normalize", blocked_normalize)
-    first_arguments = {**arguments}
-    if order == "missing_full":
-        first_arguments.pop("workflows")
-    first_queued, second_queued = asyncio.Event(), asyncio.Event()
-    second_arguments = (
-        {**arguments, "workflows": {"run": {"steps": []}}}
-        if order == "stale_invalid"
-        else arguments
-    )
-
-    async def request(queued, supplied, confirmed=True):
-        queued.set()
-        return await plugin.workbench_save_app(
-            event(True), user_confirmed=confirmed, **supplied
-        )
-
-    # Both requests capture the visible version before either can replace it.
-    await plugin._app_save_lock.acquire()
-    try:
-        first = asyncio.create_task(
-            request(
-                first_queued, first_arguments, order in ("full_full", "missing_full")
-            )
-        )
-        await first_queued.wait()
-        second = asyncio.create_task(request(second_queued, second_arguments))
-        await second_queued.wait()
-    finally:
-        plugin._app_save_lock.release()
-    try:
-        assert await asyncio.to_thread(entered.wait, 5)
-        assert not first.done() and not second.done()
-    finally:
-        release.set()
-    results = await asyncio.wait_for(asyncio.gather(first, second), 10)
-    assert isinstance(results[0], dict) and results[0]["data"]["manifest"]["workflows"]
-    if order == "stale_invalid":
-        assert isinstance(results[1], str) and "流程需包含" in results[1]
-    else:
-        assert isinstance(results[1], dict) and results[0]["data"] == results[1]["data"]
-    assert len(plugin.store.all()) == count
-    assert not any(app["name"] == arguments["name"] for app in plugin.store.all())
-    saved = json.loads(
-        await plugin.workbench_save_app(event(True), user_confirmed=True, **arguments)
-    )
-    record = plugin.store.get(saved["app_id"])
-    assert record["workflows"] == results[0]["data"]["manifest"]["workflows"]
-    assert len(plugin.store.all()) == count + 1
-    duplicate = await plugin.workbench_save_app(
-        event(True), user_confirmed=True, **arguments
-    )
-    assert isinstance(duplicate, dict) and len(plugin.store.all()) == count + 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("workflows", [{}, "{}"])
-async def test_empty_flow_object_string_does_not_create_an_ordinary_app_draft(
-    plugin, workflows
-):
-    arguments = {
-        "name": "Ordinary empty flow",
-        "html": "<p>ordinary</p>",
-        "scripts": {"main.py": "print('{}')\n"},
-        "buttons": [{"id": "run", "script": "main.py"}],
-        "tools": [],
-    }
-    preview = json.loads(
-        await plugin.workbench_save_app(
-            event(True), user_confirmed=False, workflows=workflows, **arguments
-        )
-    )
-    assert preview["saved"] is False and "workflows" not in preview["manifest"]
-    for _ in range(2):
-        saved = json.loads(
-            await plugin.workbench_save_app(
-                event(True), user_confirmed=True, **arguments
-            )
-        )
-        assert saved["saved"] is True
-        assert not plugin.store.get(saved["app_id"]).get("workflows")
-    assert len(plugin.store.all()) == 2
-
-
-@pytest.mark.asyncio
-async def test_runtime_caught_json_error_discards_fallback(plugin, monkeypatch):
+async def test_runtime_caught_tool_error_discards_fallback(plugin, monkeypatch):
     runner = plugin.runner
     app_id = json.loads(await save(plugin))["app_id"]
-    handler = AsyncMock(return_value="invalid JSON")
+    handler = AsyncMock(side_effect=TimeoutError)
     plugin.tools.tools["feishu_read_messages"].handler = handler
 
     async def spawn(*command, env, **options):
@@ -1631,170 +1271,140 @@ async def test_runtime_caught_json_error_discards_fallback(plugin, monkeypatch):
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
     result = await runner.run_script(app_id, "collect.py")
     handler.assert_awaited_once()
-    assert not result["ok"] and "JSON" in result["error"]
+    assert not result["ok"] and "TimeoutError" in result["error"]
     assert plugin.store.read_data(app_id) == []
     assert not runner.tokens
 
 
 @pytest.mark.asyncio
-async def test_preview_replaces_scoped_instance_without_running_or_saving(
-    plugin, database
+async def test_employee_turn_and_nested_tool_results_for_chat_and_dashboard(
+    plugin, monkeypatch
 ):
-    from astrbot.core.message.interactive_ui import ViewResult, ViewSpec, ViewStore
+    import time
 
-    source = event(True)
-    source.unified_msg_origin = "webchat:FriendMessage:alice!session"
-    # Query results enter the HTML via the Agent's existing authorized tools.
-    result = await plugin.tools.tools["feishu_read_messages"].handler(source, "oc_real")
-    first_html = f"<p>{result}</p>"
-    first = await plugin.workbench_preview_app(source, "Page", first_html)
-    assert len(first["instance_id"]) == 32
-    assert json.loads(first["text"])["instance_id"] == first["instance_id"]
-    latest_html = f"<table><tr><td>{result}</td></tr></table>"
-    latest = await plugin.workbench_preview_app(
-        source, "Renamed page", latest_html, instance_id=first["instance_id"]
+    from starlette.requests import Request
+
+    from astrbot.api.web import PluginRequest, bind_request_context
+    from astrbot.builtin_stars.haulbot_feishu_employee.main import SESSION_REQUIRED
+    from astrbot.builtin_stars.haulbot_feishu_employee.main import Main as Employee
+    from astrbot.core.platform.astr_message_event import _FeishuTurn
+
+    session = ("test", "user", time.time() + 600)
+    service = SimpleNamespace(_identity_generation=1, _feishu_session=session)
+    turn = _FeishuTurn(service, session, 1)
+    employee = object.__new__(Employee)
+    worker = AsyncMock()
+    employee.connection = SimpleNamespace(
+        _closed=False, cli_identity=AsyncMock(), worker=worker
     )
-    assert latest["instance_id"] == first["instance_id"]
-    assert latest["data"] == {"title": "Renamed page", "html": latest_html}
-    assert plugin.tools.calls == [(True, "oc_real")]
-    assert plugin.store.all() == plugin.jobs == []
-    assert plugin.runner.tokens == {}
-
-    snapshots = ViewStore(Path(database.db_path))
-    scope = {
-        "owner": "alice",
-        "session_id": "session",
-        "platform_id": "webchat",
-        "history_platform_id": "webchat",
-        "run_id": "turn-1",
-    }
-    spec = ViewSpec(name="app", target="chat_workbench_with_launcher")
-    original = snapshots.create("haulbot_workbench", spec, ViewResult(**first), **scope)
-    snapshots.bind_message(
-        original["id"],
-        "11",
-        platform_id="webchat",
-        session_id="session",
-        history_platform_id="webchat",
+    plugin.tools.tools["feishu_cli"] = SimpleNamespace(handler=employee.feishu_cli)
+    page = await plugin.workbench_preview_app(
+        event(True), "Report", "<script>let rows={}</script>", scripts={"r.py": REPORT}
     )
-    updated = snapshots.create("haulbot_workbench", spec, ViewResult(**latest), **scope)
-    assert updated["id"] == original["id"]
-    assert updated["revision"] == original["revision"] + 1
-    assert ViewStore(snapshots.path).get(updated["id"])["data"]["html"] == latest_html
-    versions = snapshots.history_versions("alice", "session", "webchat")
-    assert len(versions) == 1 and versions[original["id"]]["title"] == "Renamed page"
+    app_id = page["data"]["app_id"]
+    script = """import json, haulbot_app
+reply = haulbot_app.call_json("feishu_cli", argv=["query"])["data"]
+if reply["exit_code"]:
+    raise RuntimeError("query failed")
+table = json.loads(reply["stdout"])["data"]
+print(json.dumps([dict(zip(table["fields"], row, strict=True)) for row in table["data"]]))
+"""
+    saved = await plugin.workbench_save_app(
+        event(True),
+        app_id=app_id,
+        html="<script>let rows=[]</script>",
+        scripts={"r.py": script},
+        tools=["feishu_cli"],
+        buttons=[{"id": "refresh", "script": "r.py"}],
+    )
+    assert saved["instance_id"] == page[
+        "instance_id"
+    ] and "rows=[]" in plugin.store.html(app_id)
+    failed = await plugin.workbench_run_app_script(event(True), app_id, "r.py")
+    assert SESSION_REQUIRED in failed["data"]["error"] and not failed["data"]["ok"]
+    worker.request.assert_not_awaited()
+    assert plugin.store.read_data(app_id) == []
 
+    def response(rows):
+        return {
+            "data": {
+                "exit_code": 0,
+                "stdout": json.dumps({"data": {"fields": ["id"], "data": rows}}),
+            }
+        }
+
+    worker.request.return_value = response([[7]])
+    user = event(True)
+    user.get_extra = {"chatui_origin": True, "feishu_turn": turn}.get
+    success = await plugin.workbench_run_app_script(user, app_id, "r.py")
+    assert json.loads(success["text"])["output"] == [{"id": 7}]
+    worker.request.return_value = response([])
+    capture = AsyncMock(return_value=turn)
+    monkeypatch.setattr("astrbot.dashboard.api.chat._feishu_turn", capture)
+    host = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/test",
+            "headers": [],
+            "query_string": b"",
+        },
+        AsyncMock(
+            return_value={"type": "http.request", "body": b'{"button":"refresh"}'}
+        ),
+    )
+    with bind_request_context(PluginRequest(host, username="user", auth_via="jwt")):
+        result = await plugin.run_action(app_id)
+    capture.assert_awaited_once_with(host, True)
+    assert json.loads(result.body)["data"]["output"] == []
+    assert [r["value"] for r in plugin.store.read_data(app_id)] == [[{"id": 7}], []]
+    assert employee.connection.cli_identity.await_count == 4
+    assert worker.request.await_count == 2
+    service._identity_generation += 1
+    revoked = await plugin.workbench_run_app_script(user, app_id, "r.py")
+    assert SESSION_REQUIRED in revoked["data"]["error"]
+    assert worker.request.await_count == 2
+    assert not plugin.runner._calls
+
+
+@pytest.mark.asyncio
+async def test_unsaved_run_then_save_and_reopen_in_place(plugin):
+    view = await plugin.workbench_preview_app(
+        event(True),
+        "Trial",
+        "<p>A</p>",
+        scripts={"r.py": REPORT},
+        buttons=[{"id": "refresh", "script": "r.py"}],
+    )
+    app_id = view["data"]["app_id"]
+    result = await plugin.press_button(app_id, "refresh", {}, confirmed=False)
+    assert result["output"] == {"orders": 12}
+    assert plugin.store.all() == []
+    saved = await plugin.workbench_save_app(event(True), app_id=app_id, html="<p>B</p>")
+    assert saved["instance_id"] == view["instance_id"]
     other = event(True)
-    other.unified_msg_origin = "webchat:FriendMessage:bob!session"
-    denied = await plugin.workbench_preview_app(
-        other, "Page", "<p>Other</p>", instance_id=first["instance_id"]
-    )
-    assert isinstance(denied, str) and "不属于" in denied
-    separate = await plugin.workbench_preview_app(other, "Page", "<p>Other</p>")
-    assert separate["instance_id"] != first["instance_id"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("stale_name", "stale_html"),
-    [
-        ("Original", "<p>First</p>"),
-        ("Original", "<p>Latest</p>"),
-        ("Renamed", "<p>First</p>"),
-    ],
-)
-async def test_renamed_preview_rejects_stale_confirmation_and_allows_independent_creation(
-    plugin, stale_name, stale_html
-):
-    first = await plugin.workbench_preview_app(event(True), "Original", "<p>First</p>")
-    latest = await plugin.workbench_preview_app(
-        event(True), "Renamed", "<p>Latest</p>", instance_id=first["instance_id"]
-    )
-    assert latest["instance_id"] == first["instance_id"]
-    stale = json.loads(await save(plugin, name=stale_name, html=stale_html))
-    assert stale["saved"] is False
-    assert plugin.store.all() == plugin.jobs == plugin.tools.calls == []
-
-    saved = json.loads(await save(plugin, name="Renamed", html="<p>Latest</p>"))
-    assert saved["saved"] is True
-    assert len(plugin.store.all()) == len(plugin.jobs) == 1
-    assert plugin.store.html(saved["app_id"]) == "<p>Latest</p>"
-    assert plugin.store.get(saved["app_id"])["name"] == "Renamed"
-
-    # An unrelated new application keeps the original direct-save behavior.
-    independent = json.loads(
-        await save(plugin, name="Independent", html="<p>First</p>")
-    )
-    assert independent["saved"] is True and independent["app_id"] != saved["app_id"]
-    assert len(plugin.store.all()) == len(plugin.jobs) == 2
-    stale = json.loads(await save(plugin, name="Original", html="<p>First</p>"))
-    assert stale["saved"] is False
-    assert len(plugin.store.all()) == len(plugin.jobs) == 2
-
-    # Explicitly previewing a new app under the old name starts a separate instance.
-    separate = await plugin.workbench_preview_app(
-        event(True), "Original", "<p>Separate</p>"
-    )
-    assert separate["instance_id"] != first["instance_id"]
-    recreated = json.loads(await save(plugin, name="Original", html="<p>Separate</p>"))
-    assert recreated["saved"] is True
-    assert len(plugin.store.all()) == len(plugin.jobs) == 3
-    assert plugin.tools.calls == []
-
-
-@pytest.mark.asyncio
-async def test_latest_preview_chat_confirmation_save_run_update_and_reopen(plugin):
-    title = "Confirmed page"
-    first = await plugin.workbench_preview_app(event(True), title, "<p>First</p>")
-    latest_html = "<p>Latest</p>"
-    latest = await plugin.workbench_preview_app(
-        event(True), title, latest_html, instance_id=first["instance_id"]
-    )
-    pending = json.loads(
-        await save(plugin, name=title, html=latest_html, user_confirmed=False)
-    )
+    other.get_session_id = lambda: "another"
+    second = await plugin.workbench_save_app(other, app_id=app_id)
     assert (
-        pending["saved"] is False and pending["script_sources"]["collect.py"] == COLLECT
+        second["instance_id"] != view["instance_id"]
+        and second["data"]["app_id"] == app_id
     )
-    stale = json.loads(await save(plugin, name=title, html="<p>First</p>"))
-    assert stale["saved"] is False and "最新预览" in stale["next"]
-    assert plugin.store.all() == plugin.jobs == plugin.tools.calls == []
-    assert latest["instance_id"] == first["instance_id"]
-    saved = json.loads(await save(plugin, name=title, html=latest_html))
-    assert saved["saved"] is True
-    app_id = saved["app_id"]
-    assert len(plugin.store.all()) == len(plugin.jobs) == 1
-    assert plugin.tools.calls == []  # Saving never silently runs a business tool.
-    result = await plugin.workbench_run_app_script(
-        event(True), app_id, "collect.py", {"chat": "oc_query"}
-    )
-    assert json.loads(result)["ok"] is True
-    assert plugin.tools.calls == [(True, "oc_query")]
     reopened = AppStore(plugin.store.root)
-    history = reopened.read_data(app_id)
-    assert history[-1]["value"] == {"messages": "messages of oc_query"}
-    assert reopened.html(app_id) == latest_html
-    revised_html = "<h1>Saved application revision</h1>"
-    revised = await plugin.workbench_preview_app(
-        event(True), title, revised_html, app_id=app_id
+    assert reopened.html(app_id) == "<p>B</p>"
+    assert reopened.read_data(app_id) == result["data"]
+    await plugin.workbench_preview_app(
+        event(True), app_id=app_id, scripts={"r.py": "print('[]')"}
     )
-    assert revised["instance_id"] != first["instance_id"]
-    assert reopened.html(app_id) == latest_html
-    pending = json.loads(
-        await save(
-            plugin, name=title, app_id=app_id, html=revised_html, user_confirmed=False
-        )
-    )
-    assert pending["saved"] is False and len(plugin.jobs) == 1
-    updated = json.loads(
-        await save(plugin, name=title, app_id=app_id, html=revised_html)
-    )
-    assert updated["app_id"] == app_id
-    reopened = AppStore(plugin.store.root)
+    run = await plugin.workbench_run_app_script(event(True), app_id, "r.py")
+    assert json.loads(run["text"])["output"] == []
+    assert reopened.read_data(app_id) == result["data"]
+    assert reopened.current(app_id).sources == {"r.py": REPORT}
+    await plugin.workbench_save_app(event(True), app_id=app_id)
+    assert reopened.read_data(app_id)[-1]["value"] == []
+    assert (await plugin.press_button(app_id, "refresh", {}, confirmed=False))[
+        "output"
+    ] == []
     assert len(reopened.all()) == 1
-    assert reopened.html(app_id) == revised_html
-    assert reopened.read_data(app_id) == history
-    assert plugin.tools.calls == [(True, "oc_query")]
 
 
 @pytest.mark.asyncio
@@ -1809,14 +1419,18 @@ async def test_preview_script_failure_uses_original_saved_update_flow(plugin):
         schedule=None,
     )
     failed = json.loads(
-        await plugin.workbench_run_app_script(event(True), app_id, "collect.py")
+        (await plugin.workbench_run_app_script(event(True), app_id, "collect.py"))[
+            "text"
+        ]
     )
     assert failed["ok"] is False
     assert plugin.store.read_data(app_id) == []
     repaired = json.loads(await save(plugin, app_id=app_id, schedule=None))
     assert repaired["app_id"] == app_id
     succeeded = json.loads(
-        await plugin.workbench_run_app_script(event(True), app_id, "collect.py")
+        (await plugin.workbench_run_app_script(event(True), app_id, "collect.py"))[
+            "text"
+        ]
     )
     assert succeeded["ok"] is True
     assert plugin.store.read_data(app_id)[-1]["value"] == {
@@ -1826,7 +1440,9 @@ async def test_preview_script_failure_uses_original_saved_update_flow(plugin):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_result", [{"items": {"count": 2}}, '[{"count": 2}]'])
+@pytest.mark.parametrize(
+    "tool_result", [{"items": {"count": 2}}, '[{"count": 2}]', "ordinary text", []]
+)
 async def test_saved_json_helper_keeps_unrelated_structured_result_support(
     plugin, tool_result
 ):
@@ -1842,7 +1458,11 @@ async def test_saved_json_helper_keeps_unrelated_structured_result_support(
         )
     )
     result = await plugin.press_button(saved["app_id"], "refresh", {}, confirmed=False)
-    expected = json.loads(tool_result) if isinstance(tool_result, str) else tool_result
+    expected = (
+        json.loads(tool_result)
+        if isinstance(tool_result, str) and tool_result.startswith("[")
+        else tool_result
+    )
     assert result["ok"] is True and result["output"] == expected
     assert plugin.store.read_data(saved["app_id"])[-1]["value"] == expected
     handler.assert_awaited_once()

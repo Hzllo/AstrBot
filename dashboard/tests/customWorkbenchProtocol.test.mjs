@@ -50,7 +50,7 @@ test("button results keep ok, output and refreshed data from the bridge result",
 
 test("the view shell uses the shared parsers for both bridge calls", () => {
   const app = readFileSync(new URL("app.js", viewDir), "utf8");
-  assert.match(app, /parseApp\(appId, await bridge\.apiGet/);
+  assert.match(app, /parseApp\(appId, payload/);
   assert.match(app, /parseButtonResult\(\s*await post/);
   assert.doesNotMatch(app, /response\?\.data \?\? response/);
   assert.match(app, /return result\.output/);
@@ -143,7 +143,7 @@ class Node {
 }
 
 function presentation() {
-  const nodes = new Map(["page", "run", "save-preview", "confirm", "confirm-body", "confirm-text", "confirm-action", "confirm-args", "confirm-ok", "confirm-cancel"].map((id) => [id, new Node()]));
+  const nodes = new Map(["toolbar", "execute", "action", "save", "save-state", "page", "run", "save-preview", "confirm", "confirm-body", "confirm-text", "confirm-action", "confirm-args", "confirm-ok", "confirm-cancel"].map((id) => [id, new Node()]));
   let activeElement = null;
   for (const [id, node] of nodes) {
     node.id = id;
@@ -710,7 +710,7 @@ test("the shell rejects stale, foreign, inactive and duplicate link messages", a
     generation: 4, CHANNEL: "haulbot-app", lastLink: 0, linkSequence: 0, linkToken: "inner-click-token",
     app: { id: "saved" }, bridge: { getContext: () => ({ instance: "saved" }) },
   });
-  vm.runInContext(app.slice(app.indexOf('window.addEventListener("message", async'), app.indexOf("async function load(")), context);
+  vm.runInContext(app.slice(app.indexOf('window.addEventListener("message", async'), app.indexOf("const selection = document.getElementById")), context);
   const data = { channel: "haulbot-app", generation: 4, token: "inner-click-token", type: "open-link", id: 1, href: "https://review.example/a?x=%2f#ok" };
   const deliver = (fields = {}, overrides = {}) => receive({ source: inner, origin: "null", data: { ...data, ...fields }, ...overrides });
   await deliver({}, { source: {} });
@@ -926,27 +926,27 @@ test("theme changes preserve page data and ignore messages from other windows", 
 });
 
 
-async function workbenchShell(context, initial = {}) {
+async function workbenchShell(context, initial = {}, onPost) {
   const { nodes } = presentation();
   nodes.set("notice", new Node());
   const page = nodes.get("page"), renders = [], api = [], actions = [];
-  let subscribe;
+  let subscribe, sync;
   page.addEventListener = () => {};
   page.contentWindow = { postMessage() {} };
   Object.defineProperty(page, "srcdoc", { set(value) { renders.push(value); } });
   const bridge = {
-    ready: async () => context,
-    onContext(callback) { callback(context); },
+    ready: async () => context, getContext: () => context,
+    onContext(callback) { sync = callback; callback(context); },
     view: {
       subscribe(callback) { subscribe = callback; callback(initial); },
       action(...args) { actions.push(args); throw Error("Preview must not send actions"); },
     },
     async apiGet(path) { api.push(path); return initial; },
-    async apiPost(...args) { api.push(args); throw Error("Unexpected business call"); },
+    async apiPost(...args) { api.push(args); if (onPost) return onPost(...args); throw Error("Unexpected business call"); },
   };
   const source = readFileSync(new URL("app.js", viewDir), "utf8").replace(/^import[^\n]+\n/, "");
   await vm.runInNewContext(`(async () => { ${source} })()`, {
-    window: { AstrBotPluginView: bridge, addEventListener() {} },
+    window: { AstrBotPluginView: bridge, addEventListener() {} }, parent: { postMessage: message => actions.push(message) },
     document: {
       getElementById: id => nodes.get(id),
       createElement: tag => new Node(tag),
@@ -956,7 +956,7 @@ async function workbenchShell(context, initial = {}) {
     parseApp, parseButtonResult, continueRun,
   });
   await Promise.resolve();
-  return { nodes, renders, api, actions, publish: snapshot => subscribe(snapshot) };
+  return { nodes, renders, api, actions, sync, publish: snapshot => subscribe(snapshot) };
 }
 
 test("preview subscription replaces the same page HTML without trial, save or business actions", async () => {
@@ -986,6 +986,38 @@ test("saved apps reopen through the original API and keep actual stored records"
   assert.match(shell.renders[0], /Stored page/);
   assert.match(shell.renders[0], /"value":\{"count":8\}/);
   assert.deepEqual(shell.actions, []);
+});
+
+test("the card saves once and a failed refresh can rerun without a second save", async () => {
+  let calls = 0;
+  const shell = await workbenchShell({ instance: "id", workbenchChange: { app_id: "id", current: true, change_id:"first" } }, {
+    app: { buttons: [{ id: "read", label: "Refresh", write: false }] },
+    html: "<p>Current</p>", draft: true, data: { app_id: "id", current: true },
+  }, path => {
+    if (path.endsWith("/save")) return { saved: true };
+    return ++calls === 1 ? { ok: false, error: "lookup failed" } : { ok: true, output: [], data: [] };
+  });
+  shell.nodes.get("action").value = "read";
+  await shell.nodes.get("save").onclick();
+  assert.equal(shell.actions[0].kind, "workbench:saved");
+  await shell.nodes.get("execute").onclick();
+  assert.equal(shell.nodes.get("notice").textContent, "lookup failed");
+  assert.equal(shell.nodes.get("save-state").textContent, "已保存");
+  await shell.nodes.get("execute").onclick();
+  assert.equal(shell.nodes.get("notice").textContent, "Refresh已完成");
+  assert.deepEqual(shell.api.map(item => typeof item === "string" ? item : item[0]),
+    ["apps/id/current", "apps/id/save", "apps/id/actions", "apps/id/actions"]);
+});
+
+test("only matching live changes load the working copy, reopening uses the saved app", async () => {
+  const shell = await workbenchShell({ instance: "id" }, { app: { buttons: [] }, html: "<p>Page</p>" });
+  const changed = { instance: "id", workbenchChange: { app_id: "id", current: true, change_id: "new" } };
+  await shell.sync(changed);
+  await shell.sync(changed);
+  await shell.sync({ instance: "id", workbenchChange: { ...changed.workbenchChange, change_id:"next" } });
+  await shell.sync({ instance: "id" });
+  await shell.sync({ instance: "id", workbenchChange: { ...changed.workbenchChange, app_id:"other" } });
+  assert.deepEqual(shell.api, ["apps/id", "apps/id/current", "apps/id/current", "apps/id"]);
 });
 
 test("saved data subscriptions receive initial records and late subscribers receive current data", async () => {

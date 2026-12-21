@@ -1,5 +1,5 @@
 {
-  "description": "Ask the AI in local user chat to write small apps with a page and scripts. After preview and your consent, saved apps appear here and under New workbench in the chat workbench.",
+  "description": "Ask the AI in local user chat to write small apps with a page and scripts. Once saved, apps appear here and under New workbench in the chat workbench.",
   "empty": "No saved apps yet.",
   "missing": "This app does not exist or was deleted.",
   "scheduled": "Scheduled: ",
