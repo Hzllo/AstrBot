@@ -175,7 +175,9 @@ class ConversationService:
             "history": conversation.history,
             "created_at": conversation.created_at,
             "updated_at": conversation.updated_at,
-            "umo_info": self._build_umo_info(user_id, alias_map),
+            "umo_info": self._build_umo_info(
+                user_id, alias_map, webchat_titles.get(user_id, "")
+            ),
         }
 
     async def update_conversation(self, data: object) -> dict:
@@ -429,19 +431,24 @@ class ConversationService:
             "token_usage": conversation.token_usage,
             "created_at": conversation.created_at,
             "updated_at": conversation.updated_at,
-            "umo_info": self._build_umo_info(conversation.user_id, alias_map),
+            "umo_info": self._build_umo_info(
+                conversation.user_id, alias_map, webchat_title
+            ),
         }
         if include_history:
             result["history"] = conversation.history
         return result
 
     @staticmethod
-    def _build_umo_info(umo: str | None, alias_map: dict) -> dict:
+    def _build_umo_info(
+        umo: str | None, alias_map: dict, session_title: str = ""
+    ) -> dict:
         umo_str = umo or ""
         return {
             "umo": umo_str,
             **parse_umo(umo_str),
             **serialize_umo_alias(alias_map.get(umo_str), umo_str),
+            "session_title": session_title,
         }
 
     @staticmethod

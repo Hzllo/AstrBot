@@ -123,6 +123,10 @@ export default {
       type: String,
       default: "",
     },
+    sessionTitle: {
+      type: String,
+      default: "",
+    },
     compact: {
       type: Boolean,
       default: false,
@@ -178,12 +182,21 @@ export default {
     aliasName() {
       return this.userAlias || this.customName || "";
     },
+    isWebchatPrivate() {
+      return (
+        (this.resolvedPlatform === "webchat" || this.umoParts[0] === "webchat") &&
+        ["FriendMessage", "PrivateMessage", "friend", "private"].includes(
+          this.resolvedMessageType,
+        )
+      );
+    },
     displayName() {
-      if (
-        this.resolvedPlatform === "webchat" &&
-        ["FriendMessage", "PrivateMessage", "friend", "private"].includes(this.resolvedMessageType)
-      ) {
-        return this.t("core.common.umoSelector.untitled");
+      if (this.isWebchatPrivate) {
+        return (
+          this.aliasName ||
+          this.sessionTitle ||
+          this.t("core.common.umoSelector.untitled")
+        );
       }
       if (this.aliasName && this.autoName && this.aliasName !== this.autoName) {
         return `${this.aliasName}（${this.autoName}）`;
@@ -196,7 +209,9 @@ export default {
         : this.umo;
     },
     hasReadableName() {
-      return Boolean(this.aliasName || this.autoName);
+      return Boolean(
+        this.aliasName || (this.isWebchatPrivate ? this.sessionTitle : this.autoName),
+      );
     },
   },
 };

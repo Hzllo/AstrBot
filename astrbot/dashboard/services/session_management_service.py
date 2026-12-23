@@ -58,6 +58,12 @@ class SessionManagementService:
             or ":friendmessage:" in umo_lower
         )
 
+    @staticmethod
+    def _webchat_session_id(umo: str) -> str:
+        if not umo.startswith("webchat:") or "!" not in umo:
+            return ""
+        return umo.rsplit("!", 1)[-1]
+
     async def list_known_umos(self) -> list[str]:
         """List distinct UMOs by their latest existing record update.
 
@@ -89,12 +95,28 @@ class SessionManagementService:
     async def get_umo_alias_map(self, umos: list[str]) -> dict:
         return build_umo_alias_map(await self.db_helper.get_umo_aliases(umos))
 
-    def build_umo_info(self, umo: str | None, alias_map: dict) -> dict:
+    async def _get_webchat_session_titles(self, umos: list[str]) -> dict[str, str]:
+        session_ids = {
+            session_id for umo in umos if (session_id := self._webchat_session_id(umo))
+        }
+        if not session_ids:
+            return {}
+        sessions = await self.db_helper.get_platform_sessions_by_ids(list(session_ids))
+        return {
+            session.session_id: normalize_umo_name(session.display_name)
+            for session in sessions
+            if session.display_name
+        }
+
+    def build_umo_info(
+        self, umo: str | None, alias_map: dict, session_title: str = ""
+    ) -> dict:
         umo_str = umo or ""
         return {
             "umo": umo_str,
             **parse_umo(umo_str),
             **serialize_umo_alias(alias_map.get(umo_str), umo_str),
+            "session_title": session_title,
         }
 
     async def list_active_umos(self, platform_id: str = "") -> dict:
@@ -110,9 +132,17 @@ class SessionManagementService:
         if platform_id:
             umos = [umo for umo in umos if umo.partition(":")[0] == platform_id]
         alias_map = await self.get_umo_alias_map(umos)
+        session_titles = await self._get_webchat_session_titles(umos)
         return {
             "umos": umos,
-            "umo_infos": [self.build_umo_info(umo, alias_map) for umo in umos],
+            "umo_infos": [
+                self.build_umo_info(
+                    umo,
+                    alias_map,
+                    session_titles.get(self._webchat_session_id(umo), ""),
+                )
+                for umo in umos
+            ],
         }
 
     async def list_senders(
@@ -230,6 +260,7 @@ class SessionManagementService:
 
         if search:
             alias_map = await self.get_umo_alias_map(list(umo_rules.keys()))
+            session_titles = await self._get_webchat_session_titles(list(umo_rules))
             search_lower = search.lower()
             filtered_rules = {}
             for umo_id, rules in umo_rules.items():
@@ -238,10 +269,14 @@ class SessionManagementService:
                     continue
 
                 alias_info = serialize_umo_alias(alias_map.get(umo_id), umo_id)
-                if any(
-                    search_lower in alias_info[key].lower()
-                    for key in ("auto_name", "user_alias", "display_name")
-                    if alias_info.get(key)
+                if (
+                    any(
+                        search_lower in alias_info[key].lower()
+                        for key in ("auto_name", "user_alias", "display_name")
+                        if alias_info.get(key)
+                    )
+                    or search_lower
+                    in session_titles.get(self._webchat_session_id(umo_id), "").lower()
                 ):
                     filtered_rules[umo_id] = rules
             umo_rules = filtered_rules
@@ -269,12 +304,17 @@ class SessionManagementService:
         )
 
         alias_map = await self.get_umo_alias_map(list(umo_rules.keys()))
+        session_titles = await self._get_webchat_session_titles(list(umo_rules))
         rules_list = [
             {
                 "rules": {OVERRIDE_KEY: rules.get("overrides", {})},
                 "profile_id": rules.get("profile_id"),
                 "profile": self.core_lifecycle.astrbot_config_mgr.get_conf_info(umo),
-                **self.build_umo_info(umo, alias_map),
+                **self.build_umo_info(
+                    umo,
+                    alias_map,
+                    session_titles.get(self._webchat_session_id(umo), ""),
+                ),
             }
             for umo, rules in umo_rules.items()
         ]
@@ -375,6 +415,7 @@ class SessionManagementService:
                 value = value.get(part) if isinstance(value, dict) else None
             values[path] = value
         aliases = await self.get_umo_alias_map([umo])
+        session_titles = await self._get_webchat_session_titles([umo])
         selected_profile_id = binding.get("profile_id")
         if (
             not isinstance(selected_profile_id, str)
@@ -382,7 +423,11 @@ class SessionManagementService:
         ):
             selected_profile_id = None
         return {
-            **self.build_umo_info(umo, aliases),
+            **self.build_umo_info(
+                umo,
+                aliases,
+                session_titles.get(self._webchat_session_id(umo), ""),
+            ),
             "profile": profile,
             "profile_id": selected_profile_id,
             "routing_profile": routing_profile,

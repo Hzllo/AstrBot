@@ -104,8 +104,7 @@
   }
 
   .custom-workbench-page__frame {
-    background: var(--haulbot-glass-card);
-    border: 1px solid var(--haulbot-glass-border);
+    background: transparent;
     border-radius: var(--astrbot-radius-card);
     overflow: hidden;
   }

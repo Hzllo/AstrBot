@@ -250,10 +250,9 @@
                   :platform="employeeBot?.name || ''"
                   :auto-name="employeeBot ? '' : sessionNames[umo]?.auto_name || ''"
                   :user-alias="
-                    employeeBot ? '' : sessionNames[umo]?.user_alias ||
-                    sessionNames[umo]?.display_name ||
-                    ''
+                    employeeBot ? '' : sessionNames[umo]?.user_alias || ''
                   "
+                  :session-title="employeeBot ? '' : sessionNames[umo]?.session_title || ''"
                   :custom-name="employeeBot ? sessionLabel(umo) : ''"
                   :show-meta="!employeeBot"
                   :show-raw-title="!employeeBot"
@@ -499,7 +498,7 @@ const filteredRows = computed(() => {
     if (props.employeeBot && (
       r.target_type !== "umo" || r.target.split(":")[0] !== props.employeeBot.id
     )) return false;
-    return `${r.target} ${r.display_name} ${r.profile?.name || ""}`
+    return `${r.target} ${r.display_name} ${r.session_title || ""} ${r.profile?.name || ""}`
       .toLowerCase()
       .includes(q);
   });

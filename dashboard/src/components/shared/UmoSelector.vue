@@ -69,6 +69,7 @@
                     :auto-name="employeeBotName ? '' : infos[umo]?.auto_name || ''"
                     :user-alias="employeeBotName ? '' : infos[umo]?.user_alias || ''"
                     :custom-name="employeeBotName ? sessionName(umo) : ''"
+                    :session-title="employeeBotName ? '' : infos[umo]?.session_title || ''"
                     :show-platform="umo.includes(':')"
                     :show-meta="!employeeBotName"
                     :show-raw-title="!employeeBotName"
@@ -191,6 +192,7 @@
                       :auto-name="employeeBotName ? '' : infos[umo]?.auto_name || ''"
                       :user-alias="employeeBotName ? '' : infos[umo]?.user_alias || ''"
                       :custom-name="employeeBotName ? sessionName(umo) : ''"
+                      :session-title="employeeBotName ? '' : infos[umo]?.session_title || ''"
                       :show-meta="!employeeBotName"
                       :show-raw-title="!employeeBotName"
                       compact
@@ -330,8 +332,22 @@ const selectionText = computed(() =>
 );
 
 function sessionName(umo) {
+  const info = infos.value[umo] || {};
+  const parts = umo.split(":");
+  if (
+    (info.platform || parts[0]) === "webchat" &&
+    ["FriendMessage", "PrivateMessage", "friend", "private"].includes(
+      info.message_type || parts[1],
+    )
+  ) {
+    return (
+      info.user_alias ||
+      info.session_title ||
+      t("core.common.umoSelector.untitled")
+    );
+  }
   return (
-    infos.value[umo]?.user_alias || infos.value[umo]?.auto_name ||
+    info.user_alias || info.auto_name ||
     (props.employeeBotName ? t("core.common.umoSelector.employee.unknown") : umo)
   );
 }
@@ -349,7 +365,7 @@ const filteredUmos = computed(() => {
     const info = infos.value[umo] || {};
     return (
       !query ||
-      [umo, info.auto_name, info.user_alias, info.display_name].some((value) =>
+      [umo, info.auto_name, info.user_alias, info.session_title, info.display_name].some((value) =>
         String(value || "")
           .toLowerCase()
           .includes(query),

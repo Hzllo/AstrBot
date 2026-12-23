@@ -56,6 +56,26 @@ async def test_known_umos_include_senders_and_filter_exact_platform(temp_db):
 
 
 @pytest.mark.asyncio
+async def test_active_umos_include_webchat_session_titles(temp_db):
+    title_umo = "webchat:FriendMessage:webchat!haulbot!thread-1"
+    untitled_umo = "webchat:FriendMessage:webchat!haulbot!thread-2"
+    await temp_db.upsert_umo_sender(title_umo, "haulbot", "")
+    await temp_db.upsert_umo_sender(untitled_umo, "haulbot", "")
+    await temp_db.create_platform_session(
+        creator="haulbot",
+        session_id="thread-1",
+        display_name="订单咨询",
+    )
+
+    service = SessionManagementService(MagicMock(), temp_db)
+    result = await service.list_active_umos(platform_id="webchat")
+    infos = {info["umo"]: info for info in result["umo_infos"]}
+
+    assert infos[title_umo]["session_title"] == "订单咨询"
+    assert infos[untitled_umo]["session_title"] == ""
+
+
+@pytest.mark.asyncio
 async def test_known_umos_sort_by_latest_update_across_all_sources(temp_db):
     """Aggregate duplicates, preserve source-only UMOs and break equal timestamps stably."""
     start = datetime(2026, 1, 1)
@@ -65,9 +85,7 @@ async def test_known_umos_sort_by_latest_update_across_all_sources(temp_db):
             umo="qq:GroupMessage:combined",
             updated_at=start + timedelta(seconds=4),
         ),
-        ConversationV3(
-            platform_id="qq", umo="qq:GroupMessage:old", updated_at=start
-        ),
+        ConversationV3(platform_id="qq", umo="qq:GroupMessage:old", updated_at=start),
         ConversationV3(
             platform_id="qq", umo="", updated_at=start + timedelta(seconds=99)
         ),

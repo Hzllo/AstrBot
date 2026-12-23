@@ -92,6 +92,7 @@ test("proactive platform loading retains ordinary adapter names when no display 
 });
 
 async function selector(extra = {}) {
+  const responseInfos = extra.responseInfos || infos;
   const props = reactive({ modelValue: person, multiple: false, label: "", platformId: employeeId,
     employeeBotName: "运输助手", excludedUmos: [], items: null, allowManual: false,
     clearable: true, readonly: false, disabled: false, ...extra });
@@ -104,7 +105,7 @@ async function selector(extra = {}) {
     conversationApi: { filterOptions: async () => response({ bots: [], bot_names: { [employeeId]: "QA测试员工" } }) },
     sessionApi: { activeUmos: async (params) => {
       requests.push(params);
-      return response({ umos: [...infos.map((info) => info.umo), unknown], umo_infos: infos });
+      return response({ umos: [...responseInfos.map((info) => info.umo), unknown], umo_infos: responseInfos });
     } },
   });
   const binding = vm.runInContext(`${selectorSource.script}\n;({ t, dialog, draft, infos, search, mode, manual, manualError, loading, failed,
@@ -147,6 +148,26 @@ test("ordinary conversation pickers retain their raw details, copy actions and m
   app.addManual();
   app.confirmSelection();
   assert.deepEqual(app.events.at(-1), ["update:modelValue", "lark-bot:GroupMessage:manual-group"]);
+  app.stop();
+});
+
+test("webchat private sessions use their title and fall back to untitled", async () => {
+  const titled = "webchat:FriendMessage:webchat!user!session-1";
+  const untitled = "webchat:FriendMessage:webchat!user!session-2";
+  const app = await selector({
+    modelValue: titled,
+    platformId: "webchat",
+    responseInfos: [
+      { umo: titled, platform: "webchat", message_type: "FriendMessage", auto_name: "用户聊天", session_title: "运单咨询" },
+      { umo: untitled, platform: "webchat", message_type: "FriendMessage", auto_name: "用户聊天", session_title: "" },
+    ],
+  });
+  const html = await app.render();
+  assert.ok(html.includes("运单咨询"));
+  assert.ok(html.includes("未标题"));
+  assert.equal(app.selectionText.value, "运单咨询");
+  app.search.value = "运单";
+  assert.deepEqual(plain(app.filteredUmos.value), [titled]);
   app.stop();
 });
 

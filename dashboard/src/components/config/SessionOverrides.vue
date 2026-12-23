@@ -13,7 +13,7 @@
       >
         <span class="session-picker__text">
           <span class="session-picker__name"
-            ><strong>{{ details?.display_name || tm("chooseSession") }}</strong
+            ><strong>{{ sessionDisplayName(details) || tm("chooseSession") }}</strong
             ><v-icon size="18">mdi-chevron-down</v-icon></span
           >
           <span v-if="details" class="session-picker__source">{{
@@ -408,9 +408,7 @@
               :disabled="busy"
               @click="selectSession(item.umo)"
             >
-              <span class="session-row__name">{{
-                item.display_name || item.umo
-              }}</span
+              <span class="session-row__name">{{ sessionDisplayName(item) }}</span
               ><span class="session-row__origin">{{ item.umo }}</span
               ><span v-if="item.profile" class="session-row__source"
                 >{{ item.profile.name }} ·
@@ -597,7 +595,7 @@ const visibleSessions = computed(() =>
             sessions.value.find((item) => item.umo === umo) || { umo },
         )
         .filter((item: any) =>
-          `${item.umo} ${item.display_name || ""}`
+          `${item.umo} ${item.display_name || ""} ${item.session_title || ""}`
             .toLowerCase()
             .includes((search.value || "").toLowerCase()),
         )
@@ -734,6 +732,15 @@ function displayValue(value: any, path?: string) {
       ? tm("allPlugins")
       : value.join(", ");
   return String(value);
+}
+function sessionDisplayName(item: any) {
+  return (
+    item?.user_alias ||
+    item?.session_title ||
+    item?.display_name ||
+    item?.umo ||
+    ""
+  );
 }
 async function canLeave() {
   return (

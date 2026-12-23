@@ -724,6 +724,7 @@ export default {
                 session_id: info.session_id || parsed.sessionId,
                 auto_name: info.auto_name || '',
                 user_alias: info.user_alias || '',
+                session_title: info.session_title || '',
                 display_name: info.display_name || umo
             };
         },
@@ -736,13 +737,14 @@ export default {
                 messageType: info.message_type,
                 sessionId: info.session_id,
                 autoName: info.auto_name,
-                userAlias: info.user_alias
+                userAlias: info.user_alias,
+                sessionTitle: info.session_title,
             };
         },
 
         hasConversationUmoReadableName(item) {
             const info = this.getConversationUmoInfo(item);
-            return Boolean(info.user_alias || info.auto_name);
+            return Boolean(info.user_alias || info.auto_name || info.session_title);
         },
 
         formatUmoSource(item) {
