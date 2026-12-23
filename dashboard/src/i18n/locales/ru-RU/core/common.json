@@ -97,6 +97,7 @@
     },
     "umoSelector": {
     "localChat": "Чат пользователя",
+    "untitled": "Без названия",
     "group": "Групповой чат",
     "private": "Личный чат",
     "employee": {

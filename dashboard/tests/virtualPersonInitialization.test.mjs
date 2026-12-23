@@ -515,7 +515,7 @@ test("one click starts the selected configured chat model even with memory disab
 
   const first = model.start();
   const second = model.start();
-  assert.deepEqual(providers, ["model-2", "1y"]);
+  assert.deepEqual(providers, ["model-2", "3m"]);
   started.resolve(ok(task({ status: "collecting", provider_id: "model-2", draft: null, can_apply: false })));
   await Promise.all([first, second]);
   assert.equal(model.state.task.provider_id, "model-2");

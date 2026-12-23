@@ -8,8 +8,10 @@ import { computed, createSSRApp } from 'vue';
 import { parse } from 'vue/compiler-sfc';
 import { renderToString } from 'vue/server-renderer';
 
+const stateSource = readFileSync(new URL('../src/components/overview/virtualPersonState.ts', import.meta.url), 'utf8')
+  .replace('import.meta.env.VITE_HAULBOT_VIRTUAL_PERSON_COLLECTION_RANGE', JSON.stringify(process.env.VITE_HAULBOT_VIRTUAL_PERSON_COLLECTION_RANGE || '3m'));
 const stateScope = { exports: {}, require: createRequire(import.meta.url), URL };
-vm.runInNewContext(ts.transpileModule(readFileSync(new URL('../src/components/overview/virtualPersonState.ts', import.meta.url), 'utf8'), {
+vm.runInNewContext(ts.transpileModule(stateSource, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, stateScope);
 

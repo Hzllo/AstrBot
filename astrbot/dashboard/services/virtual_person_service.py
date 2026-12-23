@@ -19,7 +19,6 @@ from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from astrbot.core import logger
-from astrbot.core.config.default import DEFAULT_CONFIG
 from astrbot.core.db.po import Persona
 from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.memory.capture import redact, source_session_id
@@ -98,8 +97,11 @@ MEMORY_BATCH_CHARS = 24000
 MEMORY_BATCH_TIMEOUT = 600
 KNOWLEDGE_BATCH_DOCUMENTS = 32
 KNOWLEDGE_BATCH_CHARS = 262144
-COLLECTION_WINDOW = timedelta(days=365)
+# The default collection range is three calendar months. This fingerprint keeps
+# previously derived results from being reused after the range contract changed.
+COLLECTION_WINDOW = timedelta(days=90)
 COLLECTION_RANGES = {"1m": 1, "3m": 3, "6m": 6, "1y": 12}  # months back from start
+DEFAULT_COLLECTION_RANGE = "3m"
 
 
 def collection_start(created: datetime, collection_range: str) -> datetime:
@@ -129,46 +131,6 @@ ANALYSIS_CONTRACT = digest(
 DATA_VERSION = 2
 DATA_VERSION_SCOPE = "global"
 EMPLOYEE_PLATFORM = "feishu_employee"
-# Profile sections owned by the default profile: Bots, model credentials and system
-# settings. A copied employee profile takes stock defaults for them.
-GLOBAL_SECTIONS = frozenset(
-    {
-        "platform",
-        "provider",
-        "provider_sources",
-        "dashboard",
-        "callback_api_base",
-        "disable_metrics",
-        "http_proxy",
-        "no_proxy",
-        "log_file_enable",
-        "log_file_max_mb",
-        "log_file_path",
-        "log_level",
-        "pip_install_arg",
-        "pypi_index_url",
-        "temp_dir_max_size",
-        "timezone",
-        "trace_db_max_mb",
-        "trace_db_path",
-        "trace_enable",
-        "trace_retention_days",
-    }
-)
-
-
-def _profile_copy(source: dict) -> dict:
-    config = copy.deepcopy(DEFAULT_CONFIG)
-    config.update(
-        {
-            key: copy.deepcopy(value)
-            for key, value in source.items()
-            if key not in GLOBAL_SECTIONS
-        }
-    )
-    return config
-
-
 # Collector issues that leave a source finished but its results incomplete.
 # Out-of-window and undated documents are ordinary skips.
 INCOMPLETE_ISSUES = frozenset(
@@ -1050,13 +1012,8 @@ class VirtualPersonService:
         if stored:
             return identity, copy.deepcopy(stored.value)
         locale = get_config_locale(self.core.astrbot_config)
-        names = {
-            "employee": " ".join(record["account_name"].split())[:64]
-            or record["_identity"][1][:64],
-            "suffix": identity[:12],
-        }
-        persona_id = translate("virtual_person_name", locale, **names)
-        kb_name = translate("virtual_person_kb_name", locale, **names)
+        persona_id = translate("virtual_person_name", locale)
+        kb_name = translate("virtual_person_kb_name", locale)
         try:
             await self.core.persona_mgr.get_persona(persona_id)
         except ValueError:
@@ -1797,10 +1754,8 @@ class VirtualPersonService:
     async def _bind_employee(self, record: dict, owner: dict) -> list[str]:
         """Select the saved persona and knowledge base for every Feishu employee Bot.
 
-        An employee Bot whose profile is the default or is shared with any other
-        platform first gets its own copy, routed to it, so other Bots keep their
-        persona and knowledge bases. Any failure restores the previous profiles and
-        routes before it is reported.
+        Update the default profile in place so the generated resources are available
+        to the existing application without changing its other settings.
         """
         outputs = record["outputs"]
         persona = (
@@ -1815,36 +1770,6 @@ class VirtualPersonService:
             return []
         manager = self.core.astrbot_config_mgr
         router = manager.ucr
-        locale = get_config_locale(self.core.astrbot_config)
-        platforms = self.core.astrbot_config.get("platform", [])
-
-        def resolved(platform_id: str) -> dict[str, str]:
-            return {
-                info["id"]: info["name"]
-                for kind in ("FriendMessage", "GroupMessage")
-                for info in [
-                    manager.get_conf_info(
-                        f"{platform_id}:{kind}:probe", follow_route=True
-                    )
-                ]
-            }
-
-        shared = {"default"} | set(resolved("webchat"))
-        for bot in platforms:
-            if bot.get("type") != EMPLOYEE_PLATFORM and bot.get("id"):
-                shared |= set(resolved(bot["id"]))
-        employees = {
-            bot["id"]
-            for bot in platforms
-            if bot.get("type") == EMPLOYEE_PLATFORM and bot.get("id")
-        }
-        # Probes miss session-specific routes: any route not owned by an employee
-        # Bot (wildcards included) also marks its profile shared.
-        shared |= {
-            conf_id
-            for pattern, conf_id in router.umop_to_conf_id.items()
-            if pattern.split(":", 1)[0] not in employees
-        }
         stale = set()
         for row in await self.db.get_preferences(scope="virtual_person", key="owner"):
             # Results of a previously bound Feishu account stop being selected.
@@ -1855,34 +1780,8 @@ class VirtualPersonService:
         routes = dict(router.umop_to_conf_id)
         snapshots: dict[str, dict] = {}
         created: list[str] = []
-        profiles: dict[str, str] = {}
+        profiles: dict[str, str] = {"default": "default"}
         try:
-            for bot in platforms:
-                if bot.get("type") != EMPLOYEE_PLATFORM or not bot.get("id"):
-                    continue
-                current = resolved(bot["id"])
-                if set(current) & shared:
-                    name = translate(
-                        "virtual_person_employee_profile",
-                        locale,
-                        employee=bot.get("name") or bot["id"],
-                    )
-                    source = (
-                        manager.confs.get(next(iter(current)))
-                        or manager.confs["default"]
-                    )
-                    conf_id = await manager.create_conf(
-                        config=_profile_copy(source), name=name
-                    )
-                    created.append(conf_id)
-                    # A routed profile without a pipeline would drop every message.
-                    await self.core.reload_pipeline_scheduler(conf_id)
-                    await router.update_route(f"{bot['id']}:*:*", conf_id)
-                    current = resolved(bot["id"])
-                    if set(current) != {conf_id}:
-                        # A more specific route listed earlier still wins.
-                        raise _error("EMPLOYEE_BINDING_FAILED")
-                profiles.update(current)
             for conf_id in profiles:
                 config = manager.confs[conf_id]
                 if conf_id not in created:
@@ -1940,7 +1839,9 @@ class VirtualPersonService:
                     type(exc).__name__,
                 )
 
-    async def start(self, provider_id: str, collection_range: str = "1y") -> dict:
+    async def start(
+        self, provider_id: str, collection_range: str = DEFAULT_COLLECTION_RANGE
+    ) -> dict:
         await self.initialize()
         async with self._lock:
             if self._closed:

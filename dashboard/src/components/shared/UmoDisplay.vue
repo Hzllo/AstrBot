@@ -179,6 +179,12 @@ export default {
       return this.userAlias || this.customName || "";
     },
     displayName() {
+      if (
+        this.resolvedPlatform === "webchat" &&
+        ["FriendMessage", "PrivateMessage", "friend", "private"].includes(this.resolvedMessageType)
+      ) {
+        return this.t("core.common.umoSelector.untitled");
+      }
       if (this.aliasName && this.autoName && this.aliasName !== this.autoName) {
         return `${this.aliasName}（${this.autoName}）`;
       }

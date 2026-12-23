@@ -26,7 +26,7 @@ test('a single model has no dropdown, and every memory readiness state still all
     const html = await renderUi(component);
     assert.match(html, /gpt-6.1-sol（已自动选择）|gpt-6.1-sol （已自动选择）/);
     assert.doesNotMatch(html, /name="provider_id"|internal\/model/);
-    assert.match(html, /<select aria-label="时间范围" name="collection_range"[^>]*><option value="1m">1 个月<\/option><option value="3m">3 个月<\/option><option value="6m">半年<\/option><option value="1y" selected>1 年<\/option>/);
+    assert.match(html, /<select aria-label="时间范围" name="collection_range"[^>]*><option value="1m">1 个月<\/option><option value="3m" selected>3 个月<\/option><option value="6m">半年<\/option><option value="1y">1 年<\/option>/);
     // The range select shares the model row, so a single model uses the same row layout.
     assert.match(html, /<li class="virtual-person-model-check">/);
     assert.equal(Boolean(component.binding.canStart.value), true);

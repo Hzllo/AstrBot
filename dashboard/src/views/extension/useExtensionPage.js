@@ -61,7 +61,8 @@ export const useExtensionPage = (initialTab = "installed") => {
   };
 
   const fileInput = ref(null);
-  const validTabs = ["installed", "market", "mcp", "skills", "components"];
+  const showPluginMarket = import.meta.env.VITE_HAULBOT_SHOW_PLUGIN_MARKET === "1";
+  const validTabs = ["installed", ...(showPluginMarket ? ["market"] : []), "mcp", "skills", "components"];
   const activeTab = ref(
     validTabs.includes(initialTab) ? initialTab : "installed",
   );

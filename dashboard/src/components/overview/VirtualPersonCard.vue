@@ -1,5 +1,5 @@
 <template>
-  <section class="virtual-person-card" :class="{ 'virtual-person-card--light': !theme.current.value.dark }">
+  <section v-if="!props.silent" class="virtual-person-card" :class="{ 'virtual-person-card--light': !theme.current.value.dark }">
     <header class="virtual-person-header">
       <div class="virtual-person-heading">
         <v-icon size="24" color="primary" aria-hidden="true">mdi-account-outline</v-icon>
@@ -157,7 +157,7 @@
     </template>
   </section>
 
-  <v-dialog v-model="state.reviewOpen" max-width="960" scrollable aria-labelledby="virtual-person-review-title">
+  <v-dialog v-if="!props.silent" v-model="state.reviewOpen" max-width="960" scrollable aria-labelledby="virtual-person-review-title">
     <v-card v-if="state.task?.draft">
       <v-card-title id="virtual-person-review-title" tag="h2" class="text-h3 pa-4 pb-0 pl-6">{{ t('reviewTitle') }}</v-card-title>
       <v-card-text class="pa-6">
@@ -226,7 +226,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useTheme } from 'vuetify';
 import { virtualPersonApi } from '@/api/v1';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
@@ -239,6 +239,7 @@ import VirtualPersonProgress from './VirtualPersonProgress.vue';
 const { tm, getRaw } = useModuleI18n('features/welcome');
 const { locale } = useI18n();
 const theme = useTheme();
+const props = defineProps({ silent: { type: Boolean, default: false } });
 const t = (key: string, params?: Record<string, string | number>) => tm(`virtualPerson.${key}`, params);
 const model = createVirtualPersonState(virtualPersonApi);
 const { state } = model;
@@ -272,6 +273,22 @@ const stageLabel = computed(() => {
   const stages = getRaw('virtualPerson.stages') as Record<string, unknown> | null;
   return typeof stages?.[state.task.stage] === 'string' ? t(`stages.${state.task.stage}`) : t(`states.${state.task.status}`);
 });
+let autoStarted = false;
+let autoAppliedTaskId = '';
+
+async function autoInitialize() {
+  if (!props.silent || state.busy || state.loading || !state.data?.account.authorized || !selectedProvider.value) return;
+  if (!state.task) {
+    if (autoStarted) return;
+    autoStarted = true;
+    await model.start();
+    return;
+  }
+  if (canApply.value && autoAppliedTaskId !== state.task.id) {
+    autoAppliedTaskId = state.task.id;
+    await model.apply();
+  }
+}
 
 function issueText(code: string) {
   const issues = getRaw('virtualPerson.issues') as Record<string, unknown> | null;
@@ -327,7 +344,14 @@ async function retryReviewed() {
   await model.retry(() => askForConfirmationDialog(t('retryDraftConfirm'), confirmDialog));
 }
 
-onMounted(model.load);
+watch(
+  [() => state.data?.account.authorized, () => selectedProvider.value?.id, () => state.task?.status, () => state.task?.can_apply],
+  () => void autoInitialize(),
+);
+onMounted(async () => {
+  await model.load();
+  await autoInitialize();
+});
 defineExpose({ reload: model.load });
 onUnmounted(model.dispose);
 </script>

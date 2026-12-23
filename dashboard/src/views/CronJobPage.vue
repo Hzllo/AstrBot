@@ -74,8 +74,9 @@
                   class="flex-grow-1"
                   @update:model-value="value => selectedUmoFilter = String(value || '')"
                 />
-                <v-checkbox
+                  <v-checkbox
                   v-if="jobs.some(job => !getJobSession(job))"
+                    class="no-delivery-target-filter"
                   :model-value="selectedUmoFilter === NO_DELIVERY_TARGET_FILTER"
                   :label="tm('filters.noDeliveryTarget')"
                   hide-details
@@ -1292,6 +1293,10 @@ onMounted(() => {
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.no-delivery-target-filter :deep(.v-label) {
   white-space: nowrap;
 }
 

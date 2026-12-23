@@ -11,6 +11,7 @@ const props = defineProps({
     required: true,
   },
 });
+const showPluginMarket = import.meta.env.VITE_HAULBOT_SHOW_PLUGIN_MARKET === "1";
 
 const {
   commonStore,
@@ -239,6 +240,7 @@ const openMarketPluginDetail = (plugin) => {
               {{ tm("titles.installedAstrBotPlugins") }}
             </v-tab>
             <v-tab
+              v-if="showPluginMarket"
               value="market"
               :to="{ name: 'ExtensionMarketplace' }"
               class="plugin-view-tab text-none"

@@ -33,20 +33,36 @@
     >
       {{ authorizationError }}
     </v-alert>
-    <div v-if="authorizationUrl" class="mb-4">
-      <QrCodeViewer
-        :key="authorizationUrl"
-        :value="authorizationUrl"
-        :alt="tm(`employee.stages.${authorization.stage}`)"
-        :size="300"
-      />
-      <p v-if="authorization.user_code" class="mt-3">
-        {{ tm("employee.userCode") }}:
-        <code>{{ authorization.user_code }}</code>
-      </p>
-      <p v-if="authorization.expires_in" class="mt-2">
-        {{ tm("employee.expires", { seconds: authorization.expires_in }) }}
-      </p>
+    <div v-if="!statusOnly && applicationQrUrl" class="feishu-employee-qr-flow mb-4">
+      <div class="feishu-employee-qr-step" :class="{ 'is-complete': employeeQrUrl }">
+        <div class="feishu-employee-qr-title">{{ tm("employee.stages.application") }}</div>
+        <div class="feishu-employee-qr-frame">
+          <QrCodeViewer
+            :key="applicationQrUrl"
+            :value="applicationQrUrl"
+            :alt="tm('employee.stages.application')"
+            :size="260"
+          />
+          <div v-if="employeeQrUrl" class="feishu-employee-qr-complete" aria-label="completed">
+            <v-icon size="54" color="success">mdi-check-circle</v-icon>
+          </div>
+        </div>
+        <p v-if="applicationAuthorization?.user_code" class="mt-2">
+          <code>{{ applicationAuthorization.user_code }}</code>
+        </p>
+      </div>
+      <div v-if="employeeQrUrl" class="feishu-employee-qr-step">
+        <div class="feishu-employee-qr-title">{{ tm("employee.stages.employee") }}</div>
+        <QrCodeViewer
+          :key="employeeQrUrl"
+          :value="employeeQrUrl"
+          :alt="tm('employee.stages.employee')"
+          :size="260"
+        />
+        <p v-if="authorization?.user_code" class="mt-2">
+          <code>{{ authorization.user_code }}</code>
+        </p>
+      </div>
     </div>
     <div v-if="!statusOnly" class="d-flex ga-2 flex-wrap">
       <v-btn
@@ -110,13 +126,27 @@ const authorizationError = computed(() => {
 const authorizationUrl = computed(() =>
   props.statusOnly ? "" : safeAuthorizationUrl(authorization.value?.verification_url),
 );
+const applicationAuthorization = ref(null);
+const employeeAuthorization = ref(null);
+const applicationQrUrl = computed(() => safeAuthorizationUrl(applicationAuthorization.value?.verification_url));
+const employeeQrUrl = computed(() => safeAuthorizationUrl(employeeAuthorization.value?.verification_url));
 let timer;
 let generation = 0;
+
+watch(authorization, (value) => {
+  if (!value) return;
+  if (value.stage === "application") applicationAuthorization.value = value;
+  if (value.stage === "employee") employeeAuthorization.value = value;
+}, { immediate: true });
 
 async function connect(start = false, initial = false) {
   if (start && props.statusOnly) return;
   clearTimeout(timer);
   if (busy.value) return;
+  if (start) {
+    applicationAuthorization.value = null;
+    employeeAuthorization.value = null;
+  }
   busy.value = true;
   const current = generation;
   try {
@@ -163,4 +193,13 @@ onBeforeUnmount(() => {
 <style scoped>
 .employee-account-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 16px; }
 .employee-account-summary + .v-alert { margin-top: 12px; }
+.feishu-employee-qr-flow { display: grid; grid-template-columns: repeat(2, minmax(260px, 1fr)); gap: 20px; max-width: 620px; }
+.feishu-employee-qr-step { min-width: 0; text-align: center; }
+.feishu-employee-qr-title { margin-bottom: 8px; font-weight: 600; }
+.feishu-employee-qr-frame { position: relative; display: inline-flex; }
+.feishu-employee-qr-frame :deep(img), .feishu-employee-qr-frame :deep(canvas) { display: block; border-radius: 12px; }
+.feishu-employee-qr-complete { position: absolute; inset: 0; display: grid; place-items: center; border-radius: 12px; background: rgba(var(--v-theme-surface), .72); backdrop-filter: blur(5px); }
+@media (max-width: 700px) {
+  .feishu-employee-qr-flow { grid-template-columns: 1fr; }
+}
 </style>
