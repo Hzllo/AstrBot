@@ -201,8 +201,6 @@ const visibleMenu = computed(() => {
   return result;
 });
 const botVersion = computed(() => commonStore.astrbotVersion ? `v${commonStore.astrbotVersion}` : '');
-const chatTitle = computed(() => t('core.navigation.chat'));
-const chatRailTitle = computed(() => chatTitle.value.trim().charAt(0) || '');
 
 async function openChat() {
   if (isChatNavigation.value) {
@@ -339,7 +337,7 @@ function toggleSidebar() {
                 <ArrowLeft :size="20" class="sidebar-back-symbol" />
               </span>
             </template>
-            <v-list-item-title>{{ isRailSidebar ? chatRailTitle : chatTitle }}</v-list-item-title>
+            <v-list-item-title>{{ t('core.navigation.chat') }}</v-list-item-title>
             <template #append><ChevronRight :size="16" /></template>
             <v-tooltip v-if="isRailSidebar" activator="parent" location="right"
               :text="t(isChatNavigation ? 'core.navigation.backToNavigation' : 'core.navigation.chat')" :open-delay="0" content-class="sidebar-rail-tooltip" />
@@ -739,6 +737,7 @@ function toggleSidebar() {
 .navigation-rail .dashboard-sidebar-brand-toggle,
 .navigation-rail .sidebar-footer-label,
 .navigation-rail .sidebar-footer-version,
+.navigation-rail :deep(.dashboard-nav-item .v-list-item__content),
 .navigation-rail :deep(.dashboard-nav-item .v-list-item__append) {
   opacity: 0;
   visibility: hidden;
@@ -746,7 +745,7 @@ function toggleSidebar() {
   transition-delay: 0s, 0s, 140ms;
   pointer-events: none;
 }
-.navigation-rail :deep(.dashboard-nav-item .v-list-item__content) {
+.navigation-rail :deep(.dashboard-nav-item--rail-initial .v-list-item__content) {
   display: flex;
   min-width: 0;
   justify-content: center;
@@ -755,10 +754,13 @@ function toggleSidebar() {
   transform: none;
   pointer-events: auto;
 }
-.navigation-rail :deep(.dashboard-nav-item .v-list-item__prepend) {
+.navigation-rail :deep(.dashboard-nav-item--rail-initial .v-list-item__prepend) {
   display: none;
 }
-.navigation-rail :deep(.dashboard-nav-item__title) {
+.navigation-rail :deep(.dashboard-nav-item--rail-initial .v-list-item__append) {
+  display: none;
+}
+.navigation-rail :deep(.dashboard-nav-item--rail-initial .dashboard-nav-item__title) {
   width: 100%;
   overflow: visible;
   text-align: center;

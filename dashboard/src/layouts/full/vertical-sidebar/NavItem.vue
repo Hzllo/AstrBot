@@ -40,6 +40,12 @@ const itemTitle = computed(() => {
 });
 
 const railTitle = computed(() => itemTitle.value.trim().charAt(0) || '');
+const isCustomWorkbenchItem = computed(() => {
+  const to = props.item?.to;
+  return props.item?.value === 'custom-workbench' ||
+    (typeof to === 'string' && (to === '/custom-workbench' || to.startsWith('/custom-workbench/')));
+});
+const showRailInitial = computed(() => props.rail && isCustomWorkbenchItem.value);
 
 // Plugin page hover card: display name shown in dark text with the plugin id
 // in parentheses; plugins without a display name show only the id.
@@ -73,7 +79,8 @@ const markIconFailed = (event) => {
     :class="{ 'rail-group': rail }"
   >
     <template v-slot:activator="{ props: groupProps }">
-      <v-list-item v-bind="groupProps" rounded class="dashboard-nav-item" color="secondary"
+      <v-list-item v-bind="groupProps" rounded class="dashboard-nav-item"
+        :class="{ 'dashboard-nav-item--rail-initial': showRailInitial }" color="secondary"
         :style="{ '--indent-padding': '0px' }" :aria-label="itemTitle">
         <template #prepend>
           <img v-if="iconUrl" :key="iconUrl" :src="iconUrl" alt="" width="18" height="18"
@@ -82,7 +89,7 @@ const markIconFailed = (event) => {
           <component :is="item.icon" v-else-if="item.icon" :size="18" class="sidebar-lucide-icon" />
         </template>
         <v-list-item-title class="dashboard-nav-item__title">
-          <span :class="{ 'dashboard-nav-item__full-title': rail }">{{ rail ? railTitle : itemTitle }}</span>
+          <span :class="{ 'dashboard-nav-item__full-title': showRailInitial }">{{ showRailInitial ? railTitle : itemTitle }}</span>
         </v-list-item-title>
         <v-tooltip :disabled="!rail" activator="parent" location="right" :text="itemTitle"
           :open-delay="0" content-class="sidebar-rail-tooltip" />
@@ -114,7 +121,8 @@ const markIconFailed = (event) => {
   >
     <template v-slot:activator="{ props: tooltipProps }">
       <v-list-item v-bind="tooltipProps" :to="item.type === 'external' ? '' : item.to" :href="item.type === 'external' ? item.to : ''"
-        :active="isItemActive" rounded class="dashboard-nav-item" :class="{ 'dashboard-nav-item--child': (level || 0) > 0 }" color="secondary" :disabled="item.disabled"
+        :active="isItemActive" rounded class="dashboard-nav-item"
+        :class="{ 'dashboard-nav-item--child': (level || 0) > 0, 'dashboard-nav-item--rail-initial': showRailInitial }" color="secondary" :disabled="item.disabled"
         :target="item.type === 'external' ? '_blank' : ''" :style="itemStyle" :aria-label="itemTitle">
         <template v-slot:prepend>
           <img v-if="iconUrl" :key="iconUrl" :src="iconUrl" alt="" width="18" height="18"
@@ -123,7 +131,7 @@ const markIconFailed = (event) => {
           <component :is="item.icon" v-else-if="item.icon" :size="18" class="sidebar-lucide-icon hide-menu" />
         </template>
         <v-list-item-title class="dashboard-nav-item__title">
-          <span :class="{ 'dashboard-nav-item__full-title': rail }">{{ rail ? railTitle : itemTitle }}</span>
+          <span :class="{ 'dashboard-nav-item__full-title': showRailInitial }">{{ showRailInitial ? railTitle : itemTitle }}</span>
         </v-list-item-title>
         <v-list-item-subtitle v-if="item.subCaption" class="text-caption mt-n1 hide-menu">
           {{ item.subCaption }}
