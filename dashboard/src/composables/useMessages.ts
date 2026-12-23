@@ -1,7 +1,7 @@
 import { computed, onBeforeUnmount, provide, reactive, ref, type Ref } from "vue";
 import { useI18n } from "@/i18n/composables";
 import { chatApi, fileApi } from "@/api/v1";
-import { fetchWithAuth } from "@/api/http";
+import { applyDashboardRenewal, fetchWithAuth } from "@/api/http";
 import type { Session } from "@/composables/useSessions";
 
 import { streamViewAction, viewActionKey } from "@/utils/chatViews";
@@ -1197,6 +1197,10 @@ export function useMessages(options: UseMessagesOptions) {
   function handleWebSocketMessage(sessionId: string, event: MessageEvent) {
     try {
       const payload = JSON.parse(event.data);
+      if (payload.t === "session_renewed") {
+        applyDashboardRenewal(payload.token);
+        return;
+      }
       const payloadMessageId =
         payload?.message_id == null ? "" : String(payload.message_id);
       const connection = payloadMessageId

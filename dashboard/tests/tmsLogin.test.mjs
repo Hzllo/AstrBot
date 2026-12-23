@@ -103,7 +103,7 @@ function authenticatedHttp(app) {
     localStorage: { getItem: key => app.storage.get(key) ?? null, removeItem: key => app.storage.delete(key) },
     window: {
       location: new URL('http://localhost/#/login-challenge'),
-      fetch: async (input, init) => { requests.push({ input, init }); return {}; },
+      fetch: async (input, init) => { requests.push({ input, init }); return new Response(); },
     },
   });
   http.setupHttpClient();

@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from collections.abc import Awaitable, Callable, Generator
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
+import httpx
 from mcp.types import CallToolResult
 
 from astrbot.core.agent.mcp_client import MCPClient, MCPTool
@@ -24,17 +26,34 @@ _OUTCOME_UNKNOWN = (
 )
 
 
+class _McpAuth(httpx.Auth):
+    # The SDK closes its background stream on 401, hiding the HTTP error from call_tool.
+    rejected = False
+
+    def auth_flow(
+        self, request: httpx.Request
+    ) -> Generator[httpx.Request, httpx.Response, None]:
+        response = yield request
+        if request.method == "POST" and response.status_code == 401:
+            self.rejected = True
+
+
 class _TmsMCPClient(MCPClient):
     def __init__(self, owner: TmsMCPManager) -> None:
-        super().__init__(sensitive=True)
+        self.auth = _McpAuth()
+        super().__init__(sensitive=True, http_auth=self.auth)
         self.owner = owner
+        self.generation = owner.generation
         self.revoked = False
         self.calls: set[asyncio.Task] = set()
 
     async def _do_connect(self, config: dict, name: str) -> None:
         try:
             await super()._do_connect(config, name)
-        except Exception:
+        except Exception as exc:
+            # The initial connectivity probe runs outside the SDK's HTTP client.
+            if str(exc).startswith("HTTP 401:"):
+                self.auth.rejected = True
             # Connection-owner failures must also be safe if asyncio reports them.
             raise RuntimeError(_UNAVAILABLE) from None
 
@@ -51,8 +70,39 @@ class _TmsMCPClient(MCPClient):
     async def call_tool_with_reconnect(
         self, tool_name: str, arguments: dict, read_timeout_seconds: timedelta
     ) -> CallToolResult:
-        if not self.owner.is_current(self):
+        if (
+            self.generation != self.owner.generation
+            or not await self.owner.ensure_ready()
+        ):
             raise ValueError(_UNAVAILABLE)
+        for attempt in range(2):
+            client = self.owner._client
+            if client is None or client.generation != self.generation:
+                raise ValueError(_UNAVAILABLE)
+            tool = next((t for t in client.tools if t.name == tool_name), None)
+            if tool is None:
+                raise ValueError(_UNAVAILABLE)
+            read_only = (
+                tool.annotations is not None and tool.annotations.readOnlyHint is True
+            )
+            if attempt and not read_only:
+                raise ValueError(_UNAVAILABLE)
+            try:
+                return await client._send(tool_name, arguments, read_timeout_seconds)
+            except ValueError:
+                if (
+                    not client.auth.rejected
+                    or attempt
+                    or self.generation != self.owner.generation
+                ):
+                    raise
+                if not await self.owner.ensure_ready() or not read_only:
+                    raise
+        raise ValueError(_UNAVAILABLE)
+
+    async def _send(
+        self, tool_name: str, arguments: dict, read_timeout_seconds: timedelta
+    ) -> CallToolResult:
         # Retrying a write after a lost response could execute it twice.
         dispatched = False
 
@@ -82,8 +132,14 @@ class _TmsMCPClient(MCPClient):
             if dispatched:
                 raise asyncio.CancelledError(_OUTCOME_UNKNOWN) from None
             raise
-        except Exception:
-            await self.owner.clear("unavailable", client=self)
+        except Exception as exc:
+            if (
+                isinstance(exc, httpx.HTTPStatusError)
+                and exc.response.status_code == 401
+            ):
+                self.auth.rejected = True
+            if not self.auth.rejected:
+                await self.owner.clear("unavailable", client=self)
             raise ValueError(_OUTCOME_UNKNOWN if dispatched else _UNAVAILABLE) from None
         finally:
             self.calls.discard(task)
@@ -105,6 +161,9 @@ class TmsMCPManager:
         self._client: _TmsMCPClient | None = None
         self._connect_task: asyncio.Task | None = None
         self._expiry_task: asyncio.Task | None = None
+        self._refresh: Callable[[], Awaitable[tuple[str, float]]] | None = None
+        self._session_valid: Callable[[], bool] | None = None
+        self._base_url = ""
         self._deadline = 0.0
         self._state = "signed_out"
 
@@ -112,6 +171,8 @@ class TmsMCPManager:
         return (
             self._client is client
             and not client.revoked
+            and not client.auth.rejected
+            and (self._session_valid is None or self._session_valid())
             and self._state == "ready"
             and time.monotonic() < self._deadline
             and client.session is not None
@@ -139,25 +200,38 @@ class TmsMCPManager:
             "errlogs": "",
         }
 
+    def _other_tools(self) -> list:
+        return [
+            tool
+            for tool in self.tools.func_list
+            if not (
+                isinstance(tool, MCPTool)
+                and isinstance(tool.mcp_client, _TmsMCPClient)
+                and tool.mcp_client.owner is self
+            )
+        ]
+
     async def clear(
         self, state: str = "signed_out", *, client: _TmsMCPClient | None = None
     ) -> int:
         if client is not None and self._client is not client:
             return self.generation
-        self.generation += 1
+        renewable = client is not None and self._refresh is not None
+        if not renewable:
+            self.generation += 1
+            self._refresh = self._session_valid = None
         generation = self.generation
         self._state = state
         self._deadline = 0.0
         previous, self._client = self._client, None
         tasks = [self._connect_task, self._expiry_task]
-        self._connect_task = self._expiry_task = None
+        if not renewable or self._connect_task is not asyncio.current_task():
+            self._connect_task = None
+        self._expiry_task = None
         if previous is not None:
             previous.revoke()
-            self.tools.func_list = [
-                tool
-                for tool in self.tools.func_list
-                if not (isinstance(tool, MCPTool) and tool.mcp_client is previous)
-            ]
+        if not renewable:
+            self.tools.func_list = self._other_tools()
         pending = [
             task
             for task in tasks
@@ -195,12 +269,31 @@ class TmsMCPManager:
         expires_in: object,
         received_at: float,
         base_url: str,
+        *,
+        refresh: Callable[[], Awaitable[tuple[str, float]]] | None = None,
+        session_valid: Callable[[], bool] | None = None,
     ) -> None:
         if generation != self.generation:
             return
+        self._refresh = refresh
+        self._session_valid = session_valid
+        self._base_url = base_url
         self._state = "unavailable"
         if not self.valid_grant(token, expires_in):
             return
+        self._state = "connecting"
+        self._connect_task = asyncio.create_task(
+            self._connect(token, expires_in, received_at), name="tms-mcp:connect"
+        )
+
+    async def _connect(
+        self,
+        token: str,
+        expires_in: float,
+        received_at: float,
+        *,
+        renewed: bool = False,
+    ) -> None:
         self._deadline = received_at + expires_in
         if time.monotonic() >= self._deadline:
             self._state = "expired"
@@ -208,20 +301,72 @@ class TmsMCPManager:
         client = self._client = _TmsMCPClient(self)
         self._state = "connecting"
         config = {
-            "url": f"{base_url.rstrip('/')}/admin/mcp",
+            "url": f"{self._base_url.rstrip('/')}/admin/mcp",
             "transport": "streamable_http",
             "headers": {"Authorization": f"Bearer {token}"},
         }
-        self._connect_task = asyncio.create_task(
-            self._connect(client, generation, config), name="tms-mcp:connect"
-        )
         self._expiry_task = asyncio.create_task(
             self._expire(client), name="tms-mcp:expiry"
         )
+        await self._register(client, config)
+        if (
+            not renewed
+            and client.auth.rejected
+            and client.generation == self.generation
+        ):
+            await self._renew(client.generation)
 
-    async def _connect(
-        self, client: _TmsMCPClient, generation: int, config: dict
-    ) -> None:
+    async def ensure_ready(self) -> bool:
+        if self._session_valid is not None and not self._session_valid():
+            return False
+        if self._client is not None and self.is_current(self._client):
+            return True
+        generation = self.generation
+        task = self._connect_task
+        if task is None or task.done():
+            if self._refresh is None:
+                return False
+            task = self._connect_task = asyncio.create_task(
+                self._renew(generation), name="tms-mcp:renew"
+            )
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if not task.cancelled() or asyncio.current_task().cancelling():
+                raise
+            return False
+        return (
+            generation == self.generation
+            and self._client is not None
+            and self.is_current(self._client)
+        )
+
+    async def _renew(self, generation: int) -> None:
+        refresh = self._refresh
+        if self._client is not None:
+            await self.clear("expired", client=self._client)
+        if (
+            generation != self.generation
+            or refresh is None
+            or (self._session_valid and not self._session_valid())
+        ):
+            return
+        try:
+            token, lifetime = await refresh()
+        except Exception:
+            if generation == self.generation:
+                self._state = "unavailable"
+            return
+        if generation != self.generation or (
+            self._session_valid and not self._session_valid()
+        ):
+            return
+        if not self.valid_grant(token, lifetime):
+            self._state = "unavailable"
+            return
+        await self._connect(token, lifetime, time.monotonic(), renewed=True)
+
+    async def _register(self, client: _TmsMCPClient, config: dict) -> None:
         try:
             async with asyncio.timeout(30):
                 await client.connect_to_server(config, TMS_MCP_NAME)
@@ -233,12 +378,13 @@ class TmsMCPManager:
             for tool in registered:
                 tool.resource_ref = ResourceRef("tool", "astrbot", None, tool.name)
             names = [tool.name for tool in registered]
+            existing = self._other_tools()
             if len(set(names)) != len(names) or set(names).intersection(
-                tool.name for tool in self.tools.func_list
+                tool.name for tool in existing
             ):
                 raise ValueError(_UNAVAILABLE)
             if (
-                generation != self.generation
+                client.generation != self.generation
                 or self._client is not client
                 or client.revoked
                 or time.monotonic() >= self._deadline
@@ -247,7 +393,7 @@ class TmsMCPManager:
             self._state = "ready"
             if not self.is_current(client):
                 raise ValueError(_UNAVAILABLE)
-            self.tools.func_list.extend(registered)
+            self.tools.func_list = existing + registered
             return
         except asyncio.CancelledError:
             raise

@@ -57,6 +57,29 @@ test('logged-in dashboard requests keep credentials on their own origin', async 
   setupHttpClient()
   globalThis.fetch = window.fetch
 
+  await t.test('only a newer dashboard JWT for the same TMS login renews in-flight requests', async () => {
+    const { applyDashboardRenewal, getAuthSession } = await import('../src/api/http.ts')
+    const jwt = (sid, exp) => '.' + btoa(JSON.stringify({ auth_source: 'tms', sid, exp })) + '.'
+    storage.set('token', jwt('first', 100))
+    const session = getAuthSession()
+    await httpClient.get('/api/v1/auth/me', {
+      adapter: async config => {
+        assert.equal(config.headers.Authorization, 'Bearer ' + jwt('first', 100))
+        return { config, headers: { 'x-haulbot-jwt': jwt('first', 200) }, status: 200 }
+      }
+    })
+    assert.equal(getAuthSession(), session)
+    assert.equal(storage.get('token'), jwt('first', 200))
+    assert.equal(authSession.value.expiresAt, new Date(200000).toISOString())
+    applyDashboardRenewal(jwt('first', 150))
+    assert.equal(storage.get('token'), jwt('first', 200))
+    storage.set('token', jwt('second', 300))
+    applyDashboardRenewal(jwt('first', 400))
+    assert.equal(storage.get('token'), jwt('second', 300))
+    storage.set('token', 'test-dashboard-token')
+    authSession.value = {}
+  })
+
   await t.test(
     'sponsor loading uses the real auth wrapper without leaking a token and writes its cache',
     async () => {

@@ -111,7 +111,10 @@ class _FeishuTurn:
 
         return (
             self._service._identity_generation == self._generation
-            and self._service._feishu_session in (None, self._session)
+            and (
+                self._service._feishu_session is None
+                or self._service._feishu_session[:2] == self._session[:2]
+            )
             and self._session[2] > time()
         )
 
@@ -119,7 +122,7 @@ class _FeishuTurn:
         return (
             isinstance(other, _FeishuTurn)
             and self._service is other._service
-            and self._session == other._session
+            and self._session[:2] == other._session[:2]
             and self._generation == other._generation
             and self.current()
             and other.current()

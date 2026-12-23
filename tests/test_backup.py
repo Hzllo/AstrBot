@@ -1571,7 +1571,7 @@ class TestBackupUploadLimits:
     @pytest.fixture
     def backup_service(self, tmp_path):
         """创建使用临时目录的 BackupService"""
-        service = BackupService(db=MagicMock(), core_lifecycle=MagicMock())
+        service = BackupService(db=MagicMock(), core_lifecycle=MagicMock(), auth=MagicMock())
         service.backup_dir = str(tmp_path / "backups")
         service.chunks_dir = str(tmp_path / "backups" / ".chunks")
         service.chunked_uploads.chunks_root = Path(service.chunks_dir)
@@ -2031,7 +2031,7 @@ async def test_unloaded_kb_export_cleanup_and_sp_cache_invalidation(
         notes.mkdir()
         test_sp.put("theme", "dark", scope="global", scope_id="global")
 
-        svc = BackupService(db=db, core_lifecycle=MagicMock(kb_manager=kb_mgr, astrbot_config={}))
+        svc = BackupService(db=db, core_lifecycle=MagicMock(kb_manager=kb_mgr, astrbot_config={}), auth=MagicMock())
         svc.data_dir, svc.backup_dir = str(tmp_path), str(tmp_path / "out")
         svc._init_task("t1", "import", "pending")
         with patch("astrbot.dashboard.services.backup_service.sp", test_sp):

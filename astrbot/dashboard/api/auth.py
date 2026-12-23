@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 
 import jwt
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 
 from astrbot.core.workspace import API_KEY_USERNAME_PREFIX
@@ -140,7 +141,12 @@ def _decode_dashboard_session(request: Request) -> dict:
 async def require_dashboard_user(request: Request) -> str:
     if username := _get_dashboard_state_username(request):
         return username
-    return _decode_dashboard_session(request)["username"]
+    payload = _decode_dashboard_session(request)
+    if payload.get(
+        "auth_source"
+    ) == "tms" and not await request.app.state.services.auth.validate_session(payload):
+        raise ApiError("Token 无效", status_code=401)
+    return payload["username"]
 
 
 async def _require_api_key_scope(
@@ -216,6 +222,10 @@ async def require_scope(request: Request, scope: str) -> AuthContext:
         )
     ):
         raise ApiError("Invalid token", status_code=401)
+    if payload.get(
+        "auth_source"
+    ) == "tms" and not await request.app.state.services.auth.validate_session(payload):
+        raise ApiError("Invalid token", status_code=401)
     return AuthContext(username=username, scopes=["*"], via="jwt")
 
 
@@ -257,13 +267,17 @@ def _use_secure_dashboard_jwt_cookie(request: Request) -> bool:
 
 def _set_dashboard_jwt_cookie(
     request: Request,
-    response: JSONResponse,
+    response: Response,
     token: str,
 ) -> None:
+    claims = jwt.decode(token, request.app.state.jwt_secret, algorithms=["HS256"])
+    max_age = DASHBOARD_JWT_COOKIE_MAX_AGE
+    if claims.get("auth_source") == "tms":
+        max_age = max(0, int(claims["exp"] - time.time()))
     response.set_cookie(
         DASHBOARD_JWT_COOKIE_NAME,
         token,
-        max_age=DASHBOARD_JWT_COOKIE_MAX_AGE,
+        max_age=max_age,
         httponly=True,
         samesite="strict",
         secure=_use_secure_dashboard_jwt_cookie(request),
@@ -448,12 +462,15 @@ async def me(
 
 @router.post("/auth/logout")
 async def logout(request: Request, _user: str = Depends(require_dashboard_user)):
-    await request.app.state.services.auth.logout()
+    cleared = await request.app.state.services.auth.logout(
+        _decode_dashboard_session(request)
+    )
     response = JSONResponse(
         {"status": "ok", "message": "已退出登录", "data": {}},
         status_code=200,
     )
-    _clear_dashboard_jwt_cookie(request, response)
+    if cleared:
+        _clear_dashboard_jwt_cookie(request, response)
     return response
 
 

@@ -431,8 +431,11 @@ def _normalize_mcp_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 class MCPClient:
-    def __init__(self, *, sensitive: bool = False) -> None:
+    def __init__(
+        self, *, sensitive: bool = False, http_auth: httpx.Auth | None = None
+    ) -> None:
         self._sensitive = sensitive
+        self._http_auth = http_auth
         self.session: mcp.ClientSession | None = None
 
         # Each connection runs in its own task so that anyio cancel scopes
@@ -683,6 +686,7 @@ class MCPClient:
                     sse_read_timeout = timedelta(seconds=sse_read_timeout_seconds)
                     self._streams_context = streamable_http_client_legacy(
                         url=cfg["url"],
+                        auth=self._http_auth,
                         headers=cfg.get("headers", {}),
                         timeout=timeout,
                         sse_read_timeout=sse_read_timeout,
@@ -691,6 +695,7 @@ class MCPClient:
                 elif streamable_http_client:
                     http_client = await self.exit_stack.enter_async_context(
                         httpx.AsyncClient(
+                            auth=self._http_auth,
                             headers=cfg.get("headers", {}),
                             timeout=httpx.Timeout(
                                 timeout_seconds,

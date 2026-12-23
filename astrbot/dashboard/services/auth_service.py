@@ -1,10 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import base64
 import datetime
-import hmac
-import json
+import hashlib
 import os
 import time
 import uuid
@@ -13,7 +11,6 @@ from dataclasses import dataclass
 import httpx
 import jwt
 import pyotp
-from cryptography.fernet import Fernet, InvalidToken
 
 from astrbot import logger
 from astrbot.core import DEMO_MODE, sp
@@ -59,6 +56,11 @@ from astrbot.dashboard.password_state import (
     set_password_change_required,
     set_password_storage_upgraded,
 )
+from astrbot.dashboard.services.tms_session import (
+    TmsSession,
+    credential,
+    session_expiry,
+)
 
 CHAT_ADMIN_SCOPE = "chat:admin"
 CONFIG_EDIT_ADMIN_SCOPE = "config:edit_admin"
@@ -98,7 +100,6 @@ DATA_BASE_URL_ENV = "HAULBOT_DATA_BASE_URL"
 HAULBOT_USE_PERMISSION = "haulbot:use"
 TMS_REQUEST_TIMEOUT_SECONDS = 15.0
 TMS_ACCOUNT_SNAPSHOT_KEY = "dashboard_tms_account"
-_MCP_RESUME = "_mcp_resume"
 TMS_ACCOUNT_MAX_LENGTH = 256
 TMS_PASSWORD_MAX_LENGTH = 1024
 TMS_INVALID_INPUT_MESSAGE = "请输入正确的 TMS 账号和密码"
@@ -205,6 +206,7 @@ class AuthService:
         self.tms_mcp = tms_mcp
         self._identity_lock = asyncio.Lock()
         self._identity_generation = 0
+        self._session: TmsSession | None = None
         self._feishu_session: tuple | None = None
 
     async def feishu_turn(self, verified_claims: dict):
@@ -388,21 +390,14 @@ class AuthService:
         async with self._identity_lock:
             if generation != self._identity_generation:
                 return self.error("登录已失效，请重新登录", status_code=401)
-            mcp_generation = (
-                await self.tms_mcp.clear() if self.tms_mcp is not None else None
-            )
-            if self.tms_mcp is not None:
-                # Even a failed switch must invalidate the prior persisted grant.
-                await sp.global_remove(TMS_ACCOUNT_SNAPSHOT_KEY)
+            await self._clear_session(revoke=True)
             if generation != self._identity_generation:
                 return self.error("登录已失效，请重新登录", status_code=401)
         source = (
             (post_data.get("source") or "tms") if isinstance(post_data, dict) else "tms"
         )
         if source == "tms":
-            result = await self._login_tms(
-                post_data, generation=generation, mcp_generation=mcp_generation
-            )
+            result = await self._login_tms(post_data, generation=generation)
             if generation != self._identity_generation:
                 return self.error("登录已失效，请重新登录", status_code=401)
             if result.jwt_token:
@@ -518,7 +513,7 @@ class AuthService:
         return result
 
     async def _login_tms(
-        self, post_data: object, *, generation: int, mcp_generation: int | None
+        self, post_data: object, *, generation: int
     ) -> AuthServiceResult:
         account = post_data.get("username") if isinstance(post_data, dict) else None
         password = post_data.get("password") if isinstance(post_data, dict) else None
@@ -563,7 +558,6 @@ class AuthService:
                     },
                 )
                 token_received_at = time.monotonic()
-                token_received_wall = time.time()
                 token_body = _json_dict(token_response)
                 if token_response.status_code != 200 or token_body is None:
                     return fail(
@@ -581,6 +575,13 @@ class AuthService:
                         await asyncio.sleep(3)
                     return fail(message, status_code, http_status=200, body=token_body)
 
+                secret = token_body.get("sessionToken")
+                try:
+                    expires = session_expiry(token_body)
+                except ValueError:
+                    return fail(TMS_UNREACHABLE_MESSAGE, 502)
+                if not isinstance(secret, str) or not secret.strip():
+                    return fail(TMS_UNREACHABLE_MESSAGE, 502)
                 user_response = await client.get(
                     f"{tms_base_url()}/internal/auth/current-user",
                     headers={"Authorization": f"Bearer {access_token}"},
@@ -620,7 +621,6 @@ class AuthService:
             )
 
         login_at = datetime.datetime.now(datetime.UTC)
-        expires_at = login_at + datetime.timedelta(days=DASHBOARD_SESSION_DAYS)
         tms_user = {
             "account": account,
             "userId": user["userId"],
@@ -628,7 +628,6 @@ class AuthService:
             "username": user.get("username"),
             "permissions": user["permissions"],
             "login_at": login_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "expires_at": expires_at.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
         async with self._identity_lock:
             if generation != self._identity_generation:
@@ -636,41 +635,23 @@ class AuthService:
             provider_notice = await self._apply_bootstrap(user["userId"], bootstrap)
             await self._apply_memory(user["userId"], bootstrap)
             username = self.config["dashboard"]["username"]
-            token = self.generate_jwt(
-                username,
-                extra_claims={"auth_source": "tms", "tms_user_id": user["userId"]},
+            sid = uuid.uuid4().hex
+            session = TmsSession(
+                sid,
+                tms_user,
+                self._credential_key(user["userId"], sid),
+                secret,
+                expires,
             )
-            snapshot = dict(tms_user)
-            mcp_token = token_body.get("mcpAccessToken")
-            lifetime = token_body.get("mcpExpiresIn")
-            if self.tms_mcp is not None and self.tms_mcp.valid_grant(
-                mcp_token, lifetime
-            ):
-                claims = jwt.decode(
-                    token, self.config["dashboard"]["jwt_secret"], algorithms=["HS256"]
-                )
-                lifetime = min(
-                    lifetime,
-                    DASHBOARD_JWT_COOKIE_MAX_AGE,
-                    claims["exp"] - token_received_wall,
-                )
-                grant = json.dumps(
-                    [mcp_token, token_received_wall, token_received_wall + lifetime]
-                )
-                snapshot[_MCP_RESUME] = (
-                    self._mcp_cipher(claims).encrypt(grant.encode()).decode()
-                )
-            await sp.global_put(TMS_ACCOUNT_SNAPSHOT_KEY, snapshot)
+            if TmsMCPManager.valid_grant(access_token, token_body.get("expiresIn")):
+                session.access_token = access_token
+                session.access_deadline = token_received_at + token_body["expiresIn"]
+            await asyncio.to_thread(credential, session.key, "save", secret)
+            await sp.global_put(TMS_ACCOUNT_SNAPSHOT_KEY, session.snapshot())
             if generation != self._identity_generation:
                 return self.error("登录已失效，请重新登录", status_code=401)
-            if self.tms_mcp is not None:
-                self.tms_mcp.start(
-                    mcp_generation,
-                    mcp_token,
-                    lifetime,
-                    token_received_at,
-                    TMS_MCP_BASE_URL or data_base_url(),
-                )
+            self._activate(session, token_body, token_received_at)
+            token = self._session_jwt(session)
         return AuthServiceResult(
             data={
                 "token": token,
@@ -781,52 +762,198 @@ class AuthService:
         store = self.tms_provider_store
         return {"tms_provider": store.status()} if store is not None else {}
 
-    def _mcp_cipher(self, claims: dict) -> Fernet:
-        # The random session ID lives only in the client's signed JWT.
-        context = json.dumps(
-            [
-                "haulbot-tms-mcp-v1",
-                claims["sid"],
-                claims["tms_user_id"],
-                claims["exp"],
-                tms_base_url(),
-                data_base_url(),
-            ]
-        ).encode()
-        key = hmac.digest(
-            self.config["dashboard"]["jwt_secret"].encode(), context, "sha256"
-        )
-        return Fernet(base64.urlsafe_b64encode(key))
+    @staticmethod
+    def _credential_scope(user_id: str) -> str:
+        scope = (tms_base_url(), data_base_url(), TMS_MCP_BASE_URL, user_id)
+        return hashlib.sha256(repr(scope).encode()).hexdigest() + "-"
 
-    def _resume_mcp(self, claims: dict, sealed: object) -> None:
-        manager = self.tms_mcp
-        if (
-            manager is None
-            or self._identity_generation
-            or manager.generation
-            or manager.status()["state"] != "signed_out"
-            or not isinstance(sealed, str)
-            or not claims.get("sid")
-            or not claims.get("exp")
-        ):
-            return
-        try:
-            token, issued, deadline = json.loads(
-                self._mcp_cipher(claims).decrypt(sealed.encode())
+    def _credential_key(self, user_id: str, sid: str) -> str:
+        return (
+            self._credential_scope(user_id) + hashlib.sha256(sid.encode()).hexdigest()
+        )
+
+    def _session_jwt(self, session: TmsSession) -> str:
+        return self.generate_jwt(
+            self.config["dashboard"]["username"],
+            extra_claims={
+                "auth_source": "tms",
+                "tms_user_id": session.user["userId"],
+                "sid": session.sid,
+                "exp": session.expires,
+            },
+        )
+
+    def _schedule_expiry(self, session: TmsSession) -> None:
+        async def expire() -> None:
+            await asyncio.sleep(session.expires - time.time())
+            if self._session is session:
+                await self.logout(revoke=False)
+
+        if session.expiry_task:
+            session.expiry_task.cancel()
+        session.expiry_task = asyncio.create_task(expire(), name="tms-session:expiry")
+
+    def _activate(self, session: TmsSession, grants: dict, received_at: float) -> None:
+        self._session = session
+        generation = self._identity_generation
+
+        def valid() -> bool:
+            return (
+                generation == self._identity_generation
+                and self._session is session
+                and time.time() < session.expires
             )
-        except (InvalidToken, ValueError, TypeError):
-            return
-        monotonic_now = time.monotonic()
-        now = time.time()
-        if issued <= now and issued < deadline <= claims["exp"]:
-            # Preserve the original grant age so start() also reports expired grants.
-            manager.start(
-                manager.generation,
-                token,
-                deadline - issued,
-                monotonic_now - (now - issued),
+
+        async def refresh_mcp() -> tuple[str, float]:
+            body = await self._refresh(session, "MCP")
+            return body["mcpAccessToken"], body["mcpExpiresIn"]
+
+        self._schedule_expiry(session)
+        if self.tms_mcp is not None:
+            self.tms_mcp.start(
+                self.tms_mcp.generation,
+                grants.get("mcpAccessToken"),
+                grants.get("mcpExpiresIn"),
+                received_at,
                 TMS_MCP_BASE_URL or data_base_url(),
+                refresh=refresh_mcp,
+                session_valid=valid,
             )
+
+    def is_current_session(self, payload: dict) -> bool:
+        session = self._session
+        return (
+            session is not None
+            and payload.get("sid") == session.sid
+            and payload.get("tms_user_id") == session.user["userId"]
+            and time.time() < session.expires
+        )
+
+    async def validate_session(self, payload: dict) -> bool:
+        if payload.get("auth_source") != "tms":
+            return is_dashboard_session_allowed(payload, self.config)
+        if self._session or self._identity_generation:
+            return self.is_current_session(payload)
+        sid, user_id = payload.get("sid"), payload.get("tms_user_id")
+        if not sid or not user_id:
+            return False
+        key = self._credential_key(user_id, sid)
+        snapshot = await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None)
+        if (
+            not isinstance(snapshot, dict)
+            or snapshot.get("_credential") != key
+            or snapshot.get("userId") != user_id
+        ):
+            return False
+        async with self._identity_lock:
+            if self._session or self._identity_generation:
+                return self.is_current_session(payload)
+            user = dict(snapshot)
+            del user["_credential"]
+            try:
+                expires = int(
+                    datetime.datetime.fromisoformat(user["expires_at"]).timestamp()
+                )
+            except (KeyError, TypeError, ValueError):
+                return False
+            if expires <= time.time():
+                return False
+            secret = await asyncio.to_thread(credential, key, "load")
+            if not secret or self._identity_generation:
+                return False
+            self._activate(
+                TmsSession(sid, user, key, secret, expires), {}, time.monotonic()
+            )
+            return True
+
+    async def _refresh(self, session: TmsSession, target: str) -> dict:
+        if self._session is not session or session.expires <= time.time():
+            raise PermissionError
+        if target not in session.pending:
+            task = asyncio.create_task(self._request_refresh(session, target))
+            session.pending[target] = task
+
+            def finished(done: asyncio.Task) -> None:
+                session.pending.pop(target, None)
+                if not done.cancelled():
+                    done.exception()  # The last waiter may have disconnected.
+
+            task.add_done_callback(finished)
+        try:
+            return await asyncio.shield(session.pending[target])
+        except asyncio.CancelledError:
+            if self._session is not session:
+                raise PermissionError from None
+            raise
+
+    async def _request_refresh(self, session: TmsSession, target: str) -> dict:
+        request = {"sessionToken": session.secret}
+        if target:
+            request["target"] = target
+        async with httpx.AsyncClient(timeout=TMS_REQUEST_TIMEOUT_SECONDS) as client:
+            response = await client.post(
+                f"{tms_base_url()}/admin/auth/session/refresh", json=request
+            )
+        if self._session is not session or time.time() >= session.expires:
+            raise PermissionError
+        body = _json_dict(response) or {}
+        if response.status_code in (401, 403) or body.get("code") in (401, 403):
+            await self.logout(revoke=False)
+            raise PermissionError
+        if response.status_code != 200 or body.get("code", 0) != 0:
+            raise ValueError("TMS refresh unavailable")
+        if target:
+            token, seconds = (
+                (body.get("mcpAccessToken"), body.get("mcpExpiresIn"))
+                if target == "MCP"
+                else (body.get("accessToken"), body.get("expiresIn"))
+            )
+            if not TmsMCPManager.valid_grant(token, seconds):
+                raise ValueError("Invalid TMS grant")
+            if target == "TMS":
+                session.access_token = token
+                session.access_deadline = time.monotonic() + seconds
+        else:
+            expires = session_expiry(body)
+            async with self._identity_lock:
+                if self._session is not session:
+                    raise PermissionError
+                session.expires = expires
+                self._schedule_expiry(session)
+                await sp.global_put(TMS_ACCOUNT_SNAPSHOT_KEY, session.snapshot())
+        return body
+
+    async def tms_access_token(self, payload: dict) -> str:
+        session = self._session
+        if not session or not self.is_current_session(payload):
+            raise PermissionError
+        if session.access_deadline <= time.monotonic():
+            await self._refresh(session, "TMS")
+        if not self.is_current_session(payload):
+            raise PermissionError
+        return session.access_token
+
+    async def renew_session(self, payload: dict) -> AuthServiceResult:
+        session = self._session
+        if session and self.is_current_session(payload):
+            try:
+                await self._refresh(session, "")
+            except PermissionError:
+                pass
+            except (ValueError, httpx.HTTPError):
+                if self.is_current_session(payload):
+                    return self.error(TMS_UNREACHABLE_MESSAGE, status_code=502)
+            else:
+                if self.tms_mcp and self.is_current_session(payload):
+                    await self.tms_mcp.ensure_ready()
+                if self.is_current_session(payload):
+                    payload["exp"] = session.expires
+                    token = self._session_jwt(session)
+                    self._activate_feishu_session(token)
+                    return AuthServiceResult(
+                        jwt_token=token, data={"expires_at": session.user["expires_at"]}
+                    )
+        return self.error("登录已失效，请重新登录", status_code=401)
 
     async def account_info(self, payload: dict) -> AuthServiceResult:
         if payload.get("auth_source") != "tms":
@@ -837,32 +964,69 @@ class AuthService:
                     **self._provider_status(),
                 }
             )
-        generation = self._identity_generation
-        snapshot = await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None)
-        if (
-            generation != self._identity_generation
-            or not isinstance(snapshot, dict)
-            or snapshot.get("userId") != payload.get("tms_user_id")
-        ):
+        if not await self.validate_session(payload):
             return self.error("登录已失效，请重新登录", status_code=401)
-        public = dict(snapshot)
-        self._resume_mcp(payload, public.pop(_MCP_RESUME, None))
         return AuthServiceResult(
-            data={"source": "tms", "tms_user": public, **self._provider_status()}
+            data={
+                "source": "tms",
+                "tms_user": dict(self._session.user),
+                **self._provider_status(),
+            }
         )
 
-    async def logout(self) -> None:
+    async def _clear_session(self, *, revoke: bool) -> None:
+        session, self._session = self._session, None
+        if session:
+            key, secret = session.key, session.secret
+            session.stop()
+        else:
+            snapshot = await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None)
+            key = snapshot.get("_credential") if isinstance(snapshot, dict) else None
+            if not isinstance(key, str) or not key.startswith(
+                self._credential_scope(snapshot.get("userId"))
+            ):
+                key = None
+            secret = None
+        if self.tms_mcp is not None:
+            await self.tms_mcp.clear()
+        await sp.global_remove(TMS_ACCOUNT_SNAPSHOT_KEY)
+        if not key:
+            return
+        if not session and revoke:
+            secret = await asyncio.to_thread(credential, key, "load")
+        await asyncio.to_thread(credential, key, "delete")
+        if revoke and secret:
+            try:
+                async with httpx.AsyncClient(
+                    timeout=TMS_REQUEST_TIMEOUT_SECONDS
+                ) as client:
+                    response = await client.post(
+                        f"{tms_base_url()}/admin/auth/session/logout",
+                        json={"sessionToken": secret},
+                    )
+                if response.status_code == 204:
+                    return
+            except httpx.HTTPError:
+                pass
+            logger.warning("Local logout completed, TMS revocation unconfirmed")
+
+    async def logout(self, payload: dict | None = None, *, revoke: bool = True) -> bool:
+        if (
+            payload
+            and (self._session or payload.get("auth_source") == "tms")
+            and not self.is_current_session(payload)
+        ):
+            return False
         self._feishu_session = None
         self._identity_generation += 1
-        # Queued logout must finish before later login attempts can publish state.
+        generation = self._identity_generation
         async with self._identity_lock:
-            if self.tms_mcp is not None:
-                await self.tms_mcp.clear()
-            await sp.global_remove(TMS_ACCOUNT_SNAPSHOT_KEY)
+            await self._clear_session(revoke=revoke)
             if self.tms_provider_store is not None:
                 await self.tms_provider_store.unload()
             if self.memory_identity is not None:
                 await self.memory_identity.clear()
+        return generation == self._identity_generation
 
     async def edit_account(self, post_data: object) -> AuthServiceResult:
         if self.demo_mode:
@@ -923,11 +1087,11 @@ class AuthService:
 
     def generate_jwt(self, username: str, *, extra_claims: dict | None = None):
         payload = {
-            **(extra_claims or {}),
             "sid": uuid.uuid4().hex,
             "username": username,
             "exp": datetime.datetime.now(datetime.UTC)
             + datetime.timedelta(days=DASHBOARD_SESSION_DAYS),
+            **(extra_claims or {}),
         }
         jwt_token = self.config["dashboard"].get("jwt_secret", None)
         if not jwt_token:

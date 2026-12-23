@@ -514,6 +514,9 @@ async def test_login_logout_and_late_success_do_not_revive_old_owner(monkeypatch
 
     monkeypatch.setattr(service, "_login_tms", login_tms)
     monkeypatch.setattr(
+        "astrbot.dashboard.services.auth_service.sp.global_get", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
         "astrbot.dashboard.services.auth_service.sp.global_remove", AsyncMock()
     )
     task = asyncio.create_task(service.login({}, trusted_device_cookie_token=""))
@@ -719,6 +722,7 @@ async def test_cold_session_rejects_logout_while_reading_snapshot(monkeypatch):
     service, claims = auth()
     restarted = AuthService(None, service.config)
     async def read_snapshot(*args):
+        monkeypatch.setattr("astrbot.dashboard.services.auth_service.sp.global_get", AsyncMock(return_value=None))
         await restarted.logout()
         return {"userId": "A"}
 

@@ -155,7 +155,7 @@ def create_dashboard_asgi_app(
         api_keys=ApiKeyService(db),
         auth=auth_service,
         memory=MemoryService(core_lifecycle),
-        backups=BackupService(db, core_lifecycle),
+        backups=BackupService(db, core_lifecycle, auth_service),
         chat=chat_service,
         chat_projects=ChatUIProjectService(db),
         commands=CommandService(core_lifecycle.astrbot_config, core_lifecycle),

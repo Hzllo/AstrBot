@@ -56,6 +56,7 @@
 import { ref, computed, onBeforeUnmount, watch } from 'vue';
 import { useTheme } from 'vuetify';
 import { chatApi } from '@/api/v1';
+import { applyDashboardRenewal } from '@/api/http';
 import { useVADRecording } from '@/composables/useVADRecording';
 import SiriOrb from './LiveOrb.vue';
 
@@ -315,6 +316,10 @@ function connectWebSocket(): Promise<void> {
 function handleWebSocketMessage(event: MessageEvent) {
     try {
         const message = JSON.parse(event.data);
+        if (message.t === 'session_renewed') {
+            applyDashboardRenewal(message.token);
+            return;
+        }
         const msgType = message.t;
 
         switch (msgType) {

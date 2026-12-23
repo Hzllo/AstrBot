@@ -24,7 +24,10 @@ from astrbot.core.utils.astrbot_path import (
     get_astrbot_data_path,
 )
 from astrbot.core.utils.upload import UploadTooLargeError
-from astrbot.dashboard.services.auth_service import is_dashboard_session_allowed
+from astrbot.dashboard.services.auth_service import (
+    AuthService,
+    is_dashboard_session_allowed,
+)
 from astrbot.dashboard.services.chunked_upload_service import (
     ChunkedUploadError,
     ChunkedUploadService,
@@ -70,7 +73,9 @@ class BackupService:
         self,
         db: BaseDatabase,
         core_lifecycle: AstrBotCoreLifecycle,
+        auth: AuthService,
     ) -> None:
+        self.auth = auth
         self.db = db
         self.core_lifecycle = core_lifecycle
         self.config = core_lifecycle.astrbot_config
@@ -525,7 +530,7 @@ class BackupService:
 
         return response_data
 
-    def prepare_download(
+    async def prepare_download(
         self,
         *,
         filename: str | None,
@@ -561,6 +566,10 @@ class BackupService:
             raise BackupServiceError("Token 无效")
         username = payload.get("username")
         if not isinstance(username, str) or not username.strip():
+            raise BackupServiceError("Token 无效")
+        if payload.get("auth_source") == "tms" and not await self.auth.validate_session(
+            payload
+        ):
             raise BackupServiceError("Token 无效")
 
         filename = self._validate_backup_filename(filename, missing="缺少参数 filename")

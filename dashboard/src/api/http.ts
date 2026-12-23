@@ -26,8 +26,31 @@ export const authSession = ref<{ expiresAt?: string } | null>({});
 const requestSessions = new WeakMap<object, unknown>();
 const loginsDuringLogout = new WeakSet<object>();
 
+// Only compare login identity here. The server verifies the signature.
+function tmsClaims(token: string | null) {
+  const payload = token?.split('.')[1];
+  if (!payload) return;
+  try {
+    const claims = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+    if (claims.auth_source === 'tms' && typeof claims.sid === 'string' && Number.isFinite(claims.exp))
+      return { sid: claims.sid as string, exp: claims.exp as number };
+  } catch {
+    return;
+  }
+}
+
 export function getAuthSession(): string | null {
-  return localStorage.getItem('token');
+  const token = localStorage.getItem('token');
+  return tmsClaims(token)?.sid ?? token;
+}
+
+export function applyDashboardRenewal(token: string | null) {
+  if (!token || !authSession.value) return;
+  const current = tmsClaims(localStorage.getItem('token'));
+  const renewed = tmsClaims(token);
+  if (!current || !renewed || current.sid !== renewed.sid || renewed.exp <= current.exp) return;
+  localStorage.setItem('token', token);
+  authSession.value.expiresAt = new Date(renewed.exp * 1000).toISOString();
 }
 
 export function setAuthToken(token: string | null) {
@@ -89,10 +112,11 @@ function attachAxiosHeaders(config: InternalAxiosRequestConfig) {
     return config;
   }
 
-  const token = getAuthSession();
-  if (config.authSession !== undefined && config.authSession !== token)
+  const session = getAuthSession();
+  if (config.authSession !== undefined && config.authSession !== session)
     throw new CanceledError('The authenticated session changed.');
-  config.authSession = token;
+  config.authSession = session;
+  const token = localStorage.getItem('token');
   if (token) {
     setAxiosHeader(config.headers, AUTH_HEADER, `Bearer ${token}`);
   }
@@ -177,6 +201,7 @@ function installAxiosInterceptors(instance: AxiosInstance) {
   instance.interceptors.response.use((response) => {
     if (staleSession(response.config))
       throw new CanceledError('The authenticated session changed.');
+    if (response.config.authSession) applyDashboardRenewal(response.headers?.['x-haulbot-jwt']);
     return response;
   }, normalizeAxiosError);
 }
@@ -199,7 +224,7 @@ export function fetchWithAuth(input: RequestInfo | URL, init?: RequestInit) {
     return fetchImpl(input, init);
   }
 
-  const token = getAuthSession();
+  const token = localStorage.getItem('token');
   const locale = getLocale();
 
   if (!token && !locale) {
@@ -219,7 +244,10 @@ export function fetchWithAuth(input: RequestInfo | URL, init?: RequestInit) {
     headers.set(LOCALE_HEADER, locale);
   }
 
-  return fetchImpl(input, { ...init, headers });
+  return fetchImpl(input, { ...init, headers }).then(response => {
+    applyDashboardRenewal(response.headers.get('X-HaulBot-JWT'));
+    return response;
+  });
 }
 
 export function setupHttpClient() {

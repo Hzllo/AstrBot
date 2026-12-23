@@ -300,7 +300,20 @@ class AstrBotDashboard:
             auth_response = await self.auth_middleware(request_)
             if auth_response is not None:
                 return auth_response
-            return await call_next(request_)
+            response = await call_next(request_)
+            renewed = getattr(request_.state, "renewed_session", None)
+            if renewed:
+                claims, token = renewed
+                if request_.app.state.services.auth.is_current_session(claims):
+                    from astrbot.dashboard.api.auth import _set_dashboard_jwt_cookie
+
+                    _set_dashboard_jwt_cookie(request_, response, token)
+                    scheme, _, value = request_.headers.get(
+                        "authorization", ""
+                    ).partition(" ")
+                    if scheme.lower() == "bearer" and value.strip():
+                        response.headers["X-HaulBot-JWT"] = token
+            return response
 
         @self.asgi_app.middleware("http")
         async def dashboard_body_limit_middleware(request_, call_next):
@@ -373,6 +386,14 @@ class AstrBotDashboard:
         for token in token_candidates:
             payload, token_error = self._validate_dashboard_token(token, path)
             if payload is not None:
+                if (
+                    payload.get("auth_source") == "tms"
+                    and not await current_request.app.state.services.auth.validate_session(
+                        payload
+                    )
+                ):
+                    token_errors.append("Token 无效")
+                    continue
                 current_request.state.dashboard_g.username = cast(
                     str, payload["username"]
                 )

@@ -8,9 +8,12 @@ import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from astrbot.core.platform.sources.webchat.webchat_queue_mgr import webchat_queue_mgr
-from astrbot.dashboard.services.chat_service import ChatService, ChatServiceError
 from astrbot.dashboard.services.auth_service import AuthService
-from astrbot.dashboard.services.live_chat_service import LiveChatService, LiveChatSession
+from astrbot.dashboard.services.chat_service import ChatService, ChatServiceError
+from astrbot.dashboard.services.live_chat_service import (
+    LiveChatService,
+    LiveChatSession,
+)
 
 
 def _service() -> LiveChatService:
@@ -39,9 +42,9 @@ async def test_live_voice_uses_verified_session_for_each_transcript(monkeypatch,
         lambda: str(tmp_path),
     )
     service = _service()
-    service.config["dashboard"].update(username="alice", jwt_secret="x" * 32)
+    service.config["dashboard"].update(username="alice", jwt_secret="x" * 32, local_login_enable=True)
     auth = service.auth_service = AuthService(None, service.config)
-    token = auth.generate_jwt("alice", extra_claims={"auth_source": "tms"})
+    token = auth.generate_jwt("alice")
     auth._activate_feishu_session(token)
     stt = Mock()
     stt.meta.return_value.type = "fixture"
@@ -116,7 +119,7 @@ async def test_run_websocket_session_routes_messages_and_cleans_session(monkeypa
     )
     routed: list[tuple[str, str, dict]] = []
 
-    monkeypatch.setattr(service, "authenticate_token", lambda _token: {"username": "alice"})
+    monkeypatch.setattr(service, "authenticate_token", AsyncMock(return_value={"username": "alice"}))
 
     async def handle_chat_message(session, message, _send_json) -> None:
         routed.append(("chat", session.username, message))
@@ -162,7 +165,7 @@ async def test_run_websocket_session_handles_disconnect_without_error_log(
     messages = iter([{"ct": "chat", "t": "bind", "session_id": "chat-session"}])
     routed: list[dict] = []
 
-    monkeypatch.setattr(service, "authenticate_token", lambda _token: {"username": "alice"})
+    monkeypatch.setattr(service, "authenticate_token", AsyncMock(return_value={"username": "alice"}))
 
     async def handle_chat_message(session, message, _send_json) -> None:
         routed.append({"username": session.username, "message": message})
@@ -230,7 +233,7 @@ async def test_run_websocket_session_multiplexes_chat_requests_by_default(
         ]
     )
 
-    monkeypatch.setattr(service, "authenticate_token", lambda _token: {"username": "alice"})
+    monkeypatch.setattr(service, "authenticate_token", AsyncMock(return_value={"username": "alice"}))
 
     async def handle_chat_message(_session, message, _send_json) -> None:
         started_requests.append(message["message_id"])
@@ -379,7 +382,7 @@ async def test_websocket_refresh_preserves_run_and_final_history(
 
     service.platform_history_mgr.insert = insert
     service.platform_history_mgr.update = update
-    monkeypatch.setattr(service, "authenticate_token", lambda _token: {"username": "alice"})
+    monkeypatch.setattr(service, "authenticate_token", AsyncMock(return_value={"username": "alice"}))
     request_sent = False
 
     async def receive_json():

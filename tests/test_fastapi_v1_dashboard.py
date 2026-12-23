@@ -685,6 +685,7 @@ def fake_db() -> FakeDb:
 @pytest.fixture
 def fake_core_lifecycle():
     config = _build_fake_config()
+    config.setdefault("dashboard", {})["local_login_enable"] = True
     provider_manager = FakeProviderManager(config)
     platform = FakePlatform("webchat-main")
     umop_config_router = FakeUmopConfigRouter()
@@ -809,7 +810,7 @@ async def asgi_client(asgi_app):
 
 def _jwt_headers() -> dict[str, str]:
     token = jwt.encode(
-        {"username": "fastapi-v1-test", "auth_source": "tms"},
+        {"username": "fastapi-v1-test"},
         JWT_SECRET,
         algorithm="HS256",
     )
@@ -1017,7 +1018,7 @@ async def test_v1_scope_dependencies_accept_dashboard_cookie(
     asgi_client: httpx.AsyncClient,
 ):
     token = jwt.encode(
-        {"username": "fastapi-v1-cookie-test", "auth_source": "tms"},
+        {"username": "fastapi-v1-cookie-test"},
         JWT_SECRET,
         algorithm="HS256",
     )
@@ -1248,7 +1249,7 @@ async def test_v1_backup_download_accepts_bearer_token(
     filename = "desktop-backup.zip"
     backup_path = tmp_path / filename
     backup_path.write_bytes(b"PK\x03\x04desktop-backup-content")
-    prepare_download = Mock(
+    prepare_download = AsyncMock(
         return_value=BackupDownload(path=str(backup_path), filename=filename)
     )
     service = Mock(
@@ -1272,7 +1273,7 @@ async def test_v1_backup_download_accepts_bearer_token(
 
     assert isinstance(response, FileResponse)
     assert response.path == str(backup_path)
-    prepare_download.assert_called_once_with(
+    prepare_download.assert_awaited_once_with(
         filename=filename,
         token="desktop-session-token",
         jwt_secret=JWT_SECRET,
@@ -5644,7 +5645,6 @@ async def test_v1_persistent_trace_routes(asgi_client, asgi_app, monkeypatch, tm
             {
                 "username": "astrbot",
                 "exp": int(time.time()) + 600,
-                "auth_source": "tms",
             },
             JWT_SECRET,
             algorithm="HS256",
@@ -5712,7 +5712,7 @@ async def test_v1_trace_storage_cleanup_target(asgi_client, monkeypatch):
         stat_service.StatService, "get_storage_status", AsyncMock(return_value=usage)
     )
     token = jwt.encode(
-        {"username": "astrbot", "exp": int(time.time()) + 600, "auth_source": "tms"},
+        {"username": "astrbot", "exp": int(time.time()) + 600},
         JWT_SECRET,
         algorithm="HS256",
     )
@@ -6118,9 +6118,9 @@ async def test_session_auth_rejects_scoped_asset_token(asgi_client, asgi_app):
         )
         assert resp.status_code == 401
     with pytest.raises(LiveChatAuthError, match="Invalid token"):
-        asgi_app.state.services.live_chat.authenticate_token(asset_token, JWT_SECRET)
+        await asgi_app.state.services.live_chat.authenticate_token(asset_token, JWT_SECRET)
     with pytest.raises(BackupServiceError, match="Token 无效"):
-        asgi_app.state.services.backups.prepare_download(
+        await asgi_app.state.services.backups.prepare_download(
             filename="sample.zip", token=asset_token, jwt_secret=JWT_SECRET
         )
 
@@ -6135,7 +6135,7 @@ async def test_chatui_origin_is_set_only_for_dashboard_login_sessions(
     async def prepared(_username, data):
         return {"session_id": "session-1", "message": "hi", **data}
 
-    async def build_chat_stream(_username, _post_data, *, chatui_origin=False):
+    async def build_chat_stream(_username, _post_data, *, chatui_origin=False, feishu_turn=None):
         origins.append(chatui_origin)
 
         async def stream():

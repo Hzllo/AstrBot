@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from astrbot.core.message.components import UIInteraction, ViewContext
 from astrbot.core.message.interactive_ui import ViewActionRequest, ViewError, view_store
 from astrbot.dashboard.async_utils import run_maybe_async
-from astrbot.dashboard.responses import error, ok
+from astrbot.dashboard.responses import ApiError, error, ok
 from astrbot.dashboard.schemas import (
     ChatMessagePatchRequest,
     ChatMessageRegenerateRequest,
@@ -384,9 +384,14 @@ def _file_response(file_path: str, mimetype: str | None):
 
 async def _feishu_turn(request: Request, dashboard_session: bool):
     if dashboard_session:
-        return await request.app.state.services.auth.feishu_turn(
-            _decode_dashboard_session(request)
-        )
+        auth = request.app.state.services.auth
+        claims = _decode_dashboard_session(request)
+        if claims.get("auth_source") == "tms":
+            result = await auth.renew_session(claims)
+            if not result.jwt_token:
+                raise ApiError(result.message, status_code=result.status_code)
+            request.state.renewed_session = claims, result.jwt_token
+        return await auth.feishu_turn(claims)
     return None
 
 

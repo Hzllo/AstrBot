@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -9,7 +10,7 @@ import pytest
 from fastapi import Request, WebSocketDisconnect
 
 from astrbot.builtin_stars.haulbot_feishu_employee.connection import EmployeeConnection
-from astrbot.builtin_stars.haulbot_feishu_employee.main import Main, SESSION_REQUIRED
+from astrbot.builtin_stars.haulbot_feishu_employee.main import SESSION_REQUIRED, Main
 from astrbot.core.agent.runtime import AgentInput, AgentPermissions, AgentTurn
 from astrbot.core.pipeline.waking_check import stage
 from astrbot.core.platform import MessageType
@@ -19,6 +20,7 @@ from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
 from astrbot.core.provider import func_tool_manager
 from astrbot.dashboard.api import open_api
 from astrbot.dashboard.api.auth import AuthContext
+from astrbot.dashboard.responses import ApiError
 from astrbot.dashboard.schemas import OpenApiChatRequest
 from astrbot.dashboard.services import auth_service, chat_service, live_chat_service
 
@@ -29,7 +31,10 @@ def chat(monkeypatch, tmp_path):
         None,
         {"dashboard": {"username": "owner", "jwt_secret": "x" * 32}},
     )
-    token = auth.generate_jwt("owner", extra_claims={"auth_source": "tms"})
+    auth._session = auth_service.TmsSession("test", {"userId": "owner"}, "", "", int(time.time()) + 600)
+    auth._session.snapshot()
+    auth._refresh = AsyncMock()
+    token = auth._session_jwt(auth._session)
     auth._activate_feishu_session(token)
     monkeypatch.setattr(auth_service.sp, "global_remove", AsyncMock())
     monkeypatch.setattr(live_chat_service, "get_astrbot_data_path", lambda: str(tmp_path))
@@ -188,8 +193,11 @@ async def test_http_chat_and_followup_use_verified_jwt_only(chat):
     assert not first.event.get_extra("feishu_turn").current()
     assert steer(first, second) is None
     assert steer(second, first) is None
-    await send("Old token")
-    token = auth.generate_jwt("owner", extra_claims={"auth_source": "tms"})
+    with pytest.raises(ApiError):
+        await send("Old token")
+    auth._session = auth_service.TmsSession("second", {"userId": "owner"}, "", "", int(time.time()) + 600)
+    auth._session.snapshot()
+    token = auth._session_jwt(auth._session)
     auth._activate_feishu_session(token)
     request = Request({**request.scope, "headers": [(b"authorization", f"Bearer {token}".encode())]})
     other = await send("Another login")
@@ -247,8 +255,8 @@ async def test_websocket_chat_rechecks_each_send_after_account_switch(chat, monk
     await live.run_websocket_session(
         token=token, force_ct=None, receive_json=receive, send_json=AsyncMock(), close=close
     )
-    close.assert_not_awaited()
-    first, second, stale = turns
+    close.assert_awaited_once_with(1008, "Session expired")
+    assert auth._refresh.await_count == 2
+    first, second = turns
     a, b = (item.event.get_extra("feishu_turn") for item in (first, second))
     assert a is not b and not a.current() and not b.current()
-    assert stale.event.get_extra("feishu_turn") is None

@@ -1,6 +1,7 @@
 import asyncio
 import copy
 import io
+import json
 import os
 import re
 import shutil
@@ -3835,7 +3836,8 @@ def _bootstrap_body(**model_provider) -> dict:
 def _tms_ok_token() -> httpx.Response:
     return httpx.Response(
         200,
-        json={"accessToken": _FAKE_TMS_TOKEN, "tokenType": "Bearer", "expiresIn": 3600},
+        json={"accessToken": _FAKE_TMS_TOKEN, "tokenType": "Bearer", "expiresIn": 3600,
+        "sessionToken":"fixture-session","sessionExpiresAt":int(datetime.now().timestamp()+259200)*1000},
     )
 
 
@@ -3849,6 +3851,7 @@ def _tms_ok_user(user: dict | None = None) -> httpx.Response:
 @pytest.fixture
 def fake_tms(monkeypatch: pytest.MonkeyPatch):
     """Route the auth service's TMS calls to an in-memory fake TMS."""
+    monkeypatch.setattr(auth_service, "credential", lambda *args: None)
     state = SimpleNamespace(
         token_response=_tms_ok_token,
         user_response=_tms_ok_user,
@@ -3860,6 +3863,10 @@ def fake_tms(monkeypatch: pytest.MonkeyPatch):
         state.requests.append(request)
         if request.url.path == "/api/admin/auth/password-token":
             return state.token_response()
+        if request.url.path.endswith("/session/logout"):
+            return httpx.Response(204)
+        if request.url.path.endswith("/session/refresh"):
+            return _tms_ok_token()
         if request.url.path == "/api/internal/auth/current-user":
             return state.user_response()
         if request.url.path == "/haulbot/bootstrap":
@@ -3944,6 +3951,7 @@ async def test_tms_login_issues_local_owner_session_and_snapshot(
     assert data["data"]["provider_notice"] is None
     assert _FAKE_PROVIDER_KEY not in str(data)
     snapshot = await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None)
+    assert snapshot.pop("_credential")
     assert snapshot == tms_user
 
     headers = {"Authorization": f"Bearer {data['data']['token']}"}
@@ -4381,6 +4389,7 @@ async def test_dashboard_session_admission_rejects_desktop_and_disabled_local(
     app: FastAPIAppAdapter,
     core_lifecycle_td: AstrBotCoreLifecycle,
     monkeypatch: pytest.MonkeyPatch,
+    fake_tms,
 ):
     live_chat = app._dashboard_server.asgi_app.state.services.live_chat
     desktop_token = _dashboard_jwt(core_lifecycle_td, auth_source="desktop")
@@ -4397,7 +4406,7 @@ async def test_dashboard_session_admission_rejects_desktop_and_disabled_local(
             (await client.get("/api/stat/version", headers=headers)).status_code,
         ]
         try:
-            live_chat.authenticate_token(token)
+            await live_chat.authenticate_token(token)
             codes.append(200)
         except Exception:
             codes.append(401)
@@ -4406,11 +4415,48 @@ async def test_dashboard_session_admission_rejects_desktop_and_disabled_local(
     _set_local_login(monkeypatch, core_lifecycle_td, False)
     assert await status_codes(desktop_token) == [401, 401, 401, 401]
     assert await status_codes(local_token) == [401, 401, 401, 401]
-    assert (await status_codes(tms_token))[1:] == [200, 200, 200]
+    assert await status_codes(tms_token) == [401, 401, 401, 401]
+    _, login = await _tms_login(app)
+    signed_in = login["data"]["token"]
+    assert await status_codes(signed_in) == [200, 200, 200, 200]
+    await _tms_login(app)
+    assert await status_codes(signed_in) == [401, 401, 401, 401]
 
     _set_local_login(monkeypatch, core_lifecycle_td, True)
     assert await status_codes(desktop_token) == [401, 401, 401, 401]
     assert await status_codes(local_token) == [200, 200, 200, 200]
+    await app._dashboard_server.asgi_app.state.services.auth.logout()
+
+
+@pytest.mark.asyncio
+async def test_dashboard_chat_renews_tms_login_only_on_send(app, fake_tms, monkeypatch):
+    services = app._dashboard_server.asgi_app.state.services
+    _, login = await _tms_login(app)
+    headers = {"Authorization": f"Bearer {login['data']['token']}"}
+    client = app.test_client()
+    try:
+        await client.get("/api/v1/auth/me", headers=headers)
+        assert not any(
+            req.url.path.endswith("/session/refresh") for req in fake_tms.requests
+        )
+        monkeypatch.setattr(
+            services.chat, "build_chat_stream", AsyncMock(return_value=iter(()))
+        )
+        response = await client.post(
+            "/api/chat/send", headers=headers, json={"message": "hello"}
+        )
+        assert response.status_code == 200
+        renewed = response.headers["X-HaulBot-JWT"]
+        assert renewed and renewed in response.headers["set-cookie"]
+        assert "HttpOnly" in response.headers["set-cookie"]
+        targets = [
+            json.loads(req.content).get("target")
+            for req in fake_tms.requests
+            if req.url.path.endswith("/session/refresh")
+        ]
+        assert targets[0] is None and targets.count(None) == 1
+    finally:
+        await services.auth.logout()
 
 
 @pytest.mark.asyncio
@@ -4418,6 +4464,7 @@ async def test_backup_download_requires_tms_session(
     app: FastAPIAppAdapter,
     core_lifecycle_td: AstrBotCoreLifecycle,
     monkeypatch: pytest.MonkeyPatch,
+    fake_tms,
 ):
     backups = app._dashboard_server.asgi_app.state.services.backups
     filename = "session-check.zip"
@@ -4443,13 +4490,16 @@ async def test_backup_download_requires_tms_session(
             for response in await download(token):
                 assert (await response.get_json())["message"] == "Token 无效"
 
-        tms_token = _dashboard_jwt(
-            core_lifecycle_td, auth_source="tms", tms_user_id="1"
-        )
+        _, login = await _tms_login(app)
+        tms_token = login["data"]["token"]
         for response in await download(tms_token):
             assert response.status_code == 200
             assert await response.get_data() == b"PK\x03\x04session-check"
+        await _tms_login(app)
+        for response in await download(tms_token):
+            assert (await response.get_json())["message"] == "Token 无效"
     finally:
+        await app._dashboard_server.asgi_app.state.services.auth.logout()
         os.remove(backup_path)
 
 
@@ -4493,6 +4543,7 @@ async def test_local_account_endpoints_are_closed_when_switch_is_off(
     app: FastAPIAppAdapter,
     core_lifecycle_td: AstrBotCoreLifecycle,
     monkeypatch: pytest.MonkeyPatch,
+    fake_tms,
 ):
     _set_local_login(monkeypatch, core_lifecycle_td, False)
     client = app.test_client()
@@ -4508,13 +4559,15 @@ async def test_local_account_endpoints_are_closed_when_switch_is_off(
     assert login.status_code == 403
     assert (await login.get_json())["message"] == "本地账号登录未开启"
 
-    tms_token = _dashboard_jwt(core_lifecycle_td, auth_source="tms", tms_user_id="1")
+    _, login = await _tms_login(app)
+    tms_token = login["data"]["token"]
     account = await client.patch(
         "/api/v1/auth/account",
         json={"password": "x", "new_password": "y"},
         headers={"Authorization": f"Bearer {tms_token}"},
     )
     assert account.status_code == 403
+    await app._dashboard_server.asgi_app.state.services.auth.logout()
 
     status = await (await client.get("/api/v1/auth/setup-status")).get_json()
     assert status["data"]["local_login_enabled"] is False

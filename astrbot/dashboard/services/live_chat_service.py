@@ -27,7 +27,10 @@ from astrbot.core.platform.sources.webchat.request_flags import (
 from astrbot.core.platform.sources.webchat.webchat_queue_mgr import webchat_queue_mgr
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path, get_astrbot_temp_path
 from astrbot.core.utils.datetime_utils import generate_timestamp_id
-from astrbot.dashboard.services.auth_service import AuthService, is_dashboard_session_allowed
+from astrbot.dashboard.services.auth_service import (
+    AuthService,
+    is_dashboard_session_allowed,
+)
 from astrbot.dashboard.services.chat_service import (
     ChatService,
     build_bot_history_content,
@@ -140,7 +143,7 @@ class LiveChatService:
         self.webchat_img_dir = os.path.join(get_astrbot_data_path(), "webchat", "imgs")
         os.makedirs(self.attachments_dir, exist_ok=True)
 
-    def authenticate_token(
+    async def authenticate_token(
         self,
         token: str | None,
         jwt_secret: str | None = None,
@@ -160,6 +163,10 @@ class LiveChatService:
             raise LiveChatAuthError("Invalid token")
         username = payload.get("username")
         if not isinstance(username, str) or not username.strip():
+            raise LiveChatAuthError("Invalid token")
+        if payload.get(
+            "auth_source"
+        ) == "tms" and not await self.auth_service.validate_session(payload):
             raise LiveChatAuthError("Invalid token")
         return payload
 
@@ -185,7 +192,7 @@ class LiveChatService:
         close: CloseWebSocket,
     ) -> None:
         try:
-            claims = self.authenticate_token(token)
+            claims = await self.authenticate_token(token)
         except LiveChatAuthError as exc:
             await close(1008, str(exc))
             return
@@ -221,6 +228,23 @@ class LiveChatService:
             while True:
                 message = await receive_json()
                 ct = force_ct or message.get("ct", "live")
+                if claims.get("auth_source") == "tms":
+                    if not self.auth_service.is_current_session(claims):
+                        await close(1008, "Session expired")
+                        return
+                    if (ct == "chat" and message.get("t") == "send") or (
+                        ct == "live" and message.get("t") == "end_speaking"
+                    ):
+                        result = await self.auth_service.renew_session(claims)
+                        if not result.jwt_token:
+                            await close(
+                                1008 if result.status_code == 401 else 1011,
+                                "Session refresh failed",
+                            )
+                            return
+                        await send_json(
+                            {"t": "session_renewed", "token": result.jwt_token}
+                        )
                 if ct == "chat":
                     if message.get("t") == "send":
                         request_id = str(message.get("message_id") or uuid.uuid4())
@@ -571,7 +595,9 @@ class LiveChatService:
                 },
                 # The live-chat socket authenticates the dashboard login token.
                 chatui_origin=True,
-                feishu_turn=await self.auth_service.feishu_turn(session.verified_claims),
+                feishu_turn=await self.auth_service.feishu_turn(
+                    session.verified_claims
+                ),
             )
             # The shared run owns persistence; this task only forwards its stream.
             async for event in stream:
