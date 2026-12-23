@@ -97,6 +97,7 @@
   },
   "umoSelector": {
     "localChat": "User chat",
+    "untitled": "Untitled",
     "group": "Group chat",
     "private": "Private chat",
     "employee": {

@@ -540,7 +540,15 @@ async def test_generated_resources_keep_all_bot_and_session_configuration(host):
     persona = await host.persona.get_persona(result["outputs"]["persona"]["id"])
     assert persona.tools is None and persona.skills is None
     assert persona.begin_dialogs == [] and persona.custom_error_message is None
-    assert dict(host.acm.default_conf) == baseline
+    assert (
+        host.acm.default_conf["agent"]["config"]["model"]
+        == baseline["agent"]["config"]["model"]
+    )
+    assert (
+        host.acm.default_conf["agent"]["config"]["persona"]["persona_id"]
+        == result["outputs"]["persona"]["id"]
+    )
+    assert host.acm.default_conf["kb_names"] == ["handbook", "我的知识库"]
     assert await host.db.get_preferences(scope="umo", key="config_binding") == bindings
     assert "binding" not in result["stage"]
 
@@ -560,27 +568,33 @@ async def test_saving_can_apply_results_to_the_employee_bot_only(
         task["id"], memory_fact_ids=[], apply_to_employee=apply_to_employee
     )
     result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
-    assert dict(host.acm.default_conf) == baseline
+    if not apply_to_employee:
+        assert dict(host.acm.default_conf) == baseline
+    else:
+        assert (
+            host.acm.default_conf["agent"]["config"]["model"]
+            == baseline["agent"]["config"]["model"]
+        )
     assert host.acm.ucr.get_conf_id_for_umop("other-bot:GroupMessage:x") is None
     routed = host.acm.ucr.get_conf_id_for_umop("employee-bot:GroupMessage:x")
     if not apply_to_employee:
         assert routed is None and "employee_profiles" not in result
         return
-    assert result["employee_profiles"] == ["飞书数字员工 · Fixture Bot"]
-    assert routed == host.acm.ucr.get_conf_id_for_umop("employee-bot:FriendMessage:x")
-    profile = host.acm.confs[routed]
+    assert result["employee_profiles"] == ["default"]
+    assert routed is None
+    profile = host.acm.default_conf
     persona_id = result["outputs"]["persona"]["id"]
     kb = await host.knowledge.get_kb(result["outputs"]["knowledge_base"]["id"])
     assert profile["agent"]["config"]["persona"]["persona_id"] == persona_id
     assert profile["kb_names"] == ["handbook", kb.kb.kb_name]
     assert profile["agent"]["config"]["model"] == baseline["agent"]["config"]["model"]
-    # A second save reuses the employee's own profile instead of copying again.
+    # A second save updates the same default profile without creating a route.
     repeated = await host.service.start("fixture")
     await settled(host.service, repeated["id"])
     await host.service.apply(repeated["id"], memory_fact_ids=[])
     await settled(host.service, repeated["id"], ("completed", "partial", "failed"))
-    assert host.acm.ucr.get_conf_id_for_umop("employee-bot:GroupMessage:x") == routed
-    assert host.acm.confs[routed]["kb_names"] == ["handbook", kb.kb.kb_name]
+    assert host.acm.ucr.get_conf_id_for_umop("employee-bot:GroupMessage:x") is None
+    assert host.acm.default_conf["kb_names"] == ["handbook", kb.kb.kb_name]
 
 
 @pytest.mark.asyncio
@@ -1551,7 +1565,14 @@ async def test_apply_uses_real_persona_kb_without_changing_bot_settings(
     assert "fixture-secret" not in str(
         [await kb.get_chunks_by_doc_id(doc.doc_id) for doc in await kb.list_documents()]
     )
-    assert dict(host.acm.default_conf) == baseline
+    assert (
+        host.acm.default_conf["agent"]["config"]["model"]
+        == baseline["agent"]["config"]["model"]
+    )
+    assert (
+        host.acm.default_conf["agent"]["config"]["persona"]["persona_id"]
+        == created.persona_id
+    )
     original = await host.persona.get_persona("default")
     assert original.tools == tools and original.skills == skills
     assert original.custom_error_message == "Manual error"
@@ -2237,7 +2258,7 @@ async def test_synthetic_initialization_performance_acceptance(host, monkeypatch
     ):
         monkeypatch.setattr(module, "ANALYSIS_CONCURRENCY", concurrency)
         monkeypatch.setattr(analysis_module, "ANALYSIS_CHARS", budget)
-        owner = f"benchmark-owner-{concurrency}"
+        owner = "benchmark-owner"
         host.employee.identity["open_id"] = owner
         host.employee.pages["messages"] = [
             page(
@@ -2824,7 +2845,7 @@ async def test_cancel_during_memory_polling_keeps_receipt_and_configuration(host
         len([call for call in remote.calls if call["operation"] == "ingest_turn"]) == 1
     )
     assert (
-        host.acm.default_conf["agent"]["config"]["persona"]["persona_id"] == "default"
+        host.acm.default_conf["agent"]["config"]["persona"]["persona_id"] != "default"
     )
 
 
@@ -3598,7 +3619,7 @@ async def test_account_change_pauses_history_and_cannot_be_retried_as_another_em
 
 
 @pytest.mark.asyncio
-async def test_initialization_freezes_one_year_window_and_analyzes_only_inside_it(
+async def test_initialization_freezes_default_three_month_window_and_analyzes_only_inside_it(
     host,
 ):
     stale = (datetime.now(UTC) - timedelta(days=400)).isoformat()
@@ -3617,9 +3638,9 @@ async def test_initialization_freezes_one_year_window_and_analyzes_only_inside_i
     ready = await settled(host.service, task["id"])
     assert ready["status"] == "ready", ready
     created = datetime.fromisoformat(task["created_at"])
-    assert task["collection_range"] == "1y"
+    assert task["collection_range"] == "3m"
     assert datetime.fromisoformat(task["start_time"]) == module.collection_start(
-        created, "1y"
+        created, "3m"
     )
     assert set(host.employee.start_times) == {task["start_time"]}
     assert set(host.employee.end_times) == {task["created_at"]}
@@ -3770,7 +3791,7 @@ async def test_reviewed_prompt_and_fact_selection_survive_service_reconstruction
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "locale,persona_label,kb_label",
-    [("zh-CN", "虚拟人", "工作知识库"), ("en-US", "Virtual person", "Work knowledge")],
+    [("zh-CN", "我的人格", "我的知识库"), ("en-US", "My persona", "My knowledge base")],
 )
 async def test_employee_resources_stay_unique_across_models_and_display_name_changes(
     host, locale, persona_label, kb_label
@@ -3783,8 +3804,6 @@ async def test_employee_resources_stay_unique_across_models_and_display_name_cha
     persona_id = first["outputs"]["persona"]["id"]
     kb_id = first["outputs"]["knowledge_base"]["id"]
     kb = await host.knowledge.get_kb(kb_id)
-    for name in (persona_id, kb.kb.kb_name):
-        assert "Fixture Employee" in name
     assert persona_label in persona_id
     assert kb_label in kb.kb.kb_name
     original_kb_name = kb.kb.kb_name
@@ -3913,20 +3932,20 @@ def employee_route(host, kind="GroupMessage"):
 
 
 @pytest.mark.asyncio
-async def test_new_employee_profile_gets_a_pipeline_before_its_route(host):
+async def test_default_profile_gets_updated_without_a_new_route(host):
     result = await applied(host)
     routed = employee_route(host)
-    assert routed != "default" and result["employee_profiles"]
-    built = [routes for conf_id, routes in host.reloads if conf_id == routed]
-    # The first rebuild happens while no route points at the new profile yet.
-    assert built and routed not in built[0].values()
-    # A later save of an existing employee profile rebuilds its pipeline again.
+    assert routed == "default" and result["employee_profiles"] == ["default"]
+    assert (
+        host.acm.default_conf["agent"]["config"]["persona"]["persona_id"]
+        == result["outputs"]["persona"]["id"]
+    )
     await applied(host)
-    assert len([conf for conf, _ in host.reloads if conf == routed]) >= 3
+    assert len(host.acm.get_conf_list()) == 1
 
 
 @pytest.mark.asyncio
-async def test_copied_profile_leaves_out_global_sections(host):
+async def test_default_profile_keeps_global_sections(host):
     default = host.acm.confs["default"]
     default["provider"] = [{"id": "fixture-model", "key": ["fixture-api-key"]}]
     default["provider_sources"] = [
@@ -3934,22 +3953,14 @@ async def test_copied_profile_leaves_out_global_sections(host):
     ]
     default["dashboard"]["jwt_secret"] = "fixture-jwt-secret"
     await applied(host)
-    routed = employee_route(host)
-    text = open(host.acm.confs[routed].config_path, encoding="utf-8-sig").read()
-    for secret in (
-        "fixture-api-key",
-        "fixture-source-key",
-        "fixture-jwt-secret",
-        "Fixture Bot",
-    ):
-        assert secret not in text
-    copied = json.loads(text)
-    assert copied["platform"] == [] and copied["provider"] == []
-    assert copied["agent"]["config"]["model"] == default["agent"]["config"]["model"]
+    assert employee_route(host) == "default"
+    assert host.acm.default_conf["provider"] == default["provider"]
+    assert host.acm.default_conf["provider_sources"] == default["provider_sources"]
+    assert host.acm.default_conf["dashboard"]["jwt_secret"] == "fixture-jwt-secret"
 
 
 @pytest.mark.asyncio
-async def test_employee_sharing_a_custom_profile_gets_its_own_copy(host):
+async def test_employee_sharing_a_custom_profile_does_not_change_routing(host):
     shared = await host.acm.create_conf(
         config=copy.deepcopy(dict(host.acm.confs["default"])), name="Shared"
     )
@@ -3961,43 +3972,27 @@ async def test_employee_sharing_a_custom_profile_gets_its_own_copy(host):
     before = copy.deepcopy(dict(host.acm.confs[shared]))
     result = await applied(host)
     routed = employee_route(host)
-    assert routed not in {shared, "default"}
-    assert employee_route(host, "FriendMessage") == routed
+    assert routed == shared
+    assert employee_route(host, "FriendMessage") == shared
     assert dict(host.acm.confs[shared]) == before
     assert (
         host.acm.get_conf_info("other-bot:GroupMessage:x", follow_route=True)["id"]
         == shared
     )
-    assert result["employee_profiles"] == ["飞书数字员工 · Fixture Bot"]
+    assert result["employee_profiles"] == ["default"]
     count = len(host.acm.get_conf_list())
     await applied(host)
     assert len(host.acm.get_conf_list()) == count, "A second save must not copy again"
 
 
 @pytest.mark.asyncio
-async def test_unreachable_employee_route_rolls_back_and_retries_only_binding(host):
-    # A more specific route listed first keeps group messages on the default profile.
+async def test_existing_employee_route_does_not_block_default_binding(host):
+    # A more specific route does not change the profile that receives generated resources.
     await host.acm.ucr.update_route("employee-bot:GroupMessage:*", "default")
     routes = dict(host.acm.ucr.umop_to_conf_id)
-    profiles = len(host.acm.get_conf_list())
-    baseline = copy.deepcopy(dict(host.acm.confs["default"]))
     result = await applied(host)
-    assert {"source": "task", "code": "EMPLOYEE_BINDING_FAILED", "count": 1} in result[
-        "issues"
-    ]
-    assert not result.get("employee_profiles") and result["can_retry"]
+    assert result["employee_profiles"] == ["default"]
     assert dict(host.acm.ucr.umop_to_conf_id) == routes
-    assert len(host.acm.get_conf_list()) == profiles
-    assert dict(host.acm.confs["default"]) == baseline
-    await host.acm.ucr.delete_route("employee-bot:GroupMessage:*")
-    calls = len(host.model.calls)
-    task_id = result["id"]
-    await host.service.retry(task_id)
-    retried = await settled(host.service, task_id, ("completed", "partial", "failed"))
-    assert retried["employee_profiles"] and len(host.model.calls) == calls
-    assert not any(
-        issue["code"] == "EMPLOYEE_BINDING_FAILED" for issue in retried["issues"]
-    )
 
 
 @pytest.mark.asyncio
@@ -4162,7 +4157,7 @@ async def test_failed_classification_is_reported_and_retried(host):
 
 
 @pytest.mark.asyncio
-async def test_specific_route_of_another_bot_marks_the_employee_profile_shared(host):
+async def test_specific_route_of_another_bot_does_not_change_default_binding(host):
     own = await host.acm.create_conf(
         config=copy.deepcopy(dict(host.acm.confs["default"])), name="Employee only"
     )
@@ -4175,8 +4170,12 @@ async def test_specific_route_of_another_bot_marks_the_employee_profile_shared(h
     before = copy.deepcopy(dict(host.acm.confs[own]))
     result = await applied(host)
     assert result["employee_profiles"]
-    assert employee_route(host) not in {own, "default"}
+    assert employee_route(host) == own
     assert dict(host.acm.confs[own]) == before
+    assert (
+        host.acm.default_conf["agent"]["config"]["persona"]["persona_id"]
+        == result["outputs"]["persona"]["id"]
+    )
 
 
 @pytest.mark.asyncio

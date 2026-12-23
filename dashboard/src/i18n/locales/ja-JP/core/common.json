@@ -97,6 +97,7 @@
   },
   "umoSelector": {
     "localChat": "ユーザーチャット",
+    "untitled": "無題",
     "group": "グループチャット",
     "private": "個別チャット",
     "employee": {

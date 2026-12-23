@@ -3,6 +3,8 @@ import { isAxiosError } from 'axios';
 import type { VirtualPersonApi, VirtualPersonCollectionRange, VirtualPersonStatus, VirtualPersonTask } from '@/api/virtualPerson';
 
 export const VIRTUAL_PERSON_RANGES: VirtualPersonCollectionRange[] = ['1m', '3m', '6m', '1y'];
+const configuredRange = String(import.meta.env.VITE_HAULBOT_VIRTUAL_PERSON_COLLECTION_RANGE || '').trim() as VirtualPersonCollectionRange;
+export const DEFAULT_VIRTUAL_PERSON_RANGE = VIRTUAL_PERSON_RANGES.includes(configuredRange) ? configuredRange : '3m';
 
 type Action = 'start' | 'cancel' | 'retry' | 'apply' | 'useCollected';
 
@@ -60,7 +62,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     data: null as VirtualPersonStatus | null,
     task: null as VirtualPersonTask | null,
     selectedProviderId: '',
-    selectedCollectionRange: '1y' as VirtualPersonCollectionRange,
+    selectedCollectionRange: DEFAULT_VIRTUAL_PERSON_RANGE,
     applyToEmployee: true,
     personaPrompt: '',
     memoryFactIds: [] as string[],

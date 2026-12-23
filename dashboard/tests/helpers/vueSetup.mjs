@@ -23,7 +23,7 @@ export function vueSetup(path, globals = {}, locale = 'zh-CN') {
   const mounted = [];
   const context = vm.createContext({
     computed, ref,
-    onMounted: hook => mounted.push(hook), onUnmounted() {}, watch() {}, defineExpose() {},
+    onMounted: hook => mounted.push(hook), onUnmounted() {}, watch() {}, defineExpose() {}, defineProps: () => ({}),
     useI18n: () => ({ locale: ref(locale) }),
     useModuleI18n: () => ({ getRaw: raw, tm(key, params = {}) {
       const message = raw(key);

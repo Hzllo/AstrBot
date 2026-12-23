@@ -14,7 +14,7 @@
         {{ tm('employee.sharedReauthorizationHint') }}
       </v-alert>
     </section>
-    <VirtualPersonCard ref="virtualPerson" />
+    <VirtualPersonCard ref="virtualPerson" silent />
     <p class="text-body-2 text-medium-emphasis mt-4">{{ tm('employee.botSettingsHint') }}</p>
     <p class="text-body-2 text-medium-emphasis mt-2">{{ tm('employee.leaveHint') }}</p>
   </div>

@@ -5,7 +5,7 @@ import { renderUi, vueSetup } from './helpers/vueSetup.mjs';
 
 import { virtualPersonRunning } from './helpers/virtualPersonState.mjs';
 
-function progress(currentTask, memoryReason = '', locale = 'zh-CN', collectionRange = '1y') {
+function progress(currentTask, memoryReason = '', locale = 'zh-CN', collectionRange = '3m') {
   return vueSetup('components/overview/VirtualPersonProgress.vue', {
     defineProps: () => ({ task: currentTask, memoryReason, collectionRange }),
     virtualPersonRunning,
@@ -21,7 +21,7 @@ test('an idle card shows four waiting steps and no invented percentage', async (
 });
 
 test('the idle collection step names the selected time range', async () => {
-  assert.match(await renderUi(progress(null)), /读取近一年的飞书消息/);
+  assert.match(await renderUi(progress(null)), /读取近三个月的飞书消息/);
   assert.match(await renderUi(progress(null, '', 'zh-CN', '3m')), /读取近三个月的飞书消息/);
   assert.match(await renderUi(progress(null, '', 'en-US', '6m')), /from the past 6 months/);
 });
