@@ -16,6 +16,7 @@ const ast = ts.createSourceFile(
 );
 const names = new Set([
   "startSseStream",
+  "stopSession",
   "processStreamPayload",
   "isSessionRunning",
 ]);
@@ -75,3 +76,122 @@ for (const scenario of ["missing end", "complete", "aborted", "another run"]) {
     );
   });
 }
+
+test("stopping a session clears the local connection and preserves generated content", async () => {
+  const bot = {
+    content: {
+      type: "bot",
+      message: [{ type: "plain", text: "partial reply" }],
+      isLoading: true,
+    },
+  };
+  const abort = new AbortController();
+  const connection = {
+    sessionId: "session",
+    messageId: "message",
+    transport: "sse",
+    abort,
+    botRecord: bot,
+  };
+  const connections = { message: connection };
+  const context = vm.createContext({
+    AbortController,
+    activeConnections: connections,
+    chatWebSockets: {},
+    closingChatWebSockets: new WeakSet(),
+    messagesBySession: { session: [bot] },
+    chatApi: {
+      stopSession: async () => ({ data: { status: "ok" } }),
+    },
+    markMessageStarted: (record) => {
+      record.content.isLoading = false;
+    },
+    closeTrackedWebSocket: () => {},
+    getWebSocketConnections: () => [],
+    options: { onSessionsChanged: async () => {} },
+  });
+  vm.runInContext(ts.transpile(functions.join("\n")), context);
+
+  await context.stopSession("session");
+  assert.equal(connections.message, undefined);
+  assert.equal(abort.signal.aborted, true);
+  assert.equal(bot.content.isLoading, false);
+  assert.deepEqual(bot.content.message, [{ type: "plain", text: "partial reply" }]);
+  assert.equal(context.isSessionRunning("session"), false);
+
+  context.processStreamPayload(
+    bot,
+    { type: "plain", data: "late event" },
+    undefined,
+    connection,
+  );
+  assert.deepEqual(bot.content.message, [{ type: "plain", text: "partial reply" }]);
+});
+
+test("stopping finalizes a connection already removed by its transport", async () => {
+  const bot = {
+    content: { type: "bot", message: [], isLoading: true },
+  };
+  const connection = {
+    sessionId: "session",
+    messageId: "message",
+    transport: "websocket",
+    botRecord: bot,
+  };
+  const connections = { message: connection };
+  const context = vm.createContext({
+    activeConnections: connections,
+    chatWebSockets: {},
+    closingChatWebSockets: new WeakSet(),
+    messagesBySession: { session: [bot] },
+    chatApi: {
+      stopSession: async () => {
+        delete connections.message;
+        return { data: { status: "ok" } };
+      },
+    },
+    markMessageStarted: (record) => {
+      record.content.isLoading = false;
+    },
+    closeTrackedWebSocket: () => {},
+    getWebSocketConnections: () => [],
+    options: { onSessionsChanged: async () => {} },
+  });
+  vm.runInContext(ts.transpile(functions.join("\n")), context);
+
+  await context.stopSession("session");
+  assert.equal(bot.content.isLoading, false);
+  assert.equal(connection.completed, true);
+  context.processStreamPayload(
+    bot,
+    { type: "plain", data: "late event" },
+    undefined,
+    connection,
+  );
+  assert.deepEqual(bot.content.message, []);
+});
+
+test("failed stop request keeps the active connection", async () => {
+  const abort = new AbortController();
+  const connection = {
+    sessionId: "session",
+    messageId: "message",
+    transport: "sse",
+    abort,
+  };
+  const connections = { message: connection };
+  const context = vm.createContext({
+    activeConnections: connections,
+    chatWebSockets: {},
+    closingChatWebSockets: new WeakSet(),
+    chatApi: {
+      stopSession: async () => ({ data: { status: "error", message: "busy" } }),
+    },
+    getWebSocketConnections: () => [],
+    closeTrackedWebSocket: () => {},
+  });
+  vm.runInContext(ts.transpile(functions.find((value) => value.startsWith("async function stopSession"))), context);
+  await assert.rejects(context.stopSession("session"), /busy/);
+  assert.equal(connections.message, connection);
+  assert.equal(abort.signal.aborted, false);
+});

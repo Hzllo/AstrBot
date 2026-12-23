@@ -6,7 +6,7 @@
     <link rel="stylesheet" href="./workbench-run.css" />
     <style>
       html, body { height: 100%; margin: 0; }
-      body { display: flex; flex-direction: column; font: 13px system-ui, sans-serif; color: var(--astrbot-color-on-surface, inherit); }
+      body { display: flex; flex-direction: column; font: 13px system-ui, sans-serif; color: var(--astrbot-color-on-surface, inherit); background: transparent; }
       #toolbar:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--astrbot-color-border, #ddd); }
       #toolbar button, #toolbar select { font: inherit; color: inherit; border: 1px solid var(--astrbot-color-border, #ddd); background: var(--astrbot-color-surface, Canvas); border-radius: 6px; padding: 5px 12px; max-width: 100%; }
       #toolbar button { cursor: pointer; }
@@ -15,7 +15,7 @@
       #notice { overflow-wrap: anywhere; max-height: 25%; overflow: auto; display: none; padding: 8px 12px; }
       #notice.error { display: block; background: color-mix(in srgb, var(--astrbot-color-error, #f44336) 14%, transparent); color: var(--astrbot-color-text, inherit); border-left: 3px solid var(--astrbot-color-error, #f44336); }
       #notice.info { display: block; background: color-mix(in srgb, var(--astrbot-color-primary, #3c96ca) 12%, transparent); color: var(--astrbot-color-text, inherit); }
-      body, #page { background: var(--astrbot-color-background, Canvas); color: var(--astrbot-color-text, CanvasText); }
+      body, #page { background: transparent; color: var(--astrbot-color-text, CanvasText); }
       #page { flex: 1; width: 100%; border: 0; }
       #save-preview { flex: 0 0 auto; padding: 8px 12px; }
       #confirm { display: none; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.4); align-items: center; justify-content: center; }

@@ -76,3 +76,11 @@ test('the removed AI step has no labels in any locale', () => {
     assert.deepEqual(Object.keys(component.messages.onboard).filter(key => key.startsWith('step1')), []);
   }
 });
+
+test('welcome hero keeps the HaulGo brand and HaulBot product name', async () => {
+  const component = vueSetup('views/WelcomePage.vue', { useToast: () => ({}) }, 'zh-CN');
+  const html = await renderUi(component);
+  assert.match(html, /HaulGo/);
+  assert.match(html, /HaulBot/);
+  assert.doesNotMatch(html, /Hugo/);
+});

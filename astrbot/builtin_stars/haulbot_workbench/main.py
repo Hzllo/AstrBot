@@ -281,7 +281,7 @@ class Main(star.Star):
         schedule=None,
         workflows=None,
     ) -> str | ViewResult:
-        """直接更新并展示当前工作台，暂不保存。修改、试跑、保存、刷新可独立进行，按用户指定顺序执行。更新已有应用必须沿用 app_id。试跑或刷新用 workbench_run_app_script，保存用 workbench_save_app(app_id=...)，无需再次确认。
+        """直接更新并展示当前工作台，暂不保存。默认使用 HaulGo Apple 风格，包括圆角半透明、高斯玻璃和卡片化布局，用户明确指定的设计优先。修改、试跑、保存、刷新可独立进行，按用户指定顺序执行。更新已有应用必须沿用 app_id。试跑或刷新用 workbench_run_app_script，保存用 workbench_save_app(app_id=...)，无需再次确认。
 
         Args:
             title(string): 工作台名称，更新时可省略。
@@ -325,7 +325,7 @@ class Main(star.Star):
         app_id: str = "",
         workflows=None,
     ) -> str | ViewResult:
-        """按用户要求直接保存当前工作台。只传 app_id 即可保存当前页面和脚本，也可同时提交修改。无需先预览、试跑或询问确认。改好保存并刷新时先保存再用 workbench_run_app_script 取数，分别说明结果；刷新失败只重试刷新。只有用户要求跑通再保存时才先修改试跑、核对真实结果再保存。仅新建时省略 app_id，修改前可用 workbench_list_apps(app_id=...) 读取现有源码。省略字段保留原值。
+        """按用户要求直接保存当前工作台。默认使用 HaulGo Apple 风格，包括圆角半透明、高斯玻璃和卡片化布局，用户明确指定的设计优先。只传 app_id 即可保存当前页面和脚本，也可同时提交修改。无需先预览、试跑或询问确认。改好保存并刷新时先保存再用 workbench_run_app_script 取数，分别说明结果；刷新失败只重试刷新。只有用户要求跑通再保存时才先修改试跑、核对真实结果再保存。仅新建时省略 app_id，修改前可用 workbench_list_apps(app_id=...) 读取现有源码。省略字段保留原值。
 
         页面使用 <button type="button" data-haulbot-action="按钮ID">刷新</button> 或显式调用 window.haulbot.run(id, args)，不要重复绑定。run 返回脚本 output，失败拒绝 Promise。用 window.haulbot.onData(records => ...) 将最新 records.at(-1).value 渲染到页面，零条显示零条。页面不能联网，不要静态替代实际取数。
 

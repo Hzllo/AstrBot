@@ -39,6 +39,8 @@ const itemTitle = computed(() => {
   return props.item.isRawTitle ? props.item.title : t(props.item.title);
 });
 
+const railTitle = computed(() => itemTitle.value.trim().charAt(0) || '');
+
 // Plugin page hover card: display name shown in dark text with the plugin id
 // in parentheses; plugins without a display name show only the id.
 const pluginDisplayName = computed(() => {
@@ -79,7 +81,9 @@ const markIconFailed = (event) => {
           <v-icon v-else-if="isVuetifyIcon" :icon="item.icon" size="18" />
           <component :is="item.icon" v-else-if="item.icon" :size="18" class="sidebar-lucide-icon" />
         </template>
-        <v-list-item-title class="dashboard-nav-item__title">{{ itemTitle }}</v-list-item-title>
+        <v-list-item-title class="dashboard-nav-item__title">
+          <span :class="{ 'dashboard-nav-item__full-title': rail }">{{ rail ? railTitle : itemTitle }}</span>
+        </v-list-item-title>
         <v-tooltip :disabled="!rail" activator="parent" location="right" :text="itemTitle"
           :open-delay="0" content-class="sidebar-rail-tooltip" />
       </v-list-item>
@@ -118,7 +122,9 @@ const markIconFailed = (event) => {
           <v-icon v-else-if="item.icon && isVuetifyIcon" size="18" class="hide-menu" :icon="item.icon" />
           <component :is="item.icon" v-else-if="item.icon" :size="18" class="sidebar-lucide-icon hide-menu" />
         </template>
-        <v-list-item-title class="dashboard-nav-item__title">{{ itemTitle }}</v-list-item-title>
+        <v-list-item-title class="dashboard-nav-item__title">
+          <span :class="{ 'dashboard-nav-item__full-title': rail }">{{ rail ? railTitle : itemTitle }}</span>
+        </v-list-item-title>
         <v-list-item-subtitle v-if="item.subCaption" class="text-caption mt-n1 hide-menu">
           {{ item.subCaption }}
         </v-list-item-subtitle>
@@ -217,6 +223,13 @@ const markIconFailed = (event) => {
   font-weight: 500;
   line-height: 20px;
   word-break: break-word;
+}
+
+.dashboard-nav-item__full-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Items under a group sit one step below it: smaller, regular weight, softer. */

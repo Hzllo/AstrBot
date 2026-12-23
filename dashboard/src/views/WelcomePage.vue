@@ -1,9 +1,12 @@
 <template>
   <div class="welcome-page">
+    <div class="freight-backdrop" aria-hidden="true">
+      <div class="freight-map"></div>
+    </div>
     <header class="overview-header">
       <div>
         <div class="overview-brandline">
-          <span class="hugo-wordmark">Hugo <span>{{ tm('hero.technology') }}</span></span>
+          <span class="overview-brand"><img src="/haulbot-mark.png" alt="" aria-hidden="true" />HaulGo {{ tm('hero.technology') }}</span>
           <span class="overview-positioning">{{ tm('hero.positioning') }}</span>
         </div>
         <h1 class="overview-greeting">{{ tm('hero.title') }}</h1>
@@ -326,15 +329,64 @@ watch(computerAccessRuntime, async (value, oldValue) => {
 </script>
 
 <style scoped>
-.welcome-page { max-width: 1560px; margin: 0 auto; padding: 24px 20px; }
-.overview-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
+.welcome-page {
+  position: relative;
+  isolation: isolate;
+  max-width: 1560px;
+  margin: 0 auto;
+  padding: 28px;
+}
+.freight-backdrop {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 420px;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  border-radius: 24px 24px 0 0;
+  background: linear-gradient(110deg, #061e40 4%, transparent 82%),
+    linear-gradient(180deg, #071e43, #105096 58%, #89caff);
+  mask-image: linear-gradient(#000 42%, transparent);
+}
+/* Lower 48 cartographic boundaries from US Census Bureau 2017, via us-atlas 3.0.1. */
+.freight-map {
+  position: absolute;
+  right: -2%;
+  top: -5%;
+  width: max(62%, 540px);
+  aspect-ratio: 975 / 610;
+  background: url('../components/overview/freight-map.webp') center / contain no-repeat;
+  transform: perspective(920px) rotateX(42deg) rotateZ(-6deg);
+  transform-origin: center 32%;
+  mask-image: linear-gradient(90deg, transparent, black 42%);
+}
+.freight-map::before, .freight-map::after {
+  content: '';
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 0 7px 3px #61e4ff;
+  offset-path: shape(from 35.2% 44.9%, curve to 65.4% 37% with 50.3% 20%);
+  animation: freight-flow 4s infinite;
+}
+.freight-map::after {
+  offset-path: shape(from 49.5% 72.1%, curve to 89.2% 35.4% with 69.4% 22.2%);
+  animation-delay: -2s;
+}
+@keyframes freight-flow {
+  0% { offset-distance: 0%; opacity: 0; }
+  15%, 85% { opacity: 1; }
+  100% { offset-distance: 100%; opacity: 0; }
+}
+.overview-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 24px; color: white; }
 .overview-brandline { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; margin-bottom: 18px; }
-.hugo-wordmark { display: inline-flex; align-items: baseline; gap: 7px; position: relative; padding-bottom: 5px; color: rgb(var(--v-theme-darkprimary)); font-size: 25px; font-weight: 750; letter-spacing: -.7px; }
-.hugo-wordmark::after { content: ''; position: absolute; left: 0; bottom: 0; width: 22px; height: 3px; border-radius: 2px; background: #ffbd22; }
-.hugo-wordmark span { font-size: 15px; letter-spacing: 1px; }
-.overview-positioning { padding-inline-start: 16px; border-inline-start: 1px solid rgba(var(--v-theme-on-surface), .15); color: rgba(var(--v-theme-on-surface), .7); font-size: 13px; }
-.overview-greeting { font-size: clamp(24px, 2.6vw, 32px); line-height: 1.3; font-weight: 700; letter-spacing: .5px; overflow-wrap: anywhere; }
-.overview-intro { margin-top: 12px; color: rgba(var(--v-theme-on-surface), .7); line-height: 1.8; }
+.overview-brand { display: inline-flex; align-items: center; gap: 8px; font-size: 18px; font-weight: 800; }
+.overview-brand img { width: 22px; height: 22px; }
+.overview-positioning { padding-inline-start: 16px; border-inline-start: 1px solid #ffffff50; color: #d4e8ff; font-size: 13px; }
+.overview-greeting { font-size: 30px; line-height: 1.3; font-weight: 700; overflow-wrap: anywhere; }
+.overview-intro { max-width: 480px; margin-top: 10px; color: #e7f2ff; line-height: 1.7; text-wrap: pretty; }
 .overview-section-title { margin-bottom: 12px; font-size: 18px; font-weight: 600; }
 .metrics-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }
 .metric-card { --metric-color: var(--v-theme-primary); display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 20px; border-radius: 18px; background: rgba(var(--metric-color), .07); }
@@ -343,10 +395,25 @@ watch(computerAccessRuntime, async (value, oldValue) => {
 .metric-icon, .panel-icon { display: grid; place-items: center; flex-shrink: 0; width: 44px; height: 44px; border-radius: 50%; background: rgba(var(--metric-color, var(--v-theme-primary)), .09); color: rgb(var(--metric-color, var(--v-theme-primary))); }
 .metric-content { min-width: 0; }
 .metric-label { font-size: 14px; font-weight: 600; line-height: 1.5; }
-.metric-value { font-size: clamp(26px, 2.4vw, 30px); line-height: 1.25; font-weight: 700; margin: 6px 0; letter-spacing: -1px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.metric-value { font-size: 30px; line-height: 1.25; font-weight: 700; margin: 6px 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .metric-comparison { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
 .overview-panels { display: grid; grid-template-columns: 1fr; gap: 20px; }
-.overview-panel { min-width: 0; padding: 20px; border: 1px solid rgba(var(--v-theme-primary), .08); border-radius: 18px; background: rgb(var(--v-theme-surface)); box-shadow: 0 3px 16px rgba(var(--v-theme-primary), .025); }
+.overview-panel { min-width: 0; padding: 20px; }
+.welcome-page :is(.metric-card, .overview-panel, .tms-account-card, .system-status-bar) {
+  border: 1px solid var(--haulbot-glass-border);
+  border-radius: 20px;
+  background: var(--haulbot-glass-card);
+  backdrop-filter: blur(18px) saturate(135%);
+  box-shadow: inset 0 1px 0 var(--haulbot-glass-border), 0 8px 22px #123f6a0c;
+}
+.metric-card { animation: metric-enter .42s ease-out backwards; }
+.metric-card:nth-child(2) { animation-delay: .06s; }
+.metric-card:nth-child(3) { animation-delay: .12s; }
+@keyframes metric-enter { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) {
+  .freight-map::before, .freight-map::after { content: none; }
+  .metric-card { animation: none; }
+}
 .panel-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .panel-heading { flex: 1; min-width: 0; }
 .panel-heading h2 { font-size: 18px; line-height: 1.4; font-weight: 700; }
@@ -362,13 +429,18 @@ watch(computerAccessRuntime, async (value, oldValue) => {
 .onboarding-step .v-btn { flex-shrink: 0; font-size: 12px; letter-spacing: 0; }
 .computer-access-help-list { margin: 0; padding-left: 1.25rem; }
 @media (max-width: 1200px) {
-  .welcome-page { padding: 24px 16px; }
+  .welcome-page { padding: 24px 20px; }
   .metric-card { padding: 18px; gap: 12px; }
   .metric-icon { width: 40px; height: 40px; }
   .overview-panels { grid-template-columns: 1fr; }
 }
 @media (max-width: 700px) {
-  .welcome-page { padding: 20px 4px; }
+  .welcome-page { padding: 18px 12px; }
+  .freight-backdrop { height: 540px; }
+  .freight-map { opacity: .4; right: -44%; }
+  .overview-brandline { gap: 8px; }
+  .overview-positioning { padding: 0; border: 0; }
+  .overview-greeting { font-size: 24px; }
   .overview-header { flex-direction: column; align-items: flex-start; gap: 16px; margin-bottom: 20px; }
   .metrics-grid { grid-template-columns: 1fr; gap: 12px; margin-bottom: 20px; }
   .metric-card { padding: 16px; border-radius: 16px; }

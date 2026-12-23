@@ -118,7 +118,7 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.custom-workbench-page { height: 100%; display: flex; flex-direction: column; max-width: 1400px; margin: 0 auto; padding: 16px 12px 12px; }
+.custom-workbench-page { height: 100%; display: flex; flex-direction: column; max-width: 1400px; margin: 0 auto; padding: 16px 12px 12px; background: transparent; }
 .custom-workbench-page__header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 .custom-workbench-page__frame { flex: 1; min-height: 520px; }
 </style>

@@ -221,6 +221,7 @@ export function useMessages(options: UseMessagesOptions) {
     };
     let messageSaved = false;
     return streamViewAction(viewId, input, (payload) => {
+      if (connection.completed) return;
       if (payload.type === "run_started") {
         connection.runId = payload.data?.run_id;
         return;
@@ -845,7 +846,28 @@ export function useMessages(options: UseMessagesOptions) {
 
   async function stopSession(sessionId: string) {
     if (!sessionId) return;
-    await chatApi.stopSession(sessionId);
+    // A new turn can start before the stop response arrives.
+    const pending = Object.values(activeConnections).filter(
+      (connection) => connection.sessionId === sessionId,
+    );
+    const response = await chatApi.stopSession(sessionId);
+    if (response.data?.status !== "ok") {
+      throw new Error(response.data?.message || "Failed to stop session.");
+    }
+    for (const connection of pending) {
+      const { messageId, botRecord, abort, ws } = connection;
+      if (botRecord) {
+        processStreamPayload(botRecord, { type: "end" }, undefined, connection);
+      }
+      if (activeConnections[messageId] !== connection) continue;
+      delete activeConnections[messageId];
+      abort?.abort();
+      if (ws && !getWebSocketConnections(sessionId, ws).length) {
+        if (chatWebSockets[sessionId] === ws) delete chatWebSockets[sessionId];
+        ws.onmessage = null;
+        closeTrackedWebSocket(ws);
+      }
+    }
   }
 
   function cleanupConnections() {
@@ -1139,8 +1161,10 @@ export function useMessages(options: UseMessagesOptions) {
 
       const connections = getWebSocketConnections(sessionId, ws);
       for (const connection of connections) {
+        const wasCompleted = connection.completed;
+        connection.completed = true;
         if (
-          !connection.completed &&
+          !wasCompleted &&
           !connection.errorShown &&
           !closingChatWebSockets.has(ws) &&
           connection.botRecord
@@ -1300,6 +1324,7 @@ export function useMessages(options: UseMessagesOptions) {
     userRecord?: ChatRecord,
     connection?: ActiveConnection,
   ) {
+    if (connection?.completed) return;
     const normalized =
       payload?.ct === "chat"
         ? { ...payload, type: payload.type || payload.t }

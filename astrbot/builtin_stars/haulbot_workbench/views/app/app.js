@@ -230,7 +230,7 @@ function render(html, data, theme) {
   // No network or local endpoints from the page itself; data comes from the host.
   const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:">`;
   const base = `<style>
-    html:root, html:root body { background-color: var(--astrbot-color-background) !important; color: var(--astrbot-color-text) !important; }
+    html:root, html:root body { background-color: transparent !important; color: var(--astrbot-color-text) !important; }
     :where(input, select, textarea, option) { background-color: var(--astrbot-color-surface); color: var(--astrbot-color-text); border-color: var(--astrbot-color-border); }
     :root :is(button, input[type=submit], input[type=button]):not(:disabled) { background-color: var(--astrbot-color-primary); color: var(--astrbot-color-on-primary); }
     ::placeholder { color: var(--astrbot-color-text-secondary); }

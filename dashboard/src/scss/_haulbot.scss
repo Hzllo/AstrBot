@@ -103,6 +103,12 @@
     padding: 0;
   }
 
+  .custom-workbench-page__frame {
+    background: transparent;
+    border-radius: var(--astrbot-radius-card);
+    overflow: hidden;
+  }
+
   .custom-workbench-page > .v-list > .v-list-item {
     margin-bottom: 12px;
     padding: 16px 20px;
