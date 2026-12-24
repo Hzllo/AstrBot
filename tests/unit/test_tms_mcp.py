@@ -858,8 +858,9 @@ async def test_session_resume_preserves_original_deadline_and_tools(
 ):
     service, claims = await restart(auth, runtime)
     assert runtime.manager.status()["state"] == "signed_out"
-    await service.account_info({**claims, "sid": "previous-session"})
-    assert runtime.manager._connect_task is None
+    assert (
+        await service.account_info({**claims, "sid": "previous-session"})
+    ).status_code == 401
     future = time.time() + 1200
     monkeypatch.setattr(
         auth_service,
@@ -871,7 +872,6 @@ async def test_session_resume_preserves_original_deadline_and_tools(
     )
     assert first.data == second.data
     assert "_mcp_resume" not in str(first.data) and TOKEN not in str(first.data)
-    assert await runtime.manager.ensure_ready()
     assert runtime.manager.status()["tools"] == ["read_order", "write_order"]
     assert len(runtime.connections) == 1 and len(auth.requests) == 4
     assert runtime.connections[0][1]["headers"] == {"Authorization": f"Bearer {TOKEN}"}

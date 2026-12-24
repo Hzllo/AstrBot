@@ -864,6 +864,8 @@ class AuthService:
             self._activate(
                 TmsSession(sid, user, key, secret, expires), {}, time.monotonic()
             )
+            if self.tms_mcp is not None:
+                await self.tms_mcp.ensure_ready()
             return True
 
     async def _refresh(self, session: TmsSession, target: str) -> dict:
