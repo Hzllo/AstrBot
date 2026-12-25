@@ -572,6 +572,14 @@
             "hint": "开启后，get_msg/get_forward_msg 全部尝试失败时输出 warning 日志。"
           }
         },
+        "approval_time_limited": {
+          "description": "操作审批限时",
+          "hint": "关闭时不限时。停止任务、退出登录、修改会话权限或重启后，待审批操作仍会失效。仅对新申请生效。"
+        },
+        "approval_timeout_minutes": {
+          "description": "审批等待时间（分钟）",
+          "hint": "输入正整数。超时后不会执行，普通消息和今日提醒不受影响。"
+        },
         "streaming_response": {
           "description": "流式输出",
           "hint": "在受支持的聊天平台中以打字机的形式输出响应。"

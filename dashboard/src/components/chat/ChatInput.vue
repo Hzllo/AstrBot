@@ -286,6 +286,7 @@
               )
             }}</v-tooltip>
           </v-btn>
+          <SessionPermissionMenu v-if="showSessionPermission && !recordingMode" />
         </div>
         <AudioWaveform
           v-if="recordingMode"
@@ -454,6 +455,7 @@ import { commandApi } from "@/api/v1";
 import type { CommandItem } from "@/components/extension/componentPanel/types";
 import ConfigSelector from "./ConfigSelector.vue";
 import ProviderModelMenu from "./ProviderModelMenu.vue";
+import SessionPermissionMenu from "./SessionPermissionMenu.vue";
 import StyledMenu from "@/components/shared/StyledMenu.vue";
 import CommandSuggestion from "./CommandSuggestion.vue";
 import { attachmentPresentation } from "./attachmentPresentation";
@@ -505,6 +507,7 @@ interface Props {
   replyTo?: ReplyInfo | null;
   sendShortcut?: "enter" | "shift_enter";
   showProviderSelector?: boolean;
+  showSessionPermission?: boolean;
   tokenUsage?: TokenUsageInfo | null;
   placeholder?: string;
 }
@@ -1215,7 +1218,7 @@ defineExpose({
   flex: 0 0 auto !important;
   justify-content: center !important;
   gap: 0 !important;
-  min-width: auto !important;
+  min-width: 0;
   margin-top: 0 !important;
   overflow: visible !important;
 }

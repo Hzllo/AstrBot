@@ -22,6 +22,18 @@ const MainRoutes = {
   component: () => import('@/layouts/full/FullLayout.vue'),
   children: [
     {
+      name: 'Inbox',
+      path: '/inbox',
+      component: () => import('@/views/AttentionPage.vue'),
+      props: { tab: 'inbox' },
+    },
+    {
+      name: 'TodayReminders',
+      path: '/today-reminders',
+      component: () => import('@/views/AttentionPage.vue'),
+      props: { tab: 'reminders' },
+    },
+    {
       name: 'CustomWorkbench',
       path: '/custom-workbench/:appId?',
       component: () => import('@/views/CustomWorkbenchPage.vue'),

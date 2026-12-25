@@ -362,6 +362,7 @@ test("deep-linked session metadata restores title and selection without fetching
     paginationBySession: {},
     loadedSessions: {},
     attachThreads() {},
+    isSessionRunning: () => false,
     resolveRecordMedia: async () => {},
     normalizeSessionProject: (project) => project || null,
     chatApi: {
@@ -371,7 +372,14 @@ test("deep-linked session metadata restores title and selection without fetching
     },
   });
   vm.runInContext(ts.transpile(definitions.join("\n")), context);
-  await context.loadSessionMessages("90");
+  const initial = context.loadSessionMessages("90");
+  assert.equal(context.loadingMessagesState.value, true);
+  await Promise.all([initial, context.loadSessionMessages("90", true, false, true)]);
+  assert.equal(
+    context.loadingMessagesState.value,
+    false,
+    "a background inbox refresh superseding the initial load must clear the spinner",
+  );
   assert.equal(
     vm.runInContext("currentSession.value.display_name", context),
     "Older session",

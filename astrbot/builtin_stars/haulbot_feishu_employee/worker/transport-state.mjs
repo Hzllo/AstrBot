@@ -9,7 +9,9 @@ export class TransportState {
       CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,payload TEXT NOT NULL,status TEXT NOT NULL,error TEXT NOT NULL DEFAULT '');
       CREATE TABLE IF NOT EXISTS outbound(key TEXT PRIMARY KEY,payload TEXT NOT NULL,status TEXT NOT NULL,message_id TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0);
-      UPDATE inbox SET status='uncertain',error='Worker stopped before host completion; Agent was not replayed' WHERE status='dispatched';`);
+      UPDATE outbound SET status='uncertain' WHERE status='sending' OR (status='pending' AND attempts=0);
+      UPDATE inbox SET status='uncertain',error='Worker stopped before host completion; Agent was not replayed' WHERE status='dispatched'
+        OR (status='awaiting_delivery' AND id IN (SELECT json_extract(payload,'$.inbound_id') FROM outbound WHERE status='uncertain'));`);
   }
   get(key, fallback = null) {
     const row = this.db
@@ -60,7 +62,7 @@ export class TransportState {
       this.set("route_activations", activations);
       for (const row of this.db
         .prepare(
-          "SELECT id,payload FROM inbox WHERE status IN ('pending','dispatched','awaiting_delivery')",
+          "SELECT id,payload FROM inbox WHERE status IN ('pending','dispatched','awaiting_delivery','pending_reply')",
         )
         .all()) {
         if (!isActive(JSON.parse(row.payload))) this.mark(row.id, "cancelled");
@@ -94,10 +96,22 @@ export class TransportState {
         .run(id);
     const waiting = this.db
       .prepare(
-        "SELECT 1 FROM outbound WHERE json_extract(payload,'$.inbound_id')=? AND status='pending'",
+        "SELECT 1 FROM outbound WHERE json_extract(payload,'$.inbound_id')=? AND status IN ('pending','sending')",
       )
       .get(id);
     this.mark(id, waiting ? "awaiting_delivery" : outcome, error);
+  }
+  manualReply(message) {
+    // An explicit quote wins. Unquoted group chatter cannot identify a question.
+    const rows = this.db.prepare(
+      "SELECT id,payload FROM inbox WHERE status IN ('dispatched','pending_reply','awaiting_delivery') AND json_extract(payload,'$.chat_id')=?",
+    ).all(message.chat_id).filter(({ id, payload }) => {
+      if (message.parent_id) return id === message.parent_id;
+      const source = JSON.parse(payload);
+      return (message.chat_type === "p2p" || message.thread_id) &&
+        source.thread_id === message.thread_id && Number(source.create_time) <= Number(message.create_time);
+    });
+    if (rows.length === 1) this.mark(rows[0].id, "answered");
   }
   inbound(id) {
     const row = this.db.prepare("SELECT payload FROM inbox WHERE id=?").get(id);
@@ -129,9 +143,12 @@ export class TransportState {
   dueSends() {
     return this.db
       .prepare(
-        "SELECT * FROM outbound WHERE status='pending' AND next_at<=? ORDER BY created",
+        "SELECT * FROM outbound WHERE status='pending' AND json_extract(payload,'$.tool') IS NULL AND next_at<=? ORDER BY created",
       )
       .all(Date.now());
+  }
+  sending(key) {
+    return this.db.prepare("UPDATE outbound SET status='sending' WHERE key=? AND status='pending'").run(key).changes === 1;
   }
   sent(key, id) {
     this.db
@@ -144,7 +161,7 @@ export class TransportState {
       inboundId &&
       !this.db
         .prepare(
-          "SELECT 1 FROM outbound WHERE json_extract(payload,'$.inbound_id')=? AND status='pending'",
+          "SELECT 1 FROM outbound WHERE json_extract(payload,'$.inbound_id')=? AND status IN ('pending','sending')",
         )
         .get(inboundId)
     )
@@ -158,7 +175,7 @@ export class TransportState {
     return Boolean(
       this.db
         .prepare(
-          "SELECT 1 FROM outbound WHERE status='pending' AND json_extract(payload,'$.chat_id')=? AND json_extract(payload,'$.thread_id')=?",
+          "SELECT 1 FROM outbound WHERE status IN ('pending','sending') AND json_extract(payload,'$.chat_id')=? AND json_extract(payload,'$.thread_id')=?",
         )
         .get(chatId, threadId),
     );
@@ -166,7 +183,7 @@ export class TransportState {
   sendFailed(key) {
     const row = this.outbound(key);
     this.db
-      .prepare("UPDATE outbound SET attempts=attempts+1,next_at=? WHERE key=?")
+      .prepare("UPDATE outbound SET status='pending',attempts=attempts+1,next_at=? WHERE key=?")
       .run(
         Date.now() + Math.min(60000, 1000 * 2 ** Math.min(row.attempts, 6)),
         key,

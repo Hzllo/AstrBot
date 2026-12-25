@@ -49,7 +49,7 @@ flowchart LR
 
 Python 插件属于 Core 的 `astrbot/builtin_stars/haulbot_feishu_employee/`，注册独立平台类型 `feishu_employee`。Node 进程只负责飞书授权、消息收发与传输状态；人格、模型调用、知识库、Agent 工具与会话历史统一由 HaulBot 管理。
 
-插件统一管理一个员工账号、Node 进程、CLI profile、轮询游标和 SQLite 数据库，通过标准输入输出交换 JSON 行；日志走 stderr。每个逻辑机器人只保存自己的名称、目标与 Agent 路由，入站按固定 `bot_id` 分发。不增加 HTTP 服务、额外监听端口或另一套管理界面。所有入站消息保持真实发送者身份，经 `Platform.commit_event()` 进入既有白名单、唤醒、限流、内容处理、Agent 和发送流程。
+插件统一管理一个员工账号、Node 进程、CLI profile、轮询游标和 SQLite 数据库，通过标准输入输出交换 JSON 行；日志走 stderr。每个逻辑机器人保存自己的名称、目标、回复选项与 Agent 路由，入站按固定 `bot_id` 分发。不增加 HTTP 服务、额外监听端口或另一套管理界面。所有入站消息保持真实发送者身份，经 `Platform.commit_event()` 进入既有白名单、唤醒、限流、内容处理、Agent 和发送流程。
 
 此路线保留原 JavaScript 业务算法，避免将轮询、持久化与 CLI 进程逻辑整体翻译为 Python。Node 和官方飞书 CLI 随安装包内置，用户无需另装 Node、npm、CLI 或 Codex。
 
@@ -118,13 +118,15 @@ HaulBot 已支持插件动态注册平台模板、显示名与字段 schema。�
 - 搜索返回的是发现结果，不能把高亮片段当完整正文；按需要读取真实正文和附件。分页与结果不完整提示应处理完后再推进游标。
 - 30 秒是轮询检查间隔。飞书搜索索引、网络、排队和模型生成另有耗时，官方未承诺 30 秒必达。
 - 恢复已有游标时，成功读完且仍落后于本次检查时间的历史窗口会立即继续；追上后才等待正常检查间隔。窗口继续按时间顺序推进，不丢弃已启用范围内的历史，不跳过分页或降低失败退避与 24 小时缺口门禁。
-- 默认采用普通员工消息发送；流式模型输出可在适配器中收集成最终回复，不依赖 bot 流式卡片能力。
+- 每个机器人通过 `reply_mode` 选择 `smart`（默认）、`off`、`auto`。智能规则存放在现有偏好表中，以登录人、机器人、租户、员工与群或联系人隔离。聊天中设置或删除规则需要核验本人明确要求。匹配模型只返回规则标识与原文依据，动作由宿主读取。歧义或冲突交给本人。
+- 仅成功完成的正文可成为回复。未确认的草稿以普通 `task` 进入消息中心，私有投递信息绑定原消息。Worker 记录 `pending_reply`，通过 `reply.states` 核对人工回复和接管，通过 `reply.decide` 校验账号、原群、话题、机器人和状态。明确拒绝、已答或状态未知的请求不能再次外发。
+- 本机会话的说明、工具输出和回执保留在本机。外部来信的上下文只选取本会话已标记的来信和确认发出的回复。用户主动要求外发时，发送工具单独核对当前指令和最少正文，图片和文件先在本地校验后再交给 CLI，禁止上传失败时发送 URL。
 
 ### 必须补齐的处理完成回执
 
 原代码等待消息处理结束后才标记入站完成；HaulBot 当前 `commit_event()` 只入队。直接移植时不能把“已入队”当作“已处理并发送”。需补一个小型的可选宿主回执，覆盖正常完成、被过滤、失败、取消和无可用调度器；不改变未请求回执的平台行为。
 
-发送成功确认与 Agent 处理完成分别关联到原始消息。已有生成结果但发送失败时，只重试该结果，不重新执行 Agent/工具。保留稳定发送幂等键；飞书相同 uuid 的去重窗口为一小时，不宣称跨重启和所有崩溃窗口的严格 exactly-once。
+发送成功确认与 Agent 处理完成分别关联到原始消息。发送成功要求员工身份和有效的消息 ID。仅明确限流拒绝的自动文本可在幂等窗口内用原键重试。未确认结果须人工核实，不重新执行 Agent 或工具。飞书相同 uuid 的去重窗口为一小时。
 
 来源：[现有事件总线](https://github.com/Hzllo/AstrBot/blob/0e54b7e45d98f4421c6a458735b0406ce6bbe2ce/astrbot/core/event_bus.py#L60)、[内部 Agent 入口](https://github.com/Hzllo/AstrBot/blob/0e54b7e45d98f4421c6a458735b0406ce6bbe2ce/astrbot/core/pipeline/process_stage/method/agent_sub_stages/internal.py#L133)、[发送 uuid](https://open.feishu.cn/document/server-docs/im-v1/message/create.md)。
 

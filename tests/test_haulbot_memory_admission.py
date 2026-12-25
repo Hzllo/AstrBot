@@ -61,6 +61,10 @@ async def admission_host(tmp_path, monkeypatch, database, request):
     context.get_current_chat_provider_id = AsyncMock(return_value="offline")
     context.provider_manager = SimpleNamespace(llm_tools=tools)
     context.conversation_manager = ConversationManager(database)
+    context.conversations = context.conversation_manager
+    context.attention = SimpleNamespace(current_login=lambda: SimpleNamespace(
+        owner="owner", current=lambda: True,
+    ))
     context.persona_manager = SimpleNamespace(
         resolve_selected_persona=AsyncMock(return_value=(None, None, False))
     )
@@ -126,6 +130,7 @@ async def admission_host(tmp_path, monkeypatch, database, request):
     adapter = FeishuEmployeeAdapter(
         {
             "id": "employee",
+            "reply_mode": "auto",
             "group_targets": [{"id": "oc_chat", "name": "Group"}],
             "private_targets": [{"id": "ou_peer", "name": "Peer"}],
         },
@@ -135,6 +140,10 @@ async def admission_host(tmp_path, monkeypatch, database, request):
     connection.employee_status = {
         "account": {"open_id": "self", "tenant_key": "tenant"}
     }
+
+    connection.worker = SimpleNamespace(
+        request=AsyncMock(return_value={"identity":"user","message_id":"om_verified"})
+    )
 
     def event(kind="group", **changes):
         if kind == "webchat":
@@ -156,7 +165,7 @@ async def admission_host(tmp_path, monkeypatch, database, request):
             "message_id": "incoming",
             "chat_id": "oc_chat" if kind == "group" else "oc_private",
             "chat_type": "group" if kind == "group" else "p2p",
-            "peer_id": "ou_peer",
+            "peer_id": "ou_peer" if kind == "private" else "",
             "message_type": "text",
             "content": json.dumps({"text": "Fixture preference"}),
             "sender_id": "ou_peer",
@@ -172,6 +181,8 @@ async def admission_host(tmp_path, monkeypatch, database, request):
             await gate.process(source)
             if source.is_stopped():
                 return None
+        if source.get_extra("defer_reply"):
+            assert await source.prepare_reply(context)
         input = await prepare_agent_input(context, source, streaming=False)
         if input is None:
             return None
@@ -180,6 +191,12 @@ async def admission_host(tmp_path, monkeypatch, database, request):
             input, admit=partial(admit_agent_input, context, input)
         )
         result = await asyncio.wait_for(turn.result(), 10)
+        if source.get_extra("defer_reply"):
+            # Only confirmed output should enter long-term memory.
+            await memory._deliver(memory._identity)
+            memory.add_messages.assert_not_awaited()
+            source.set_extra("final_reply", result.text)
+            assert await source.finish_reply() == "completed"
         await memory._deliver(memory._identity)
         return result
 
@@ -218,6 +235,7 @@ async def test_authorized_native_turn_recalls_and_captures_memory(admission_host
         ("group", {"tenant_key": "another-tenant"}),
         ("group", {"self_id": "another-account"}),
         ("group", {"bot_id": "another-bot"}),
+        ("group", {"mentions": []}),
         ("group", {"chat_id": "oc_outside"}),
         ("private", {"peer_id": "ou_outside"}),
     ],
@@ -236,13 +254,13 @@ async def test_transport_rejects_untrusted_sources_before_memory(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "rejection", ["whitelist", "blacklist", "asleep", "provider_disabled"]
+    "rejection", ["whitelist", "blacklist", "provider_disabled"]
 )
 async def test_existing_pipeline_rejections_never_reach_memory(
     admission_host, rejection
 ):
     host = admission_host
-    source = host.event(mentions=[] if rejection == "asleep" else [{"id": "self"}])
+    source = host.event()
     if rejection == "whitelist":
         host.gates[1].whitelist = {"another:GroupMessage:session"}
     elif rejection == "blacklist":

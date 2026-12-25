@@ -551,6 +551,14 @@
             "hint": "When enabled, log warnings when all get_msg/get_forward_msg attempts fail."
           }
         },
+        "approval_time_limited": {
+          "description": "Limit approval time",
+          "hint": "When off, approvals have no time limit. Stopping a task, signing out, changing chat permissions or restarting still invalidates them. Applies to new requests."
+        },
+        "approval_timeout_minutes": {
+          "description": "Approval time (minutes)",
+          "hint": "Enter a positive whole number. Expired actions will not run. Messages and reminders are unaffected."
+        },
         "streaming_response": {
           "description": "Streaming Output",
           "hint": "Display responses with a typewriter effect on supported chat platforms."

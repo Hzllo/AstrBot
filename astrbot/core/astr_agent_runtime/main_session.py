@@ -117,7 +117,11 @@ class MainAgentSession(NativeAgentSession):
                 event.set_extra("_default_event_prompt", False)
         # Explicit unbound SDK/plugin contexts keep their established semantics.
         # Ordinary turns always reload this session's history after execution admission.
-        if not explicit or req.conversation is not None:
+        if event.get_extra("defer_reply") is True:
+            # Only the adapter can commit a reply, after the transport confirms it.
+            req.conversation = None
+            req.contexts = event.reply_history(snapshot.entries)
+        elif not explicit or req.conversation is not None:
             req.conversation = manager.to_legacy_conversation(conversation)
             req.contexts = []
             outstanding = {}

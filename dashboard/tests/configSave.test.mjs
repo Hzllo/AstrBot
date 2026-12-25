@@ -56,6 +56,20 @@ for (const system of [false, true]) {
   });
 }
 
+test('disabling approval limits keeps the saved duration instead of a hidden draft', async () => {
+  const { app, requests } = setup();
+  app.originalConfigData.provider_settings = { approval_time_limited: true, approval_timeout_minutes: 45 };
+  app.config_data.provider_settings = { approval_time_limited: false, approval_timeout_minutes: 1.5 };
+  const saving = app.updateConfig();
+  await flush();
+  const settings = requests[0].args[1].provider_settings;
+  assert.equal(settings.approval_time_limited, false);
+  assert.equal(settings.approval_timeout_minutes, 45);
+  requests[0].resolve(ok());
+  assert.equal((await saving).success, true);
+  assert.equal(app.config_data.provider_settings.approval_timeout_minutes, 45);
+});
+
 test('save button binds loading and disabled to the shared request state', () => {
   assert.match(descriptor.template.content, /<v-btn[^>]*:loading="configSaving"[^>]*:disabled="configSaving"[^>]*@click="updateConfig"/);
 });

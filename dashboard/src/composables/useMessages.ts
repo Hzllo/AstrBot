@@ -449,8 +449,8 @@ export function useMessages(options: UseMessagesOptions) {
         error: String((error as Error)?.message || error),
       };
     } finally {
+      // A background refresh can supersede the first visible load of this session.
       if (
-        showLoading &&
         sessionLoadEpochs[sessionId] === epoch &&
         loadingSessionId.value === sessionId
       ) {

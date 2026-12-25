@@ -1637,7 +1637,13 @@ class ChatService:
             )
 
         bot_umo = await self.resolve_bot_session_umo(webchat_conv_id)
-        relay_umo = bot_umo
+        # A local employee conversation can share history, never its final answer.
+        employee_chat = bot_umo is not None and any(
+            bot["id"] == bot_umo.partition(":")[0]
+            and bot.get("type") == "feishu_employee"
+            for bot in self._bot_configs()
+        )
+        relay_umo = None if employee_chat else bot_umo
         if bot_umo is not None and not chatui_origin:
             raise ChatServiceError(BOT_SESSION_LOCAL_ONLY)
         if bot_umo is not None:
@@ -1783,6 +1789,7 @@ class ChatService:
                         "_chatui_origin": chatui_origin,
                         "_feishu_turn": feishu_turn,
                         "_bot_umo": bot_umo,
+                        "_employee_chat": employee_chat,
                     },
                 ),
             )

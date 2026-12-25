@@ -6169,7 +6169,7 @@ async def test_chatui_origin_is_set_only_for_dashboard_login_sessions(
 async def test_personal_inbox_reminders_and_session_permission_api(
     asgi_app, asgi_client, database, monkeypatch
 ):
-    from astrbot.core.attention import ActionScope, Attention
+    from astrbot.core.attention import ActionRevised, ActionScope, Attention
     from astrbot.dashboard.services.chat_service import build_webchat_unified_msg_origin
 
     services = asgi_app.state.services
@@ -6202,7 +6202,11 @@ async def test_personal_inbox_reminders_and_session_permission_api(
     )
     await attention.add_reminder(scope, "记得吃饭", "今日记得吃饭", "event")
     question = await attention.report(
-        scope, title="联系司机", content="哪个时间？", status="needs_you"
+        scope,
+        title="联系司机",
+        content="哪个时间？",
+        status="needs_you",
+        suggestions=["上午", "下午"],
     )
     base = "/api/v1"
     created = await asgi_client.get(
@@ -6258,6 +6262,7 @@ async def test_personal_inbox_reminders_and_session_permission_api(
     assert not (await asgi_client.get(path, headers=headers)).json()["data"]
     (item,) = (await asgi_client.get(inbox, headers=headers)).json()["data"]
     assert item["id"] == question.id and item["status"] == "needs_you"
+    assert item["suggestions"] == ["上午", "下午"]
     assert not {"owner", "umo", "request_key"}.intersection(item)
     assert (
         await asgi_client.post(
@@ -6282,9 +6287,49 @@ async def test_personal_inbox_reminders_and_session_permission_api(
     wake.assert_awaited_once()
     assert wake.await_args.kwargs["source"] == "inbox"
     assert wake.await_args.kwargs["umo"] == scope.umo
-    assert (await asgi_client.get(inbox, headers=headers)).json()["data"][0][
-        "status"
-    ] == "working"
+    (answered,) = (await asgi_client.get(inbox, headers=headers)).json()["data"]
+    assert answered["status"] == "working" and answered["suggestions"] == []
+
+    # A tool already waiting in this turn consumes the new instruction itself.
+    current = ActionScope(owner, scope.umo, session.session_id, attention.login)
+    waiting = asyncio.create_task(
+        attention.authorize(
+            current,
+            name="lookup",
+            label="查询运单",
+            preview="{}",
+            key="call",
+            in_tool=True,
+        )
+    )
+    async with asyncio.timeout(3):
+        while not (
+            approval := next(
+                (i for i in await attention.store.inbox(owner) if i.kind == "approval"),
+                None,
+            )
+        ):
+            await asyncio.sleep(0.01)
+    (visible, _) = (await asgi_client.get(inbox, headers=headers)).json()["data"]
+    assert visible["operation_label"] == "查询运单" and visible["suggestions"] == []
+    url = f"{inbox}/{approval.id}/decision"
+    for invalid in ({**answer, "action": "approve"}, {**answer, "answer": "   "}):
+        assert (
+            await asgi_client.post(url, json=invalid, headers=headers)
+        ).status_code in (400, 422)
+    assert not waiting.done()
+    change = {**answer, "answer": "  只查询洛杉矶仓库  "}
+    assert (
+        await asgi_client.post(url, json=change, headers=headers)
+    ).status_code == 200
+    with pytest.raises(ActionRevised) as revised:
+        await waiting
+    assert revised.value.answer == "只查询洛杉矶仓库"
+    assert revised.value.answer not in str(revised.value)
+    assert (
+        await asgi_client.post(url, json=change, headers=headers)
+    ).status_code == 409
+    wake.assert_awaited_once()
 
 
 def test_attention_contract_has_only_personal_operations(asgi_app):

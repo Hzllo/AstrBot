@@ -352,6 +352,7 @@ class Main(star.Star):
         if (
             event.get_message_type() != MessageType.GROUP_MESSAGE
             or event.get_platform_name() == "webchat"
+            or event.get_extra("defer_reply") is True
         ):
             return
 

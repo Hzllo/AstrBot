@@ -14,6 +14,8 @@ if TYPE_CHECKING:
     from . import BaseDatabase
 
 OPEN = ("needs_you", "working", "waiting")
+# A restarted or restored process cannot resume an earlier tool invocation.
+INTERRUPTED_APPROVALS = {"needs_you": "expired", "working": "unknown"}
 
 
 class ItemConflict(ValueError):
@@ -96,7 +98,18 @@ class AttentionStore:
     async def recover(self) -> None:
         """A new process cannot resume the old process's live tool calls."""
         async with self.db.get_db() as session, session.begin():
-            for previous, status in (("needs_you", "expired"), ("working", "unknown")):
+            await session.execute(
+                update(InboxItem)
+                .where(
+                    InboxItem.kind == "task",
+                    col(InboxItem.request_key).is_not(None),
+                    InboxItem.status == "working",
+                )
+                .values(
+                    status="unknown", version=InboxItem.version + 1, updated=time.time()
+                )
+            )
+            for previous, status in INTERRUPTED_APPROVALS.items():
                 await session.execute(
                     update(InboxItem)
                     .where(InboxItem.kind == "approval", InboxItem.status == previous)

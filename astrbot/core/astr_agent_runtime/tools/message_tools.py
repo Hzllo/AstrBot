@@ -213,7 +213,10 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
         if not isinstance(messages, list) or not messages:
             return "error: messages parameter is empty or invalid."
 
-        current_session = context.context.event.unified_msg_origin
+        event = context.context.event
+        if event.get_extra("defer_reply") is True:
+            return "error: return one reply in your final answer. The host handles delivery."
+        current_session = event.unified_msg_origin
         session = kwargs.get("session") or current_session
         try:
             target_session = (
@@ -349,6 +352,15 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
                 "caller for delivery. It has not been sent. Do not submit it again."
             )
         try:
+            if event.get_extra("employee_chat"):
+                if str(target_session) != current_session:
+                    return "error: send only to the current employee conversation."
+                host = context.context.context
+                adapter = host.get_platform_inst(target_session.platform_id)
+                if not adapter or adapter.meta().name != "feishu_employee":
+                    return "error: the employee bot is not active."
+                receipt = await adapter.send_from_chat(host, event, message_chain)
+                return json.dumps(receipt, ensure_ascii=False)
             sent = await context.context.context.send_message(
                 target_session,
                 message_chain,

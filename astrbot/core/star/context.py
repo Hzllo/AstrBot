@@ -176,7 +176,7 @@ class Context:
         """AstrBot 数据库"""
         from astrbot.core.attention import Attention
 
-        self.attention = Attention(db, config)
+        self.attention = Attention(db, config, self.get_config)
         self.provider_manager = provider_manager
         """模型提供商管理器"""
         self.platform_manager = platform_manager

@@ -25,6 +25,7 @@ from astrbot import logger
 from astrbot.core.attention import ActionScope, Attention, fingerprint
 from astrbot.core.operation_approval import (
     guarded_operation,
+    operation_label,
     plugin_level,
     tool_preview,
 )
@@ -230,6 +231,7 @@ async def call_tool(
             attention,
             scope,
             name=name,
+            label=operation_label(tool),
             preview=summary,
             target=target,
             key=fingerprint(run_id, name, args),

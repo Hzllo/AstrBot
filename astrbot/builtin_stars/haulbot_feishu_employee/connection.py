@@ -21,6 +21,8 @@ from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 from .worker_client import WorkerClient, WorkerError
 
+REPLY_MODES = ("smart", "off", "auto")
+
 
 def bot_route(config: dict, *, require_targets: bool = True) -> dict:
     """Validate the transport targets owned by one logical bot.
@@ -46,7 +48,9 @@ def bot_route(config: dict, *, require_targets: bool = True) -> dict:
     name = config.get("name", "")
     if not isinstance(name, str):
         raise ValueError("Bot name must be a string.")
-    route = {"bot_id": bot_id}
+    if config.get("reply_mode", "smart") not in REPLY_MODES:
+        raise ValueError("Invalid employee reply mode.")
+    route = {"bot_id": bot_id, "reply_mode": config.get("reply_mode", "smart")}
     for key, pattern, output in (
         ("group_targets", r"oc_[\w-]+", "group_chat_ids"),
         ("private_targets", r"ou_[\w-]+", "private_user_ids"),
@@ -124,6 +128,7 @@ def normalize_bot_config(config: dict, saved_configs: list[dict]) -> dict:
         "id": route["bot_id"],
         "name": config.get("name", "").strip(),
         "enable": enabled,
+        "reply_mode": config.get("reply_mode", "smart"),
         **{
             key: [
                 {"id": target["id"], "name": target["name"].strip()}

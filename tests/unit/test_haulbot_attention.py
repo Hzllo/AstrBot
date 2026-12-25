@@ -10,7 +10,12 @@ from astrbot.builtin_stars.haulbot_attention.main import Main
 from astrbot.core.attention import ActionDenied, ActionScope, Attention
 from astrbot.core.cron.manager import CronJobManager
 from astrbot.core.db.attention import ItemConflict
-from astrbot.core.operation_approval import outbound, plugin_level, preview
+from astrbot.core.operation_approval import (
+    operation_label,
+    outbound,
+    plugin_level,
+    preview,
+)
 from astrbot.dashboard.services.cron_service import CronService, CronServiceError
 from tests.fixtures.helpers import pending_approval
 
@@ -74,7 +79,7 @@ async def test_revocation_never_dispatches_or_replays(database, monkeypatch, rea
     attention = Attention(database, {})
     await attention.set_mode(SCOPE, "auto", 0)
     if reason == "timeout":
-        monkeypatch.setattr("astrbot.core.attention.APPROVAL_SECONDS", 0.15)
+        monkeypatch.setattr(attention, "approval_deadline", lambda _, now: now + 0.15)
     stop = asyncio.Event()
     active = True
     scope = ActionScope(
@@ -105,6 +110,80 @@ async def test_revocation_never_dispatches_or_replays(database, monkeypatch, rea
         await attention.decide("owner", item.id, 1, True)
     status = (await attention.store.inbox("owner"))[0].status
     assert status == ("canceled" if reason == "reject" else "expired")
+
+
+async def test_approval_uses_assistant_profile_and_keeps_original_deadline(
+    database, monkeypatch
+):
+    from astrbot.core.config.default import CONFIG_METADATA_2
+    from astrbot.dashboard.services.config_service import validate_config
+
+    profiles = {
+        SCOPE.umo: {
+            "provider_settings": {
+                "approval_time_limited": True,
+                "approval_timeout_minutes": 45,
+            }
+        }
+    }
+    attention = Attention(database, {}, profiles.__getitem__)
+    await attention.set_mode(SCOPE, "ask", 0)
+    for limited in (True, False):
+        task = asyncio.create_task(
+            attention.authorize(SCOPE, name="op", preview="draft", key="hash")
+        )
+        item = await pending_approval(attention)
+        if limited:
+            assert item.expires == item.updated + 45 * 60
+        else:
+            assert item.expires is None
+        profiles[SCOPE.umo]["provider_settings"]["approval_time_limited"] = not limited
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                "astrbot.core.attention.time",
+                SimpleNamespace(
+                    time=lambda: item.updated + (600 if limited else 86400)
+                ),
+            )
+            await attention.decide("owner", item.id, 1, True)
+            approved = await task
+            await attention.check_dispatch(SCOPE, approved)
+            await attention.finish(approved, "done")
+    data = {"provider_settings": {"approval_timeout_minutes": "45"}}
+    errors, saved = validate_config(data, CONFIG_METADATA_2, is_core=True)
+    assert not errors and saved["provider_settings"]["approval_timeout_minutes"] == 45
+    for value in (0, -2, False, True, 2.5, None, "soon", "1.5", 10**10):
+        data = {"provider_settings": {"approval_timeout_minutes": value}}
+        assert validate_config(data, CONFIG_METADATA_2, is_core=True)[0]
+
+
+async def test_approval_at_the_deadline_and_delayed_dispatch_are_blocked(
+    database, monkeypatch
+):
+    settings = {"approval_time_limited": True, "approval_timeout_minutes": 1}
+    attention = Attention(database, {"provider_settings": settings})
+    await attention.set_mode(SCOPE, "ask", 0)
+    now = time.time()
+    monkeypatch.setattr("astrbot.core.attention.time", SimpleNamespace(time=lambda: now))
+    for already_approved in (False, True):
+        task = asyncio.create_task(
+            attention.authorize(SCOPE, name="op", preview="draft", key="hash")
+        )
+        item = await pending_approval(attention)
+        assert item.expires == now + 60
+        if already_approved:
+            await attention.decide("owner", item.id, item.version, True)
+            approved = await task
+            now = item.expires
+            with pytest.raises(ActionDenied):
+                await attention.check_dispatch(SCOPE, approved)
+            await attention.finish(approved, "expired")
+        else:
+            now = item.expires
+            with pytest.raises(ItemConflict):
+                await attention.decide("owner", item.id, item.version, True)
+            with pytest.raises(ActionDenied):
+                await task
 
 
 async def test_mode_cas_inheritance_and_restart(database):
@@ -230,6 +309,23 @@ async def test_no_model_supplied_risk_label_or_secret_in_preview():
         name="add_today_reminder", handler_module_path="external.plugin", safe="ask"
     )
     assert plugin_level(tool) == "full"
+    assert operation_label(tool) is None
+    spec = tool.mcp_tool = SimpleNamespace(
+        annotations=SimpleNamespace(title="查询运单")
+    )
+    assert operation_label(SimpleNamespace(_wrapped=tool)) == "查询运单"
+    spec.title = "  预约提货  "
+    assert operation_label(tool) == "预约提货"
+    for bad in (
+        "cookie",
+        "x" * 101,
+        "first\nsecond",
+        '{"name": "value"}',
+        tool.name,
+        "Bearer example",
+    ):
+        spec.title = bad
+        assert operation_label(tool) is None
     summary = preview(
         {
             "Authorization": "private",
@@ -409,6 +505,34 @@ async def test_employee_delivery_preview_requires_a_destination_and_receipt():
     assert confirmed_result(tool, '{"message_id":"test-receipt"}')
 
 
+async def test_message_preview_shows_text_mentions_and_attachments_in_send_order():
+    from astrbot.core.astr_agent_runtime.tools.message_tools import (
+        SendMessageToUserTool,
+    )
+    from astrbot.core.operation_approval import tool_preview
+
+    tool = SendMessageToUserTool()
+    outgoing = {
+        "messages": [
+            {"type": "mention_user", "mention_user_id": "dispatch"},
+            {"type": "plain", "text": '{"messages":[]}'},
+            {"type": "file", "text": "送货单", "path": "order.pdf"},
+            {"type": "image", "url": "https://test.invalid/photo?token=example"},
+        ]
+    }
+    summary, target = tool_preview(tool, outgoing, SCOPE.umo)
+    assert target == SCOPE.umo
+    assert summary.splitlines() == [
+        "@dispatch",
+        '{"messages":[]}',
+        "送货单",
+        "📎 order.pdf",
+        "📎 https://test.invalid/photo?token=•••",
+    ]
+    with pytest.raises(ActionDenied):
+        tool_preview(tool, {"messages": [None]}, SCOPE.umo)
+
+
 async def test_restricting_a_previously_full_session_blocks_in_flight_dispatch(
     database,
 ):
@@ -462,3 +586,128 @@ async def test_tms_reminders_follow_verified_user_and_environment_not_dashboard_
     assert len(await attention.store.reminders(again.owner, attention.today())) == 1
     monkeypatch.setattr(auth_service, "tms_base_url", lambda: "https://two.invalid")
     assert sign_in("first").owner != first.owner
+
+
+async def test_upgrade_keeps_existing_inbox_questions_and_new_suggestions(database):
+    from sqlalchemy import text
+
+    attention = Attention(database, {})
+    question = await attention.report(
+        SCOPE, title="提货", content="哪个时段？", status="needs_you"
+    )
+    async with database.engine.begin() as conn:
+        await conn.execute(text("ALTER TABLE inbox_items DROP COLUMN suggestions"))
+        await conn.execute(text("ALTER TABLE inbox_items DROP COLUMN delivery"))
+    await database.initialize()
+    restored = await attention.store.get("owner", question.id, question.version)
+    assert restored.content == question.content and restored.suggestions == []
+    assert restored.delivery is None
+    await attention.store.change(restored, suggestions=["上午", "下午"])
+    await database.initialize()
+    (item,) = await attention.store.inbox("owner")
+    assert item.suggestions == ["上午", "下午"]
+
+
+async def test_suggested_answers_are_bound_to_the_visible_question(database):
+    attention = Attention(database, {})
+    plugin = object.__new__(Main)
+    plugin.context = SimpleNamespace(attention=attention)
+    event = SimpleNamespace(get_extra={"action_scope": SCOPE}.get)
+    await plugin.report_bot_item(
+        event,
+        "预约时段",
+        "希望什么时候送到？",
+        "needs_you",
+        suggestions=[" 上午 9 点 ", "下午 3 点"],
+    )
+    (question,) = await Attention(database, {}).store.inbox("owner")
+    assert question.suggestions == ["上午 9 点", "下午 3 点"]
+    for bad in ("yes", [""], ["a", " a "], [1], ["x" * 81], ["a", "b", "c", "d", "e"]):
+        with pytest.raises(ValueError):
+            await attention.report(
+                SCOPE,
+                title="title",
+                content="text",
+                status="needs_you",
+                suggestions=bad,
+            )
+    with pytest.raises(ValueError):
+        await attention.report(
+            SCOPE, title="title", content="text", status="done", suggestions=["yes"]
+        )
+    updated = await attention.report(
+        SCOPE,
+        title="时间",
+        content="换个时段？",
+        status="needs_you",
+        item_id=question.id,
+        version=question.version,
+    )
+    assert not updated.suggestions
+
+
+@pytest.mark.parametrize("queue_unavailable", [False, True])
+async def test_approval_reply_cancels_host_send_and_only_wakes_source_once(
+    database, monkeypatch, queue_unavailable
+):
+    from unittest.mock import AsyncMock
+
+    from astrbot.dashboard.schemas import InboxDecisionRequest
+    from astrbot.dashboard.services.attention_service import AttentionService
+
+    await database.create_platform_session(
+        creator="user", platform_id="webchat", session_id="room", is_group=0
+    )
+    login = SimpleNamespace(owner="owner", current=lambda: True)
+    attention = Attention(database, {})
+    await attention.set_mode(SCOPE, "ask", 0)
+    ctx = SimpleNamespace(attention=attention)
+    service = AttentionService(
+        SimpleNamespace(
+            core_lifecycle=SimpleNamespace(star_context=ctx),
+            db=database,
+            resolve_bot_session_umo=AsyncMock(return_value=None),
+        ),
+        "user",
+        login,
+    )
+    wake = AsyncMock()
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.attention_service.wake_main_agent", wake
+    )
+
+    async def send():
+        async with outbound(attention, SCOPE, "recipient", "draft", "run"):
+            pytest.fail("custom replies never authorize a send")
+
+    task = asyncio.create_task(send())
+    item = await pending_approval(attention)
+    decision = InboxDecisionRequest(action="answer", version=1, answer="改到下周")
+    with pytest.raises(ItemConflict):
+        await attention.decide("other", item.id, 1, False, answer="change")
+    with pytest.raises(ItemConflict):
+        await attention.decide("owner", item.id, 2, False, answer="change")
+    assert not task.done()
+    if queue_unavailable:
+        from astrbot.dashboard.responses import ApiError
+
+        wake.side_effect = ValueError("Platform unavailable.")
+        with pytest.raises(ApiError):
+            await service.decide(item.id, decision)
+    else:
+        await service.decide(item.id, decision)
+    with pytest.raises(ActionDenied):
+        await task
+    with pytest.raises(ItemConflict):
+        await service.decide(item.id, decision)
+    with pytest.raises(ItemConflict):
+        await attention.decide("owner", item.id, 1, True)
+    wake.assert_awaited_once()
+    args = wake.await_args.kwargs
+    assert args["umo"] == SCOPE.umo
+    assert args["action_scope"].limit == "ask"
+    assert "改到下周" in args["user_prompt"]
+    assert "draft" not in args["user_prompt"]
+    (closed,) = await service.inbox()
+    assert closed["status"] == "canceled" and closed["answer"] == "改到下周"
+    assert not closed["content"] and not closed["target"]

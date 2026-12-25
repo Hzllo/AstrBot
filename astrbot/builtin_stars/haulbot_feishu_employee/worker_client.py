@@ -9,6 +9,15 @@ from collections.abc import Callable
 from pathlib import Path
 
 
+def confirmed_delivery(result: object) -> bool:
+    return (
+        isinstance(result, dict)
+        and result.get("identity") == "user"
+        and isinstance(result.get("message_id"), str)
+        and bool(result["message_id"].strip())
+    )
+
+
 class WorkerError(RuntimeError):
     """A worker operation failed without exposing CLI output or credentials."""
 

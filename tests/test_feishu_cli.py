@@ -613,7 +613,7 @@ async def test_authorize_route_ignores_page_scopes_and_passes_only_verified_owne
     monkeypatch, tmp_path
 ):
     service, claims = auth()
-    token = service.generate_jwt("fixture-owner", extra_claims={"auth_source": "tms"})
+    token = service.generate_jwt("fixture-owner", extra_claims={"auth_source": "tms", "tms_user_id": "A"})
     service._activate_feishu_session(token)
     scope = {
         "type": "http",

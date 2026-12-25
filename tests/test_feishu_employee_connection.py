@@ -110,6 +110,7 @@ def test_bot_routes_are_independent_of_names_and_config_mutation():
     config["group_targets"][0]["id"] = "oc_group2"
     assert route == {
         "bot_id": "A",
+        "reply_mode": "smart",
         "group_chat_ids": ["oc_group1"],
         "private_user_ids": [],
     }
@@ -123,6 +124,8 @@ def test_bot_routes_are_independent_of_names_and_config_mutation():
         {"id": "bot:other"},
         {"id": "bot\nother"},
         {"name": {}},
+        {"reply_mode": False},
+        {"reply_mode": "unknown"},
         {"group_targets": []},
         {"group_targets": "oc_group1"},
         {"group_targets": [{"id": "ou_person", "name": "Person"}]},
@@ -141,6 +144,7 @@ def test_invalid_enabled_routes_fail_closed(changes):
 def test_disabled_bot_can_keep_or_clear_selections():
     assert bot_route(bot_config("A", enable=False)) == {
         "bot_id": "A",
+        "reply_mode": "smart",
         "group_chat_ids": [],
         "private_user_ids": [],
     }
@@ -172,6 +176,14 @@ def test_config_validation_enforces_exclusive_enabled_ownership(target_key, targ
         is True
     )
     assert connection_module.normalize_bot_config(existing, [existing])["id"] == "A"
+
+
+def test_employee_reply_modes_belong_to_the_bot():
+    for mode in ("smart", "off", "auto"):
+        config = bot_config("A", group="oc_group1", reply_mode=mode)
+        other = bot_config("B", group="oc_group2", reply_mode="off")
+        assert connection_module.normalize_bot_config(config, [other])["reply_mode"] == mode
+        assert other["reply_mode"] == "off"
 
 
 def test_config_validation_bounds_total_enabled_bots():
@@ -443,7 +455,7 @@ async def test_canceling_a_keeps_shared_worker_and_b_pending_receipt_alive(
                     "self_id": "ou_employee",
                     "tenant_key": "test-tenant",
                     "content": json.dumps({"text": "hello"}),
-                    "mentions": [],
+                    "mentions": [{"id": "ou_employee"}],
                 },
             )
         events = [
@@ -762,6 +774,7 @@ async def test_preflight_returns_only_canonical_bot_config():
                 "id": "A",
                 "name": "Renamed bot",
                 "enable": True,
+                "reply_mode": "smart",
                 "group_targets": [{"id": "oc_group1", "name": "Operations"}],
                 "private_targets": [],
             }

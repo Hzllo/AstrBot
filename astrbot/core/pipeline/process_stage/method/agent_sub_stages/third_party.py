@@ -261,6 +261,12 @@ class ThirdPartyAgentSubStage(Stage):
 
         final_chain, is_runner_error = aggregator.finalize(runner.get_final_llm_resp())
         event.set_extra(THIRD_PARTY_RUNNER_ERROR_EXTRA_KEY, is_runner_error)
+        if event.get_extra("defer_reply") is True:
+            if not is_runner_error:
+                event.set_extra(
+                    "final_reply", MessageChain(final_chain).get_plain_text()
+                )
+            return
         result_content_type = (
             ResultContentType.AGENT_RUNNER_ERROR
             if is_runner_error
@@ -288,7 +294,8 @@ class ThirdPartyAgentSubStage(Stage):
 
         # make provider request
         req = ProviderRequest()
-        req.session_id = event.unified_msg_origin
+        deferred = event.get_extra("defer_reply") is True
+        req.session_id = ("inbound:" if deferred else "") + event.unified_msg_origin
         req.prompt = event.message_str
         prefix_text = event.message_str
         if event.get_platform_name() == "lark":
@@ -333,7 +340,7 @@ class ThirdPartyAgentSubStage(Stage):
 
         event_writer = None
         manager = self.ctx.plugin_manager.context.conversation_manager
-        if isinstance(manager, ConversationManager):
+        if not deferred and isinstance(manager, ConversationManager):
             cid = await manager.get_curr_conversation_id(event.unified_msg_origin)
             if not cid:
                 cid = await manager.new_conversation(
@@ -381,6 +388,8 @@ class ThirdPartyAgentSubStage(Stage):
             self.unsupported_streaming_strategy == "turn_off"
             and not event.platform_meta.support_streaming_message
         )
+        if event.get_extra("defer_reply") is True:
+            streaming_response = False
         streaming_used = streaming_response and not stream_to_general
 
         runner_closed = False

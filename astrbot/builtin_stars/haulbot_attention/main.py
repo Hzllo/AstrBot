@@ -52,9 +52,12 @@ class Main(star.Star):
         item_id: str = "",
         version: int = 0,
         follow_up: str = "",
+        suggestions: list[str] | None = None,
     ) -> str:
         """Report real delegated work to the owner's inbox, one item per decision or outcome.
-        Use needs_you for a concrete question that blocks work. Wait for the owner's answer.
+        Use needs_you for a concrete question that blocks work. Suggest brief, relevant replies
+        when real options exist. The owner can also type their own reply. Wait for the answer.
+        Describe the business decision in plain language. Keep tool names and JSON out of the card.
         Use working for progress, waiting for an external result, done only on evidence of
         completion, or canceled. Update the same item using the returned ID and version.
         Never use for simple reminders, greetings, credentials or tool authorization.
@@ -67,6 +70,7 @@ class Main(star.Star):
             item_id(string): Previous item ID when updating. Empty for new items.
             version(number): Latest returned version when updating, 0 when creating.
             follow_up(string): Optional future ISO timestamp with offset for waiting items.
+            suggestions(array[string]): Up to four distinct replies in the owner's language, each at most 80 characters. Only for needs_you. Do not include a custom reply option.
         """
         try:
             scope = _scope(event)
@@ -86,6 +90,7 @@ class Main(star.Star):
                 item_id=item_id,
                 version=version,
                 follow_up=when.timestamp() if when else None,
+                suggestions=suggestions,
             )
         except ItemConflict:
             return (

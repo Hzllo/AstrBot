@@ -2,6 +2,8 @@
   "memory": "長期メモリ",
   "welcome": "概要",
   "dashboard": "ダッシュボード",
+  "inbox": "メッセージセンター",
+  "reminders": "今日のリマインダー",
   "platforms": "マイアシスタント",
   "feishuEmployee": "Feishu に接続",
   "customWorkbench": "コックピット",

@@ -1468,6 +1468,82 @@ class TestBackupIntegration:
             await target.engine.dispose()
 
     @pytest.mark.asyncio
+    async def test_attention_restore_preserves_owner_data_without_replaying_actions(
+        self, tmp_path, monkeypatch
+    ):
+        from astrbot.core.attention import ActionScope, Attention
+        from astrbot.core.db.attention import ItemConflict
+
+        monkeypatch.setenv("ASTRBOT_ROOT", str(tmp_path))
+        source = SQLiteDatabase(str(tmp_path / "source.db"))
+        target = SQLiteDatabase(str(tmp_path / "target.db"))
+        scope = ActionScope("owner", "webchat:FriendMessage:room", "room")
+        try:
+            attention = Attention(source, {})
+            await attention.set_mode(scope, "ask", 0)
+            await attention.add_reminder(scope, "吃饭", "记得吃饭", "meal")
+            question = await attention.report(
+                scope,
+                title="提货",
+                content="哪个时段？",
+                status="needs_you",
+                suggestions=["上午", "下午"],
+            )
+            reply = po.InboxItem(
+                owner=scope.owner,
+                umo=scope.umo,
+                session_id=scope.session_id,
+                kind="task",
+                title="提货群",
+                content="明天能提货吗？",
+                status="needs_you",
+                updated=1,
+                request_key="reply",
+                delivery={"draft": "明天可以。", "source": "original"},
+            )
+            await attention.store.create(reply)
+            for status in ("needs_you", "working"):
+                await attention.store.create(
+                    po.InboxItem(
+                        owner=scope.owner,
+                        umo=scope.umo,
+                        session_id=scope.session_id,
+                        kind="approval",
+                        title="send_message",
+                        content="",
+                        status=status,
+                        updated=1,
+                        expires=100,
+                        request_key=status,
+                    )
+                )
+            archive = await AstrBotExporter(
+                source, config_path=str(tmp_path / "missing-config.json")
+            ).export_all(str(tmp_path / "backups"))
+            result = await AstrBotImporter(target).import_all(archive)
+            assert result.success, result.errors
+            restored = Attention(target, {})
+            assert await restored.store.permission("owner", scope.umo) == ("ask", 1)
+            (meal,) = await restored.store.reminders("owner", restored.today())
+            assert meal.title == "吃饭"
+            saved = await restored.store.get("owner", question.id, question.version)
+            assert saved.suggestions == ["上午", "下午"]
+            canceled = await restored.store.get("owner", reply.id, reply.version + 1)
+            assert canceled.status == "expired" and canceled.delivery == reply.delivery
+            approvals = [
+                i for i in await restored.store.inbox("owner") if i.kind == "approval"
+            ]
+            assert {i.status for i in approvals} == {"expired", "unknown"}
+            assert all(i.version == 2 for i in approvals)
+            for item in approvals:
+                with pytest.raises(ItemConflict):
+                    await restored.decide("owner", item.id, item.version, True)
+            assert not await restored.store.inbox("someone_else")
+        finally:
+            await source.engine.dispose()
+            await target.engine.dispose()
+
+    @pytest.mark.asyncio
     async def test_cron_jobs_roundtrip(self, tmp_path):
         """Preserve a scheduled task through backup export and import."""
         source = SQLiteDatabase(str(tmp_path / "source.db"))

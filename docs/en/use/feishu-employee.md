@@ -27,10 +27,28 @@ Natural direct messages from selected people and real employee mentions in selec
 
 Search recorded conversations by group name, contact name or conversation alias. The picker shows the bot name and whether the conversation is a group or private chat, without technical identifiers. Internal identifiers still bind the selected conversation accurately and do not change when a display name changes.
 
-Adding a target establishes a history baseline without replying to old messages or replaying old tasks under a new bot. After a restart, historical windows are processed consecutively without an idle interval between them. Once caught up, polling normally checks every 30 seconds; search indexing, network, queueing and model time still add latency. Text, images and files use ordinary employee messages; model streaming is collected before delivery. This plugin converts outgoing text to plain text, removing Markdown formatting while retaining links, code and message content. Original model output and other platforms' formatting remain unchanged. Bots, chats and threads keep separate context. Inspect history under **Data & Logs → Conversations**; it is not automatically added to or shared with the ChatUI sidebar.
+## Reply options
+
+Save **Reply options** separately for each bot. Keep HaulBot signed in and the employee account authorized.
+
+| Option | Behavior for incoming messages in scope |
+| --- | --- |
+| Smart (default) | Apply rules you set in local chat. Unclear, conflicting and unmatched cases appear in **Inbox → Needs you**. |
+| No replies | Keep incoming messages without generating a reply or an inbox request. You can still send manually. |
+| Automatic | Reply to the original conversation without asking you each time. Other tool actions still follow the chat’s permissions. |
+
+In the local conversation, try “From now on, reply automatically about opening hours in this group and ask me first about prices.” You can also ask to list, change or delete rules. A one-time send instruction creates no rule.
+
+Handle a pending message in Inbox or above the message box. Choose **Send suggestion**, **Edit reply** or **Don’t reply**. A choice applies once unless you select the option to remember it for identical text in that group or direct chat. Approval deadlines do not apply to these messages. A verified manual reply in Feishu closes the matching item on the next sync.
+
+## Sending messages
+
+In an existing Feishu chat, local answers stay in ChatUI. For example, asking for four pending waybills and an @everyone mention should send only the four numbers and the mention. Clarify the recipient, count and content when needed. Request images and files explicitly. Failed downloads and invalid attachments never fall back to sending their links.
+
+Adding a target establishes a history baseline without replying to old messages or replaying old tasks under a new bot. After a restart, historical windows are processed consecutively without an idle interval between them. Once caught up, polling normally checks every 30 seconds; search indexing, network, queueing and model time still add latency. Automatic replies contain only the final text. Bots, chats and threads keep separate context. Open recorded conversations under **Bots** in the chat sidebar.
 
 The Feishu employee system plugin cannot be disabled or deleted. A bot's switch controls only that bot's selected scope, keeps its selections, configuration and history, and does not revoke shared authorization or stop other bots. If the plugin fails to load, configuration editing is locked; repairing and reloading it restores only previously enabled bots.
 
 The bundled official CLI and operating system manage application and employee credentials; neither the UI nor bot configuration contains the App Secret. All employee bots share one private CLI configuration without adopting another program's Feishu setup. Once initialized, the application binding is fixed; reauthorization must retain the same employee and tenant. Removing one bot does not delete shared employee authorization or credentials belonging to other programs.
 
-Delivery uses persisted state and stable idempotency keys. A failed delivery retries saved output without rerunning the Agent or tools. Feishu's idempotency window and process crash boundaries prevent a universal exactly-once guarantee; inspect Feishu and conversation history before manually retrying an uncertain message.
+Delivery counts use Feishu confirmations. A batch stops at the first unconfirmed item. Only automatic text replies explicitly rejected for rate limiting can retry with the same idempotency key. Check Feishu before retrying an uncertain message.

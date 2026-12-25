@@ -82,6 +82,24 @@ def _employee_send(tool: FunctionTool) -> bool:
     )
 
 
+def operation_label(tool: FunctionTool) -> str | None:
+    """Use a tool's declared display title, never its prompt or the model's risk assessment."""
+    spec = getattr(getattr(tool, "_wrapped", tool), "mcp_tool", None)
+    title = getattr(spec, "title", None) or getattr(
+        getattr(spec, "annotations", None), "title", None
+    )
+    if not isinstance(title, str) or not 0 < len(title.strip()) <= 100:
+        return None
+    if (
+        any(char in title for char in "\r\n{}")
+        or _PRIVATE.search(title)
+        or _VALUE.search(title)
+        or title.strip() in {getattr(tool, "name", ""), getattr(spec, "name", "")}
+    ):
+        return None
+    return title.strip()
+
+
 def tool_preview(
     tool: FunctionTool, arguments: dict, umo: str
 ) -> tuple[str, str | None]:
@@ -94,19 +112,29 @@ def tool_preview(
         recipients = [
             str(arguments[k]) for k in ("chat_id", "user_id") if arguments.get(k)
         ]
+        if not recipients and umo.count("/") >= 3:
+            recipients.append(umo)
         if len(recipients) != 1 or not isinstance(arguments.get("text"), str):
             raise ActionDenied("A message requires exactly one recipient and text.")
-        return _VALUE.sub(r"\1•••", arguments["text"]), recipients[0]
+        mention = "@所有人 " if arguments.get("mention_all") is True else ""
+        return mention + _VALUE.sub(r"\1•••", arguments["text"]), recipients[0]
     if type(tool) is SendMessageToUserTool:
         target = str(arguments.get("session") or umo)
         messages = arguments.get("messages")
-        if isinstance(messages, list) and all(
-            isinstance(m, dict) and m.get("type") == "plain" for m in messages
-        ):
-            return _VALUE.sub(
-                r"\1•••", "\n".join(str(m.get("text", "")) for m in messages)
-            ), target
-        return preview(arguments), target
+        if not isinstance(messages, list) or not messages:
+            raise ActionDenied("A message requires content.")
+        lines = []
+        for part in messages:
+            kind = str(part.get("type", "")).lower() if isinstance(part, dict) else ""
+            if kind in ("plain", "file") and part.get("text"):
+                lines.append(str(part["text"]))
+            if kind == "mention_user":
+                lines.append("@" + str(part.get("mention_user_id", "")))
+            elif kind in ("image", "record", "video", "file"):
+                lines.append("📎 " + str(part.get("path") or part.get("url") or ""))
+            elif kind != "plain":
+                raise ActionDenied("Unsupported message component.")
+        return _VALUE.sub(r"\1•••", "\n".join(lines)), target
     return preview(arguments), None
 
 
@@ -256,6 +284,8 @@ async def authorize_tool(
         target=target,
         key=fingerprint(scope.umo, turn_id, call_id, tool.name, arguments),
         safe=level,
+        in_tool=True,
+        label=operation_label(tool),
     )
     return tool, approved, level
 
@@ -269,6 +299,7 @@ async def guarded_operation(
     preview: str,
     key: str,
     target: str | None = None,
+    label: str | None = None,
     safe: str = "full",
 ) -> AsyncIterator[None]:
     """Check one host operation and record its actual invocation outcome."""
@@ -281,6 +312,7 @@ async def guarded_operation(
         preview=preview,
         target=target,
         key=key,
+        label=label,
         safe=safe,
     )
     started = False

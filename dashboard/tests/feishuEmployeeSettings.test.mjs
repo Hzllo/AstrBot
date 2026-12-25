@@ -44,9 +44,22 @@ const bot = (extra = {}) => ({
   id: "immutable-id",
   name: "Bot A",
   enable: false,
+  reply_mode: "smart",
   group_targets: [],
   private_targets: [],
   ...extra,
+});
+
+test("editing scope and enabling a bot keep its own reply option", () => {
+  const app = session({ model: bot({ reply_mode: undefined }) });
+  app.update("enable", true);
+  assert.equal(app.props.modelValue.reply_mode, "smart");
+  for (const mode of ["off", "auto", "smart"]) {
+    app.update("reply_mode", mode);
+    app.updateTargets("group", []);
+    assert.equal(app.props.modelValue.reply_mode, mode);
+  }
+  app.unmount();
 });
 
 test("connection navigation confirms only dirty forms, cancels without changes and never saves a bot", async () => {

@@ -835,6 +835,8 @@ class InboxItem(SQLModel, table=True):
     version: int = 1
     updated: float
     answer: str | None = None
+    suggestions: list[str] = Field(default_factory=list, sa_type=JSON)
+    delivery: dict | None = Field(default=None, sa_type=JSON)
     follow_up: float | None = None
     mode_limit: str = "full"
     policy_revision: int | None = None

@@ -177,6 +177,19 @@ class SQLiteDatabase(BaseDatabase):
             await self._ensure_persona_columns(conn)
             await self._ensure_platform_message_history_event_columns(conn)
             await self._ensure_chatui_project_workspace_columns(conn)
+            # The Build 2 test installer already stores inbox questions without choices.
+            inbox_columns = await conn.execute(text("PRAGMA table_info(inbox_items)"))
+            inbox_fields = {column[1] for column in inbox_columns}
+            if "delivery" not in inbox_fields:
+                await conn.execute(
+                    text("ALTER TABLE inbox_items ADD COLUMN delivery JSON")
+                )
+            if "suggestions" not in inbox_fields:
+                await conn.execute(
+                    text(
+                        "ALTER TABLE inbox_items ADD COLUMN suggestions JSON NOT NULL DEFAULT '[]'"
+                    )
+                )
             # The table-level unique constraint already provides an index for UMO
             # lookups. Older schemas also created this redundant explicit index.
             await conn.execute(text("DROP INDEX IF EXISTS ix_umo_aliases_umo"))

@@ -6,6 +6,7 @@ import vm from "node:vm";
 import * as pinia from "pinia";
 import ts from "typescript";
 import * as vue from "vue";
+import { renderUi, vueSetup } from "./helpers/vueSetup.mjs";
 
 function load(file, api, login = { id: "owner" }, storage = new Map()) {
   const source = readFileSync(new URL("../src/" + file + ".ts", import.meta.url), "utf8");
@@ -16,7 +17,7 @@ function load(file, api, login = { id: "owner" }, storage = new Map()) {
   const modules = {
     pinia, vue, "@/api/v1": { attentionApi: api, chatApi: api },
     "@/api/http": { getAuthSession: () => login.id },
-    "vue-router": { useRouter: () => ({ push: api.push }) },
+    "vue-router": { useRoute: () => api.route ?? {}, useRouter: () => ({ push: api.push }) },
     "@/utils/chatConfigBinding": { getStoredSelectedChatConfigId: () => "default" },
   };
   vm.runInNewContext(outputText, {
@@ -32,7 +33,14 @@ function load(file, api, login = { id: "owner" }, storage = new Map()) {
 }
 
 const ok = data => ({ data: { status: "ok", data } });
-const question = { id: "question", status: "needs_you", version: 1, content: "private" };
+const { inboxPresentation } = load("components/chat/inboxPresentation");
+const question = { id: "question", kind: "task", title: "提货时间", status: "needs_you", version: 1, content: "private", suggestions: [] };
+const orderQuery = {
+  ...question, kind: "approval", title: "builtin__haulbot_tms__order_sheet_search",
+  content: JSON.stringify({ body: {
+    appointmentStatus: "PENDING", pickupLocalDateStart: "2026-12-25", pickupLocalDateEnd: "2026-12-25", pageNo: 1, pageSize: 50,
+  } }),
+};
 const reminder = { id: "meal", title: "记得吃饭", content: "今日记得吃饭" };
 
 test("dismissal and refresh do not answer or repeat a question, but the next version gets a new notice", async () => {
@@ -66,6 +74,147 @@ test("dismissal and refresh do not answer or repeat a question, but the next ver
   assert.equal(storage.size, 0);
 });
 
+test("the open chat shows all its requests inline while other chats can still notify", async () => {
+  const route = vue.reactive({ name: "ChatDetail", params: { conversationId: "here" } });
+  const here = { ...question, session_id: "here" };
+  const approval = { ...here, id: "permission", kind: "approval", expires: 120 };
+  const urgent = { ...approval, id: "urgent", expires: 50 };
+  const elsewhere = { ...question, id: "elsewhere", session_id: "other" };
+  let rows = [here, approval, urgent, { ...here, id: "old", status: "done" }];
+  const center = load("stores/attention", { route, inbox: () => ok(rows) }).useAttentionStore();
+  center.reset("owner");
+  await center.load("inbox");
+  assert.deepEqual(Array.from(center.pendingHere, item => item.id), ["urgent", "permission", "question"]);
+  assert.deepEqual(Array.from(center.needsYou, item => item.id), ["question", "permission", "urgent"]);
+  assert.equal(center.notice, null);
+  rows = [{ ...here, version: 2 }, elsewhere];
+  await center.load("inbox");
+  assert.equal(center.notice.id, "elsewhere");
+  route.params.conversationId = "other";
+  await vue.nextTick();
+  assert.equal(center.notice, null);
+  assert.deepEqual(Array.from(center.pendingHere, item => item.id), ["elsewhere"]);
+  route.name = "Inbox";
+  rows = [{ ...here, version: 3 }];
+  await center.load("inbox");
+  assert.equal(center.notice, null);
+  assert.equal(center.pendingHere.length, 0);
+  center.group = "done";
+  rows = [{ ...here, version: 4 }];
+  await center.load("inbox");
+  assert.equal(center.notice.version, 4);
+});
+
+test("order approvals describe the business criteria without changing or inventing arguments", () => {
+  for (const locale of ["zh-CN", "en-US", "ja-JP", "ru-RU"]) {
+    const file = new URL(`../src/i18n/locales/${locale}/features/chat.json`, import.meta.url);
+    const messages = JSON.parse(readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    const tm = key => key.split(".").reduce((obj, part) => obj[part], messages);
+    for (const title of [orderQuery.title, "builtin__haulbot_tms__order_appointment_orders_search"]) {
+      const result = inboxPresentation({ ...orderQuery, title }, tm);
+      assert.ok(result.title && result.fields.every(field => field.label && field.value));
+      assert.equal(result.text, "");
+      if (locale === "zh-CN") {
+        assert.equal(result.title, "查询待预约订单");
+        assert.deepEqual(Array.from(result.fields, f => [f.label, f.value]), [
+          ["提货日期", "2026-12-25"], ["预约状态", "待预约"], ["页码", "1"], ["每页数量", "50"],
+        ]);
+      }
+    }
+  }
+  const view = changes => inboxPresentation({ ...orderQuery, ...changes }, key => key);
+  const range = view({ content: JSON.stringify({ pickupLocalDateStart: "a", pickupLocalDateEnd: "b", anotherFilter: true }) });
+  assert.deepEqual(Array.from(range.fields, f => f.label), ["attention.business.pickupFrom", "attention.business.pickupTo"]);
+  assert.equal(range.text, "attention.business.more");
+  assert.equal(view({ content: '{"body":…' }).text, "attention.business.review");
+  assert.equal(view({ title: "__proto__" }).title, "attention.business.other");
+  assert.equal(view({ title: "plugin_action", operation_label: "导出运单" }).title, "导出运单");
+  assert.equal(view({ title: "future_task", content: '{"action":"delete","job_id":"job"}' }).title, "attention.business.deleteSchedule");
+  const scheduled = view({ title: "future_task", content: '{"action":"create","run_at":"2026-12-26T15:00:00+08:00"}' });
+  assert.equal(scheduled.fields[0].value, "2026-12-26 15:00:00 UTC+08:00");
+  const sent = view({ title: "send_message_to_user", target: "user", content: '{"messages":[]}' });
+  assert.equal(sent.title, "attention.sendMessage");
+  assert.equal(sent.text, '{"messages":[]}');
+  assert.equal(inboxPresentation(question, key => key).text, question.content);
+});
+
+test("inline approvals and replies act on the displayed item without leaving chat", async () => {
+  const decisions = [];
+  const center = { state: vue.reactive({ inbox: { busy: "" } }), act: (id, data) => decisions.push({ id, ...data }) };
+  function card(item) {
+    const props = { item, inChat: true };
+    return vueSetup("components/chat/InboxCard.vue", {
+      ...props, inboxPresentation, defineProps: () => props, useAttentionStore: () => center,
+      useModuleI18n: () => ({ tm: key => key }), useRouter: () => ({ push: () => assert.fail("left chat") }),
+    });
+  }
+
+  const approval = card({ ...orderQuery, session_id: "here", id: "tool", version: 5 });
+  const html = await renderUi(approval);
+  assert.match(html, /attention.reject/);
+  assert.match(html, /attention.approve/);
+  assert.doesNotMatch(html, /attention.source/);
+  assert.match(html, /<h3>attention.business.pendingOrders<\/h3>/);
+  assert.ok(!html.slice(0, html.indexOf("<details")).includes(orderQuery.title));
+  assert.match(html, /<details[^>]*><summary[^>]*>attention.details<\/summary><pre[^>]*>builtin__haulbot_tms__/);
+  assert.doesNotMatch(html, /<details[^>]*open/);
+  approval.binding.decide("approve");
+
+  const revised = card(orderQuery);
+  assert.match(await renderUi(revised), /attention.custom/);
+  revised.binding.custom.value = true;
+  const editor = await renderUi(revised);
+  assert.match(editor, /attention.reviseHint/);
+  assert.match(editor, /aria-label="attention.reply"/);
+  assert.doesNotMatch(editor, /attention.approve|attention.reject/);
+  revised.binding.reply.value = "   ";
+  revised.binding.decide("answer");
+  revised.binding.reply.value = "只查询洛杉矶仓库";
+  revised.binding.decide("answer");
+
+  const options = card({ ...question, suggestions: ["上午", "下午"] });
+  const buttons = await renderUi(options);
+  assert.match(buttons, /上午.*下午.*attention.custom/);
+  assert.doesNotMatch(buttons, /attention.approve|attention.reject|attention.answer/);
+  options.binding.decide("answer", "上午");
+  options.binding.custom.value = true;
+  options.binding.reply.value = "改为明天";
+  center.state.inbox.busy = question.id;
+  options.binding.decide("answer");
+  center.state.inbox.busy = "";
+  options.binding.decide("answer");
+
+  const reply = card({ ...question, kind: "task", session_id: "here" });
+  assert.match(await renderUi(reply), /disabled[^>]*>attention.answer/);
+  reply.binding.reply.value = "  下午  ";
+  assert.doesNotMatch(await renderUi(reply), /disabled/);
+  reply.binding.decide("answer");
+  const outbound = card({ ...question, id: "reply", can_remember: true, draft: "明天取货", target: "测试群" });
+  const proposed = await renderUi(outbound);
+  assert.match(proposed, /测试群.*明天取货.*attention.skipReply.*attention.editReply.*attention.sendSuggestion/);
+  assert.doesNotMatch(proposed, /attention.approve|attention.answer/);
+  outbound.binding.decide("send", "明天取货");
+  outbound.binding.custom.value = true;
+  assert.equal(outbound.binding.reply.value, "明天取货");
+  outbound.binding.reply.value = "明天上午取货";
+  outbound.binding.remember.value = true;
+  outbound.binding.decide("send");
+  const empty = card({ ...question, id: "empty", draft: "" });
+  assert.match(await renderUi(empty), /disabled[^>]*>attention.sendReply/);
+  assert.doesNotMatch(await renderUi(empty), /attention.rememberReply/);
+  empty.binding.decide("cancel");
+  assert.deepEqual(decisions, [
+    { id: "tool", action: "approve", version: 5 },
+    { id: "question", action: "answer", version: 1, answer: "只查询洛杉矶仓库" },
+    { id: "question", action: "answer", version: 1, answer: "上午" },
+    { id: "question", action: "answer", version: 1, answer: "改为明天" },
+    { id: "question", action: "answer", version: 1, answer: "下午" },
+    { id: "reply", action: "send", version: 1, answer: "明天取货" },
+    { id: "reply", action: "send", version: 1, answer: "明天上午取货", remember: true },
+    { id: "empty", action: "cancel", version: 1 },
+  ]);
+});
+
 test("acknowledgement and decisions load and mutate only their own tab, including concurrent actions", async () => {
   const calls = [];
   let finish;
@@ -97,6 +246,26 @@ test("acknowledgement and decisions load and mutate only their own tab, includin
   assert.equal(center.reminders[0].id, "second");
 });
 
+test("a failed resume remains visible in its chat even after canceling the old approval", async () => {
+  const route = vue.reactive({ name: "ChatDetail", params: { conversationId: "here" } });
+  let item = { ...orderQuery, session_id: "here" };
+  const center = load("stores/attention", {
+    route, inbox: () => ok([item]),
+    decide: () => {
+      item = { ...item, status: "canceled", version: 2 };
+      throw new Error("Failed to enqueue reply");
+    },
+  }).useAttentionStore();
+  center.reset("owner");
+  await center.load("inbox");
+  await center.act(item.id, { action: "answer", version: 1, answer: "换个时间" });
+  await setImmediate();
+  assert.equal(center.pendingHere.length, 0);
+  assert.equal(center.failedHere, true);
+  route.params.conversationId = "other";
+  assert.equal(center.failedHere, false);
+});
+
 test("a failed acknowledgement preserves the reminder and keeps the inbox usable", async () => {
   const center = load("stores/attention", {
     reminders: () => ok([reminder]), inbox: () => ok([question]),
@@ -106,8 +275,8 @@ test("a failed acknowledgement preserves the reminder and keeps the inbox usable
   await center.refresh();
   await center.act("meal");
   await setImmediate();
-  assert.equal(center.state.reminders.actionError, true);
-  assert.equal(center.state.inbox.actionError, false);
+  assert.equal(center.state.reminders.failedActionId, reminder.id);
+  assert.equal(center.state.inbox.failedActionId, "");
   assert.equal(center.reminders.length, 1);
   assert.equal(center.needsYou.length, 1);
 });

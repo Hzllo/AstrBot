@@ -18,6 +18,16 @@ function stubComponents(route) {
   };
 }
 
+test('the chat composer keeps permissions beside the microphone and its pending cards clickable', () => {
+  const part = name => parse(readFileSync(new URL(`../src/components/chat/${name}.vue`, import.meta.url), 'utf8')).descriptor;
+  const chat = part('Chat').template.content;
+  assert.match(chat, /<ChatPendingItems[^>]*>[\s\S]*?<ChatInput/);
+  assert.match(part('ChatPendingItems').styles[0].content, /\.chat-pending\s*\{[^}]*pointer-events:\s*auto/);
+  assert.equal((chat.match(/:show-session-permission="!props.chatboxMode"/g) || []).length, 2);
+  assert.match(part('ChatInput').template.content, /<Mic [^>]*\/>[\s\S]*?<SessionPermissionMenu [^>]*\/>\s*<\/div>/);
+  assert.doesNotMatch(part('ChatToolbarContext').template.content, /SessionPermissionMenu/);
+});
+
 test('closed mobile navigation drawers are inert and regain interaction when shown', async () => {
   for (const file of ['components/chat/Chat.vue', 'layouts/full/vertical-sidebar/VerticalSidebar.vue']) {
     const { descriptor } = parse(readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'));
@@ -115,13 +125,20 @@ test('leaving a ChatUI workspace restores ordinary chat or the last conversation
     }
     assert.equal(groups.get(sidebar.SYSTEM_FUNCTIONS_GROUP_KEY).map(item => item.to).join(','), '/config,/extension,/data');
     assert.ok(groups.get(sidebar.EXTENSION_GROUP_KEY).some(item => item.to === pluginView.to || item.children?.includes(pluginView)));
-    assert.equal(groups.get(sidebar.SYSTEM_GROUP_KEY).map(item => item.to || item.value).join(','), '/welcome,/chat,custom-workbench,/platforms');
+    assert.equal(groups.get(sidebar.SYSTEM_GROUP_KEY).map(item => item.to || item.value).join(','), '/welcome,/chat,custom-workbench,/inbox,/today-reminders,/platforms');
   }
   const { LAST_BOT_ROUTE_KEY, LAST_CHAT_ROUTE_KEY, resolveModeRoute } = navigation;
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [stubComponents(main.default), stubComponents(chatbox.default)],
   });
+  for (const [path, name] of [['/inbox', 'Inbox'], ['/today-reminders', 'TodayReminders']]) {
+    const page = router.resolve(path);
+    assert.equal(page.name, name);
+    assert.equal(page.meta.requiresAuth, true);
+    assert.equal(page.meta.chatWorkspace, undefined);
+    assert.ok(sidebar.default.some(item => item.to === path));
+  }
   const connection = router.resolve({ name: 'FeishuEmployee' });
   assert.equal(connection.path, '/extension/feishu-employee');
   assert.equal(connection.meta.extensionTab, 'feishu-employee');
@@ -185,6 +202,7 @@ test('leaving a ChatUI workspace restores ordinary chat or the last conversation
       if (found) return found;
     }
   }
+  assert.doesNotMatch(descriptor.template.content, /attentionTabs|attention-link/);
   const template = sidebarTop(descriptor.template.ast);
   assert.ok(template);
   const id = 'real-session/part one';

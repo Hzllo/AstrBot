@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Check, ChevronDown, RefreshCw } from "@lucide/vue";
+import { Check, ChevronUp, RefreshCw } from "@lucide/vue";
 import StyledMenu from "@/components/shared/StyledMenu.vue";
 import { useModuleI18n } from "@/i18n/composables";
 import { useSessionPermission } from "@/stores/sessionPermission";
@@ -13,17 +13,17 @@ const choices = ["ask", "auto", "full"] as const;
   <button v-if="permission.failed" type="button" class="mode-trigger mode-failed"
     :title="tm('permission.failed')" @click="permission.open(permission.sessionId)">
     <RefreshCw :size="13" />
-    {{ tm("permission.retry") }}
+    <span>{{ tm("permission.retry") }}</span>
   </button>
-  <StyledMenu v-else location="bottom start" :offset="8" :max-width="390">
+  <StyledMenu v-else location="top start" :offset="8" :max-width="390">
     <template #activator="{ props }">
       <button v-bind="props" type="button" class="mode-trigger"
         :class="{ 'full-access': permission.mode === 'full' }"
-        :disabled="permission.busy" :aria-label="tm('permission.title') + ' ' + tm(`permission.${permission.mode}`)">
+        :title="tm(`permission.${permission.mode}`)" :disabled="permission.busy" :aria-label="tm('permission.title') + ' ' + tm(`permission.${permission.mode}`)">
         <v-progress-circular v-if="permission.busy" indeterminate size="14" width="2" />
         <template v-else>
-          {{ tm(`permission.${permission.mode}`) }}
-          <ChevronDown :size="13" />
+          <span>{{ tm(`permission.${permission.mode}`) }}</span>
+          <ChevronUp :size="13" />
         </template>
       </button>
     </template>
@@ -40,10 +40,12 @@ const choices = ["ask", "auto", "full"] as const;
 
 <style scoped>
 .mode-trigger {
-  display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; flex: none;
+  display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; min-width: 0; margin-inline-start: 6px;
   font-size: 12px; font-weight: 500; border-radius: 12px; padding: 3px 8px;
   background: rgba(var(--v-theme-on-surface), .06); min-height: 22px;
 }
+.mode-trigger span { overflow: hidden; text-overflow: ellipsis; }
+.mode-trigger svg { flex: none; }
 .mode-trigger:hover { background: rgba(var(--v-theme-on-surface), .1); }
 .mode-failed { color: rgb(var(--v-theme-error)); }
 .full-access { color: #af4800 !important; }

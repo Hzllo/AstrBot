@@ -8174,7 +8174,12 @@ components:
           - reject
           - answer
           - cancel
+          - send
           title: Action
+        remember:
+          type: boolean
+          title: Remember
+          default: false
         version:
           type: integer
           minimum: 1.0
@@ -8208,6 +8213,11 @@ components:
           - type: string
           - type: 'null'
           title: Target
+        operation_label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Operation Label
         kind:
           type: string
           enum:
@@ -8249,12 +8259,26 @@ components:
           - type: string
           - type: 'null'
           title: Answer
+        suggestions:
+          items:
+            type: string
+          type: array
+          title: Suggestions
+        draft:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Draft
+        can_remember:
+          type: boolean
+          title: Can Remember
       type: object
       required:
       - id
       - title
       - content
       - target
+      - operation_label
       - kind
       - status
       - version
@@ -8263,6 +8287,9 @@ components:
       - expires
       - follow_up
       - answer
+      - suggestions
+      - draft
+      - can_remember
       title: InboxItemView
     InboxResponse:
       properties:

@@ -590,6 +590,12 @@ export default {
         return { success: false };
       }
 
+      // A hidden draft must not prevent turning off the approval deadline.
+      const settings = this.config_data?.provider_settings;
+      const savedMinutes = this.originalConfigData?.provider_settings?.approval_timeout_minutes;
+      if (!this.isSystemConfig && settings?.approval_time_limited === false && savedMinutes != null) {
+        settings.approval_timeout_minutes = savedMinutes;
+      }
       const postData = {
         config: JSON.parse(JSON.stringify(this.config_data)),
       };

@@ -6,7 +6,6 @@ import StyledMenu from "@/components/shared/StyledMenu.vue";
 import { useModuleI18n } from "@/i18n/composables";
 import ChatUILogo from "@/components/chat/ChatUILogo.vue";
 import ProviderModelMenu from "@/components/chat/ProviderModelMenu.vue";
-import SessionPermissionMenu from "./SessionPermissionMenu.vue";
 import { useChatHeaderStore } from "@/stores/chatHeader";
 
 const route = useRoute();
@@ -127,13 +126,10 @@ function onTitleMousemove(event: MouseEvent) {
         <v-list-item-title>{{ type.label }}</v-list-item-title>
       </v-list-item>
     </StyledMenu>
-    <div v-else class="chat-toolbar-controls">
-      <span v-if="chatHeader.botSession" class="chat-toolbar-bot-model">
-        {{ tmChat("bots.modelByBot") }}
-      </span>
-      <ProviderModelMenu v-else variant="header" />
-      <SessionPermissionMenu v-if="!route.path.startsWith('/chatbox')" />
-    </div>
+    <span v-else-if="chatHeader.botSession" class="chat-toolbar-bot-model">
+      {{ tmChat("bots.modelByBot") }}
+    </span>
+    <ProviderModelMenu v-else variant="header" />
     <input
       v-if="editing"
       ref="titleInput"
@@ -164,24 +160,8 @@ function onTitleMousemove(event: MouseEvent) {
 </template>
 
 <style scoped>
-.chat-toolbar-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  max-width: 100%;
-  min-width: 0;
-}
-
-.chat-toolbar-controls :deep(.provider-select-menu),
 .chat-toolbar-bot-model {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chat-toolbar-bot-model {
-  flex: 0 1 auto;
+  flex: 0 0 auto;
   font-size: 13px;
   color: rgba(var(--v-theme-on-surface), 0.6);
 }

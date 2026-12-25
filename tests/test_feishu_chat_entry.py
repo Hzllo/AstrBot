@@ -191,6 +191,9 @@ async def test_http_chat_and_followup_use_verified_jwt_only(chat):
     service.resolve_bot_session_umo = AsyncMock(
         return_value=f"bot:{MessageType.FRIEND_MESSAGE.value}:owner"
     )
+    service.core_lifecycle.astrbot_config = {
+        "platform": [{"id": "bot", "type": "lark", "enable": True}],
+    }
     await send("Bot session")
     relay = next(run.relay_scope for run in service.chat_runs.values() if run.relay_umo)
     assert relay.limit == "ask" and relay.owner == first.event.get_extra("feishu_turn").owner

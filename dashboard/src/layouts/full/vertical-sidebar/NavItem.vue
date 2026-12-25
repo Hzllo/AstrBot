@@ -6,7 +6,7 @@ import { useRoute } from 'vue-router';
 import { AppWindow, CircleHelp, Pin, PinOff, Puzzle, User, X } from '@lucide/vue';
 import { useDisplay } from 'vuetify';
 
-const props = defineProps({ item: Object, level: Number, rail: Boolean, pinnable: Boolean, pinnedTos: Array });
+const props = defineProps({ item: Object, level: Number, count: Number, rail: Boolean, pinnable: Boolean, pinnedTos: Array });
 const emit = defineEmits(['togglePin']);
 const { t } = useI18n();
 const route = useRoute();
@@ -39,6 +39,7 @@ const itemTitle = computed(() => {
   return props.item.isRawTitle ? props.item.title : t(props.item.title);
 });
 
+const accessibleTitle = computed(() => props.count ? `${itemTitle.value} ${props.count}` : itemTitle.value);
 const railTitle = computed(() => itemTitle.value.trim().charAt(0) || '');
 const isCustomWorkbenchItem = computed(() => {
   const to = props.item?.to;
@@ -123,12 +124,13 @@ const markIconFailed = (event) => {
       <v-list-item v-bind="tooltipProps" :to="item.type === 'external' ? '' : item.to" :href="item.type === 'external' ? item.to : ''"
         :active="isItemActive" rounded class="dashboard-nav-item"
         :class="{ 'dashboard-nav-item--child': (level || 0) > 0, 'dashboard-nav-item--rail-initial': showRailInitial }" color="secondary" :disabled="item.disabled"
-        :target="item.type === 'external' ? '_blank' : ''" :style="itemStyle" :aria-label="itemTitle">
+        :target="item.type === 'external' ? '_blank' : ''" :style="itemStyle" :aria-label="accessibleTitle">
         <template v-slot:prepend>
           <img v-if="iconUrl" :key="iconUrl" :src="iconUrl" alt="" width="18" height="18"
             class="sidebar-image-icon hide-menu" @error="markIconFailed" />
           <v-icon v-else-if="item.icon && isVuetifyIcon" size="18" class="hide-menu" :icon="item.icon" />
           <component :is="item.icon" v-else-if="item.icon" :size="18" class="sidebar-lucide-icon hide-menu" />
+          <span v-if="rail && count" class="nav-count-dot" aria-hidden="true" />
         </template>
         <v-list-item-title class="dashboard-nav-item__title">
           <span :class="{ 'dashboard-nav-item__full-title': showRailInitial }">{{ showRailInitial ? railTitle : itemTitle }}</span>
@@ -136,7 +138,7 @@ const markIconFailed = (event) => {
         <v-list-item-subtitle v-if="item.subCaption" class="text-caption mt-n1 hide-menu">
           {{ item.subCaption }}
         </v-list-item-subtitle>
-        <template v-slot:append v-if="item.chip || (pinnable && !rail) || (item.pluginInfo && isMobile)">
+        <template v-slot:append v-if="count || item.chip || (pinnable && !rail) || (item.pluginInfo && isMobile)">
           <v-menu
             v-if="item.pluginInfo && isMobile"
             v-model="pluginInfoMenuOpen"
@@ -184,6 +186,7 @@ const markIconFailed = (event) => {
               </div>
             </div>
           </v-menu>
+          <span v-if="count && !rail" class="nav-count" aria-hidden="true">{{ count > 99 ? '99+' : count }}</span>
           <v-chip :color="item.chipColor" class="sidebarchip hide-menu" :size="item.chipIcon ? 'small' : 'default'"
             :variant="item.chipVariant" :prepend-icon="item.chipIcon" v-if="item.chip">
             {{ item.chip }}
@@ -202,7 +205,7 @@ const markIconFailed = (event) => {
         </template>
       </v-list-item>
     </template>
-    <span v-if="rail">{{ itemTitle }}</span>
+    <span v-if="rail">{{ accessibleTitle }}</span>
     <div v-else-if="item.pluginInfo" class="plugin-hover-card">
       <div class="plugin-hover-card__title">{{ itemTitle }}</div>
       <div class="plugin-hover-card__row">
@@ -226,6 +229,27 @@ const markIconFailed = (event) => {
 </template>
 
 <style>
+.nav-count {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+  color: rgb(var(--v-theme-primary));
+  background: rgba(var(--v-theme-primary), .1);
+}
+
+.nav-count-dot {
+  position: absolute;
+  top: 5px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgb(var(--v-theme-primary));
+}
+
 .dashboard-nav-item__title {
   font-size: 14px;
   font-weight: 500;

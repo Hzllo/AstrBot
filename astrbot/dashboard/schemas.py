@@ -330,6 +330,7 @@ class InboxItemView(BaseModel):
     title: str
     content: str
     target: str | None
+    operation_label: str | None
     kind: Literal["task", "approval"]
     status: Literal[
         "needs_you", "working", "waiting", "done", "canceled", "expired", "unknown"
@@ -340,6 +341,9 @@ class InboxItemView(BaseModel):
     expires: float | None
     follow_up: float | None
     answer: str | None
+    suggestions: list[str]
+    draft: str | None
+    can_remember: bool
 
 
 class InboxResponse(BaseModel):
@@ -351,14 +355,17 @@ class InboxResponse(BaseModel):
 class InboxDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    action: Literal["approve", "reject", "answer", "cancel"]
+    action: Literal["approve", "reject", "answer", "cancel", "send"]
+    remember: bool = Field(default=False, strict=True)
     version: int = Field(ge=1, strict=True)
     answer: str | None = Field(default=None, min_length=1, max_length=2000)
 
     @model_validator(mode="after")
     def check_answer(self):
-        if (self.action == "answer") != (self.answer is not None):
-            raise ValueError("Only answers require text.")
+        if (self.action in ("answer", "send")) != (self.answer is not None):
+            raise ValueError("An answer or outgoing message requires text.")
+        if self.remember and self.action not in ("send", "cancel"):
+            raise ValueError("Only outgoing reply decisions can be remembered.")
         return self
 
 

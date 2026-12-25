@@ -308,6 +308,17 @@
     "title": "Shared Feishu employee account",
     "description": "All Feishu employee bots on this computer share one employee authorization. First setup may show two QR codes in sequence; scan with Feishu and confirm, without application credentials.",
     "setupDescription": "Choose the scope for this bot. Groups respond to real mentions of the employee. Selecting a person handles only direct messages with them, without handling their group messages.",
+    "replyOptions": "Reply options",
+    "replyModes": {
+      "smart": "Smart",
+      "off": "No replies",
+      "auto": "Automatic"
+    },
+    "replyHints": {
+      "smart": "Use rules you set in chat. You decide in Inbox when the rules are unclear.",
+      "off": "Receive messages without replying or creating pending replies. You can still send manually.",
+      "auto": "Reply to eligible messages without asking for confirmation."
+    },
     "enableHint": "This switch controls only this bot. Disabling it keeps its selections; the shared account and other bots continue working.",
     "connectToChoose": "Authorize the employee on Connect Feishu, then select groups or people by name. No bot needs to be saved first.",
     "connect": "Connect Feishu",

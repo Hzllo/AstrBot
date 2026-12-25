@@ -2570,6 +2570,29 @@ async def test_event_journal_records_requests_tools_and_final_context(
 
 
 @pytest.mark.asyncio
+async def test_final_receipt_replaces_the_model_claim_in_history(
+    runner, provider_request, mock_tool_executor, mock_hooks
+):
+    async def verified(context, response):
+        response.completion_text = "未发送"
+
+    mock_hooks.on_llm_response = verified
+    provider = MockProvider()
+    provider.should_call_tools = False
+    await runner.reset(
+        provider=provider,
+        request=provider_request,
+        run_context=ContextWrapper(context=None),
+        tool_executor=mock_tool_executor,
+        agent_hooks=mock_hooks,
+        streaming=False,
+    )
+    await collect_events(runner.step())
+    assert runner.get_final_llm_resp().completion_text == "未发送"
+    assert runner.run_context.messages[-1].content[0].text == "未发送"
+
+
+@pytest.mark.asyncio
 async def test_journal_failure_does_not_retry_a_model_or_fallback(
     runner, provider_request, mock_tool_executor, mock_hooks
 ):
@@ -3240,7 +3263,7 @@ async def test_append_tool_result_images_bounds_size_and_keeps_original(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("allow", [True, False])
+@pytest.mark.parametrize("allow", [True, False, None])
 async def test_approval_precedes_tool_started_and_executor(
     database, runner, provider_request, mock_tool_executor, mock_hooks, allow
 ):
@@ -3257,8 +3280,17 @@ async def test_approval_precedes_tool_started_and_executor(
     context = SimpleNamespace(context=SimpleNamespace(attention=guard), event=event)
     executor = MagicMock(wraps=mock_tool_executor)
     args = {"query": "original"}
+    provider = MockToolCallProvider("test_tool", args)
+    if allow is None:
+        batch = await provider.text_chat()
+        batch.tools_call_name.append("test_tool")
+        batch.tools_call_ids.append("skipped_call")
+        batch.tools_call_args.append({"query": "another"})
+        revised = await MockToolCallProvider("test_tool", {"query": "LA"}).text_chat()
+        revised.tools_call_ids = ["new_call"]
+        provider.text_chat = AsyncMock(side_effect=[batch, revised])
     await runner.reset(
-        provider=MockToolCallProvider("test_tool", args),
+        provider=provider,
         request=provider_request,
         run_context=ContextWrapper(context=context),
         tool_executor=executor,
@@ -3276,7 +3308,10 @@ async def test_approval_precedes_tool_started_and_executor(
     assert "tool.started" not in events
     executor.execute.assert_not_called()
     args["query"] = "changed"
-    await guard.decide("owner", item.id, 1, allow)
+    if allow is None:
+        await guard.decide("owner", item.id, 1, False, answer="只查询洛杉矶仓库")
+    else:
+        await guard.decide("owner", item.id, 1, allow)
     await asyncio.wait_for(task, 3)
     if allow:
         executor.execute.assert_called_once()
@@ -3286,3 +3321,23 @@ async def test_approval_precedes_tool_started_and_executor(
     else:
         assert "tool.rejected" in events and "tool.started" not in events
         executor.execute.assert_not_called()
+    if allow is None:
+        last = runner.run_context.messages[-1]
+        assert last.role == "user" and last.content[0].text == "只查询洛杉矶仓库"
+        assert (await guard.store.inbox("owner"))[0].status == "canceled"
+        assert events.count("tool.rejected") == 2
+        assert [
+            msg.tool_call_id
+            for msg in runner.run_context.messages
+            if msg.role == "tool"
+        ] == ["call_test_tool", "skipped_call"]
+
+        task = asyncio.create_task(consume())
+        replacement = await pending_approval(guard)
+        assert replacement.id != item.id
+        executor.execute.assert_not_called()
+        assert "LA" in guard.pending[replacement.id].preview
+        await guard.decide("owner", replacement.id, 1, True)
+        await asyncio.wait_for(task, 3)
+        executor.execute.assert_called_once()
+        assert executor.execute.call_args.kwargs["query"] == "LA"

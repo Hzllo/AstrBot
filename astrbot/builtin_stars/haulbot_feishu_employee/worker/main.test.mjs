@@ -1284,7 +1284,7 @@ for (const [ownerText, replays] of [
   });
 }
 
-test("a generated reply is retried as delivery only and is confirmed without another inbound event", async (t) => {
+test("an explicitly rate-limited reply retries the same key without another inbound event", async (t) => {
   const s = await session(t);
   await s.ready();
   await s.request("start");
@@ -1297,7 +1297,7 @@ test("a generated reply is retried as delivery only and is confirmed without ano
     create_time: new Date().toISOString(),
     sender: { id: "ou_friend", sender_type: "user" },
   };
-  await s.update({ messages: [message], fail_send: true });
+  await s.update({ messages: [message], fail_send: true, error_text: JSON.stringify({ ok: false, error: { code: 99991400 } }) });
   await s.until(() => s.events.some((e) => e.event === "inbound"));
   const params = {
     bot_id: "bot_test",
@@ -1554,7 +1554,7 @@ test("all generated parts finish delivery before the next message in that conver
     create_time: new Date().toISOString(),
     sender: { id: "ou_friend", sender_type: "user" },
   };
-  await s.update({ messages: [first], fail_keys: ["part-two"] });
+  await s.update({ messages: [first], fail_keys: ["part-two"], error_text: JSON.stringify({ ok: false, error: { code: 99991400 } }) });
   await s.until(() => s.events.some((e) => e.event === "inbound"));
   assert.equal(
     (
@@ -4244,3 +4244,81 @@ test("chat tools read any visible chat and send once per idempotency key", async
   );
   assert.equal(worker.state.outbound("k2"), undefined);
 });
+
+
+async function pendingReply(t) {
+  const s = await session(t);
+  await s.ready();
+  assert.equal((await s.request("start")).ok, true);
+  const message = {
+    message_id: "om_review",
+    chat_id: "oc_allowed",
+    chat_type: "group",
+    thread_id: "omt_topic",
+    msg_type: "text",
+    content: "question",
+    create_time: new Date().toISOString(),
+    mentions: [{ id: "ou_owner", name: "Employee" }],
+    sender: { id: "ou_friend", sender_type: "user" },
+  };
+  await s.update({ messages: [message] });
+  await s.until(() => s.events.some((e) => e.event === "inbound"));
+  const { message_id, chat_id, thread_id } = message;
+  const bot_id = "bot_test";
+  const params = { bot_id, message_id, chat_id, thread_id, action: "send", text: "edited" };
+  const state = async () => (await s.request("reply.states", { bot_id, ids: [message_id] })).result[message_id];
+  assert.equal((await s.request("reply.decide", params)).error.code, "INBOUND_NOT_READY");
+  assert.equal((await s.request("complete", { bot_id, message_id, outcome: "pending_reply" })).ok, true);
+  assert.equal(await state(), "pending_reply");
+  const calls = async () => (await readFile(s.log, "utf8")).trim().split("\n").map(JSON.parse);
+  return { s, message, params, state, calls };
+}
+
+test("review survives restart and sends one edited reply only to its original group thread", async (t) => {
+  const { s, params, state, calls } = await pendingReply(t);
+  await s.restart();
+  await s.ready();
+  await s.request("start");
+  assert.equal(await state(), "pending_reply");
+  for (const change of [{ bot_id: "other" }, { chat_id: "oc_other" }, { thread_id: "" }, { message_id: "om_other" }]) {
+    assert.equal((await s.request("reply.decide", { ...params, ...change })).ok, false);
+  }
+  const results = await Promise.all([s.request("reply.decide", params), s.request("reply.decide", params)]);
+  assert.equal(results.filter((r) => r.ok).length, 1);
+  assert.deepEqual(results.find((r) => r.ok).result, { identity: "user", message_id: "om_sent" });
+  assert.equal(await state(), "completed");
+  assert.equal((await s.request("reply.decide", params)).ok, false);
+  const log = await calls();
+  const replies = log.filter((args) => args.includes("+messages-reply"));
+  assert.equal(replies.length, 1);
+  assert.ok(replies[0].includes("om_review") && replies[0].includes("--reply-in-thread"));
+  assert.deepEqual(log.filter(([name]) => name === "stdin"), [["stdin", "edited"]]);
+  assert.equal(s.events.filter((e) => e.event === "inbound").length, 1);
+});
+
+for (const reason of ["skip", "manual", "disable", "uncertain"]) {
+  test("review cannot be replayed after " + reason, async (t) => {
+    const { s, message, params, state, calls } = await pendingReply(t);
+    if (reason === "skip") {
+      assert.equal((await s.request("reply.decide", { ...params, action: "cancel", text: null })).ok, true);
+    } else if (reason === "manual") {
+      const owner = { ...message, message_id: "om_answer", sender: { id: "ou_owner", sender_type: "user" },
+        parent_id: message.message_id, content: "already answered", create_time: new Date().toISOString(), mentions: [] };
+      await s.update({ messages: [message, owner] });
+      for (let i = 0; i < 100 && (await state()) !== "answered"; i++)
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    } else if (reason === "disable") {
+      await s.request("routes.configure", { routes: [{ ...defaultRoutes[0], reply_mode: "off" }] });
+    } else {
+      await s.update({ fail_send: true });
+      assert.equal((await s.request("reply.decide", params)).ok, false);
+      await s.restart();
+      await s.ready();
+      await s.update({ fail_send: false });
+      await s.request("start");
+    }
+    assert.equal(await state(), reason === "manual" ? "answered" : reason === "uncertain" ? "uncertain" : "cancelled");
+    assert.equal((await s.request("reply.decide", params)).ok, false);
+    assert.equal((await calls()).filter((args) => args.includes("+messages-reply")).length, reason === "uncertain" ? 1 : 0);
+  });
+}

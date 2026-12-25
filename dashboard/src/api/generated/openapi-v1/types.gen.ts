@@ -340,18 +340,20 @@ export type ImMessageRequest = {
 };
 
 export type InboxDecisionRequest = {
-    action: 'approve' | 'reject' | 'answer' | 'cancel';
+    action: 'approve' | 'reject' | 'answer' | 'cancel' | 'send';
+    remember?: boolean;
     version: number;
     answer?: (string | null);
 };
 
-export type action2 = 'approve' | 'reject' | 'answer' | 'cancel';
+export type action2 = 'approve' | 'reject' | 'answer' | 'cancel' | 'send';
 
 export type InboxItemView = {
     id: string;
     title: string;
     content: string;
     target: (string | null);
+    operation_label: (string | null);
     kind: 'task' | 'approval';
     status: 'needs_you' | 'working' | 'waiting' | 'done' | 'canceled' | 'expired' | 'unknown';
     version: number;
@@ -360,6 +362,9 @@ export type InboxItemView = {
     expires: (number | null);
     follow_up: (number | null);
     answer: (string | null);
+    suggestions: Array<(string)>;
+    draft: (string | null);
+    can_remember: boolean;
 };
 
 export type kind = 'task' | 'approval';

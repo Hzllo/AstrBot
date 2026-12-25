@@ -10,6 +10,17 @@
       color="primary"
       @update:model-value="update('enable', $event === true)"
     />
+    <v-select
+      class="mt-4"
+      :model-value="replyMode"
+      :items="['smart', 'off', 'auto'].map(value => ({ value, title: tm(`employee.replyModes.${value}`) }))"
+      :label="tm('employee.replyOptions')"
+      :hint="tm(`employee.replyHints.${replyMode}`)"
+      persistent-hint
+      variant="outlined"
+      density="compact"
+      @update:model-value="update('reply_mode', $event)"
+    />
     <p v-if="!accountKey" class="mt-3">{{ tm("employee.connectToChoose") }}</p>
     <div v-for="kind in ['group', 'user']" :key="kind" class="mt-4">
       <v-autocomplete
@@ -111,6 +122,7 @@ const { tm } = useModuleI18n("features/platform");
 const router = useRouter();
 const confirmDialog = useConfirmDialog();
 const openingConnection = ref(false);
+const replyMode = computed(() => props.modelValue.reply_mode ?? "smart");
 const targetFields = { group: "group_targets", user: "private_targets" };
 const accountStatus = ref({ status: "unauthorized" });
 const accountKey = computed(() => {
@@ -189,6 +201,7 @@ function update(key, value) {
     id: props.modelValue.id,
     name: props.modelValue.name || "",
     enable: props.modelValue.enable === true,
+    reply_mode: replyMode.value,
     group_targets: (props.modelValue.group_targets || []).map(
       ({ id, name }) => ({
         id,

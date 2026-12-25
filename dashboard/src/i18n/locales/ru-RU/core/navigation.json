@@ -2,6 +2,8 @@
     "memory": "Долговременная память",
     "welcome": "Обзор",
     "dashboard": "Статистика",
+    "inbox": "Входящие",
+    "reminders": "Напоминания на сегодня",
     "platforms": "Мои помощники",
     "feishuEmployee": "Подключить Feishu",
     "customWorkbench": "Кокпит",

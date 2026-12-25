@@ -19,16 +19,30 @@ from astrbot.core.platform.message_session import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from astrbot.core.db import BaseDatabase
     from astrbot.core.platform.astr_message_event import AstrMessageEvent, _FeishuTurn
 
 Mode = Literal["ask", "auto", "full"]
 MODES = ("ask", "auto", "full")
-APPROVAL_SECONDS = 180
+
+
+def valid_approval_minutes(minutes: object, now: float) -> bool:
+    """Keep the computed deadline representable through the year 9999."""
+    return type(minutes) is int and 1 <= minutes <= (253402300799 - now) // 60
 
 
 class ActionDenied(PermissionError):
     """The operation must not be dispatched, including on authorization failure."""
+
+
+class ActionRevised(ActionDenied):
+    """A new owner instruction replaces the pending call in this agent turn."""
+
+    def __init__(self, answer: str) -> None:
+        super().__init__("The owner changed the request. This action was not executed.")
+        self.answer = answer
 
 
 def fingerprint(*values: object) -> str:
@@ -81,15 +95,33 @@ class Pending:
     preview: str
     target: str | None
     decision: asyncio.Future[bool]
+    in_tool: bool
+    label: str | None
 
 
 class Attention:
-    def __init__(self, db: BaseDatabase, config: dict) -> None:
+    def __init__(
+        self,
+        db: BaseDatabase,
+        config: dict,
+        get_config: Callable[[str], dict] | None = None,
+    ) -> None:
+        self.get_config = get_config
         self.store = AttentionStore(db)
         self.config = config
         self.pending: dict[str, Pending] = {}
         self._lock = asyncio.Lock()
         self.login: _FeishuTurn | None = None
+
+    def approval_deadline(self, scope: ActionScope, now: float) -> float | None:
+        config = self.get_config(scope.policy_key) if self.get_config else self.config
+        settings = config.get("provider_settings", {})
+        if not settings.get("approval_time_limited", False):
+            return None
+        minutes = settings.get("approval_timeout_minutes", 3)
+        if not valid_approval_minutes(minutes, now):
+            raise ActionDenied("Invalid approval timeout.")
+        return now + minutes * 60
 
     def today(self) -> str:
         name = self.config.get("timezone")
@@ -230,6 +262,7 @@ class Attention:
         item_id: str = "",
         version: int = 0,
         follow_up: float | None = None,
+        suggestions: list[str] | None = None,
     ) -> InboxItem:
         """Bots can update their own work, but never answer or approve for the owner."""
         scope.check()
@@ -240,10 +273,20 @@ class Attention:
         ):
             raise ValueError("A follow-up needs a future time and waiting status.")
         title, content = checked_text(title, 120), checked_text(content, 2000)
+        if suggestions is None:
+            suggestions = []
+        if not isinstance(suggestions, list) or len(suggestions) > 4:
+            raise ValueError("Provide a list of up to four suggested replies.")
+        if suggestions and status != "needs_you":
+            raise ValueError("Only questions accept suggested replies.")
+        suggestions = [checked_text(choice, 80) for choice in suggestions]
+        if len(set(suggestions)) != len(suggestions):
+            raise ValueError("Provide distinct suggested replies.")
         if item_id:
             item = await self.store.get(scope.owner, item_id, version)
             if (
                 item.kind != "task"
+                or item.delivery is not None
                 or item.umo != scope.umo
                 or item.status not in OPEN
                 or item.status == "needs_you"
@@ -256,6 +299,7 @@ class Attention:
                 content=content,
                 status=status,
                 follow_up=follow_up,
+                suggestions=suggestions,
                 answer=None,
             )
         item = InboxItem(
@@ -269,6 +313,7 @@ class Attention:
             mode_limit=(await self.snapshot(scope))["limit"],
             updated=time.time(),
             follow_up=follow_up,
+            suggestions=suggestions,
         )
         await self.store.create(item)
         return item
@@ -289,11 +334,27 @@ class Attention:
                 ):
                     await self._settle(request, "expired")
 
-    async def _settle(self, request: Pending, status: str) -> None:
-        request.item = await self.store.change(request.item, status=status)
+    async def _settle(
+        self, request: Pending, status: str, answer: str | None = None
+    ) -> None:
+        request.item = await self.store.change(
+            request.item, status=status, answer=answer
+        )
         request.decision.set_result(status == "working")
 
-    async def decide(self, owner: str, item_id: str, version: int, allow: bool) -> None:
+    async def decide(
+        self,
+        owner: str,
+        item_id: str,
+        version: int,
+        allow: bool,
+        *,
+        answer: str | None = None,
+    ) -> None:
+        if answer is not None:
+            if allow:
+                raise ItemConflict
+            answer = checked_text(answer, 2000)
         async with self._lock:
             request = self.pending.get(item_id)
             if (
@@ -306,10 +367,12 @@ class Attention:
             scope = request.scope
             _, revision = await self.store.permission(owner, scope.policy_key)
             scope.check()
-            if revision != request.revision or time.time() >= request.item.expires:
+            if revision != request.revision or (
+                request.item.expires is not None and time.time() >= request.item.expires
+            ):
                 await self._settle(request, "expired")
                 raise ItemConflict
-            await self._settle(request, "working" if allow else "canceled")
+            await self._settle(request, "working" if allow else "canceled", answer)
 
     async def authorize(
         self,
@@ -320,6 +383,8 @@ class Attention:
         key: str,
         safe: str = "full",
         target: str | None = None,
+        in_tool: bool = False,
+        label: str | None = None,
     ) -> InboxItem | None:
         """Pause only the original invocation. An approval cannot start a new call."""
         async with self._lock:
@@ -337,9 +402,10 @@ class Attention:
                 content="",
                 status="needs_you",
                 request_key=key,
+                mode_limit=stricter(mode, scope.limit),
                 policy_revision=revision,
                 updated=now,
-                expires=now + APPROVAL_SECONDS,
+                expires=self.approval_deadline(scope, now),
             )
             request = Pending(
                 scope,
@@ -348,6 +414,8 @@ class Attention:
                 preview,
                 target,
                 asyncio.get_running_loop().create_future(),
+                in_tool,
+                label,
             )
             self.pending[item.id] = request
             try:
@@ -359,15 +427,22 @@ class Attention:
         try:
             while not request.decision.done():
                 scope.check()
-                remaining = item.expires - time.time()
+                remaining = (
+                    item.expires - time.time() if item.expires is not None else 1
+                )
                 if remaining <= 0:
                     raise ActionDenied("Approval expired. Do not retry automatically.")
                 await asyncio.wait([request.decision], timeout=min(remaining, 1))
             if not request.decision.result():
+                if request.in_tool and request.item.answer:
+                    scope.check()
+                    raise ActionRevised(request.item.answer)
                 raise ActionDenied("Not approved. Do not retry automatically.")
             _, latest = await self.store.permission(scope.owner, scope.policy_key)
             scope.check()
-            if latest != revision or time.time() >= item.expires:
+            if latest != revision or (
+                item.expires is not None and time.time() >= item.expires
+            ):
                 raise ActionDenied("Approval is no longer valid.")
             claimed = True
             return request.item
@@ -387,7 +462,7 @@ class Attention:
                 approved.owner != scope.owner
                 or approved.umo != scope.umo
                 or approved.policy_revision != revision
-                or time.time() >= approved.expires
+                or (approved.expires is not None and time.time() >= approved.expires)
             ):
                 raise ActionDenied("The approval changed before dispatch.")
         elif MODES.index(stricter(mode, scope.limit)) < MODES.index(safe):

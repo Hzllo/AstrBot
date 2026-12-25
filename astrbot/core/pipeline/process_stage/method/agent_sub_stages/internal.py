@@ -76,7 +76,8 @@ class InternalAgentSubStage(Stage):
         consumed = activated = typing = False
         turn = None
         is_wakeup = isinstance(event, AgentWakeupEvent)
-        emit_output = not (
+        deferred = event.get_extra("defer_reply") is True
+        emit_output = not deferred and not (
             is_wakeup and event.source in ("cron", "background_task", "inbox")
         )
         target = event.agent_session if isinstance(event, AgentWakeupEvent) else None
@@ -213,7 +214,7 @@ class InternalAgentSubStage(Stage):
                     )
             else:
                 async for chain in chains:
-                    if chain is None:
+                    if deferred or chain is None:
                         continue
                     event.set_result(
                         MessageEventResult(
@@ -225,6 +226,8 @@ class InternalAgentSubStage(Stage):
                     yield
                     event.clear_result()
                 result = await turn.result()
+            if deferred and result.status == TurnStatus.COMPLETED and not result.error:
+                event.set_extra("final_reply", result.text)
             if result.status == TurnStatus.CANCELLED and not event.get_extra(
                 "agent_user_aborted"
             ):

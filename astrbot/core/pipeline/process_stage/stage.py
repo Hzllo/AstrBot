@@ -39,6 +39,12 @@ class ProcessStage(Stage):
         event: AstrMessageEvent,
     ) -> AsyncGenerator[None, None]:
         """处理事件"""
+        # The employee adapter decides whether this input needs an agent at all.
+        if event.get_extra("defer_reply") is True and not await event.prepare_reply(
+            self.ctx.plugin_manager.context
+        ):
+            event.stop_event()
+            return
         # Dispatch after access/safety checks and preprocessing, before plugins.
         for session_filter in (
             ()

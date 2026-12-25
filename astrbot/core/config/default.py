@@ -165,6 +165,8 @@ DEFAULT_CONFIG = {
         "datetime_system_prompt": True,
         "persona_pool": ["*"],
         "prompt_prefix": "{{prompt}}",
+        "approval_time_limited": False,
+        "approval_timeout_minutes": 3,
         "streaming_response": False,
         "show_tool_use_status": False,
         "show_tool_call_result": False,
@@ -3220,6 +3222,8 @@ CONFIG_METADATA_2 = {
                     "prompt_prefix": {
                         "type": "string",
                     },
+                    "approval_time_limited": {"type": "bool"},
+                    "approval_timeout_minutes": {"type": "int"},
                     "streaming_response": {
                         "type": "bool",
                     },
@@ -4362,6 +4366,19 @@ CONFIG_METADATA_3 = {
                         "condition": {
                             "agent.runtime": "astrbot",
                         },
+                    },
+                    "provider_settings.approval_time_limited": {
+                        "description": "操作审批限时",
+                        "hint": "关闭时不限时。停止任务、退出登录、修改会话权限或重启后，待审批操作仍会失效。仅对新申请生效。",
+                        "type": "bool",
+                    },
+                    "provider_settings.approval_timeout_minutes": {
+                        "description": "审批等待时间（分钟）",
+                        "hint": "输入正整数。超时后不会执行，普通消息和今日提醒不受影响。",
+                        "type": "int",
+                        "integer": True,
+                        "min": 1,
+                        "condition": {"provider_settings.approval_time_limited": True},
                     },
                     "provider_settings.streaming_response": {
                         "description": "流式输出",

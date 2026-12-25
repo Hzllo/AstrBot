@@ -225,6 +225,10 @@ async def test_llm_response_persists_final_complete_chain():
         result_chain=MessageChain([Plain("complete response")]),
     )
 
+    event.set_extra("defer_reply", True)
+    await main.persist_llm_response(event, response)
+    main.context.message_history_manager.insert_message_chain.assert_not_awaited()
+    event.set_extra("defer_reply", False)
     await main.persist_llm_response(event, response)
 
     main.context.message_history_manager.insert_message_chain.assert_awaited_once_with(

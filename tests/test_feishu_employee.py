@@ -6,7 +6,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from PIL import Image as PillowImage
 
+# Keep the modules patched below from the same plugin load as the adapter.
+from astrbot.builtin_stars.haulbot_feishu_employee import adapter as adapter_module
+from astrbot.builtin_stars.haulbot_feishu_employee import connection as connection_module
+from astrbot.builtin_stars.haulbot_feishu_employee import media
+from astrbot.builtin_stars.haulbot_feishu_employee.main import Main, SESSION_REQUIRED, TOOL_ERRORS, TOOL_FAILED
 from astrbot.builtin_stars.haulbot_feishu_employee.adapter import (
     FeishuEmployeeAdapter,
 )
@@ -28,7 +34,7 @@ from astrbot.core.message.message_event_result import (
 @pytest.fixture
 def adapter(tmp_path, monkeypatch):
     monkeypatch.setattr(
-        "astrbot.builtin_stars.haulbot_feishu_employee.connection.get_astrbot_plugin_data_path",
+        connection_module, "get_astrbot_plugin_data_path",
         lambda: str(tmp_path),
     )
     connection = EmployeeConnection()
@@ -52,6 +58,33 @@ def adapter(tmp_path, monkeypatch):
         request=AsyncMock(return_value={"identity": "user", "message_id": "sent"})
     )
     return result
+
+
+@pytest.fixture
+def reply_context(database, adapter):
+    import time
+
+    from astrbot.core.attention import Attention
+    from astrbot.core.platform.astr_message_event import _FeishuTurn
+
+    auth = SimpleNamespace(_identity_generation=1, _feishu_session=None)
+    attention = Attention(database, {"platform": [adapter.config]})
+    attention.login = _FeishuTurn(auth, ("login", "local", time.time() + 900), 1, owner="owner")
+    adapter.connection.adapters["employee"] = adapter
+    adapter.connection.cli_identity = AsyncMock(return_value=adapter.employee_status["account"])
+    return SimpleNamespace(
+        get_db=lambda: database,
+        attention=attention,
+        get_platform_inst=lambda bot_id: adapter if bot_id == "employee" else None,
+        conversations=SimpleNamespace(
+            get_curr_conversation_id=AsyncMock(return_value=None),
+            new_conversation=AsyncMock(return_value="conversation"),
+            append_message=AsyncMock(),
+            create_event_writer=AsyncMock(return_value=SimpleNamespace(append_message=AsyncMock())),
+        ),
+        get_current_chat_provider_id=AsyncMock(return_value="fixture"),
+        llm_generate=AsyncMock(),
+    )
 
 
 def inbound(**changes):
@@ -180,9 +213,8 @@ def test_retrieval_query_keeps_most_of_a_long_current_line(adapter):
 
 
 def test_recent_lines_keep_only_the_latest_sessions(adapter, monkeypatch):
-    from astrbot.builtin_stars.haulbot_feishu_employee import adapter as module
 
-    monkeypatch.setattr(module, "RECENT_SESSIONS", 3)
+    monkeypatch.setattr(adapter_module, "RECENT_SESSIONS", 3)
     for index in range(5):
         adapter.create_inbound_event(
             inbound(message_id=f"s{index}", thread_id=f"t{index}")
@@ -207,7 +239,6 @@ def test_recent_lines_keep_only_the_latest_sessions(adapter, monkeypatch):
 async def test_reply_prompt_names_speaker_and_group_only_for_the_employee(
     platform, settings, expected
 ):
-    from astrbot.builtin_stars.haulbot_feishu_employee.main import Main
     from astrbot.core.provider.entities import ProviderRequest
 
     context = SimpleNamespace(
@@ -234,6 +265,10 @@ async def test_reply_prompt_names_speaker_and_group_only_for_the_employee(
         {"self_id": "other"},
         {"chat_id": "not-allowed"},
         {"sender_id": "self"},
+        {"peer_id": "colleague"},
+        {"chat_type": "p2p", "peer_id": "colleague"},
+        {"mentions": []},
+        {"mentions": [{"id": "other"}]},
         {"sender_id": ""},
         {"message_id": ""},
         {"bot_id": "another-bot"},
@@ -262,15 +297,12 @@ def test_media_is_confined_to_instance_directory(adapter, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_reply_uses_bound_target_and_stable_keys(adapter):
-    from astrbot.core.platform.astr_message_event import streaming_response_event
-
+async def test_reply_uses_bound_target_and_stable_keys(adapter, reply_context):
+    adapter.route["reply_mode"] = "auto"
     event = adapter.create_inbound_event(inbound())
-    token = streaming_response_event.set(event)
-    try:
-        await event.send(MessageChain([Plain("answer")]))
-    finally:
-        streaming_response_event.reset(token)
+    assert await event.prepare_reply(reply_context)
+    event.set_extra("final_reply", "answer")
+    assert await event.finish_reply() == "completed"
     method, params = adapter.worker.request.await_args.args
     assert method == "send"
     assert params["bot_id"] == "employee"
@@ -279,7 +311,7 @@ async def test_reply_uses_bound_target_and_stable_keys(adapter):
     assert params["reply_to"] == "incoming"
     assert params["inbound_id"] == "incoming"
     assert params["idempotency_key"]
-    assert event._has_send_oper
+    assert params["text"] == "answer"
 
 
 @pytest.mark.asyncio
@@ -391,26 +423,17 @@ async def test_employee_text_does_not_change_shared_markdown_config(
 
 
 @pytest.mark.asyncio
-async def test_employee_streaming_joins_markdown_and_preserves_original_chunks(adapter):
+async def test_only_settled_answer_is_delivered_without_tool_or_reasoning_output(adapter, reply_context):
+    adapter.route["reply_mode"] = "auto"
     event = adapter.create_inbound_event(inbound())
-    chunks = [
-        MessageChain([Plain("今天是 **星")]),
-        MessageChain([Plain("期三**，请看 [文")]),
-        MessageChain([Plain("档](https://example.com/help)。")]),
-    ]
-    originals = [chunk.chain[0].text for chunk in chunks]
-
-    async def stream():
-        yield MessageChain([Plain("private reasoning")], type="reasoning")
-        for chunk in chunks:
-            yield chunk
-
-    await event.send_streaming(stream())
-
+    assert await event.prepare_reply(reply_context)
+    for kind in ("reasoning", "tool_call", "tool_call_result", "agent_stats", None):
+        await event.send(MessageChain([Plain("private")], type=kind))
+    adapter.worker.request.assert_not_awaited()
+    event.set_extra("final_reply", "今天是 **星期三**，请看 [文档](https://example.com/help)。")
+    await event.finish_reply()
     adapter.worker.request.assert_awaited_once()
-    text = adapter.worker.request.await_args.args[1]["text"]
-    assert text == "今天是 星期三，请看 文档 (https://example.com/help)。"
-    assert [chunk.chain[0].text for chunk in chunks] == originals
+    assert adapter.worker.request.await_args.args[1]["text"] == "今天是 星期三，请看 文档 (https://example.com/help)。"
 
 
 @pytest.mark.asyncio
@@ -441,7 +464,7 @@ async def test_employee_text_projection_keeps_media_and_stable_delivery_keys(
     adapter, tmp_path
 ):
     image = tmp_path / "result.png"
-    image.write_bytes(b"image payload")
+    PillowImage.new("RGB", (3, 3)).save(image)
     document = tmp_path / "result.txt"
     document.write_text("document")
     chain = MessageChain(
@@ -471,7 +494,7 @@ async def test_employee_text_projection_keeps_media_and_stable_delivery_keys(
 @pytest.mark.asyncio
 async def test_employee_formatting_only_text_does_not_block_media(adapter, tmp_path):
     image = tmp_path / "result.png"
-    image.write_bytes(b"image payload")
+    PillowImage.new("RGB", (3, 3)).save(image)
     event = adapter.create_inbound_event(inbound())
 
     await adapter.send_chain(
@@ -589,7 +612,6 @@ async def test_worker_eof_fails_pending_without_retry(tmp_path):
 
 @pytest.mark.asyncio
 async def test_plugin_lifecycle_registers_and_resumes_only_after_host_start():
-    from astrbot.builtin_stars.haulbot_feishu_employee.main import Main
     from astrbot.core.platform.register import platform_cls_map
 
     configs = [
@@ -636,7 +658,6 @@ async def test_plugin_lifecycle_registers_and_resumes_only_after_host_start():
 @pytest.mark.asyncio
 async def test_status_api_requires_dashboard_identity_and_returns_envelope(adapter):
     from astrbot.api.web import bind_request_context
-    from astrbot.builtin_stars.haulbot_feishu_employee.main import Main
 
     plugin = Main(SimpleNamespace())
     plugin.connection = adapter.connection
@@ -698,11 +719,11 @@ def test_unmatched_parent_quote_is_not_injected(adapter):
 
 
 @pytest.mark.asyncio
-async def test_mixed_output_is_all_handed_off_when_first_delivery_fails(
+async def test_mixed_output_stops_when_first_delivery_fails(
     adapter, tmp_path
 ):
     image = tmp_path / "result.png"
-    image.write_bytes(b"image payload")
+    PillowImage.new("RGB", (3, 3)).save(image)
     file = tmp_path / "result.txt"
     file.write_text("document")
     retained = []
@@ -727,71 +748,41 @@ async def test_mixed_output_is_all_handed_off_when_first_delivery_fails(
             event.target,
             event,
         )
-    assert [part["kind"] for part in retained] == ["text", "image", "file"]
-    assert len({part["idempotency_key"] for part in retained}) == 3
+    assert [part["kind"] for part in retained] == ["text"]
     assert all(part["inbound_id"] == "incoming" for part in retained)
 
 
 @pytest.mark.asyncio
-async def test_respond_stage_swallowed_send_failure_is_not_completed(
-    adapter, monkeypatch
-):
+async def test_intermediate_output_is_dropped_and_failure_is_retained(adapter, reply_context):
     from astrbot.core.pipeline.respond.stage import RespondStage
 
-    async def failed_image_conversion(self):
-        raise ValueError("private image conversion detail")
-
-    monkeypatch.setattr(Image, "convert_to_file_path", failed_image_conversion)
-    monkeypatch.setattr(
-        "astrbot.core.pipeline.respond.stage.call_event_hook",
-        AsyncMock(return_value=False),
-    )
+    adapter.route["reply_mode"] = "auto"
     task = asyncio.create_task(adapter.handle_inbound(inbound()))
     event = await adapter._event_queue.get()
-    event.set_result(MessageEventResult(chain=[Image(file="unavailable.png")]))
-    stage = RespondStage()
-    stage.config = {"provider_settings": {}}
-    stage.platform_settings = {"path_mapping": []}
-    stage.enable_seg = False
-
-    await stage.process(event)
+    assert await event.prepare_reply(reply_context)
+    event.set_result(MessageEventResult(chain=[Plain("tool details")]))
+    await RespondStage().process(event)
     assert event.get_result() is None
+    adapter.worker.request.assert_not_awaited()
+    adapter.send_chain = AsyncMock(side_effect=WorkerError("private delivery detail"))
+    event.set_extra("final_reply", "answer")
     event.request_processing_receipt().set_result(None)
     await task
-
     method, completion = adapter.worker.request.await_args.args
     assert method == "complete"
     assert completion["outcome"] == "failed"
     assert "private" not in json.dumps(completion)
     assert adapter.worker.request.await_count == 1
-    assert adapter._event_queue.empty()
-
-
-@pytest.mark.asyncio
-async def test_streaming_send_failure_is_retained_when_caller_handles_error(adapter):
-    task = asyncio.create_task(adapter.handle_inbound(inbound()))
-    event = await adapter._event_queue.get()
-    adapter.send_chain = AsyncMock(side_effect=WorkerError("private delivery detail"))
-
-    async def chunks():
-        yield MessageChain([Plain("answer")])
-
-    with pytest.raises(WorkerError):
-        await event.send_streaming(chunks())
-    event.request_processing_receipt().set_result(None)
-    await task
-    assert adapter.worker.request.await_args.args[1]["outcome"] == "failed"
     adapter.send_chain.assert_awaited_once()
 
 
 @pytest.fixture
 def qr_connection(adapter, monkeypatch):
-    import astrbot.builtin_stars.haulbot_feishu_employee.connection as module
     from astrbot.core.platform.sources.lark.app_registration import LarkAppRegistration
 
     clock = SimpleNamespace(now=1000.0)
     clock.monotonic = lambda: clock.now
-    monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(connection_module, "time", clock)
     state = {"status": "unauthorized", "app_ready": False}
     calls = []
 
@@ -842,8 +833,8 @@ def qr_connection(adapter, monkeypatch):
             "tenant_brand": "feishu",
         }
     )
-    monkeypatch.setattr(module, "request_app_registration", begin)
-    monkeypatch.setattr(module, "poll_app_registration_once", poll)
+    monkeypatch.setattr(connection_module, "request_app_registration", begin)
+    monkeypatch.setattr(connection_module, "poll_app_registration_once", poll)
     return SimpleNamespace(
         connection=connection,
         adapter=adapter,
@@ -1367,7 +1358,6 @@ def owner_event(**payload):
 
 @pytest.mark.asyncio
 async def test_feishu_tools_require_verified_turn_not_channel(adapter):
-    from astrbot.builtin_stars.haulbot_feishu_employee.main import Main, SESSION_REQUIRED
     from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
     from astrbot.core.platform.message_session import MessageSession
     from astrbot.core.platform.platform_metadata import PlatformMetadata
@@ -1419,11 +1409,11 @@ async def test_feishu_tools_require_verified_turn_not_channel(adapter):
     existing = owner_event(_bot_umo=group)
     assert existing.unified_msg_origin == group
     assert existing.get_message_type().value == "GroupMessage"
-    worker.return_value = {"message_id": "om_1", "sent_at": "now"}
+    worker.return_value = {"message_id": "om_1", "sent_at": "now", "identity": "user"}
     for event in (chatui, main_session, existing):
         assert json.loads(
             await plugin.feishu_send_message(event, "hi", user_id="ou_x")
-        ) == {"message_id": "om_1", "sent_at": "now"}
+        ) == {"message_id": "om_1", "sent_at": "now", "identity": "user"}
     await plugin.feishu_send_message(chatui, "hi", user_id="ou_x")
     await plugin.feishu_send_message(chatui, "hi", user_id="ou_x")
     first, second = (call.args for call in worker.await_args_list[-2:])
@@ -1449,11 +1439,6 @@ async def test_feishu_tools_require_verified_turn_not_channel(adapter):
 
 @pytest.mark.asyncio
 async def test_feishu_send_reports_uncertain_delivery(adapter):
-    from astrbot.builtin_stars.haulbot_feishu_employee.main import (
-        TOOL_ERRORS,
-        TOOL_FAILED,
-        Main,
-    )
 
     plugin = Main(SimpleNamespace())
     plugin.connection = adapter.connection
@@ -1554,3 +1539,472 @@ async def test_native_feishu_bot_reports_invalid_credentials_when_started(monkey
     )
     with pytest.raises(RuntimeError, match="凭据已失效"):
         await bot.run()
+
+
+def employee_chat(adapter, context, prompt="请回复这个群", **payload):
+    umo = adapter.create_inbound_event(inbound()).unified_msg_origin
+    event = webchat_event(
+        {
+            "_feishu_turn": context.attention.login,
+            "_chatui_origin": True,
+            "_employee_chat": True,
+            "_bot_umo": umo,
+            **payload,
+        }
+    )
+    event.message_obj.message_str = event.message_str = prompt
+    return event
+
+
+@pytest.fixture
+def employee_inbox(adapter, reply_context):
+    from astrbot.dashboard.services.attention_service import AttentionService
+
+    chat = SimpleNamespace(
+        core_lifecycle=SimpleNamespace(star_context=reply_context),
+        _bot_configs=lambda: [adapter.config],
+    )
+    return AttentionService(chat, "owner", reply_context.attention.login)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("send", [True, False])
+async def test_smart_reply_is_one_ordinary_owner_decision_even_after_restart(
+    adapter, reply_context, employee_inbox, send
+):
+    from astrbot.core.attention import ActionScope
+    from astrbot.core.db.attention import ItemConflict
+    from astrbot.dashboard.schemas import InboxDecisionRequest, InboxItemView
+
+    inbox = employee_inbox
+    event = adapter.create_inbound_event(inbound(parent_id=""))
+    assert await event.prepare_reply(reply_context)
+    event.set_extra("final_reply", "draft")
+    assert await event.finish_reply() == "pending_reply"
+    adapter.worker.request.assert_not_awaited()
+    await inbox.store.recover()
+    assert not await inbox.store.inbox("other")
+    assert not await inbox.reminders()
+    assert not reply_context.attention.pending
+    (item,) = await inbox.inbox()
+    InboxItemView.model_validate(item)
+    assert item["kind"] == "task" and item["status"] == "needs_you"
+    assert item["draft"] == "draft" and item["target"] == "Group"
+    assert item["can_remember"] and item["expires"] is None
+    assert "delivery" not in item and "incoming" not in str(item)
+    with pytest.raises(ItemConflict):
+        await inbox.attention.report(
+            ActionScope("owner", event.unified_msg_origin, ""),
+            title="override",
+            content="other",
+            status="needs_you",
+            item_id=item["id"],
+            version=1,
+        )
+    with pytest.raises(ItemConflict):
+        await inbox.decide(
+            item["id"], InboxDecisionRequest(action="answer", answer="edit", version=1)
+        )
+    answer = "edited" if send else None
+    decision = InboxDecisionRequest(
+        action="send" if send else "cancel", answer=answer, remember=True, version=1
+    )
+    outcomes = await asyncio.gather(
+        *(inbox.decide(item["id"], decision) for _ in range(2)),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(value, ItemConflict) for value in outcomes) == 1
+    assert outcomes.count(None) == 1
+    decisions = [
+        call.args[1]
+        for call in adapter.worker.request.await_args_list
+        if call.args[0] == "reply.decide"
+    ]
+    assert decisions == [
+        {
+            "action": decision.action,
+            "text": answer,
+            "message_id": "incoming",
+            "chat_id": "oc_chat",
+            "thread_id": "thread",
+            "bot_id": "employee",
+        }
+    ]
+    (final,) = await inbox.inbox()
+    assert final["status"] == ("done" if send else "canceled")
+    assert final["answer"] == answer and final["draft"] is None
+    with pytest.raises(ItemConflict):
+        await inbox.decide(item["id"], decision)
+    same = adapter.create_inbound_event(inbound(message_id="same", parent_id=""))
+    assert await same.prepare_reply(reply_context) is send
+    if send:
+        same.set_extra("final_reply", "new reply")
+        assert await same.finish_reply() == "completed"
+    changed = adapter.create_inbound_event(
+        inbound(message_id="changed", content='{"text":"hello again"}')
+    )
+    assert await changed.prepare_reply(reply_context)
+    assert await changed.finish_reply() == "pending_reply"
+    quoted = adapter.create_inbound_event(inbound(message_id="quoted"))
+    assert await quoted.prepare_reply(reply_context)
+    quoted.set_extra("final_reply", "unchanged caption")
+    assert await quoted.finish_reply() == "pending_reply"
+    assert not (await inbox.inbox())[0]["can_remember"]
+    reply_context.llm_generate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_review_during_worker_handoff_keeps_the_question_open(
+    adapter, reply_context, employee_inbox
+):
+    from astrbot.core.db.attention import ItemConflict
+    from astrbot.dashboard.schemas import InboxDecisionRequest
+
+    event = adapter.create_inbound_event(inbound())
+    assert await event.prepare_reply(reply_context)
+    assert await event.finish_reply() == "pending_reply"
+    (item,) = await employee_inbox.inbox()
+    adapter.worker.request.side_effect = WorkerError("pending", code="INBOUND_NOT_READY")
+    with pytest.raises(ItemConflict):
+        await employee_inbox.decide(
+            item["id"], InboxDecisionRequest(action="send", answer="edit", version=1)
+        )
+    adapter.worker.request.side_effect = None
+    (pending,) = await employee_inbox.inbox()
+    assert pending["status"] == "needs_you" and pending["answer"] is None
+    await employee_inbox.decide(
+        item["id"], InboxDecisionRequest(action="cancel", version=pending["version"])
+    )
+    assert (await employee_inbox.inbox())[0]["status"] == "canceled"
+
+
+@pytest.mark.asyncio
+async def test_review_never_sends_after_manual_answer_or_unknown_delivery(
+    adapter, reply_context, employee_inbox
+):
+    from astrbot.core.db.attention import ItemConflict
+    from astrbot.dashboard.schemas import InboxDecisionRequest
+
+    for key in ("manual", "uncertain"):
+        event = adapter.create_inbound_event(inbound(message_id=key))
+        assert await event.prepare_reply(reply_context)
+        assert await event.finish_reply() == "pending_reply"
+    adapter.worker.request.return_value = {
+        "manual": "answered",
+        "uncertain": "pending_reply",
+    }
+    pending, done = await employee_inbox.inbox()
+    assert done["status"] == "done"
+    decision = InboxDecisionRequest(action="send", answer="manual edit", version=1)
+    with pytest.raises(ItemConflict):
+        await employee_inbox.decide(done["id"], decision)
+    with pytest.raises(ItemConflict):
+        await employee_inbox.decide(pending["id"], decision)
+    with pytest.raises(ItemConflict):
+        await employee_inbox.decide(pending["id"], decision)
+    assert (await employee_inbox.inbox())[0]["status"] == "unknown"
+    assert [call.args[0] for call in adapter.worker.request.await_args_list].count(
+        "reply.decide"
+    ) == 1
+
+
+@pytest.mark.asyncio
+async def test_off_and_auto_only_affect_the_original_reply(
+    adapter, reply_context, employee_inbox
+):
+    from astrbot.core.attention import ActionScope
+    from astrbot.core.astr_agent_runtime.tools.message_tools import (
+        SendMessageToUserTool,
+    )
+
+    adapter.route["reply_mode"] = "off"
+    event = adapter.create_inbound_event(inbound())
+    assert not await event.prepare_reply(reply_context)
+    reply_context.conversations.append_message.assert_awaited_once()
+    reply_context.llm_generate.assert_not_awaited()
+    assert not await employee_inbox.inbox()
+    adapter.route["reply_mode"] = "auto"
+    event = adapter.create_inbound_event(inbound(message_id="next"))
+    scope = ActionScope("owner", event.unified_msg_origin, "")
+    await reply_context.attention.set_mode(scope, "ask", 0)
+    assert await event.prepare_reply(reply_context)
+    message = await SendMessageToUserTool().call(
+        SimpleNamespace(context=SimpleNamespace(event=event)),
+        messages=[{"type": "plain", "text": "extra"}],
+    )
+    assert message.startswith("error:")
+    adapter.worker.request.assert_not_awaited()
+    event.set_extra("final_reply", "reply")
+    assert await event.finish_reply() == "completed"
+    assert adapter.worker.request.await_args.args[1]["reply_to"] == "next"
+    assert await reply_context.attention.restricted(scope)
+    assert not await employee_inbox.inbox()
+    previous = event.reply_history(
+        [
+            {"id": "private", "message": "private instructions"},
+            {"id": "employee:last", "message": "delivered"},
+            {"id": event.incoming_event_id, "message": "now"},
+        ]
+    )
+    assert previous == ["delivered"]
+
+
+@pytest.mark.asyncio
+async def test_reply_rule_tools_require_an_explicit_owner_request_and_one_target(
+    adapter, reply_context
+):
+    from astrbot.builtin_stars.haulbot_workbench.runner import AppToolEvent
+
+    plugin = Main(reply_context)
+    plugin.connection = adapter.connection
+    event = employee_chat(adapter, reply_context, "以后群里有人打招呼，自动回复")
+    set_rule = {"operation": "set", "condition": "打招呼", "action": "auto"}
+    for other in (
+        adapter.create_inbound_event(inbound()),
+        employee_chat(adapter, reply_context, _chatui_origin=False),
+        AppToolEvent("app", "run", reply_context.attention.login),
+    ):
+        assert (await plugin.feishu_reply_rule(other, **set_rule)).startswith("error:")
+    reply_context.llm_generate.assert_not_awaited()
+    for response in ("invalid", '{"explicit":false}', '{"explicit":1}'):
+        reply_context.llm_generate.return_value = SimpleNamespace(
+            completion_text=response
+        )
+        assert (await plugin.feishu_reply_rule(event, **set_rule)).startswith("error:")
+    reply_context.llm_generate.return_value = SimpleNamespace(
+        completion_text='{"explicit":true}'
+    )
+    key = json.loads(await plugin.feishu_reply_rule(event, **set_rule))["rule_id"]
+    result = json.loads(await plugin.feishu_reply_rule(event, "list"))
+    assert result["target"] == "Group" and list(result["rules"]) == [key]
+    assert "tools" not in reply_context.llm_generate.await_args.kwargs
+    reply_context.llm_generate.return_value = SimpleNamespace(
+        completion_text=json.dumps({"matches": {key: "hello"}, "uncertain": False})
+    )
+    incoming = adapter.create_inbound_event(inbound(parent_id=""))
+    assert await incoming.prepare_reply(reply_context)
+    assert incoming.get_extra("reply_instruction") == "打招呼"
+    event.message_obj.message_str = "删除打招呼自动回复规则"
+    reply_context.llm_generate.return_value = SimpleNamespace(
+        completion_text='{"explicit":true}'
+    )
+    await plugin.feishu_reply_rule(event, "delete", rule_id=key)
+    assert not json.loads(await plugin.feishu_reply_rule(event, "list"))["rules"]
+    incoming.set_extra("final_reply", "hi")
+    assert await incoming.finish_reply() == "pending_reply"
+    adapter.worker.request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_smart_reply_falls_back_to_owner_on_conflict_missing_evidence_or_failure(
+    adapter, reply_context
+):
+    from astrbot.builtin_stars.haulbot_feishu_employee.reply_policy import (
+        choose_reply,
+        rule_scope,
+    )
+
+    event = adapter.create_inbound_event(inbound(parent_id=""))
+    rules = {
+        key: {"condition": key, "action": key, "exact": False}
+        for key in ("auto", "off")
+    }
+    for response in (
+        {"matches": {}, "uncertain": False},
+        {"matches": {"auto": "hello", "off": "hello"}, "uncertain": False},
+        {"matches": {"auto": "hello"}, "uncertain": True},
+        {"matches": {"auto": "not in message"}, "uncertain": False},
+        {"matches": {"invented": "hello"}, "uncertain": False},
+        {"action": "auto"},
+    ):
+        reply_context.llm_generate.return_value = SimpleNamespace(
+            completion_text=json.dumps(response)
+        )
+        assert (await choose_reply(reply_context, event, rules))[0] == "ask"
+    reply_context.llm_generate.side_effect = TimeoutError
+    assert (await choose_reply(reply_context, event, rules))[0] == "ask"
+    account = adapter.employee_status["account"]
+    assert (
+        len(
+            {
+                rule_scope("owner", "employee", account, "oc_chat"),
+                rule_scope("other", "employee", account, "oc_chat"),
+                rule_scope("owner", "another", account, "oc_chat"),
+                rule_scope("owner", "employee", account, "oc_other"),
+                rule_scope(
+                    "owner", "employee", {**account, "open_id": "other"}, "oc_chat"
+                ),
+            }
+        )
+        == 5
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["feishu_send_message", "send_message_to_user"])
+async def test_unapproved_send_cannot_be_reported_as_a_success(
+    adapter, reply_context, tool
+):
+    from astrbot.core.provider.entities import LLMResponse
+
+    plugin = Main(reply_context)
+    event = employee_chat(adapter, reply_context)
+    result = LLMResponse(role="assistant", completion_text="已发送所有内容")
+    await plugin.employee_send_started(event, SimpleNamespace(name=tool), {})
+    await plugin.employee_receipt(event, result)
+    assert result.completion_text.startswith("未发送")
+    adapter.worker.request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_employee_chat_only_sends_requested_waybills_once_with_real_mention(
+    adapter, reply_context
+):
+    from astrbot.core.provider.entities import LLMResponse
+
+    plugin = Main(reply_context)
+    plugin.connection = adapter.connection
+    text = "WB001\nWB002\nWB003\nWB004"
+    prompt = "把这四条待审核的运单发到群里，并艾特所有人"
+    reply_context.llm_generate.return_value = SimpleNamespace(
+        completion_text='{"send":true,"identifiers":4}'
+    )
+    for wrong in (
+        text + "\n共四条",
+        text + "\nWB005",
+        text.replace("WB004", "WB003"),
+        "WB001",
+    ):
+        event = employee_chat(adapter, reply_context, prompt)
+        assert (
+            await plugin.feishu_send_message(event, wrong, mention_all=True)
+        ).startswith("error:")
+    wrong = employee_chat(adapter, reply_context, prompt)
+    assert (
+        await plugin.feishu_send_message(wrong, text, chat_id="oc_other")
+    ).startswith("error:")
+    assert (
+        await plugin.feishu_cli(wrong, ["im", "+messages-send", "--text", text])
+    ).startswith("error:")
+    adapter.worker.request.assert_not_awaited()
+    event = employee_chat(adapter, reply_context, prompt)
+    adapter.connection.cli_identity.return_value = {"open_id": "other", "tenant_key": "tenant"}
+    assert (await plugin.feishu_send_message(event, text, mention_all=True)).startswith("error:")
+    adapter.worker.request.assert_not_awaited()
+    adapter.connection.cli_identity.return_value = adapter.employee_status["account"]
+    event = employee_chat(adapter, reply_context, prompt)
+    responses = await asyncio.gather(
+        *(plugin.feishu_send_message(event, text, mention_all=True) for _ in range(2))
+    )
+    assert sum(response.startswith("error:") for response in responses) == 1
+    adapter.worker.request.assert_awaited_once()
+    method, params = adapter.worker.request.await_args.args
+    assert (
+        method == "send" and params["text"] == '<at user_id="all">所有人</at> ' + text
+    )
+    assert params["chat_id"] == "oc_chat" and params["thread_id"] == "thread"
+    result = LLMResponse(role="assistant", completion_text="我发送了图片和统计")
+    await plugin.employee_receipt(event, result)
+    assert (
+        "图片" not in result.completion_text and "已 @所有人" in result.completion_text
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reply",
+    (
+        {"identity": "bot", "message_id": "id"},
+        {"identity": "user"},
+        {"identity": "user", "message_id": False},
+    ),
+)
+async def test_no_delivery_claim_when_receipt_is_invalid(adapter, reply_context, reply):
+    from astrbot.core.provider.entities import LLMResponse
+
+    plugin = Main(reply_context)
+    plugin.connection = adapter.connection
+    event = employee_chat(adapter, reply_context, "请回复 hello")
+    adapter.worker.request.return_value = reply
+    reply_context.llm_generate.return_value = SimpleNamespace(
+        completion_text='{"send":true,"identifiers":0}'
+    )
+    assert (await plugin.feishu_send_message(event, "hello")).startswith("error:")
+    result = LLMResponse(role="assistant", completion_text="成功")
+    await plugin.employee_receipt(event, result)
+    assert "成功" not in result.completion_text and "未确认" in result.completion_text
+    adapter.worker.request.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_employee_attachments_validate_before_any_send_and_clean_up(
+    adapter, reply_context, monkeypatch
+):
+
+    staged = []
+
+    async def download(url, path, limit):
+        staged.append(path)
+        PillowImage.new("RGB", (2, 2)).save(path, "PNG")
+
+    monkeypatch.setattr(media, "_download", download)
+    image = Image.fromURL("https://example.invalid/proof?token=fixture")
+    parts = MessageChain([Plain("one"), image, Plain(" two"), image])
+    reply_context.llm_generate.return_value = SimpleNamespace(
+        completion_text='{"send":true,"identifiers":0}'
+    )
+    event = employee_chat(adapter, reply_context, "发正文和两张图")
+    sent = []
+
+    async def send(method, params):
+        assert method == "send" and "https:" not in str(params)
+        sent.append(params["kind"])
+        if params["kind"] == "image":
+            assert Path(params["path"]).is_file()
+            raise WorkerError("private details")
+        return {"identity": "user", "message_id": "one"}
+
+    adapter.worker.request.side_effect = send
+    with pytest.raises(WorkerError, match="已确认 1 项"):
+        await adapter.send_from_chat(reply_context, event, parts)
+    assert sent == ["text", "image"] and len(staged) == 2
+    assert not any(path.parent.exists() for path in staged)
+    assert "private" not in event.get_extra("employee_receipt")
+
+    async def bad_image(url, path, limit):
+        path.write_bytes(b"invalid image")
+
+    monkeypatch.setattr(media, "_download", bad_image)
+    with pytest.raises(ValueError, match="未发送"):
+        await adapter.send_chain(parts, adapter.session_target(event.session))
+    assert sent == ["text", "image"]
+
+
+@pytest.mark.asyncio
+async def test_employee_refuses_private_hosts_and_inline_credentials(
+    adapter, reply_context, tmp_path
+):
+    from astrbot.builtin_stars.haulbot_feishu_employee.media import prepare_attachment
+    from astrbot.core.attention import ActionDenied
+
+    for url in (
+        "https://127.0.0.1/image",
+        "https://[::1]/file",
+        "http://example.invalid/image",
+        "https://10.0.0.1/f",
+    ):
+        with pytest.raises(ValueError, match="未发送"):
+            await prepare_attachment(Image.fromURL(url), tmp_path, 1)
+    event = employee_chat(adapter, reply_context)
+    for text in (
+        "https://example.invalid/pod?access_token=fixture",
+        "![proof](https://example.invalid/img)",
+        '<img src="https://example.invalid/img">',
+        '<at user_id="all">所有人</at>',
+        "[image upload failed, sending link] https://example.invalid/image",
+    ):
+        with pytest.raises((ActionDenied, ValueError)):
+            await adapter.send_chain(
+                MessageChain([Plain(text)]), adapter.session_target(event.session)
+            )
+    adapter.worker.request.assert_not_awaited()

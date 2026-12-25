@@ -4,6 +4,7 @@ import asyncio
 import copy
 import inspect
 import os
+import time
 import traceback
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,6 +14,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from astrbot.core import file_token_service, logger
 from astrbot.core.astr_agent_runtime.computer import computer_client
 from astrbot.core.astr_agent_runtime.computer.booters.local import LocalShellComponent
+from astrbot.core.attention import valid_approval_minutes
 from astrbot.core.config.agent import normalize_agent
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.config.default import (
@@ -343,8 +345,25 @@ def validate_config(
             **schema["provider_group"]["metadata"],
             **schema["misc_config_group"]["metadata"],
         }
-        validate(data, meta_all)
         provider_settings = data.get("provider_settings", {})
+        if (
+            isinstance(provider_settings, dict)
+            and "approval_timeout_minutes" in provider_settings
+        ):
+            minutes = provider_settings["approval_timeout_minutes"]
+            if (
+                isinstance(minutes, str)
+                and minutes.isascii()
+                and minutes.isdigit()
+                and len(minutes) <= 10
+            ):
+                minutes = int(minutes)
+            if not valid_approval_minutes(minutes, time.time()):
+                errors.append(
+                    "approval_timeout_minutes must be a positive whole number within the supported date range."
+                )
+                return errors, data
+        validate(data, meta_all)
         defaults = get_local_permission_defaults(runtime.get("os") if runtime else None)
         permissions = (
             provider_settings.get("computer_use_local_permissions", {})

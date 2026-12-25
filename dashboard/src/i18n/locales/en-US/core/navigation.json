@@ -2,6 +2,8 @@
   "memory": "Long-term Memory",
   "welcome": "Overview",
   "dashboard": "Dashboard",
+  "inbox": "Inbox",
+  "reminders": "Today’s reminders",
   "platforms": "My assistants",
   "feishuEmployee": "Connect Feishu",
   "customWorkbench": "Cockpit",

@@ -1,5 +1,6 @@
 import { defineStore } from "pinia";
-import { computed, ref } from "vue";
+import { computed, ref, watchEffect } from "vue";
+import { useRoute } from "vue-router";
 import { getAuthSession } from "@/api/http";
 import {
   attentionApi, type InboxDecisionRequest, type InboxItemView, type ReminderView,
@@ -15,16 +16,26 @@ export function inboxGroup(item: InboxItemView): InboxGroup {
 }
 
 const seenKey = "haulbot.inbox.seen";
-const initialState = () => ({ busy: "", failed: false, actionError: false, loading: true });
+const initialState = () => ({ busy: "", failed: false, failedActionId: "", loading: true });
 
 export const useAttentionStore = defineStore("attention", () => {
-  const tab = ref<Tab | null>(null);
+  const route = useRoute();
   const group = ref<InboxGroup>("needs_you");
   const reminders = ref<ReminderView[]>([]);
   const items = ref<InboxItemView[]>([]);
   const needsYou = computed(() => items.value.filter(item => inboxGroup(item) === "needs_you"));
+  const inChat = (item: InboxItemView) => route.name === "ChatDetail" && item.session_id === route.params.conversationId;
+  const pendingHere = computed(() => needsYou.value.filter(inChat)
+    .sort((a, b) => (a.expires ?? Infinity) - (b.expires ?? Infinity)));
   const notice = ref<InboxItemView | null>(null);
+  const visible = (item: InboxItemView) =>
+    (route.name === "Inbox" && group.value === "needs_you") || inChat(item);
+  watchEffect(() => {
+    if (notice.value && visible(notice.value)) notice.value = null;
+  });
   const state = ref({ inbox: initialState(), reminders: initialState() });
+  const failedHere = computed(() => items.value.some(item =>
+    item.id === state.value.inbox.failedActionId && inChat(item)));
   const polling: Partial<Record<Tab, AbortController>> = {};
   let login: string | null = null;
   let seen = new Set<string>();
@@ -40,7 +51,7 @@ export const useAttentionStore = defineStore("attention", () => {
       else seen = new Set(sessionStorage.getItem(seenKey)?.split(","));
     } catch { /* In-memory deduplication still works when storage is disabled. */ }
     login = session;
-    tab.value = notice.value = null;
+    notice.value = null;
     group.value = "needs_you";
     reminders.value = [];
     items.value = [];
@@ -50,10 +61,10 @@ export const useAttentionStore = defineStore("attention", () => {
   function updateInbox(rows: InboxItemView[]) {
     items.value = rows;
     const key = (item: InboxItemView) => item.id + ":" + item.version;
-    const latest = needsYou.value.find(item => !seen.has(key(item)));
+    const latest = needsYou.value.find(item => !seen.has(key(item)) && !visible(item));
     seen = new Set(needsYou.value.map(key));
     if (notice.value && !seen.has(key(notice.value))) notice.value = null;
-    if (latest && (tab.value !== "inbox" || group.value !== "needs_you")) notice.value = latest;
+    if (latest) notice.value = latest;
     // Only opaque item IDs and versions survive a page refresh.
     try { sessionStorage.setItem(seenKey, [...seen].join(",")); } catch { /* Storage disabled. */ }
   }
@@ -84,15 +95,6 @@ export const useAttentionStore = defineStore("attention", () => {
     return Promise.all([load("inbox"), load("reminders")]);
   }
 
-  function show(target: Tab, selected: InboxGroup = "needs_you") {
-    tab.value = target;
-    if (target === "inbox") {
-      group.value = selected;
-      notice.value = null;
-    }
-    void load(target);
-  }
-
   async function act(id: string, decision?: InboxDecisionRequest) {
     const target = decision ? "inbox" : "reminders";
     const status = state.value[target];
@@ -100,7 +102,7 @@ export const useAttentionStore = defineStore("attention", () => {
     polling[target]?.abort();
     delete polling[target];
     status.busy = id;
-    status.actionError = false;
+    status.failedActionId = "";
     try {
       const { data } = decision ? await attentionApi.decide(id, decision) : await attentionApi.acknowledge(id);
       if (status !== state.value[target] || login !== getAuthSession()) return;
@@ -108,12 +110,12 @@ export const useAttentionStore = defineStore("attention", () => {
       if (decision) updateInbox(items.value.filter(item => item.id !== id));
       else reminders.value = reminders.value.filter(item => item.id !== id);
     } catch {
-      status.actionError = true;
+      status.failedActionId = id;
     } finally {
       status.busy = "";
       if (status === state.value[target]) void load(target);
     }
   }
 
-  return { tab, group, reminders, items, needsYou, notice, state, reset, show, refresh, act };
+  return { group, reminders, items, needsYou, pendingHere, failedHere, notice, state, reset, load, refresh, act };
 });

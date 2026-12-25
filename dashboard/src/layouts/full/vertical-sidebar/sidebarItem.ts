@@ -1,11 +1,13 @@
 import { markRaw, type Component } from 'vue';
 import {
+  Bell,
   BookSearch,
   Brain,
   Bot,
   Clock3,
   Database,
   House,
+  Inbox,
   LayoutDashboard,
   Heart,
   Puzzle,
@@ -82,6 +84,16 @@ const sidebarItem: menu[] = [
     title: 'core.navigation.chat',
     icon: 'mdi-chat',
     to: '/chat',
+  },
+  {
+    title: 'core.navigation.inbox',
+    icon: markRaw(Inbox),
+    to: '/inbox',
+  },
+  {
+    title: 'core.navigation.reminders',
+    icon: markRaw(Bell),
+    to: '/today-reminders',
   },
   {
     title: 'core.navigation.platforms',

@@ -131,7 +131,10 @@ function validateRoutes(routes) {
         "Each employee bot must have a unique valid ID",
       );
     owners.add(route.bot_id);
-    const result = { bot_id: route.bot_id };
+    const reply_mode = route.reply_mode ?? "smart";
+    if (!["smart", "off", "auto"].includes(reply_mode))
+      throw fail("INVALID_CONFIG", "Invalid employee reply mode");
+    const result = { bot_id: route.bot_id, reply_mode };
     for (const [field, prefix] of [
       ["group_chat_ids", "oc_"],
       ["private_user_ids", "ou_"],
@@ -224,6 +227,10 @@ export class FeishuWorker {
         Buffer.byteLength(JSON.stringify(params)) > 1000000)
       throw fail("INVALID_ARGUMENTS", "Provide a bounded CLI argument array and optional text stdin");
     const { argv, stdin } = structuredClone(params);
+    // The official CLI falls back to sending a remote URL as text on upload failure.
+    if (argv.includes("im") && argv.some(arg => /^--(?:image|file|video|audio|video-cover|markdown|content)(?:=|$)/.test(arg)) &&
+        argv.some(arg => ["+messages-send", "+messages-reply", "+messages-edit"].includes(arg)))
+      throw fail("INVALID_SEND", "Use the verified message tool for media instead of direct CLI upload");
     for (let i = 0; i < argv.length; i += 1) {
       if (argv[i] === "--" || /^--profile(?:=|$)/.test(argv[i]) ||
           argv[i] === "--as" && argv[i + 1] !== "user" ||
@@ -301,6 +308,12 @@ export class FeishuWorker {
     } catch (error) {
       // CLI output may contain account data or secrets; expose only a category.
       const detail = `${error.stderr || ""} ${error.stdout || ""}`;
+      if (user && !tool && error.code === "PROCESS_EXIT" && args.includes("--idempotency-key")) {
+        let envelope;
+        try { envelope = JSON.parse(detail.trim()); } catch {}
+        if (envelope?.ok === false && envelope.error?.code === 99991400)
+          throw fail("RATE_LIMITED", "Feishu explicitly rejected the request due to rate limiting");
+      }
       if (passthrough) {
         if (error.code === "PROCESS_EXIT" && Number.isInteger(error.exitCode))
           return { stdout: redactCliOutput(error.stdout), stderr: redactCliOutput(error.stderr), exit_code: error.exitCode };
@@ -418,9 +431,9 @@ export class FeishuWorker {
     for (const route of routes) {
       for (const id of [...route.group_chat_ids, ...route.private_user_ids]) {
         activations[id] =
-          previous[id]?.bot_id === route.bot_id
+          previous[id]?.bot_id === route.bot_id && previous[id].reply_mode === route.reply_mode
             ? previous[id]
-            : { bot_id: route.bot_id, activated_at: Date.now() };
+            : { bot_id: route.bot_id, reply_mode: route.reply_mode, activated_at: Date.now() };
       }
     }
     this.state.configureRoutes(activations, (message) =>
@@ -863,11 +876,12 @@ export class FeishuWorker {
         sent_at: new Date(existing.created).toISOString(),
         identity: "user",
       };
-    await this.toolAccount();
-    if (!existing) this.state.queueSend(key, payload);
-    // Keep background retries (which only resend bot-owned replies) off this row.
+    if (existing || this.sending.has(key))
+      throw fail("DELIVERY_UNCERTAIN", "This message has already been attempted");
     this.sending.add(key);
     try {
+      await this.toolAccount();
+      this.state.queueSend(key, payload);
       return await this.sendQueue.run(
         `${payload.chat_id || payload.peer_id}:`,
         async () => {
@@ -888,7 +902,7 @@ export class FeishuWorker {
             { user: true, tool: true, input: payload.text },
           );
           const id = result.data?.message_id;
-          if (!id)
+          if (typeof id !== "string" || !id.trim())
             throw fail(
               "DELIVERY_UNCERTAIN",
               "Feishu did not confirm a sent message ID",
@@ -903,7 +917,7 @@ export class FeishuWorker {
       );
     } catch (error) {
       if (this.state.outbound(key)?.status === "pending")
-        this.state.cancelSend(key);
+        this.state.uncertainSend(key);
       throw error;
     } finally {
       this.sending.delete(key);
@@ -1244,6 +1258,7 @@ export class FeishuWorker {
             authenticatedOwner: true,
             sourceMessageId: message.message_id,
           });
+          if (!control.handled) this.state.manualReply(message);
           this.state.set(
             `takeover:${message.chat_id}`,
             control.handled
@@ -1433,7 +1448,34 @@ export class FeishuWorker {
     return this.status();
   }
 
-  async send(params) {
+  review(params) {
+    const source = this.state.inbound(params.message_id);
+    const status = this.state.inboundStatus(params.message_id);
+    if (!source || source.bot_id !== params.bot_id || !this.owns(source) ||
+        !["dispatched", "pending_reply"].includes(status) ||
+        source.chat_id !== params.chat_id || source.thread_id !== params.thread_id ||
+        source.self_id !== this.account?.open_id || source.tenant_key !== this.account?.tenant_key ||
+        this.routeFor(source)?.reply_mode !== "smart")
+      throw fail("INBOUND_NOT_ACTIVE", "The original question is no longer available");
+    if (status === "dispatched")
+      throw fail("INBOUND_NOT_READY", "The original message is still being processed");
+    if (params.action === "cancel") {
+      this.state.mark(source.message_id, "cancelled");
+      return {};
+    }
+    if (params.action !== "send" || typeof params.text !== "string" || !params.text.trim() ||
+        humanTakeoverStatus(this.state.get(`takeover:${source.chat_id}`)).active)
+      throw fail("HUMAN_TAKEOVER", "Manual reply is active or the decision is invalid");
+    // The destination, thread and idempotency key come only from the durable inbound.
+    return this.send({
+      bot_id: source.bot_id, chat_id: source.chat_id, thread_id: source.thread_id,
+      peer_id: source.peer_id, inbound_id: source.message_id, reply_to: source.message_id,
+      text: params.text, kind: "text",
+      idempotency_key: createHash("sha256").update("review:" + source.message_id).digest("hex").slice(0, 50),
+    }, true);
+  }
+
+  async send(params, reviewed = false) {
     if (typeof params.bot_id !== "string" || !params.bot_id)
       throw fail("INVALID_SEND", "An employee bot owner is required");
     if (!this.config || !/^oc_[\w-]+$/.test(params.chat_id || ""))
@@ -1514,6 +1556,7 @@ export class FeishuWorker {
       reply_to:
         params.reply_to || (params.thread_id ? source?.message_id || "" : ""),
       inbound_id: params.inbound_id || "",
+      ...(reviewed && { reviewed: true }),
       text: params.kind === "text" ? params.text : "",
       path: params.kind === "text" ? "" : params.path,
     };
@@ -1531,7 +1574,7 @@ export class FeishuWorker {
     if (!existing) {
       if (
         payload.inbound_id &&
-        this.state.inboundStatus(payload.inbound_id) !== "dispatched"
+        this.state.inboundStatus(payload.inbound_id) !== (reviewed ? "pending_reply" : "dispatched")
       )
         throw fail(
           "INBOUND_NOT_ACTIVE",
@@ -1564,6 +1607,7 @@ export class FeishuWorker {
         payload.staged_path = relative(this.config.data_dir, stagedPath);
       }
       this.state.queueSend(key, payload);
+      if (reviewed) this.state.mark(payload.inbound_id, "awaiting_delivery");
     }
     return this.deliver(key);
   }
@@ -1625,9 +1669,9 @@ export class FeishuWorker {
         const current = this.state.outbound(key);
         if (current.status === "confirmed")
           return { message_id: current.message_id, identity: "user" };
-        this.assertDeliveryActive(key, payload);
         this.sending.add(key);
         try {
+          this.assertDeliveryActive(key, payload);
           await this.checkAccount();
           const args = [
             "im",
@@ -1647,12 +1691,13 @@ export class FeishuWorker {
             );
           args.push("--idempotency-key", key, "--format", "json");
           this.assertDeliveryActive(key, payload);
+          if (!this.state.sending(key)) throw fail("DELIVERY_UNCERTAIN", "Delivery already started");
           const result = await this.cli(args, {
             user: true,
             input: payload.kind === "text" ? payload.text : undefined,
           });
           const id = result.data?.message_id;
-          if (!id)
+          if (typeof id !== "string" || !id.trim())
             throw fail(
               "DELIVERY_UNCERTAIN",
               "Feishu did not confirm a sent message ID",
@@ -1668,7 +1713,14 @@ export class FeishuWorker {
           this.drain();
           return confirmation;
         } catch (error) {
-          this.state.sendFailed(key);
+          if (error.code === "RATE_LIMITED" && payload.inbound_id && !payload.reviewed && payload.kind === "text") {
+            this.state.sendFailed(key);
+          } else if (this.state.outbound(key).status === "sending") {
+            this.state.uncertainSend(key);
+            if (payload.inbound_id) this.state.mark(payload.inbound_id, "uncertain");
+          } else if (this.state.outbound(key).status === "pending") {
+            this.state.cancelSend(key);
+          }
           if (
             [
               "AUTH_REQUIRED",
@@ -1684,6 +1736,8 @@ export class FeishuWorker {
           throw error;
         } finally {
           this.sending.delete(key);
+          if (payload.staged_path)
+            await rm(join(this.config.data_dir, payload.staged_path), { force: true }).catch(() => {});
         }
       },
     );
@@ -1857,7 +1911,7 @@ export class FeishuWorker {
         return this.start();
       case "complete": {
         if (
-          !["completed", "failed", "cancelled"].includes(params.outcome) ||
+          !["completed", "failed", "cancelled", "pending_reply"].includes(params.outcome) ||
           typeof params.message_id !== "string" ||
           typeof params.bot_id !== "string"
         )
@@ -1871,15 +1925,17 @@ export class FeishuWorker {
             "OWNER_MISMATCH",
             "Message completion does not belong to this employee bot",
           );
+        const status = this.state.inboundStatus(params.message_id);
         if (
           !this.owns(inbound) ||
-          this.state.inboundStatus(params.message_id) !== "dispatched"
+          !["dispatched", "answered", "uncertain"].includes(status) ||
+          (params.outcome === "pending_reply" && this.routeFor(inbound)?.reply_mode !== "smart")
         )
           throw fail(
             "INBOUND_NOT_ACTIVE",
             "The original message is no longer being processed",
           );
-        this.state.complete(
+        if (status === "dispatched") this.state.complete(
           params.message_id,
           params.outcome,
           String(params.error || "").slice(0, 500),
@@ -1889,6 +1945,23 @@ export class FeishuWorker {
         this.drain();
         return { message_id: params.message_id, outcome: params.outcome };
       }
+      case "session.target": {
+        const source = this.state.inbound(this.state.threadSource(params.bot_id, params.chat_id, params.thread_id || ""));
+        if (!source || !this.owns(source) || source.bot_id !== params.bot_id)
+          throw fail("CHAT_NOT_ALLOWED", "Missing conversation binding");
+        return { peer_id: source.peer_id || "" };
+      }
+      case "reply.states": {
+        if (!Array.isArray(params.ids) || params.ids.length > 500)
+          throw fail("INVALID_REQUEST", "Invalid review IDs");
+        return Object.fromEntries(params.ids.map((id) => {
+          const source = this.state.inbound(id);
+          return [id, source && source.bot_id === params.bot_id && this.owns(source)
+            ? this.state.inboundStatus(id) : "cancelled"];
+        }));
+      }
+      case "reply.decide":
+        return this.review(params);
       case "send":
         return this.send(params);
       case "stop":

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useCustomizerStore } from '../../../stores/customizer';
 import { useMobileDrawerStore } from '@/stores/mobileDrawer';
 import { useChatHeaderStore } from '@/stores/chatHeader';
+import { useAttentionStore } from '@/stores/attention';
 import { useI18n } from '@/i18n/composables';
 import sidebarItems, { EXTENSION_GROUP_KEY, SYSTEM_FUNCTIONS_GROUP_KEY, customWorkbenchItem } from './sidebarItem';
 import { useCustomWorkbenchApps } from '@/composables/useCustomWorkbenchApps';
@@ -23,6 +24,11 @@ const router = useRouter();
 const mobileDrawer = useMobileDrawerStore();
 const chatHeader = useChatHeaderStore();
 const commonStore = useCommonStore();
+const center = useAttentionStore();
+const counts = computed(() => ({
+  '/inbox': center.needsYou.length,
+  '/today-reminders': center.reminders.length,
+}));
 const { pluginItems, pluginGroups } = usePluginSidebarItems();
 const { apps: customWorkbenchApps, refresh: refreshCustomWorkbenchApps } = useCustomWorkbenchApps();
 void refreshCustomWorkbenchApps();
@@ -345,6 +351,7 @@ function toggleSidebar() {
           <NavItem
             v-else
             :item="item.to === '/chat' ? { ...item, to: resolveModeRoute(router, 'chat') } : item"
+            :count="counts[item.to]"
             class="leftPadding"
             :rail="isRailSidebar"
             :pinnable="extensionTos.has(item.to) || Boolean(item.children?.some((c) => extensionTos.has(c.to)))"

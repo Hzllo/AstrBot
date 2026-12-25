@@ -325,6 +325,8 @@ class WebChatAdapter(Platform):
                 if isinstance(bot_umo, str) and bot_umo:
                     message_event.session = MessageSession.from_str(bot_umo)
                     message.type = message_event.session.message_type
+                    if payload.get("_employee_chat") is True:
+                        message_event.set_extra("employee_chat", bot_umo)
                 message_event.set_extra("view_session_id", raw_message[1])
                 message_event.set_extra(
                     "view_history_platform_id",
@@ -346,6 +348,9 @@ class WebChatAdapter(Platform):
                 message_event.set_extra("flags", flags)
                 for key, value in flags.items():
                     message_event.set_extra(key, value)
+                if message_event.get_extra("employee_chat"):
+                    # Let the verified receipt replace the final answer before presentation.
+                    message_event.set_extra("enable_streaming", False)
                 # A bot session answers with the bot's own configured model.
                 if not bot_umo:
                     message_event.set_extra(

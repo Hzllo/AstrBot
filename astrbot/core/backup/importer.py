@@ -24,6 +24,7 @@ from sqlalchemy import delete, select, update
 from astrbot.core import logger
 from astrbot.core.config.default import VERSION
 from astrbot.core.db import BaseDatabase
+from astrbot.core.db.attention import INTERRUPTED_APPROVALS
 from astrbot.core.db.po import Attachment
 from astrbot.core.utils.astrbot_path import (
     get_astrbot_data_path,
@@ -968,6 +969,12 @@ class AstrBotImporter:
                     for row in normalized_rows:
                         try:
                             row = dict(row)
+                            if table_name == "inbox_items" and (
+                                row.get("kind") == "approval" or row.get("delivery")
+                            ):
+                                if status := INTERRUPTED_APPROVALS.get(row["status"]):
+                                    row["status"] = status
+                                    row["version"] += 1
                             if (
                                 table_name == "platform_message_history"
                                 and "llm_checkpoint_id" in row

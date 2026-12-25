@@ -43,6 +43,7 @@ export function vueSetup(path, globals = {}, locale = 'zh-CN') {
 export function renderUi(component) {
   const surface = tag => ({ setup: (_, { attrs, slots }) => () => h(tag, attrs, slots.default?.()) });
   const components = Object.fromEntries(['VAlert', 'VAvatar', 'VCard', 'VCardText', 'VCardActions', 'VSpacer', 'VCheckbox', 'VTextarea',
+    'ArrowUpRight', 'MessageCircleQuestion', 'ShieldCheck',
     'VirtualPersonProgress', 'VirtualPersonCuration', 'VirtualPersonEvidenceMeta', 'OverviewStatus', 'OverviewSystemStats',
     'TmsAccountCard', 'TmsProviderNotice', 'MemoryNotice', 'VirtualPersonCard', 'AddNewPlatform'].map(name => [name, surface('div')]));
   Object.assign(components, {

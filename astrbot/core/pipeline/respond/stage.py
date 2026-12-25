@@ -211,6 +211,10 @@ class RespondStage(Stage):
         result = event.get_result()
         if result is None:
             return
+        if event.get_extra("defer_reply") is True:
+            # Only the host's settled turn may be delivered by this adapter.
+            event.clear_result()
+            return
         if event.get_extra("_streaming_finished", False):
             # prevent some plugin make result content type to LLM_RESULT after streaming finished, lead to send again
             return

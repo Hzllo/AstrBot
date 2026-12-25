@@ -656,6 +656,14 @@
             "hint": "有効にすると、get_msg/get_forward_msg のすべての試行が失敗した場合に warning ログを出力します。"
           }
         },
+        "approval_time_limited": {
+          "description": "操作の承認に期限を設ける",
+          "hint": "オフなら無期限です。タスク停止、ログアウト、権限変更、再起動でも無効になります。新しい申請に適用します。"
+        },
+        "approval_timeout_minutes": {
+          "description": "承認待ち時間（分）",
+          "hint": "正の整数を入力します。期限が切れると実行されません。通常のメッセージとリマインダーには影響しません。"
+        },
         "streaming_response": {
           "description": "ストリーミング出力",
           "hint": "対応するチャットプラットフォームで、タイプライター形式で応答を表示します。"

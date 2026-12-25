@@ -6,13 +6,17 @@ Overview no longer displays resource cards. **System Settings → About** retain
 
 ## Navigation and Previous Entry Points
 
-These paths use the current default sidebar. System contains Overview, Chat, Custom workbench, Platforms, Connect Feishu, and Config, in that order. System functions contains only Providers, Extensions, and Data & Logs. Extension items still support collapsing, pinning, and grouping by plugin.
+The main sidebar’s **List** contains Overview, Chat, Cockpit, Inbox, Today’s reminders and My assistants, in that order. System functions contains Assistant settings, Skill Center and Data & Logs. Extensions support collapsing, pinning and grouping by plugin.
 
 | Previous entry point or name | Current entry point |
 | --- | --- |
 | Update AstrBot / update WebUI separately | Top-right menu → Update HaulBot → download the complete installer |
 | Welcome / Welcome page | Overview (the `/welcome` URL remains available) |
-| Top bar → Chat | Left sidebar → System → Chat (below Overview, above Platforms) |
+| Top bar → Chat | List → Chat |
+| Chat sidebar → Inbox | List → Inbox (`/inbox`) |
+| Chat sidebar → Today’s reminders | List → Today’s reminders (`/today-reminders`) |
+| Chat header → Action permissions beside the model | Message box → Permission menu beside the microphone |
+| Needs you banner above the message box | Approval or reply card above the message box |
 | Chat header → Bot; Chat sidebar → Bot | Chat sidebar → Back to home below New chat; dual sidebars and mobile drawers retain their return controls |
 | Chat sidebar → Model Configuration | Removed; models are provided centrally by TMS. The **Configure models** entry in the message box remains |
 | System → Providers, Extensions, Data & Logs | System functions → Providers, Extensions, Data & Logs |
@@ -152,13 +156,15 @@ To replace the TOTP secret, you can do so in the TOTP management window, where y
 
 AstrBot includes a built-in ChatUI for talking to configured models directly in your browser.
 
-Select **Chat** in the left sidebar's **System** menu, below **Overview** and above **Platforms**; use the Chat icon when the sidebar is collapsed. This replaces the **Top bar → Chat** entry.
+Select **Chat** under **List** in the main sidebar, between **Overview** and **Cockpit**. Use the Chat icon when the sidebar is collapsed. This replaces the **Top bar → Chat** entry.
 
 The **Show Chat in the sidebar** option under **System Settings → Appearance** controls the dual-sidebar layout. When enabled, selecting **Chat** on desktop smoothly narrows the main navigation: labels fade out while icons and the logo move into the left rail, with the chat sidebar alongside it. The Chat icon becomes a **left arrow (Back to navigation)**. Select it to return to the previous page and restore the previous navigation width, or select any rail icon to navigate directly. The system settings button at the bottom of the rail is hidden in this mode; chat settings remain in the chat sidebar. Reduced-motion preferences disable the animation; narrow screens keep a single drawer.
 
-This option only changes the chat layout and how you return to the admin panel; **System → Chat** stays in the same location. When it is off, use **Back to home** below **New chat** in the chat sidebar to return to the previous admin page. On mobile, open the chat drawer to return. The header no longer duplicates this action; switching neither creates a new conversation nor clears the current one. The embedded `/chatbox` view has no added admin entry.
+This option only changes the chat layout and how you return to the admin panel; **List → Chat** stays in the same location. When it is off, use **Back to home** below **New chat** in the chat sidebar to return to the previous admin page. On mobile, open the chat drawer to return. The header no longer duplicates this action; switching neither creates a new conversation nor clears the current one. The embedded `/chatbox` view has no added admin entry.
 
 ChatUI supports these common workflows:
+
+- Open an existing group or direct conversation under **Bots**. In a Feishu employee chat, local instructions, query results and receipts stay in ChatUI. Specify the recipient, text, mentions and attachments when you want a message sent. Check the forwarding notice for other platforms.
 
 - The sidebar initially loads the 30 most recent conversations. Scroll near the bottom to automatically load older conversations, with a progress bar while loading. Automatic requests pause after a failure; select **Retry** to continue.
   If the list does not fill the sidebar, more pages load automatically. Opening an older conversation by URL keeps its title and selected sidebar entry visible before its page loads.
@@ -178,15 +184,20 @@ To return to the model configured in the selected profile, open the model select
 
 ### Inbox, today’s reminders and chat permissions
 
-After signing in, open **Chat**. The two entries below **New Chat** have separate counters for the current account.
+After signing in, open **Inbox** or **Today’s reminders** below **Cockpit** in the main sidebar’s **List**. The counters show requests that need your attention and reminders you have yet to acknowledge today. In a single-sidebar chat, select **Back to home** to reach the main sidebar.
 
 - **Today’s reminders** lists notices you have yet to acknowledge today. Try asking “Remind me to eat today.” Select **Got it** to remove that reminder. Your conversations, approvals, workbench data and next scheduled run stay unchanged. HaulBot uses the configured time zone or the local system time.
-- **Inbox** groups bot items under **Needs you**, **In progress**, **Waiting for others**, **Completed** and **Canceled**. Dismissing an in-app notification leaves the item available. A reply resumes the original task. Check the destination and content before choosing **Allow once**. A pending approval expires after three minutes, when you stop the task, change its permissions or restart Core. If the outcome is unknown, check the external system before retrying.
-- **Action permissions** appear next to the model at the top of each chat. The default, **Full access**, respects existing role, tool and sandbox restrictions. **Ask for approval** prompts before network access, file writes and external messages. **Approve for me** permits trusted low-risk actions and prompts before sending, deleting, executing scripts or performing unknown actions. Set the mode for each chat, including before the first message. Side threads share their parent chat’s permissions. If verification fails, reload permissions before sending.
+- **Inbox** groups bot items under **Needs you**, **In progress**, **Waiting for others**, **Completed** and **Canceled**. On another page, select **View** in a notification to open **Needs you**. Dismissing a notification leaves the item available. Select **Open chat** to return to its conversation.
+- **In the conversation**, a card opens above the message box. The approval that expires first takes priority. Select a card’s heading to collapse or reopen it. Chat and Inbox share each item. Respond in either place.
+- **To answer a bot question**, select a suggested reply to send it immediately, or choose **Custom reply**, type your answer and select **Send reply**. When there are no suggestions, type directly in the reply field. The bot continues in the original conversation.
+- **To review an action**, check the summary. An order search can show pickup dates, appointment status and page size. For outgoing messages, check the recipient and message. Expand **Action details** for the tool name and a redacted preview of its arguments. Choose **Allow once** to approve this specific action or **Reject** to stop it. To change the request, select **Custom reply**, enter instructions such as “Only search the Los Angeles warehouse and sort by pickup time” and select **Send reply**. This cancels the original request. The AI continues with the new instructions. Replies grant no permission. The chat’s permissions apply to each new action. If the outcome is unknown, check the external system before retrying.
+- **To set an approval deadline**, choose the chat’s profile under **Assistant settings → AI → Common Settings → Message Handling**. **Limit approval time** is off by default. Requests can wait while the original task is active. Turn it on, enter a positive whole number of minutes (initially 3), then save at the lower right. Changes apply to new requests. A pending action expires without running when its deadline passes, you stop the task, sign out, change chat permissions or restart Core.
+- **Feishu replies** appear as ordinary messages under **Needs you**. They have no approval deadline. Check the message and recipient, then choose **Send suggestion**, **Edit reply** or **Don’t reply**. See [Feishu employee](./feishu-employee.md).
+- **Action permissions** appear to the right of the microphone at the bottom of the message box. Select the current mode to open the menu above it. The default, **Full access**, respects existing role, tool and sandbox restrictions. **Ask for approval** prompts before network access, file writes and external messages. **Approve for me** permits trusted low-risk actions and prompts before sending, deleting, executing scripts or performing unknown actions. Set the mode for each chat, including before the first message. Side threads share their parent chat’s permissions. If verification fails, reload permissions before sending.
 
 Open **Future Tasks → New Task**, select **Only add to today’s reminders** and enter the title, text and time. No destination chat is required. Recurring schedules continue after acknowledgment. Local schedules require Core to be running at the scheduled time.
 
-Chat models and authorized workbench scripts can call the built-in `add_today_reminder(title, content)` tool. Declare it in the workbench tool list. Scheduled scripts created in chat require the original account to be signed in and respect the originating chat’s permissions. Only the account owner can acknowledge reminders in the interface. Use `report_bot_item` for questions that require a response. No extra skill installation is required.
+Chat models and authorized workbench scripts can call the built-in `add_today_reminder(title, content)` tool. Declare it in the workbench tool list. Scheduled scripts created in chat require the original account to be signed in and respect the originating chat’s permissions. Only the account owner can acknowledge reminders in the interface. Use `report_bot_item` for questions that require a response. With status `needs_you`, the optional `suggestions` array accepts up to four distinct replies of at most 80 characters each. The interface provides the custom reply option. No extra skill installation is required.
 
 ## Visual Configuration
 

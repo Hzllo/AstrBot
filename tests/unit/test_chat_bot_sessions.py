@@ -163,7 +163,10 @@ async def test_bot_sessions_run_as_the_bot_and_keep_main_history_local(
     payload = queued[-1][2]
     assert payload["_bot_umo"] == GROUP and payload["_chatui_origin"] is True
     run = service.chat_runs[payload["message_id"]]
-    assert run.relay_umo == GROUP and run.platform_history_id == ""
+    assert run.relay_umo is None and run.platform_history_id == ""
+    service.core_lifecycle.astrbot_config["platform"][1]["type"] = "lark"
+    await service.build_chat_stream("owner", {"session_id": existing, **chat}, chatui_origin=True)
+    assert service.chat_runs[queued[-1][2]["message_id"]].relay_umo == GROUP
 
     # The bot's own model applies: ChatUI model choices are not passed on.
     from astrbot.core.platform import AstrBotMessage, MessageMember, MessageType

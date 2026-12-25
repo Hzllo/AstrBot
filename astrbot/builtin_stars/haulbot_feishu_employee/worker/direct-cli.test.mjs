@@ -347,3 +347,13 @@ test("direct CLI scan discards late verification URLs after stop", async () => {
   assert.equal(s.calls.some(({ argv }) => argv.includes("--device-code")), false);
   assert.equal(s.worker.currentStatus, "stopped");
 });
+
+
+test("direct CLI never gets a chance to turn an attachment into a fallback link", async () => {
+  const s = await fixture();
+  for (const flag of ["--image=https://example.invalid/p", "--file", "--markdown", "--content"]) {
+    await assert.rejects(s.request(["im", "+messages-reply", flag, "https://example.invalid/private"]), { code: "INVALID_SEND" });
+  }
+  assert.equal(s.executions().length, 0);
+  assert.equal((await s.request(["im", "+messages-send", "--help"])).data.exit_code, 0);
+});

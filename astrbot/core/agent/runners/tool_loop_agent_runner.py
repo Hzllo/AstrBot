@@ -37,7 +37,7 @@ from astrbot.core.agent.message import (
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.agent.tool_image_cache import CachedImage, tool_image_cache
 from astrbot.core.agent_output_content import content_from_chain
-from astrbot.core.attention import ActionDenied, ActionScope, Attention
+from astrbot.core.attention import ActionDenied, ActionRevised, ActionScope, Attention
 from astrbot.core.exceptions import ConversationPersistenceError, EmptyModelOutputError
 from astrbot.core.operation_approval import authorize_tool, confirmed_result
 from astrbot.core.provider.entities import (
@@ -200,6 +200,12 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         self.final_llm_resp = llm_resp
         self.stats.end_time = time.time()
 
+        # Record the same final answer the owner sees, including verified delivery receipts.
+        try:
+            await self.agent_hooks.on_llm_response(self.run_context, llm_resp)
+        except Exception as e:
+            logger.error(f"Error in on_llm_response hook: {e}", exc_info=True)
+
         parts = []
         if llm_resp.reasoning_content or llm_resp.reasoning_signature:
             parts.append(
@@ -215,11 +221,6 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         await self._append_context_messages(
             [Message(role="assistant", content=parts)], record_response=True
         )
-
-        try:
-            await self.agent_hooks.on_llm_response(self.run_context, llm_resp)
-        except Exception as e:
-            logger.error(f"Error in on_llm_response hook: {e}", exc_info=True)
 
         if self._is_stop_requested():
             await self._finalize_aborted_step()
@@ -1819,6 +1820,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 ),
             )
 
+        revised = False
         # 执行函数调用
         for func_tool_name, func_tool_args, func_tool_id in zip(
             llm_response.tools_call_name,
@@ -1832,6 +1834,8 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 func_tool_args,
             )
             try:
+                if revised:
+                    raise ActionDenied("Skipped because the owner revised the request.")
                 if not req.func_tool:
                     if self._events.active:
                         await self._events.emit(
@@ -1997,7 +2001,18 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
             except Exception as e:
                 if isinstance(e, _ToolExecutionInterrupted):
                     raise
-                logger.warning(traceback.format_exc())
+                if isinstance(e, ActionRevised):
+                    # Complete all tool-call IDs, then consume the owner's words in this same turn.
+                    revised = True
+                    self.follow_up(
+                        message_text=e.answer,
+                        temp_text=(
+                            "The previous operation was canceled. Replan from this new instruction. "
+                            "It grants no approval. Do not repeat the original call unchanged."
+                        ),
+                    )
+                elif not isinstance(e, ActionDenied):
+                    logger.warning(traceback.format_exc())
                 if not self._tool_execution_started and self._events.active:
                     await self._events.emit(
                         ToolRejected(
