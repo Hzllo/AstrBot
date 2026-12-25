@@ -3309,7 +3309,20 @@ async def test_approval_precedes_tool_started_and_executor(
     executor.execute.assert_not_called()
     args["query"] = "changed"
     if allow is None:
-        await guard.decide("owner", item.id, 1, False, answer="只查询洛杉矶仓库")
+        await guard.decide(
+            "owner",
+            item.id,
+            1,
+            False,
+            answer="只查询洛杉矶仓库",
+            attachments=[
+                {
+                    "type": "file",
+                    "path": "/example/manifest.csv",
+                    "filename": "manifest.csv",
+                }
+            ],
+        )
     else:
         await guard.decide("owner", item.id, 1, allow)
     await asyncio.wait_for(task, 3)
@@ -3324,6 +3337,7 @@ async def test_approval_precedes_tool_started_and_executor(
     if allow is None:
         last = runner.run_context.messages[-1]
         assert last.role == "user" and last.content[0].text == "只查询洛杉矶仓库"
+        assert "manifest.csv" in last.content[1].text and last.content[1]._no_save
         assert (await guard.store.inbox("owner"))[0].status == "canceled"
         assert events.count("tool.rejected") == 2
         assert [
@@ -3341,3 +3355,63 @@ async def test_approval_precedes_tool_started_and_executor(
         await asyncio.wait_for(task, 3)
         executor.execute.assert_called_once()
         assert executor.execute.call_args.kwargs["query"] == "LA"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", ["rejected", "nonzero", "exception", "timeout", "unconfirmed"]
+)
+async def test_approval_settles_on_actual_tool_result(
+    database, runner, provider_request, mock_hooks, failure
+):
+    from mcp.types import CallToolResult, TextContent
+
+    from astrbot.core.attention import ActionScope, Attention
+    from tests.fixtures.helpers import pending_approval
+
+    guard = Attention(database, {})
+    scope = ActionScope("owner", "webchat:FriendMessage:room", "room")
+    await guard.set_mode(scope, "ask", 0)
+    event = SimpleNamespace(
+        unified_msg_origin=scope.umo,
+        get_extra={"action_scope": scope, "turn_id": "turn"}.get,
+    )
+
+    async def execute(**kwargs):
+        if failure == "exception":
+            raise ValueError("Invalid argument")
+        if failure == "timeout":
+            raise TimeoutError
+        if failure == "unconfirmed":
+            from astrbot.core.operation_approval import unconfirmed_delivery
+
+            yield unconfirmed_delivery("Check the delivery receipt.")
+            return
+        yield CallToolResult(
+            isError=failure == "rejected",
+            content=[TextContent(type="text", text="result")],
+            structuredContent={"exit_code": 2} if failure == "nonzero" else None,
+        )
+
+    await runner.reset(
+        provider=MockToolCallProvider("test_tool", {"query": "test"}),
+        request=provider_request,
+        run_context=ContextWrapper(
+            context=SimpleNamespace(
+                context=SimpleNamespace(attention=guard), event=event
+            )
+        ),
+        tool_executor=SimpleNamespace(execute=execute),
+        agent_hooks=mock_hooks,
+    )
+    task = asyncio.create_task(collect_events(runner.step()))
+    item = await pending_approval(guard)
+    await guard.decide("owner", item.id, 1, True)
+    events = await asyncio.wait_for(task, 3)
+    (finished,) = [e for e in events if e.type == "tool.finished"]
+    assert finished.status.value == "failed"
+    assert not guard.pending
+    (result,) = await guard.store.inbox("owner")
+    assert result.status == (
+        "unknown" if failure in ("timeout", "unconfirmed") else "failed"
+    )

@@ -11,7 +11,7 @@ import uuid
 from collections.abc import AsyncIterator
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote
@@ -45,7 +45,11 @@ from astrbot.core.utils.astrbot_path import (
     get_astrbot_data_path,
     get_astrbot_system_tmp_path,
 )
-from astrbot.core.utils.datetime_utils import generate_timestamp_id, to_utc_isoformat
+from astrbot.core.utils.datetime_utils import (
+    generate_timestamp_id,
+    to_utc_isoformat,
+    to_utc_timestamp,
+)
 from astrbot.core.utils.event_id import new_event_id
 from astrbot.core.utils.media_utils import (
     MEDIA_MIME_EXTENSIONS,
@@ -1846,38 +1850,36 @@ class ChatService:
         umo: str,
         page: int,
         page_size: int,
+        feishu_turn=None,
     ) -> dict:
-        """Return a bot session's current conversation as ChatUI history records."""
+        """Project the selected conversation and its private decisions before pagination."""
         history = []
         cid = await self.conv_mgr.get_curr_conversation_id(umo)
-        conversation = await self.conv_mgr.get_conversation(umo, cid) if cid else None
-        messages = json.loads(conversation.history) if conversation else []
-        # shortcut: the journal keeps no per-message time, so rows show the conversation's
-        # last update; read event timestamps if per-message times are needed.
+        snapshot = await self.db.conversation_store.read(cid) if cid else None
+        if snapshot and snapshot.conversation.umo != umo:
+            raise ChatServiceError("Permission denied")
+        entries = snapshot.entries if snapshot else []
         created_at = (
-            to_utc_isoformat(datetime.fromtimestamp(conversation.updated_at, UTC))
-            if conversation
-            else None
+            to_utc_isoformat(snapshot.conversation.updated_at) if snapshot else None
         )
-        for index, message in enumerate(messages):
-            role = message.get("role") if isinstance(message, dict) else None
-            text = conversation_text(message.get("content")) if role else ""
-            if role not in {"user", "assistant"} or not text.strip():
-                continue
+
+        def add(key, role, text, when, *, parts=None, **metadata):
             history.append(
                 {
-                    "id": index + 1,
+                    "id": key,
                     "platform_id": umo.partition(":")[0],
                     "user_id": session_id,
                     "content": {
-                        "type": "user" if role == "user" else "bot",
-                        "message": [{"type": "plain", "text": text}],
+                        "type": role,
+                        "message": parts
+                        or ([{"type": "plain", "text": text}] if text else []),
+                        **metadata,
                     },
-                    "sender_id": "user" if role == "user" else "bot",
+                    "sender_id": role,
                     "sender_name": "" if role == "user" else "bot",
                     "is_active": True,
-                    "created_at": created_at,
-                    "updated_at": created_at,
+                    "created_at": when,
+                    "updated_at": when,
                     **{
                         key: value
                         for action in ("fork", "edit", "retry")
@@ -1888,6 +1890,61 @@ class ChatService:
                     },
                 }
             )
+
+        reviews, times = {}, {}
+        if (
+            feishu_turn
+            and feishu_turn.owner
+            and feishu_turn.current()
+            and any(entry["id"].startswith("employee:") for entry in entries)
+        ):
+            reviews, times = await self._employee_reviews(snapshot, feishu_turn.owner)
+            if not feishu_turn.current():
+                raise ChatServiceError("Permission denied")
+        for index, entry in enumerate(entries):
+            message = entry["message"]
+            role = message.get("role")
+            text = conversation_text(message.get("content"))
+            if role not in {"user", "assistant"} or not text.strip():
+                continue
+            records = reviews.get(entry["id"], [])
+            if not any(data.get("reply_id") == entry["id"] for _, _, data in records):
+                add(
+                    index + 1,
+                    "user" if role == "user" else "bot",
+                    text,
+                    times.get(entry["id"], created_at),
+                )
+            for event_id, timestamp, data in records:
+                when = to_utc_isoformat(timestamp)
+                if data["status"] == "instruction":
+                    add(
+                        event_id,
+                        "user",
+                        "",
+                        when,
+                        parts=data["message"],
+                        local_only=True,
+                    )
+                    continue
+                stats = {}
+                if started := data.get("started"):
+                    stats = {
+                        "start_time": started,
+                        "end_time": to_utc_timestamp(timestamp),
+                    }
+                add(
+                    event_id,
+                    "bot",
+                    text if data.get("reply_id") == entry["id"] else "",
+                    when,
+                    review={
+                        k: data[k]
+                        for k in ("status", "note", "rule", "steps")
+                        if k in data
+                    },
+                    agent_stats=stats,
+                )
         total = len(history)
         end = total - (page - 1) * page_size
         page_rows = history[max(0, end - page_size) : max(0, end)]
@@ -1910,6 +1967,31 @@ class ChatService:
             "is_running": self.running_convs.get(session_id, False),
             "active_runs": self.get_active_chat_runs(username, session_id),
         }
+
+    async def _employee_reviews(self, snapshot, owner):
+        """Place local activity in journal order, only for sources still on this branch."""
+        visible = {
+            entry["id"]
+            for entry in snapshot.entries
+            if entry["message"].get("role") in ("user", "assistant")
+            and conversation_text(entry["message"].get("content")).strip()
+        }
+        reviews, times = {}, {}
+        last = None
+        for (
+            event_id,
+            timestamp,
+            data,
+        ) in await self.db.conversation_store.display_events(
+            snapshot, "plugin.haulbot_feishu_employee.review"
+        ):
+            if event_id in visible:
+                last = event_id
+                times[last] = to_utc_isoformat(timestamp)
+            elif data and data.get("owner") == owner and data.get("source") in visible:
+                anchor = data.get("reply_id") or last
+                reviews.setdefault(anchor, []).append((event_id, timestamp, data))
+        return reviews, times
 
     async def _relay_bot_reply(self, run: ChatRunState, parts: list[dict]) -> None:
         """Send a finished ChatUI reply to the bot session's real chat.
@@ -2484,6 +2566,8 @@ class ChatService:
         session_id: str,
         page: int = 1,
         page_size: int = 1000,
+        *,
+        feishu_turn=None,
     ) -> dict:
         """Get one WebChat session and a page of its history.
 
@@ -2492,6 +2576,7 @@ class ChatService:
             session_id: WebChat session identifier.
             page: One-based history page, with page one containing the newest rows.
             page_size: Number of history records to return (at most 1000).
+            feishu_turn: Verified dashboard login for owner-only employee decisions.
 
         Returns:
             Session metadata, history page, and pagination metadata.
@@ -2505,7 +2590,7 @@ class ChatService:
             raise ChatServiceError("page_size must be between 1 and 1000")
         if bot_umo := await self.resolve_bot_session_umo(session_id):
             return await self._get_bot_session(
-                username, session_id, bot_umo, page, page_size
+                username, session_id, bot_umo, page, page_size, feishu_turn
             )
         session = await self.db.get_platform_session_by_id(session_id)
         if not session:

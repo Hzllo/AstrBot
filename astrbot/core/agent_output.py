@@ -318,6 +318,15 @@ async def present_turn(
             if not text and payload.error:
                 text = payload.error.message
             event.trace.record("agent_tool_result", tool_result=text)
+            if (steps := event.get_extra("inbox_steps")) is not None:
+                steps.append(
+                    {
+                        "name": name,
+                        "status": payload.status.value
+                        if isinstance(payload, ToolFinished)
+                        else "failed",
+                    }
+                )
             if not emit_output:
                 continue
             if event.get_platform_name() == "webchat":

@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
-import { ArrowUpRight, MessageCircleQuestion, ShieldCheck } from "@lucide/vue";
+import { computed, onUnmounted, ref } from "vue";
+import { ArrowUpRight, MessageCircleQuestion, Paperclip, ShieldCheck, Star, X } from "@lucide/vue";
+import { useMediaHandling } from "@/composables/useMediaHandling";
 import { useRouter } from "vue-router";
 import type { InboxDecisionRequest, InboxItemView } from "@/api/v1";
 import { useI18n, useModuleI18n } from "@/i18n/composables";
@@ -13,20 +14,79 @@ const center = useAttentionStore();
 const { tm } = useModuleI18n("features/chat");
 const { locale } = useI18n();
 const outgoing = computed(() => props.item.draft != null);
-const reply = ref(props.item.draft ?? "");
-const remember = ref(false);
+const reply = ref("");
 const custom = ref(false);
 const approval = computed(() => props.item.kind === "approval");
 const writing = computed(() => custom.value || (!approval.value && !props.item.draft && !props.item.suggestions.length));
 const summary = computed(() => inboxPresentation(props.item, tm));
 const busy = computed(() => !!center.state.inbox.busy);
+const picker = ref<HTMLInputElement>();
+const uploading = ref(0);
+const {
+  stagedFiles, processAndUploadFile, clearStaged, activeUploadViews,
+  failedUploadViews, retryFailedUpload, discardFailedUpload, cancelActiveUpload,
+} = useMediaHandling();
+const blocked = computed(() => !!(busy.value || uploading.value || activeUploadViews.value.length || failedUploadViews.value.length));
+const canSubmit = computed(() => !blocked.value && !!(reply.value.trim() || stagedFiles.value.length));
 const formattedTime = (seconds: number) => new Date(seconds * 1000).toLocaleString(locale.value, { dateStyle: "medium", timeStyle: "short" });
 
+let disposed = false;
+onUnmounted(() => {
+  disposed = true;
+  activeUploadViews.value.forEach((_, i) => cancelActiveUpload(i));
+  failedUploadViews.value.forEach(() => void discardFailedUpload(0));
+  clearStaged();
+});
+
+async function attach(files?: FileList | null) {
+  if (!files?.length || busy.value) return;
+  const selected = Array.from(files);
+  if (picker.value) picker.value.value = "";
+  uploading.value++;
+  try {
+    for (const file of selected) {
+      await processAndUploadFile(file);
+      if (disposed) { clearStaged(); break; }
+    }
+  } finally {
+    uploading.value--;
+  }
+}
+
+function paste(event: ClipboardEvent) {
+  if (!event.clipboardData?.files.length) return;
+  event.preventDefault();
+  void attach(event.clipboardData.files);
+}
+
+async function retry(index: number) {
+  uploading.value++;
+  try {
+    await retryFailedUpload(index);
+  } finally {
+    uploading.value--;
+    if (disposed) clearStaged();
+  }
+}
+
+function remove(index: number) {
+  const [file] = stagedFiles.value.splice(index, 1);
+  URL.revokeObjectURL(file.url);
+}
+
 function decide(action: InboxDecisionRequest["action"], answer = reply.value.trim()) {
-  const hasText = action === "answer" || action === "send";
-  if (busy.value || (hasText && !answer)) return;
+  if (busy.value) return;
   const { id, version } = props.item;
-  void center.act(id, { version, action, ...(hasText ? { answer } : {}), ...(props.item.can_remember && remember.value ? { remember: true } : {}) });
+  const decision: InboxDecisionRequest = { version, action };
+  if (action === "answer") {
+    if (blocked.value) return;
+    if (answer) decision.answer = answer;
+    if (writing.value && stagedFiles.value.length) {
+      decision.attachments = stagedFiles.value.map(({ attachment_id, filename }) => ({ attachment_id, filename }));
+    }
+    if (!decision.answer && !decision.attachments) return;
+  }
+  void center.act(id, decision);
 }
 
 function openChat() {
@@ -42,7 +102,7 @@ function openChat() {
       <span>{{ tm(approval ? "attention.operation" : "attention.botItem") }}</span>
       <time>{{ formattedTime(item.updated) }}</time>
     </header>
-    <h3>{{ summary.title }}</h3>
+    <h3 v-if="!(inChat && writing && outgoing)">{{ summary.title }}</h3>
     <p v-if="item.target" class="recipient">{{ tm("attention.recipient") }}　{{ item.target }}</p>
     <dl v-if="summary.fields.length" class="facts">
       <div v-for="field in summary.fields" :key="field.label">
@@ -50,15 +110,16 @@ function openChat() {
       </div>
     </dl>
     <p v-if="summary.text" :class="{ preview: item.target, detail: approval && !item.target }">{{ summary.text }}</p>
-    <p v-if="item.draft && !writing && item.status === 'needs_you'">{{ tm("attention.suggestion") }}　{{ item.draft }}</p>
+    <p v-if="item.draft && item.status === 'needs_you'">{{ tm("attention.suggestion") }}　{{ item.draft }}</p>
     <details v-if="approval">
       <summary>{{ tm("attention.details") }}</summary>
       <pre>{{ item.title }}{{ item.content && !item.target ? "\n" + item.content : "" }}</pre>
     </details>
-    <p v-if="item.answer">{{ tm("attention.yourReply", { text: item.answer }) }}</p>
+    <p v-if="item.answer">{{ tm(item.target ? "attention.replyBody" : "attention.yourReply", { text: item.answer }) }}</p>
     <p v-if="item.follow_up" class="detail">{{ tm("attention.followUp", { time: formattedTime(item.follow_up) }) }}</p>
-    <p v-if="item.status === 'unknown' || item.status === 'expired'" class="detail">
-      {{ tm(`attention.${item.status}`) }}
+    <p v-if="['unknown', 'expired', 'failed', 'archived', 'done'].includes(item.status)"
+       :class="item.status === 'failed' ? 'text-error' : 'detail'">
+      {{ tm(item.status === 'done' ? 'attention.succeeded' : `attention.${item.status}`) }}
     </p>
     <template v-if="item.status === 'needs_you'">
       <p v-if="approval" class="detail">
@@ -66,38 +127,69 @@ function openChat() {
       </p>
       <template v-if="writing">
         <p v-if="approval" class="detail">{{ tm("attention.reviseHint") }}</p>
-        <v-textarea v-model="reply" :aria-label="tm('attention.reply')" :placeholder="tm('attention.reply')"
-          color="primary" :autofocus="custom" :disabled="busy" variant="outlined" rows="2"
-          :max-rows="inChat ? 4 : undefined" auto-grow hide-details density="compact" maxlength="2000" />
+        <p v-if="outgoing" class="detail">{{ tm("attention.instructionHint") }}</p>
+        <div class="editor" @dragover.prevent.stop @drop.prevent.stop="attach($event.dataTransfer?.files)" @paste.stop="paste">
+          <v-textarea v-model="reply" :aria-label="tm(outgoing ? 'attention.instruct' : 'attention.reply')"
+            :placeholder="tm(outgoing ? 'attention.instruct' : 'attention.reply')"
+            color="primary" :autofocus="custom" :disabled="busy" variant="outlined" rows="2"
+            :max-rows="inChat ? 4 : undefined" auto-grow hide-details density="compact" maxlength="2000" />
+          <input ref="picker" type="file" multiple hidden @change="attach(picker?.files)" />
+          <div class="uploads">
+            <button type="button" :disabled="busy" @click="picker?.click()"><Paperclip :size="15" />{{ tm("input.upload") }}</button>
+            <button v-for="(file, i) in stagedFiles" :key="file.attachment_id" type="button" :disabled="busy"
+              :aria-label="tm('attention.removeFile', { name: file.original_name })" @click="remove(i)">
+              <img v-if="file.type === 'image'" :src="file.url" alt="" />
+              <span>{{ file.original_name }}</span><X :size="14" />
+            </button>
+            <button v-for="(file, i) in activeUploadViews" :key="i" type="button" @click="cancelActiveUpload(i)"
+              :aria-label="tm('attention.removeFile', { name: file.name })">
+              <span>{{ file.name }} · {{ file.percent }}%</span><X :size="14" />
+            </button>
+            <template v-for="(file, i) in failedUploadViews" :key="'failed-' + i">
+              <button type="button" class="text-error" :title="file.error" @click="retry(i)">
+                <span>{{ file.name }} · {{ tm("actions.retry") }}</span>
+              </button>
+              <button type="button" :aria-label="tm('attention.removeFile', { name: file.name })" @click="discardFailedUpload(i)"><X :size="14" /></button>
+            </template>
+            <v-progress-circular v-if="uploading" indeterminate size="16" width="2" :aria-label="tm('input.upload')" />
+          </div>
+        </div>
       </template>
-      <div v-else-if="!approval && !outgoing" class="suggestions">
-        <button v-for="option in item.suggestions" :key="option" type="button"
-          :disabled="busy" @click="decide('answer', option)">{{ option }}</button>
+      <div v-else-if="!approval && item.suggestions.length" class="suggestions">
+        <small v-if="outgoing" class="detail">{{ tm("attention.chooseNext") }}</small>
+        <button v-for="(option, i) in item.suggestions" :key="option" type="button"
+          :class="{ recommended: i === 0 && item.recommendation }" :disabled="busy" @click="decide('answer', option)">
+          <strong v-if="i === 0 && item.recommendation"><Star :size="13" />{{ tm("attention.recommended") }}</strong>
+          {{ option }}
+          <span v-if="i === 0 && item.recommendation" class="detail">{{ item.recommendation }}</span>
+        </button>
       </div>
-      <v-checkbox v-if="item.can_remember" v-model="remember" density="compact" hide-details color="primary"
-        :disabled="busy" :label="tm('attention.rememberReply')" />
     </template>
     <footer>
       <button v-if="item.session_id && !inChat" type="button" class="source" @click="openChat">
         {{ tm("attention.source") }} <ArrowUpRight :size="14" />
       </button>
       <v-spacer v-if="!inChat" />
+      <v-btn v-if="item.status === 'unknown'" color="primary" variant="tonal" size="small"
+        :loading="center.state.inbox.busy === item.id" :disabled="busy" @click="decide('archive')">
+        {{ tm("attention.archive") }}
+      </v-btn>
       <template v-if="item.status === 'needs_you'">
-        <v-btn v-if="custom" variant="text" size="small" :disabled="busy" @click="custom = false">
+        <v-btn v-if="custom" variant="text" size="small" :disabled="blocked" @click="custom = false">
           {{ tm("attention.back") }}
         </v-btn>
         <v-btn v-else variant="text" size="small" :disabled="busy" @click="decide(approval ? 'reject' : 'cancel')">
           {{ tm(approval ? "attention.reject" : outgoing ? "attention.skipReply" : "attention.cancel") }}
         </v-btn>
         <v-btn v-if="writing" color="primary" variant="flat" size="small"
-          :loading="center.state.inbox.busy === item.id" :disabled="busy || !reply.trim()" @click="decide(outgoing ? 'send' : 'answer')">
-          {{ tm(outgoing ? "attention.sendReply" : "attention.answer") }}
+          :loading="center.state.inbox.busy === item.id" :disabled="!canSubmit" @click="decide('answer')">
+          {{ tm(outgoing ? "attention.submitInstruction" : "attention.answer") }}
         </v-btn>
         <template v-else>
           <v-btn color="primary" variant="tonal" size="small" :disabled="busy" @click="custom = true">
-            {{ tm(outgoing ? "attention.editReply" : "attention.custom") }}
+            {{ tm(outgoing ? "attention.instruct" : "attention.custom") }}
           </v-btn>
-          <v-btn v-if="item.draft" color="primary" variant="flat" size="small" :disabled="busy" @click="decide('send', item.draft)">
+          <v-btn v-if="item.draft" color="primary" variant="flat" size="small" :disabled="busy" @click="decide('send')">
             {{ tm("attention.sendSuggestion") }}
           </v-btn>
           <v-btn v-if="approval" color="primary" variant="flat" size="small" :disabled="busy" @click="decide('approve')">
@@ -125,11 +217,27 @@ dd, .recipient { font-weight: 500; }
 pre { margin-top: 6px; font-size: 12px; white-space: pre-wrap; }
 .suggestions button { padding: 6px 12px; border: 1px solid rgba(var(--v-theme-primary), .35); border-radius: 16px; font-size: 13px; color: rgb(var(--v-theme-primary)); text-align: start; }
 .suggestions button:hover { background: rgba(var(--v-theme-primary), .08); }
+.suggestions .recommended, .suggestions small { flex-basis: 100%; }
+.suggestions .recommended { padding: 9px 12px; border-radius: 10px; background: rgba(var(--v-theme-primary), .06); }
+.recommended strong { display: inline-flex; align-items: center; gap: 4px; margin-inline-end: 8px; }
+.recommended span { display: block; margin-top: 3px; }
+.uploads, .uploads button { display: flex; align-items: center; gap: 5px; }
+.uploads { flex-wrap: wrap; margin-top: 6px; }
+.uploads button { max-width: 100%; border-radius: 8px; padding: 5px 8px; font-size: 13px; background: rgba(var(--v-theme-on-surface), .05); }
+.uploads button:hover { color: rgb(var(--v-theme-primary)); }
+.uploads span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uploads img { width: 40px; height: 40px; object-fit: cover; border-radius: 5px; }
 .suggestions button:disabled { opacity: .55; }
 .in-chat { gap: 6px; }
 .in-chat p:not(.detail), .in-chat pre { max-height: min(14dvh, 110px); overflow: auto; }
 .in-chat .preview { padding: 8px 10px; font-size: 13px; }
-.in-chat footer { justify-content: flex-end; }
+.in-chat footer {
+  justify-content: flex-end;
+  position: sticky;
+  bottom: 0;
+  padding-block: 4px;
+  background: rgb(var(--v-theme-surface));
+}
 footer:empty { display: none; }
 @media (max-width: 480px) {
   .source { flex-basis: 100%; }

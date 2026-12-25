@@ -134,7 +134,7 @@ async def runtime(monkeypatch):
 
     async def respond(**kwargs):
         event = current_message_event.get()
-        assert _log_context.get().platform_id == "target"
+        assert _log_context.get().platform_id == event.get_platform_id()
         assert (
             format_trace_id(get_current_span().get_span_context().trace_id)
             == event.trace.trace_id
@@ -641,3 +641,87 @@ async def test_background_output_uses_normal_overflow_and_image_handling(
         event.type == "message.appended" and event.payload["message"]["role"] == "user"
         for event in events
     ) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caption", ["Verify this first", ""])
+async def test_private_follow_up_runs_in_original_session_without_public_history(
+    runtime,
+    tmp_path,
+    caption,
+):
+    from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
+
+    webchat = WebChatAdapter({"id": "webchat"}, {}, runtime.context.get_event_queue())
+    history = [{"role": "user", "content": "Incoming question"}]
+    runtime.conversation.history = json.dumps(history)
+    doc = tmp_path / "instructions.pdf"
+    doc.write_bytes(b"fixture")
+    parts = [{"type": "plain", "text": caption}] if caption else []
+    parts.append({"type": "file", "path": str(doc), "filename": doc.name})
+    event = webchat.create_event(
+        await webchat.convert_message(
+            (
+                "owner",
+                "local",
+                {
+                    "message": parts,
+                    "message_id": "private",
+                    "_chatui_origin": True,
+                    "_bot_umo": "target:GroupMessage:original",
+                    "_employee_chat": True,
+                },
+            )
+        )
+    )
+    event.set_extra("private_conversation_id", "conversation")
+    receipt = event.request_processing_receipt()
+    webchat.commit_event(event)
+    await asyncio.wait_for(receipt, 2)
+    assert runtime.events == [event]
+    assert event.get_extra("provider_request").prompt == (caption or "<attachment>")
+    assert runtime.requests[0][0] == history[0]
+    assert doc.name in str(runtime.requests[0][-1])
+    assert event.get_extra("final_reply") == "Reply 1"
+    assert json.loads(runtime.conversation.history) == history
+    runtime.context.conversation_manager.update_conversation.assert_not_awaited()
+    runtime.context.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_inbox_resume_cannot_leave_a_finished_turn_working(
+    runtime, database, failed, tmp_path
+):
+    from astrbot.core.attention import Attention, ActionScope
+
+    runtime.context.attention = attention = Attention(database, {})
+    umo = "target:GroupMessage:conversation"
+    scope = ActionScope("owner", umo, "id")
+    item = await attention.report(
+        scope, title="Progress", content="Lookup", status="working"
+    )
+    runtime.fail = failed
+    runtime.gate.clear()
+    doc = tmp_path / "calendar.csv"
+    doc.write_text("Date,Time")
+    await wake_main_agent(
+        runtime.context,
+        umo=umo,
+        user_prompt="Check the data",
+        source="inbox",
+        source_id=item.id,
+        action_scope=scope,
+        working_item=item,
+        attachments=[{"type": "file", "path": str(doc), "filename": doc.name}],
+    )
+    await asyncio.wait_for(runtime.started.wait(), 2)
+    assert (await attention.store.inbox(scope.owner))[0].status == "working"
+    runtime.gate.set()
+    await asyncio.wait_for(runtime.drain(), 2)
+    await asyncio.gather(*attention.running)
+    (final,) = await attention.store.inbox(scope.owner)
+    assert final.status == ("failed" if failed else "unknown")
+    if not failed:
+        assert doc.name in str(runtime.requests[0][-1])
+    runtime.context.send_message.assert_not_awaited()

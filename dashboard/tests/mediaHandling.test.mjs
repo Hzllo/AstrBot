@@ -49,17 +49,35 @@ for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ru-RU']) {
     assert.equal(await pending, undefined);
     assert.deepEqual(notices, [messages.input.uploadFailed.replace('{name}', file.name)]);
     assert.equal(media.stagedFiles.value.length, 0);
+    assert.equal(media.failedUploadViews.value[0].name, file.name);
     const retry = media.processAndUploadFile(file);
     await flush();
     assert.equal(requests.length, 2);
     requests[1].resolve(ok({ attachment_id: 'small-id', filename: 'stored.txt', type: 'file' }));
     assert.equal((await retry).attachment_id, 'small-id');
+    assert.equal(media.failedUploadViews.value.length, 0);
     assert.equal(media.stagedFiles.value.length, 1);
     assert.equal(notices.length, 1);
     media.removeFile(0);
     assert.equal(media.stagedFiles.value.length, 0);
   });
 }
+
+test('failed uploads can be resumed or dismissed from the input', async () => {
+  const { media, requests } = setup();
+  const first = media.processAndUploadFile(new File(['fixture'], 'notes.pdf'));
+  await flush();
+  requests[0].reject(new Error('offline'));
+  await first;
+  const retry = media.retryFailedUpload(0);
+  await flush();
+  assert.equal(media.failedUploadViews.value.length, 0);
+  requests[1].reject(new Error('offline'));
+  await retry;
+  assert.equal(media.failedUploadViews.value.length, 1);
+  await media.discardFailedUpload(0);
+  assert.equal(media.failedUploadViews.value.length, 0);
+});
 
 test('failed images and non-ok upload envelopes never become successful attachments or remove prior successes', async () => {
   const { media, requests, notices, revoked } = setup();

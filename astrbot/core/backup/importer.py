@@ -970,7 +970,9 @@ class AstrBotImporter:
                         try:
                             row = dict(row)
                             if table_name == "inbox_items" and (
-                                row.get("kind") == "approval" or row.get("delivery")
+                                row.get("kind") == "approval"
+                                or row.get("delivery")
+                                or row["status"] == "working"
                             ):
                                 if status := INTERRUPTED_APPROVALS.get(row["status"]):
                                     row["status"] = status

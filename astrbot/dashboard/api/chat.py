@@ -22,6 +22,7 @@ from astrbot.dashboard.schemas import (
     ChatThreadMessageRequest,
 )
 from astrbot.dashboard.services.chat_service import (
+    BOT_SESSION_PREFIX,
     MAX_UPLOAD_FILE_SIZE_BYTES,
     MAX_UPLOAD_FILE_SIZE_MB,
     ChatService,
@@ -492,18 +493,25 @@ async def batch_delete_chat_sessions(
 
 @router.get("/chat/sessions/{session_id}")
 async def get_chat_session(
+    request: Request,
     session_id: str,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=1000, ge=1, le=1000),
     auth: AuthContext = Depends(require_chat_scope),
     service: ChatService = Depends(get_service),
 ):
+    turn = None
+    if auth.via == "jwt" and session_id.startswith(BOT_SESSION_PREFIX):
+        turn = await request.app.state.services.auth.feishu_turn(
+            _decode_dashboard_session(request)
+        )
     return await _run(
         lambda: service.get_session(
             auth.username,
             session_id,
             page=page,
             page_size=page_size,
+            feishu_turn=turn,
         )
     )
 

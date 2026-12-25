@@ -180,6 +180,10 @@ class SQLiteDatabase(BaseDatabase):
             # The Build 2 test installer already stores inbox questions without choices.
             inbox_columns = await conn.execute(text("PRAGMA table_info(inbox_items)"))
             inbox_fields = {column[1] for column in inbox_columns}
+            if "recommendation" not in inbox_fields:
+                await conn.execute(
+                    text("ALTER TABLE inbox_items ADD COLUMN recommendation VARCHAR")
+                )
             if "delivery" not in inbox_fields:
                 await conn.execute(
                     text("ALTER TABLE inbox_items ADD COLUMN delivery JSON")

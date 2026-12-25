@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from astrbot.core import astrbot_config, logger
 from astrbot.core.agent.message import TextPart
+from astrbot.core.attention import ActionDenied, ActionScope
 from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.message.components import File, Reply
 from astrbot.core.message.mention_render import supplement_mention_display
@@ -173,6 +174,15 @@ async def _apply_file_extract(
                 ),
             },
         )
+
+
+def defer_agent_reply(event: AstrMessageEvent) -> bool:
+    """Keep private or host-managed output out of automatic replies."""
+    return (
+        event.get_extra("defer_reply") is True
+        or bool(event.get_extra("private_conversation_id"))
+        or (isinstance(event, AgentWakeupEvent) and event.source == "inbox")
+    )
 
 
 def matches_provider_wake_prefix(
@@ -497,6 +507,12 @@ async def admit_agent_input(context: Context, input: AgentInput) -> bool:
     from astrbot.core.agent.runtime import AgentPermissions
 
     event = input.event
+    scope = event.get_extra("action_scope")
+    if isinstance(scope, ActionScope):
+        try:
+            scope.check()
+        except ActionDenied:
+            return False
     current_config = context.get_config(umo=event.unified_msg_origin)
     if event.is_stopped() or not current_config.get("provider_settings", {}).get(
         "enable", True

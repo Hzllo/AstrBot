@@ -674,10 +674,10 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                                         exc_info=True,
                                     )
                         yield None
-                except TimeoutError:
-                    raise Exception(
+                except TimeoutError as exc:
+                    raise TimeoutError(
                         f"tool {tool.name} execution timeout after {effective_timeout} seconds.",
-                    )
+                    ) from exc
                 except StopAsyncIteration:
                     break
 

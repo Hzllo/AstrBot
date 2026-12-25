@@ -26,6 +26,7 @@ from astrbot.core.astr_agent_runtime.tools.computer_tools.util import (
 )
 from astrbot.core.astr_agent_runtime.tools.output import prepare_tool_output
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.operation_approval import unconfirmed_delivery
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.utils.astrbot_path import (
@@ -366,6 +367,8 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
                 message_chain,
             )
         except Exception as exc:
+            if getattr(exc, "code", None) == "DELIVERY_UNCERTAIN":
+                return unconfirmed_delivery(str(exc))
             return f"error: failed to send message to session {target_session}: {exc}"
         if not sent:
             return f"error: failed to find platform for session {target_session}."

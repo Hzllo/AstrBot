@@ -40,9 +40,10 @@ class ActionDenied(PermissionError):
 class ActionRevised(ActionDenied):
     """A new owner instruction replaces the pending call in this agent turn."""
 
-    def __init__(self, answer: str) -> None:
+    def __init__(self, answer: str | None, attachments: list[dict]) -> None:
         super().__init__("The owner changed the request. This action was not executed.")
         self.answer = answer
+        self.attachments = attachments
 
 
 def fingerprint(*values: object) -> str:
@@ -97,6 +98,7 @@ class Pending:
     decision: asyncio.Future[bool]
     in_tool: bool
     label: str | None
+    attachments: list[dict] = field(default_factory=list)
 
 
 class Attention:
@@ -110,6 +112,7 @@ class Attention:
         self.store = AttentionStore(db)
         self.config = config
         self.pending: dict[str, Pending] = {}
+        self.running: set[asyncio.Task[None]] = set()
         self._lock = asyncio.Lock()
         self.login: _FeishuTurn | None = None
 
@@ -252,6 +255,41 @@ class Attention:
             )
         )
 
+    def track_work(self, event: AstrMessageEvent, item: InboxItem) -> None:
+        """Only this execution can leave its own outstanding revisions interrupted."""
+        working = event.get_extra("working_items")
+        if working is None:
+            if item.status != "working":
+                return
+            working = {}
+            event.set_extra("working_items", working)
+            receipt = event.request_processing_receipt()
+            task = asyncio.create_task(self._settle_work(event, receipt, working))
+            self.running.add(task)
+            task.add_done_callback(self.running.discard)
+        if item.status == "working":
+            working[item.id] = item
+        else:
+            working.pop(item.id, None)
+
+    async def _settle_work(self, event, receipt, working) -> None:
+        status = "unknown"
+        try:
+            await receipt
+            if event.get_extra("agent_failed") or event.get_extra(
+                "_third_party_runner_error"
+            ):
+                status = "failed"
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            status = "failed"
+        for item in working.values():
+            try:
+                await self.store.change(item, status=status)
+            except ItemConflict:
+                continue
+
     async def report(
         self,
         scope: ActionScope,
@@ -263,6 +301,7 @@ class Attention:
         version: int = 0,
         follow_up: float | None = None,
         suggestions: list[str] | None = None,
+        recommendation: str = "",
     ) -> InboxItem:
         """Bots can update their own work, but never answer or approve for the owner."""
         scope.check()
@@ -273,15 +312,9 @@ class Attention:
         ):
             raise ValueError("A follow-up needs a future time and waiting status.")
         title, content = checked_text(title, 120), checked_text(content, 2000)
-        if suggestions is None:
-            suggestions = []
-        if not isinstance(suggestions, list) or len(suggestions) > 4:
-            raise ValueError("Provide a list of up to four suggested replies.")
+        suggestions, recommendation = checked_options(suggestions, recommendation)
         if suggestions and status != "needs_you":
             raise ValueError("Only questions accept suggested replies.")
-        suggestions = [checked_text(choice, 80) for choice in suggestions]
-        if len(set(suggestions)) != len(suggestions):
-            raise ValueError("Provide distinct suggested replies.")
         if item_id:
             item = await self.store.get(scope.owner, item_id, version)
             if (
@@ -300,6 +333,7 @@ class Attention:
                 status=status,
                 follow_up=follow_up,
                 suggestions=suggestions,
+                recommendation=recommendation,
                 answer=None,
             )
         item = InboxItem(
@@ -314,6 +348,7 @@ class Attention:
             updated=time.time(),
             follow_up=follow_up,
             suggestions=suggestions,
+            recommendation=recommendation,
         )
         await self.store.create(item)
         return item
@@ -350,10 +385,11 @@ class Attention:
         allow: bool,
         *,
         answer: str | None = None,
+        attachments: list[dict] | None = None,
     ) -> None:
+        if allow and (answer is not None or attachments):
+            raise ItemConflict
         if answer is not None:
-            if allow:
-                raise ItemConflict
             answer = checked_text(answer, 2000)
         async with self._lock:
             request = self.pending.get(item_id)
@@ -372,6 +408,7 @@ class Attention:
             ):
                 await self._settle(request, "expired")
                 raise ItemConflict
+            request.attachments = attachments or []
             await self._settle(request, "working" if allow else "canceled", answer)
 
     async def authorize(
@@ -434,9 +471,9 @@ class Attention:
                     raise ActionDenied("Approval expired. Do not retry automatically.")
                 await asyncio.wait([request.decision], timeout=min(remaining, 1))
             if not request.decision.result():
-                if request.in_tool and request.item.answer:
+                if request.in_tool and (request.item.answer or request.attachments):
                     scope.check()
-                    raise ActionRevised(request.item.answer)
+                    raise ActionRevised(request.item.answer, request.attachments)
                 raise ActionDenied("Not approved. Do not retry automatically.")
             _, latest = await self.store.permission(scope.owner, scope.policy_key)
             scope.check()
@@ -478,3 +515,17 @@ def checked_text(value: str, limit: int) -> str:
     if not isinstance(value, str) or not 0 < len(value.strip()) <= limit:
         raise ValueError(f"Text must contain 1 to {limit} characters.")
     return value.strip()
+
+
+def checked_options(suggestions, recommendation):
+    """When the bot can explain a preference, put that option first."""
+    if suggestions is None:
+        suggestions = []
+    if not isinstance(suggestions, list) or len(suggestions) > 4:
+        raise ValueError("Provide a list of up to four suggested replies.")
+    choices = [checked_text(choice, 80) for choice in suggestions]
+    if len(set(choices)) != len(choices):
+        raise ValueError("Provide distinct suggested replies.")
+    if recommendation and not choices:
+        raise ValueError("A recommendation needs a suggested reply.")
+    return choices, checked_text(recommendation, 200) if recommendation else None

@@ -15,10 +15,7 @@ from astrbot.dashboard.api.auth import AuthContext
 from astrbot.dashboard.api.chat import (
     get_chat_session,
 )
-from astrbot.dashboard.services.chat_service import (
-    ChatService,
-    ChatServiceError,
-)
+from astrbot.dashboard.services.chat_service import ChatService
 
 
 class FakeHistory:
@@ -232,6 +229,7 @@ async def test_v1_session_route_forwards_pagination_parameters():
             return {"history": []}
 
     result = await get_chat_session(
+        SimpleNamespace(),
         "session-1",
         page=2,
         page_size=50,
@@ -244,4 +242,5 @@ async def test_v1_session_route_forwards_pagination_parameters():
         "session_id": "session-1",
         "page": 2,
         "page_size": 50,
+        "feishu_turn": None,
     }

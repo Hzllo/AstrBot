@@ -339,14 +339,19 @@ export type ImMessageRequest = {
     message: (string | Array<MessagePart>);
 };
 
-export type InboxDecisionRequest = {
-    action: 'approve' | 'reject' | 'answer' | 'cancel' | 'send';
-    remember?: boolean;
-    version: number;
-    answer?: (string | null);
+export type InboxAttachment = {
+    attachment_id: string;
+    filename: string;
 };
 
-export type action2 = 'approve' | 'reject' | 'answer' | 'cancel' | 'send';
+export type InboxDecisionRequest = {
+    action: 'approve' | 'reject' | 'answer' | 'cancel' | 'send' | 'archive';
+    version: number;
+    answer?: (string | null);
+    attachments?: Array<InboxAttachment>;
+};
+
+export type action2 = 'approve' | 'reject' | 'answer' | 'cancel' | 'send' | 'archive';
 
 export type InboxItemView = {
     id: string;
@@ -355,7 +360,7 @@ export type InboxItemView = {
     target: (string | null);
     operation_label: (string | null);
     kind: 'task' | 'approval';
-    status: 'needs_you' | 'working' | 'waiting' | 'done' | 'canceled' | 'expired' | 'unknown';
+    status: 'needs_you' | 'working' | 'waiting' | 'done' | 'failed' | 'canceled' | 'expired' | 'unknown' | 'archived';
     version: number;
     session_id: string;
     updated: number;
@@ -363,13 +368,13 @@ export type InboxItemView = {
     follow_up: (number | null);
     answer: (string | null);
     suggestions: Array<(string)>;
+    recommendation: (string | null);
     draft: (string | null);
-    can_remember: boolean;
 };
 
 export type kind = 'task' | 'approval';
 
-export type status = 'needs_you' | 'working' | 'waiting' | 'done' | 'canceled' | 'expired' | 'unknown';
+export type status = 'needs_you' | 'working' | 'waiting' | 'done' | 'failed' | 'canceled' | 'expired' | 'unknown' | 'archived';
 
 export type InboxResponse = {
     status: "ok";

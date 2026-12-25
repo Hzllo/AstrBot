@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, provide, reactive, ref, type Ref } from "vue";
 import { useI18n } from "@/i18n/composables";
 import { chatApi, fileApi } from "@/api/v1";
+import { operationTitle } from "@/components/chat/inboxPresentation";
 import { applyDashboardRenewal, fetchWithAuth } from "@/api/http";
 import type { Session } from "@/composables/useSessions";
 
@@ -197,7 +198,7 @@ export function replaceViewPart(records: ChatRecord[], part: MessagePart) {
 }
 
 export function useMessages(options: UseMessagesOptions) {
-  const { locale } = useI18n();
+  const { locale, t } = useI18n();
   const loadingMessagesState = ref(false);
   const sending = ref(false);
   const messagesBySession = reactive<Record<string, ChatRecord[]>>({});
@@ -889,6 +890,31 @@ export function useMessages(options: UseMessagesOptions) {
       content.message || [],
       content.reasoning || "",
     );
+    if (content.local_only) {
+      normalizedMessage.unshift({ type: "plain", text: t("features.chat.attention.localOnly") + "\n" });
+    }
+    const review = content.review;
+    if (review) {
+      const label = (key: string) => t(`features.chat.attention.${key}`);
+      const steps = (review.steps || []).map((step: { name: string; status: string }) => {
+        const title = operationTitle(step.name, label);
+        return step.status === "completed" ? title : `${title} · ${label("failed")}`;
+      });
+      if (steps.length) normalizedMessage.unshift({ type: "think", think: steps.join("\n\n") });
+      const body = normalizedMessage.find(part => part.type === "plain");
+      if (body && review.status === "done") {
+        body.text = t("features.chat.attention.sentReply", { text: String(body.text) });
+      }
+      const outcome = { done: "delivered", canceled: "skipped", pending: "needsClarification", needs_you: "notSent" }[review.status as string];
+      const summary = [review.note, review.status === "pending" && review.note ? "" : label(outcome || review.status)];
+      if (review.rule) {
+        summary.push(t("features.chat.attention.savedRule", {
+          action: label("rule_" + review.rule.action),
+          condition: review.rule.condition,
+        }));
+      }
+      normalizedMessage.push({ type: "plain", text: (body ? "\n\n" : "") + summary.filter(Boolean).join("\n\n") });
+    }
     const normalizedContent: ChatContent = {
       type: content.type || (record.sender_id === "bot" ? "bot" : "user"),
       message: normalizedMessage,

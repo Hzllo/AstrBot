@@ -23,12 +23,23 @@ const operations: Record<string, string> = {
   astrbot_execute_shell: "runCode",
   astrbot_shell_session: "runCode",
   feishu_read_messages: "readMessages",
+  feishu_reply_rule: "replyRules",
   feishu_search_targets: "searchContacts",
   feishu_cli: "feishu",
   workbench_preview_app: "previewApp",
   workbench_save_app: "saveApp",
   workbench_run_app_script: "runApp",
 };
+
+export function operationTitle(name: string, label: (key: string) => string) {
+  if (["send_message", "feishu_send_message", "send_message_to_user"].includes(name)) {
+    return label("sendMessage");
+  }
+  const key = Object.prototype.hasOwnProperty.call(operations, name) ? operations[name]
+    : name.startsWith("web_search_") ? "webSearch"
+    : name.startsWith("builtin__haulbot_tms__") ? "tms" : "other";
+  return label(`business.${key}`);
+}
 
 export function inboxPresentation(item: InboxItemView, tm: Translate) {
   const fields: { label: string; value: string }[] = [];
@@ -81,15 +92,14 @@ export function inboxPresentation(item: InboxItemView, tm: Translate) {
     }
     add("note", args.note);
     more = !!args.cron_expression;
-  } else if (Object.prototype.hasOwnProperty.call(operations, name)) {
-    title = label(operations[name]);
-    add("path", args.path);
-    add("script", args.script);
-  } else if (name.startsWith("web_search_")) {
-    title = label("webSearch");
-    add("query", args.query);
   } else {
-    title = item.operation_label || label(name.startsWith("builtin__haulbot_tms__") ? "tms" : "other");
+    title = operationTitle(name, key => tm(`attention.${key}`));
+    if (Object.prototype.hasOwnProperty.call(operations, name)) {
+      add("path", args.path);
+      add("script", args.script);
+    } else if (name.startsWith("web_search_")) {
+      add("query", args.query);
+    } else if (item.operation_label) title = item.operation_label;
   }
 
   const text = pending && !fields.length ? label("review") : more ? label("more") : "";

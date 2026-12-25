@@ -10,6 +10,7 @@ from astrbot.core.agent.input import PlainInput
 from astrbot.core.agent.runtime import AgentInput, AgentPermissions, TurnStatus
 from astrbot.core.agent_input import (
     admit_agent_input,
+    defer_agent_reply,
     prepare_agent_input,
 )
 from astrbot.core.agent_output import present_turn
@@ -76,9 +77,10 @@ class InternalAgentSubStage(Stage):
         consumed = activated = typing = False
         turn = None
         is_wakeup = isinstance(event, AgentWakeupEvent)
-        deferred = event.get_extra("defer_reply") is True
+        private_cid = event.get_extra("private_conversation_id")
+        deferred = defer_agent_reply(event)
         emit_output = not deferred and not (
-            is_wakeup and event.source in ("cron", "background_task", "inbox")
+            is_wakeup and event.source in ("cron", "background_task")
         )
         target = event.agent_session if isinstance(event, AgentWakeupEvent) else None
         try:
@@ -104,7 +106,9 @@ class InternalAgentSubStage(Stage):
                 return
             # Wakeups queue their own turns, including when they use the selected session.
             active = (
-                runtime.active_turn(event.unified_msg_origin) if not is_wakeup else None
+                runtime.active_turn(event.unified_msg_origin)
+                if not is_wakeup and not private_cid
+                else None
             )
             if active is not None:
                 selected = await runtime.open_session(
@@ -154,7 +158,7 @@ class InternalAgentSubStage(Stage):
             session = await runtime.open_session(
                 event.unified_msg_origin,
                 input=input,
-                session_id=target.session_id if target is not None else None,
+                session_id=target.session_id if target else private_cid,
                 options={"config": deepcopy(agent_config.get("config", {}))}
                 if target is None
                 else None,
@@ -226,6 +230,8 @@ class InternalAgentSubStage(Stage):
                     yield
                     event.clear_result()
                 result = await turn.result()
+            if result.status == TurnStatus.FAILED:
+                event.set_extra("agent_failed", True)
             if deferred and result.status == TurnStatus.COMPLETED and not result.error:
                 event.set_extra("final_reply", result.text)
             if result.status == TurnStatus.CANCELLED and not event.get_extra(
@@ -246,6 +252,7 @@ class InternalAgentSubStage(Stage):
                 await turn.cancel()
             raise
         except Exception as exc:
+            event.set_extra("agent_failed", True)
             if is_wakeup:
                 raise
             logger.exception("Error occurred while processing agent request")

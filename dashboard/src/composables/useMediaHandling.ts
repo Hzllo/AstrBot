@@ -43,7 +43,7 @@ export function useMediaHandling() {
     const pendingFileSignatures = new Set<string>();
     // shallowRef: entries hold uploader instances whose internal refs must
     // stay intact (a deep ref() would unwrap them), so updates reassign.
-    const failedUploads = shallowRef<UploadEntry[]>([]);
+    const failedUploads = shallowRef<(UploadEntry | { file: File; signature: string; error: string })[]>([]);
     const activeUploads = shallowRef<UploadEntry[]>([]);
 
     // Display-only projection of failed uploads for the input area.
@@ -51,7 +51,7 @@ export function useMediaHandling() {
         failedUploads.value.map(entry => ({
             name: entry.file.name,
             size: entry.file.size,
-            error: entry.uploader.errorMessage.value
+            error: 'error' in entry ? entry.error : entry.uploader.errorMessage.value
         }))
     );
 
@@ -93,7 +93,7 @@ export function useMediaHandling() {
         return (
             pendingFileSignatures.has(signature) ||
             stagedFiles.value.some(file => file.signature === signature) ||
-            failedUploads.value.some(entry => entry.signature === signature)
+            failedUploads.value.some(entry => entry.signature === signature && 'uploader' in entry)
         );
     }
 
@@ -131,6 +131,7 @@ export function useMediaHandling() {
         const signature = await getFileSignature(file);
         if (isDuplicateFile(signature)) return undefined;
 
+        failedUploads.value = failedUploads.value.filter(entry => entry.signature !== signature);
         pendingFileSignatures.add(signature);
         try {
             if (file.size >= CHUNKED_UPLOAD_THRESHOLD) {
@@ -143,9 +144,10 @@ export function useMediaHandling() {
                 throw new Error(response.data?.message || 'Upload failed');
             }
             return stageUploaded(file, response.data.data, signature);
-        } catch (err) {
-            console.error('Error uploading file:', err);
-            toast.error(tm('input.uploadFailed', { name: file.name }));
+        } catch {
+            const error = tm('input.uploadFailed', { name: file.name });
+            failedUploads.value = [...failedUploads.value, { file, signature, error }];
+            toast.error(error);
             return undefined;
         } finally {
             pendingFileSignatures.delete(signature);
@@ -191,6 +193,7 @@ export function useMediaHandling() {
         // Move to active: blocks a second click from running resume()
         // concurrently on the same session and shows live progress.
         failedUploads.value = failedUploads.value.filter(e => e !== entry);
+        if ('error' in entry) return uploadStagedFile(entry.file);
         activeUploads.value = [...activeUploads.value, entry];
         const result = await entry.uploader.resume();
         activeUploads.value = activeUploads.value.filter(e => e !== entry);
@@ -207,7 +210,7 @@ export function useMediaHandling() {
         const entry = failedUploads.value[index];
         if (!entry) return;
         failedUploads.value = failedUploads.value.filter(e => e !== entry);
-        await entry.uploader.cancel();
+        if ('uploader' in entry) await entry.uploader.cancel();
     }
 
     async function processAndUploadImage(file: File) {

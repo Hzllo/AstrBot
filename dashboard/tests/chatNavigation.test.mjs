@@ -28,6 +28,37 @@ test('the chat composer keeps permissions beside the microphone and its pending 
   assert.doesNotMatch(part('ChatToolbarContext').template.content, /SessionPermissionMenu/);
 });
 
+test('an inbox update during chat refreshes the current conversation after streaming ends', async (t) => {
+  const script = parse(readFileSync(new URL('../src/components/chat/Chat.vue', import.meta.url), 'utf8')).descriptor.scriptSetup.content;
+  const source = script.match(/const attention = useAttentionStore\(\);\s*watch\([\s\S]*?\n\);/)[0];
+  const item = reactive({ id: 'question', kind: 'task', session_id: 'room', version: 1 });
+  const props = reactive({ active: true });
+  const running = ref(false);
+  const loaded = [];
+  const scope = effectScope();
+  t.after(() => scope.stop());
+  scope.run(() => vm.runInNewContext(ts.transpile(source), {
+    watch, props, currSessionId: ref('room'), loadedSessions: { room: true },
+    currentBotSession: ref({ sessionId: 'room', employee: true }),
+    isSessionRunning: () => running.value, useAttentionStore: () => ({ items: [item] }),
+    loadSessionMessages: (...args) => loaded.push(args),
+  }));
+  running.value = true;
+  item.version++;
+  await nextTick();
+  assert.equal(loaded.length, 0);
+  running.value = false;
+  await nextTick();
+  assert.deepEqual(loaded, [['room', true, false, true]]);
+  props.active = false;
+  item.version++;
+  await nextTick();
+  assert.equal(loaded.length, 1);
+  props.active = true;
+  await nextTick();
+  assert.equal(loaded.length, 2);
+});
+
 test('closed mobile navigation drawers are inert and regain interaction when shown', async () => {
   for (const file of ['components/chat/Chat.vue', 'layouts/full/vertical-sidebar/VerticalSidebar.vue']) {
     const { descriptor } = parse(readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8'));

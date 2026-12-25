@@ -6,6 +6,7 @@ from copy import deepcopy
 
 import astrbot.core.message.components as Comp
 from astrbot.core import logger
+from astrbot.core.agent_input import defer_agent_reply
 from astrbot.core.attention import ActionDenied, Attention
 from astrbot.core.message.components import BaseMessageComponent, ComponentType
 from astrbot.core.message.message_event_result import MessageChain, ResultContentType
@@ -211,8 +212,7 @@ class RespondStage(Stage):
         result = event.get_result()
         if result is None:
             return
-        if event.get_extra("defer_reply") is True:
-            # Only the host's settled turn may be delivered by this adapter.
+        if defer_agent_reply(event):
             event.clear_result()
             return
         if event.get_extra("_streaming_finished", False):

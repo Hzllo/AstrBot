@@ -39,7 +39,11 @@ from astrbot.core.agent.tool_image_cache import CachedImage, tool_image_cache
 from astrbot.core.agent_output_content import content_from_chain
 from astrbot.core.attention import ActionDenied, ActionRevised, ActionScope, Attention
 from astrbot.core.exceptions import ConversationPersistenceError, EmptyModelOutputError
-from astrbot.core.operation_approval import authorize_tool, confirmed_result
+from astrbot.core.operation_approval import (
+    approval_result,
+    authorize_tool,
+    interrupted_outcome,
+)
 from astrbot.core.provider.entities import (
     LLMResponse,
     ProviderRequest,
@@ -2005,10 +2009,17 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                     # Complete all tool-call IDs, then consume the owner's words in this same turn.
                     revised = True
                     self.follow_up(
-                        message_text=e.answer,
+                        message_text=e.answer
+                        or "\n".join(part["filename"] for part in e.attachments),
                         temp_text=(
                             "The previous operation was canceled. Replan from this new instruction. "
                             "It grants no approval. Do not repeat the original call unchanged."
+                            + (
+                                "\nAttached reference files: "
+                                + json.dumps(e.attachments, ensure_ascii=False)
+                                if e.attachments
+                                else ""
+                            )
                         ),
                     )
                 elif not isinstance(e, ActionDenied):
@@ -2340,8 +2351,13 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             reported_exit, bool
                         ):
                             exit_code = reported_exit
-                    if item.isError:
+                    if item.isError or exit_code not in (None, 0):
                         status = TurnStatus.FAILED
+                        outcome = (
+                            "unknown"
+                            if structured and structured.get("delivery") == "unknown"
+                            else "failed"
+                        )
                     if self._events.active and progress:
                         await self._events.emit(
                             ToolProgress(
@@ -2350,20 +2366,29 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                                 content=tuple(progress),
                             )
                         )
-                    if approved and any(
-                        isinstance(block, TextContent)
-                        and not confirmed_result(tool, block.text)
-                        for block in item.content
-                    ):
-                        status = TurnStatus.FAILED
                 yield item
-            if status == TurnStatus.COMPLETED and exit_code in (None, 0):
+            if status == TurnStatus.COMPLETED:
                 outcome = "done"
+                if approved or (
+                    scope and agent.event.get_extra("private_conversation_id")
+                ):
+                    outcome = approval_result(
+                        tool,
+                        [
+                            part.text
+                            for part in content
+                            if isinstance(part, PlainOutput)
+                        ],
+                    )
+                    if outcome != "done":
+                        status = TurnStatus.FAILED
         except (asyncio.CancelledError, _ToolExecutionInterrupted, GeneratorExit):
             status = TurnStatus.CANCELLED
             raise
         except Exception as exc:
             status = TurnStatus.FAILED
+            if outcome != "expired":
+                outcome = interrupted_outcome(exc)
             error = RuntimeErrorInfo(code=type(exc).__name__, message=str(exc))
             raise
         finally:

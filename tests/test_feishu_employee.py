@@ -24,7 +24,7 @@ from astrbot.builtin_stars.haulbot_feishu_employee.worker_client import (
     WorkerClient,
     WorkerError,
 )
-from astrbot.core.message.components import At, File, Image, Plain, Reply
+from astrbot.core.message.components import At, File, Image, Plain, Record, Reply, Video
 from astrbot.core.message.message_event_result import (
     MessageChain,
     MessageEventResult,
@@ -71,16 +71,22 @@ def reply_context(database, adapter):
     attention = Attention(database, {"platform": [adapter.config]})
     attention.login = _FeishuTurn(auth, ("login", "local", time.time() + 900), 1, owner="owner")
     adapter.connection.adapters["employee"] = adapter
+    from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
+
+    webchat = WebChatAdapter({"id": "webchat"}, {}, adapter._event_queue)
     adapter.connection.cli_identity = AsyncMock(return_value=adapter.employee_status["account"])
     return SimpleNamespace(
         get_db=lambda: database,
         attention=attention,
-        get_platform_inst=lambda bot_id: adapter if bot_id == "employee" else None,
+        get_platform_inst={"employee": adapter, "webchat": webchat}.get,
         conversations=SimpleNamespace(
             get_curr_conversation_id=AsyncMock(return_value=None),
             new_conversation=AsyncMock(return_value="conversation"),
             append_message=AsyncMock(),
-            create_event_writer=AsyncMock(return_value=SimpleNamespace(append_message=AsyncMock())),
+            append_plugin_event=AsyncMock(),
+            create_event_writer=AsyncMock(
+                return_value=SimpleNamespace(append_message=AsyncMock())
+            ),
         ),
         get_current_chat_provider_id=AsyncMock(return_value="fixture"),
         llm_generate=AsyncMock(),
@@ -247,6 +253,7 @@ async def test_reply_prompt_names_speaker_and_group_only_for_the_employee(
     plugin = Main(context)
     event = SimpleNamespace(
         get_platform_name=lambda: platform,
+        get_extra={}.get,
         get_sender_name=lambda: "Colleague",
         unified_msg_origin="bot:GroupMessage:chat",
         message_obj=SimpleNamespace(group=SimpleNamespace(group_name="Ops group")),
@@ -1562,6 +1569,7 @@ def employee_inbox(adapter, reply_context):
 
     chat = SimpleNamespace(
         core_lifecycle=SimpleNamespace(star_context=reply_context),
+        db=reply_context.get_db(),
         _bot_configs=lambda: [adapter.config],
     )
     return AttentionService(chat, "owner", reply_context.attention.login)
@@ -1590,7 +1598,7 @@ async def test_smart_reply_is_one_ordinary_owner_decision_even_after_restart(
     InboxItemView.model_validate(item)
     assert item["kind"] == "task" and item["status"] == "needs_you"
     assert item["draft"] == "draft" and item["target"] == "Group"
-    assert item["can_remember"] and item["expires"] is None
+    assert "can_remember" not in item and item["expires"] is None
     assert "delivery" not in item and "incoming" not in str(item)
     with pytest.raises(ItemConflict):
         await inbox.attention.report(
@@ -1601,14 +1609,12 @@ async def test_smart_reply_is_one_ordinary_owner_decision_even_after_restart(
             item_id=item["id"],
             version=1,
         )
-    with pytest.raises(ItemConflict):
-        await inbox.decide(
-            item["id"], InboxDecisionRequest(action="answer", answer="edit", version=1)
-        )
-    answer = "edited" if send else None
-    decision = InboxDecisionRequest(
-        action="send" if send else "cancel", answer=answer, remember=True, version=1
-    )
+    with pytest.raises(ValueError):
+        InboxDecisionRequest(action="send", answer="raw instruction", version=1)
+    with pytest.raises(ValueError):
+        InboxDecisionRequest(action="send", remember=True, version=1)
+    answer = "draft" if send else None
+    decision = InboxDecisionRequest(action="send" if send else "cancel", version=1)
     outcomes = await asyncio.gather(
         *(inbox.decide(item["id"], decision) for _ in range(2)),
         return_exceptions=True,
@@ -1636,20 +1642,9 @@ async def test_smart_reply_is_one_ordinary_owner_decision_even_after_restart(
     with pytest.raises(ItemConflict):
         await inbox.decide(item["id"], decision)
     same = adapter.create_inbound_event(inbound(message_id="same", parent_id=""))
-    assert await same.prepare_reply(reply_context) is send
-    if send:
-        same.set_extra("final_reply", "new reply")
-        assert await same.finish_reply() == "completed"
-    changed = adapter.create_inbound_event(
-        inbound(message_id="changed", content='{"text":"hello again"}')
-    )
-    assert await changed.prepare_reply(reply_context)
-    assert await changed.finish_reply() == "pending_reply"
-    quoted = adapter.create_inbound_event(inbound(message_id="quoted"))
-    assert await quoted.prepare_reply(reply_context)
-    quoted.set_extra("final_reply", "unchanged caption")
-    assert await quoted.finish_reply() == "pending_reply"
-    assert not (await inbox.inbox())[0]["can_remember"]
+    assert await same.prepare_reply(reply_context)
+    same.set_extra("final_reply", "new reply")
+    assert await same.finish_reply() == "pending_reply"
     reply_context.llm_generate.assert_not_awaited()
 
 
@@ -1662,12 +1657,13 @@ async def test_review_during_worker_handoff_keeps_the_question_open(
 
     event = adapter.create_inbound_event(inbound())
     assert await event.prepare_reply(reply_context)
+    event.set_extra("final_reply", "draft")
     assert await event.finish_reply() == "pending_reply"
     (item,) = await employee_inbox.inbox()
     adapter.worker.request.side_effect = WorkerError("pending", code="INBOUND_NOT_READY")
     with pytest.raises(ItemConflict):
         await employee_inbox.decide(
-            item["id"], InboxDecisionRequest(action="send", answer="edit", version=1)
+            item["id"], InboxDecisionRequest(action="send", version=1)
         )
     adapter.worker.request.side_effect = None
     (pending,) = await employee_inbox.inbox()
@@ -1688,6 +1684,7 @@ async def test_review_never_sends_after_manual_answer_or_unknown_delivery(
     for key in ("manual", "uncertain"):
         event = adapter.create_inbound_event(inbound(message_id=key))
         assert await event.prepare_reply(reply_context)
+        event.set_extra("final_reply", "draft")
         assert await event.finish_reply() == "pending_reply"
     adapter.worker.request.return_value = {
         "manual": "answered",
@@ -1695,7 +1692,7 @@ async def test_review_never_sends_after_manual_answer_or_unknown_delivery(
     }
     pending, done = await employee_inbox.inbox()
     assert done["status"] == "done"
-    decision = InboxDecisionRequest(action="send", answer="manual edit", version=1)
+    decision = InboxDecisionRequest(action="send", version=1)
     with pytest.raises(ItemConflict):
         await employee_inbox.decide(done["id"], decision)
     with pytest.raises(ItemConflict):
@@ -1805,10 +1802,7 @@ async def test_smart_reply_falls_back_to_owner_on_conflict_missing_evidence_or_f
     )
 
     event = adapter.create_inbound_event(inbound(parent_id=""))
-    rules = {
-        key: {"condition": key, "action": key, "exact": False}
-        for key in ("auto", "off")
-    }
+    rules = {key: {"condition": key, "action": key} for key in ("auto", "off")}
     for response in (
         {"matches": {}, "uncertain": False},
         {"matches": {"auto": "hello", "off": "hello"}, "uncertain": False},
@@ -1929,7 +1923,8 @@ async def test_no_delivery_claim_when_receipt_is_invalid(adapter, reply_context,
     reply_context.llm_generate.return_value = SimpleNamespace(
         completion_text='{"send":true,"identifiers":0}'
     )
-    assert (await plugin.feishu_send_message(event, "hello")).startswith("error:")
+    outcome = await plugin.feishu_send_message(event, "hello")
+    assert outcome.isError and outcome.structuredContent == {"delivery": "unknown"}
     result = LLMResponse(role="assistant", completion_text="成功")
     await plugin.employee_receipt(event, result)
     assert "成功" not in result.completion_text and "未确认" in result.completion_text
@@ -2008,3 +2003,376 @@ async def test_employee_refuses_private_hosts_and_inline_credentials(
                 MessageChain([Plain(text)]), adapter.session_target(event.session)
             )
     adapter.worker.request.assert_not_awaited()
+
+
+def model_result(**data):
+    return SimpleNamespace(completion_text=json.dumps(data, ensure_ascii=False))
+
+
+async def queue_owner_input(adapter, reply_context, employee_inbox, owner):
+    from astrbot.dashboard.schemas import InboxDecisionRequest
+    from astrbot.core.platform.astr_message_event import is_local_chat_event
+
+    source = adapter.create_inbound_event(
+        inbound(parent_id="", content='{"text":"今天喝什么咖啡"}')
+    )
+    assert await source.prepare_reply(reply_context)
+    source.set_extra("final_reply", "喝拿铁")
+    assert await source.finish_reply() == "pending_reply"
+    (item,) = await employee_inbox.inbox()
+    await employee_inbox.decide(
+        item["id"], InboxDecisionRequest(action="answer", answer=owner, version=1)
+    )
+    event = adapter._event_queue.get_nowait()
+    assert event.message_obj.message_str == owner
+    assert is_local_chat_event(event) and event.get_platform_name() == "webchat"
+    assert (
+        event.get_extra("employee_chat")
+        == source.unified_msg_origin
+        == event.unified_msg_origin
+    )
+    assert event.get_extra("feishu_turn") is employee_inbox.login
+    assert event.get_extra("private_conversation_id") == source.cid
+    local = reply_context.conversations.append_plugin_event.await_args.args[1]
+    assert local["status"] == "instruction"
+    assert local["message"] == [{"type": "plain", "text": owner}]
+    assert (await employee_inbox.inbox())[0]["status"] == "working"
+    reply_context.llm_generate.assert_not_awaited()
+    return source, event
+
+
+@pytest.mark.asyncio
+async def test_inbox_runs_private_chat_with_lookup_then_reply(
+    adapter, reply_context, employee_inbox
+):
+    from astrbot.core.provider.entities import ProviderRequest
+
+    owner = "先查一下群里最后一次讨论的时间，再回复他"
+    source, event = await queue_owner_input(
+        adapter, reply_context, employee_inbox, owner
+    )
+    plugin = Main(reply_context)
+    plugin.connection = adapter.connection
+    req = ProviderRequest(prompt=owner, system_prompt="")
+    await plugin.employee_reply_context(event, req)
+    assert "喝拿铁" in str(req.extra_user_content_parts)
+    adapter.connection.tool = AsyncMock(return_value={"text": "明天九点"})
+    result = await plugin.feishu_read_messages(event, chat_id="oc_chat")
+    assert "明天九点" in result
+    assert not any(
+        c.args[0] == "reply.decide" for c in adapter.worker.request.await_args_list
+    )
+    reply_context.llm_generate.return_value = model_result(send=True, identifiers=0)
+    assert "sent" in await plugin.feishu_send_message(event, "明天九点。")
+    assert (await plugin.feishu_send_message(event, "重复")).startswith("error:")
+    event.resolve_processing_receipt()
+    await asyncio.gather(*adapter._inbound_tasks)
+    calls = [
+        c.args[1]
+        for c in adapter.worker.request.await_args_list
+        if c.args[0] == "reply.decide"
+    ]
+    assert len(calls) == 1 and calls[0]["text"] == "明天九点。"
+    assert calls[0]["message_id"] == "incoming" and calls[0]["thread_id"] == "thread"
+    assert not any(c.args[0] == "send" for c in adapter.worker.request.await_args_list)
+    (final,) = await employee_inbox.inbox()
+    assert final["status"] == "done" and final["answer"] == "明天九点。"
+    log = reply_context.conversations.append_plugin_event.await_args
+    assert log.kwargs["cid"] == source.cid
+    assert "message" not in log.args[1] and log.args[1]["reply_id"]
+
+
+@pytest.mark.asyncio
+async def test_inbox_instruction_separates_reply_and_rule_and_records_the_turn(
+    adapter, reply_context, employee_inbox
+):
+    from astrbot.builtin_stars.haulbot_feishu_employee.reply_policy import rules
+
+    owner = (
+        "你回复：我看看，能不能用经费报销；同时以后这种日常非业务问题，你正常闲聊就好了"
+    )
+    event, turn = await queue_owner_input(adapter, reply_context, employee_inbox, owner)
+    text = "我看看，能不能用经费报销。"
+    rule = {"condition": "日常非业务问题，正常闲聊", "action": "auto"}
+    reply_context.llm_generate.side_effect = [
+        model_result(send=True, identifiers=0),
+        model_result(explicit=True),
+    ]
+    plugin = Main(reply_context)
+    plugin.connection = adapter.connection
+    assert "sent" in await plugin.feishu_send_message(turn, text)
+    assert "rule_id" in await plugin.feishu_reply_rule(turn, "set", **rule)
+    turn.resolve_processing_receipt()
+    await asyncio.gather(*adapter._inbound_tasks)
+    calls = [
+        c.args[1]
+        for c in adapter.worker.request.await_args_list
+        if c.args[0] == "reply.decide"
+    ]
+    assert len(calls) == 1 and calls[0]["text"] == text
+    assert calls[0]["message_id"] == "incoming" and calls[0]["thread_id"] == "thread"
+    assert "以后" not in str(adapter.worker.request.await_args_list)
+    assert "你回复" not in str(adapter.worker.request.await_args_list)
+    assert all(
+        "tools" not in c.kwargs for c in reply_context.llm_generate.await_args_list
+    )
+    saved = await rules(reply_context.get_db(), event.rule_scope)
+    assert list(saved.values()) == [rule]
+    (final,) = await employee_inbox.inbox()
+    assert final["status"] == "done" and final["answer"] == text
+    writer = reply_context.conversations.create_event_writer.return_value
+    writer.append_message.assert_awaited_once()
+    assert writer.append_message.await_args.args[0] == {
+        "role": "assistant",
+        "content": text,
+    }
+    assert owner not in str(writer.append_message.await_args)
+    log = reply_context.conversations.append_plugin_event.await_args
+    assert log.kwargs["cid"] == event.cid
+    assert "message" not in log.args[1] and log.args[1]["rule"] == rule
+    assert log.args[1]["status"] == "done" and log.args[1]["owner"] == "owner"
+    reply_context.llm_generate.side_effect = None
+    reply_context.llm_generate.return_value = model_result(
+        matches={next(iter(saved)): "茶"}, uncertain=False
+    )
+    next_message = adapter.create_inbound_event(
+        inbound(message_id="other", parent_id="", content='{"text":"今天喝什么茶"}')
+    )
+    assert await next_message.prepare_reply(reply_context)
+    assert next_message.get_extra("reply_instruction") == rule["condition"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "research",
+        "echo",
+        "no_authorization",
+        "private",
+        "expired",
+        "timeout",
+        "uncertain",
+        "rejected",
+        "stopped",
+    ],
+)
+async def test_inbox_instruction_never_falls_through_to_raw_send(
+    adapter, reply_context, employee_inbox, case
+):
+    from astrbot.builtin_stars.haulbot_feishu_employee.reply_policy import rules
+
+    instruction = "先调查一下原因，暂时不要发给对方"
+    source, event = await queue_owner_input(
+        adapter, reply_context, employee_inbox, instruction
+    )
+    plugin = Main(reply_context)
+    plugin.connection = adapter.connection
+    reply_context.llm_generate.return_value = model_result(
+        send=case != "no_authorization", identifiers=0
+    )
+    if case == "expired":
+        employee_inbox.login._service._identity_generation += 1
+    if case == "timeout":
+        reply_context.llm_generate.side_effect = TimeoutError()
+    if case in ("uncertain", "rejected"):
+        adapter.worker.request.side_effect = WorkerError(
+            "failed",
+            code="DELIVERY_UNCERTAIN" if case == "uncertain" else "INVALID_SEND",
+        )
+    if case == "research":
+        event.set_extra("final_reply", "查到两个可能的原因。需要继续核实吗？")
+    elif case != "stopped":
+        text = {
+            "echo": instruction,
+            "private": "https://example.invalid/file?signature=fixture",
+        }.get(case, "明天")
+        result = await plugin.feishu_send_message(event, text)
+        if case == "uncertain":
+            assert result.isError and result.structuredContent == {
+                "delivery": "unknown"
+            }
+        else:
+            assert result.startswith("error:")
+    event.resolve_processing_receipt(cancelled=case == "stopped")
+    await asyncio.gather(*adapter._inbound_tasks)
+    if case not in ("uncertain", "rejected"):
+        assert not any(
+            c.args[0] == "reply.decide" for c in adapter.worker.request.await_args_list
+        )
+    assert not await rules(reply_context.get_db(), source.rule_scope)
+    (pending,) = await employee_inbox.inbox()
+    assert pending["status"] == {"uncertain": "unknown", "rejected": "failed"}.get(
+        case, "needs_you"
+    )
+    assert pending["version"] > 1
+    assert instruction not in pending["content"]
+    if case == "research":
+        assert "继续核实" in pending["content"]
+
+
+@pytest.mark.asyncio
+async def test_question_offers_contextual_choices_then_replaces_the_old_draft(
+    adapter, reply_context, employee_inbox
+):
+    from astrbot.builtin_stars.haulbot_attention.main import Main as InboxTools
+    from astrbot.core.attention import ActionScope
+    from astrbot.core.db.attention import ItemConflict
+    from astrbot.dashboard.schemas import InboxDecisionRequest
+
+    tools = InboxTools(reply_context)
+    source = adapter.create_inbound_event(inbound(parent_id=""))
+    assert await source.prepare_reply(reply_context)
+    source.set_extra(
+        "action_scope", ActionScope("owner", source.unified_msg_origin, "")
+    )
+    await tools.report_bot_item(
+        source,
+        "会议",
+        "怎么安排会议？",
+        "needs_you",
+        suggestions=["先查日程", "再问参加人数"],
+        recommendation="可能有时间冲突",
+    )
+    source.set_extra("final_reply", "上午九点")
+    assert await source.finish_reply() == "pending_reply"
+    (item,) = await employee_inbox.inbox()
+    assert item["suggestions"] == ["先查日程", "再问参加人数"]
+    assert (
+        item["recommendation"] == "可能有时间冲突" and "怎么安排会议" in item["content"]
+    )
+    assert item["draft"] == "上午九点"
+    answer = InboxDecisionRequest(
+        action="answer", version=item["version"], answer=item["suggestions"][0]
+    )
+    results = await asyncio.gather(
+        *(employee_inbox.decide(item["id"], answer) for _ in range(2)),
+        return_exceptions=True,
+    )
+    assert sum(isinstance(outcome, ItemConflict) for outcome in results) == 1
+    event = adapter._event_queue.get_nowait()
+    assert adapter._event_queue.empty() and event.message_obj.message_str == "先查日程"
+    await tools.report_bot_item(
+        event,
+        "时间冲突",
+        "九点有冲突，改到几点？",
+        "needs_you",
+        suggestions=["十点", "十一点"],
+    )
+    event.resolve_processing_receipt()
+    await asyncio.gather(*adapter._inbound_tasks)
+    (updated,) = await employee_inbox.inbox()
+    assert updated["id"] == item["id"] and updated["version"] > item["version"]
+    assert not updated["draft"] and not updated["recommendation"]
+    assert updated["suggestions"] == ["十点", "十一点"]
+    assert "九点有冲突" in updated["content"]
+    assert "怎么安排会议" not in updated["content"]
+    assert updated["content"].splitlines()[0] == item["content"].splitlines()[0]
+    with pytest.raises(ItemConflict):
+        await employee_inbox.decide(
+            item["id"], InboxDecisionRequest(action="send", version=updated["version"])
+        )
+    assert not any(
+        c.args[0] in ("reply.decide", "send")
+        for c in adapter.worker.request.await_args_list
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caption", [None, "核对表格，只给我看结论。"])
+async def test_inbox_attachments_are_local_input_not_permission(
+    adapter, reply_context, employee_inbox, tmp_path, caption
+):
+    import wave
+
+    from astrbot.dashboard.schemas import InboxDecisionRequest
+
+    source = adapter.create_inbound_event(inbound())
+    assert await source.prepare_reply(reply_context)
+    source.set_extra("final_reply", "draft")
+    await source.finish_reply()
+    (item,) = await employee_inbox.inbox()
+    refs = []
+    for name, kind in (
+        ("note.png", "image"),
+        ("meeting.wav", "record"),
+        ("clip.mp4", "video"),
+        ("schedule.xlsx", "file"),
+    ):
+        path = tmp_path / name
+        if kind == "record":
+            with wave.open(str(path), "wb") as audio:
+                audio.setparams((1, 2, 16000, 0, "NONE", ""))
+                audio.writeframes(bytes(320))
+        elif kind == "image":
+            PillowImage.new("RGB", (2, 2)).save(path)
+        else:
+            path.write_bytes(b"test")
+        attachment = await employee_inbox.chat.db.insert_attachment(
+            str(path), kind, "application/octet-stream"
+        )
+        refs.append({"attachment_id": attachment.attachment_id, "filename": name})
+    for action in ("send", "approve", "cancel", "archive", "reject"):
+        with pytest.raises(ValueError):
+            InboxDecisionRequest(action=action, version=1, attachments=refs)
+    await employee_inbox.decide(
+        item["id"],
+        InboxDecisionRequest(
+            action="answer", version=1, answer=caption, attachments=refs
+        ),
+    )
+    turn = adapter._event_queue.get_nowait()
+    assert turn.message_obj.message_str == (caption or "")
+    assert [type(part) for part in turn.message_obj.message[-4:]] == [
+        Image,
+        Record,
+        Video,
+        File,
+    ]
+    assert turn.message_obj.message[-1].name == "schedule.xlsx"
+    entry = reply_context.conversations.append_plugin_event.await_args.args[1]
+    assert entry["message"][-1]["attachment_id"] == refs[-1]["attachment_id"]
+    assert str(tmp_path) not in str(entry)
+    plugin = Main(reply_context)
+    plugin.connection = adapter.connection
+    reply_context.llm_generate.return_value = model_result(
+        send=caption is None, identifiers=0
+    )
+    assert (await plugin.feishu_send_message(turn, "不应发送")).startswith("error:")
+    if caption is None:
+        reply_context.llm_generate.assert_not_awaited()
+    turn.set_extra("final_reply", "表格核对完成")
+    turn.resolve_processing_receipt()
+    await asyncio.gather(*adapter._inbound_tasks)
+    (pending,) = await employee_inbox.inbox()
+    assert pending["status"] == "needs_you" and not pending["draft"]
+    assert "表格核对完成" in pending["content"]
+    assert not any(
+        c.args[0] in ("reply.decide", "send")
+        for c in adapter.worker.request.await_args_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_owner_can_teach_a_rule_without_sending_a_reply(
+    adapter, reply_context, employee_inbox
+):
+    from astrbot.builtin_stars.haulbot_feishu_employee.reply_policy import rules
+
+    source, turn = await queue_owner_input(
+        adapter, reply_context, employee_inbox, "以后这类询问要先问我，这次先不发。"
+    )
+    plugin = Main(reply_context)
+    plugin.connection = adapter.connection
+    reply_context.llm_generate.return_value = model_result(explicit=True)
+    assert "rule_id" in await plugin.feishu_reply_rule(
+        turn, "set", condition="此类询问", action="ask"
+    )
+    turn.resolve_processing_receipt()
+    await asyncio.gather(*adapter._inbound_tasks)
+    assert len(await rules(reply_context.get_db(), source.rule_scope)) == 1
+    assert (await employee_inbox.inbox())[0]["status"] == "needs_you"
+    assert not any(
+        c.args[0] in ("reply.decide", "send")
+        for c in adapter.worker.request.await_args_list
+    )

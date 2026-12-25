@@ -6167,7 +6167,7 @@ async def test_chatui_origin_is_set_only_for_dashboard_login_sessions(
 
 @pytest.mark.asyncio
 async def test_personal_inbox_reminders_and_session_permission_api(
-    asgi_app, asgi_client, database, monkeypatch
+    asgi_app, asgi_client, database, monkeypatch, tmp_path
 ):
     from astrbot.core.attention import ActionRevised, ActionScope, Attention
     from astrbot.dashboard.services.chat_service import build_webchat_unified_msg_origin
@@ -6207,6 +6207,7 @@ async def test_personal_inbox_reminders_and_session_permission_api(
         content="哪个时间？",
         status="needs_you",
         suggestions=["上午", "下午"],
+        recommendation="上午还有空位",
     )
     base = "/api/v1"
     created = await asgi_client.get(
@@ -6263,6 +6264,7 @@ async def test_personal_inbox_reminders_and_session_permission_api(
     (item,) = (await asgi_client.get(inbox, headers=headers)).json()["data"]
     assert item["id"] == question.id and item["status"] == "needs_you"
     assert item["suggestions"] == ["上午", "下午"]
+    assert item["recommendation"] == "上午还有空位"
     assert not {"owner", "umo", "request_key"}.intersection(item)
     assert (
         await asgi_client.post(
@@ -6278,6 +6280,22 @@ async def test_personal_inbox_reminders_and_session_permission_api(
     monkeypatch.setattr(
         "astrbot.dashboard.services.attention_service.wake_main_agent", wake
     )
+    path = tmp_path / "notes.pdf"
+    path.write_bytes(b"fixture")
+    uploaded = await database.insert_attachment(str(path), "file", "application/pdf")
+    ref = {"attachment_id": uploaded.attachment_id, "filename": path.name}
+    for invalid in (
+        {**ref, "attachment_id": "missing"},
+        {**ref, "path": "/other"},
+        {**ref, "url": "https://example.invalid/other"},
+    ):
+        assert (
+            await asgi_client.post(
+                decision, headers=headers, json={**answer, "attachments": [invalid]}
+            )
+        ).status_code in (400, 422)
+    wake.assert_not_awaited()
+    answer["attachments"] = [ref]
     assert (
         await asgi_client.post(decision, headers=headers, json=answer)
     ).status_code == 200
@@ -6287,6 +6305,8 @@ async def test_personal_inbox_reminders_and_session_permission_api(
     wake.assert_awaited_once()
     assert wake.await_args.kwargs["source"] == "inbox"
     assert wake.await_args.kwargs["umo"] == scope.umo
+    assert wake.await_args.kwargs["attachments"][0]["path"] == str(path)
+    assert str(path) not in wake.await_args.kwargs["user_prompt"]
     (answered,) = (await asgi_client.get(inbox, headers=headers)).json()["data"]
     assert answered["status"] == "working" and answered["suggestions"] == []
 
@@ -6325,6 +6345,7 @@ async def test_personal_inbox_reminders_and_session_permission_api(
     with pytest.raises(ActionRevised) as revised:
         await waiting
     assert revised.value.answer == "只查询洛杉矶仓库"
+    assert revised.value.attachments[0]["path"] == str(path)
     assert revised.value.answer not in str(revised.value)
     assert (
         await asgi_client.post(url, json=change, headers=headers)
@@ -6354,6 +6375,7 @@ def test_attention_contract_has_only_personal_operations(asgi_app):
             assert route.get("requestBody") == published.get("requestBody")
     for name in (
         "SessionPermissionRequest",
+        "InboxAttachment",
         "InboxDecisionRequest",
         "ReminderView",
         "InboxItemView",

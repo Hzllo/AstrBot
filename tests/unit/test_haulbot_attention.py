@@ -488,7 +488,7 @@ async def test_scheduled_chat_reminder_keeps_its_original_owner_and_session(data
 
 async def test_employee_delivery_preview_requires_a_destination_and_receipt():
     from astrbot.builtin_stars.haulbot_feishu_employee.main import Main as Employee
-    from astrbot.core.operation_approval import confirmed_result, tool_preview
+    from astrbot.core.operation_approval import approval_result, tool_preview
 
     tool = SimpleNamespace(
         name="feishu_send_message",
@@ -500,9 +500,11 @@ async def test_employee_delivery_preview_requires_a_destination_and_receipt():
     assert plugin_level(tool) == "full"
     with pytest.raises(ActionDenied):
         tool_preview(tool, dict(args, chat_id="group"), SCOPE.umo)
-    assert not confirmed_result(tool, "发送结果未知")
-    assert not confirmed_result(tool, '{"message_id":null}')
-    assert confirmed_result(tool, '{"message_id":"test-receipt"}')
+    assert approval_result(tool, []) == "unknown"
+    assert approval_result(tool, ["发送结果未知"]) == "unknown"
+    assert approval_result(tool, ['{"message_id":null}']) == "unknown"
+    assert approval_result(tool, ['{"message_id":"test-receipt"}']) == "done"
+    assert approval_result(tool, ["error: invalid recipient"]) == "failed"
 
 
 async def test_message_preview_shows_text_mentions_and_attachments_in_send_order():
@@ -596,16 +598,19 @@ async def test_upgrade_keeps_existing_inbox_questions_and_new_suggestions(databa
         SCOPE, title="提货", content="哪个时段？", status="needs_you"
     )
     async with database.engine.begin() as conn:
+        await conn.execute(text("ALTER TABLE inbox_items DROP COLUMN recommendation"))
         await conn.execute(text("ALTER TABLE inbox_items DROP COLUMN suggestions"))
         await conn.execute(text("ALTER TABLE inbox_items DROP COLUMN delivery"))
     await database.initialize()
     restored = await attention.store.get("owner", question.id, question.version)
     assert restored.content == question.content and restored.suggestions == []
-    assert restored.delivery is None
-    await attention.store.change(restored, suggestions=["上午", "下午"])
+    assert restored.delivery is None and restored.recommendation is None
+    await attention.store.change(
+        restored, suggestions=["上午", "下午"], recommendation="上午有空档"
+    )
     await database.initialize()
     (item,) = await attention.store.inbox("owner")
-    assert item.suggestions == ["上午", "下午"]
+    assert item.suggestions == ["上午", "下午"] and item.recommendation == "上午有空档"
 
 
 async def test_suggested_answers_are_bound_to_the_visible_question(database):
@@ -619,9 +624,19 @@ async def test_suggested_answers_are_bound_to_the_visible_question(database):
         "希望什么时候送到？",
         "needs_you",
         suggestions=[" 上午 9 点 ", "下午 3 点"],
+        recommendation="上午有空档",
     )
     (question,) = await Attention(database, {}).store.inbox("owner")
     assert question.suggestions == ["上午 9 点", "下午 3 点"]
+    assert question.recommendation == "上午有空档"
+    with pytest.raises(ValueError):
+        await attention.report(
+            SCOPE,
+            title="title",
+            content="text",
+            status="needs_you",
+            recommendation="no choices",
+        )
     for bad in ("yes", [""], ["a", " a "], [1], ["x" * 81], ["a", "b", "c", "d", "e"]):
         with pytest.raises(ValueError):
             await attention.report(
@@ -643,7 +658,7 @@ async def test_suggested_answers_are_bound_to_the_visible_question(database):
         item_id=question.id,
         version=question.version,
     )
-    assert not updated.suggestions
+    assert not updated.suggestions and updated.recommendation is None
 
 
 @pytest.mark.parametrize("queue_unavailable", [False, True])
@@ -711,3 +726,104 @@ async def test_approval_reply_cancels_host_send_and_only_wakes_source_once(
     (closed,) = await service.inbox()
     assert closed["status"] == "canceled" and closed["answer"] == "改到下周"
     assert not closed["content"] and not closed["target"]
+
+
+async def test_unknown_can_only_be_archived_by_its_owner_without_dispatch(database):
+    from unittest.mock import AsyncMock
+
+    from astrbot.dashboard.schemas import InboxDecisionRequest
+    from astrbot.dashboard.services.attention_service import AttentionService
+
+    attention = Attention(database, {})
+    context = SimpleNamespace(attention=attention, get_platform_inst=AsyncMock())
+    chat = SimpleNamespace(core_lifecycle=SimpleNamespace(star_context=context))
+    service = AttentionService(
+        chat, "user", SimpleNamespace(owner=SCOPE.owner, current=lambda: True)
+    )
+    await attention.set_mode(SCOPE, "ask", 0)
+
+    async def send():
+        async with outbound(attention, SCOPE, "group", "draft", "one"):
+            raise TimeoutError
+
+    task = asyncio.create_task(send())
+    approval = await pending_approval(attention)
+    await attention.decide("owner", approval.id, 1, True)
+    with pytest.raises(TimeoutError):
+        await task
+    (item,) = await attention.store.inbox("owner")
+    assert item.status == "unknown"
+    decision = InboxDecisionRequest(action="archive", version=item.version)
+    other = AttentionService(
+        chat, "other", SimpleNamespace(owner="other", current=lambda: True)
+    )
+    with pytest.raises(ItemConflict):
+        await other.decide(item.id, decision)
+    for action in ("approve", "send", "cancel"):
+        with pytest.raises(ItemConflict):
+            await service.decide(
+                item.id, InboxDecisionRequest(action=action, version=item.version)
+            )
+    await service.decide(item.id, decision)
+    with pytest.raises(ItemConflict):
+        await service.decide(item.id, decision)
+    (row,) = await attention.store.inbox("owner")
+    assert row.status == "archived"
+    assert not await attention.store.inbox("owner", closed_limit=0)
+    context.get_platform_inst.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "exit_type,expected",
+    [
+        ("failed", "failed"),
+        ("stopped", "unknown"),
+        ("no_report", "unknown"),
+        ("waiting", "waiting"),
+        ("needs_you", "needs_you"),
+        ("done", "done"),
+    ],
+)
+async def test_only_unsettled_work_of_this_turn_is_reconciled(
+    database, exit_type, expected
+):
+    from astrbot.core.platform.astr_message_event import AstrMessageEvent
+    from astrbot.core.platform.astrbot_message import AstrBotMessage
+    from astrbot.core.platform.platform_metadata import PlatformMetadata
+    from astrbot.core.platform.message_type import MessageType
+
+    attention = Attention(database, {})
+    message = AstrBotMessage()
+    message.type = MessageType.FRIEND_MESSAGE
+    event = AstrMessageEvent(
+        "work",
+        message,
+        PlatformMetadata(id="webchat", name="webchat", description=""),
+        "webchat!user!room",
+    )
+    event.set_extra("action_scope", SCOPE)
+    plugin = object.__new__(Main)
+    plugin.context = SimpleNamespace(attention=attention)
+    other = await attention.report(
+        SCOPE, title="Other", content="Still running", status="working"
+    )
+    await plugin.report_bot_item(event, "Test", "Start", "working")
+    item = (await attention.store.inbox(SCOPE.owner))[0]
+    assert item.status == "working"
+    await plugin.report_bot_item(
+        event, "Test", "Progress", "working", item.id, item.version
+    )
+    if exit_type in ("done", "waiting", "needs_you"):
+        await plugin.report_bot_item(
+            event, "Test", "Final", exit_type, item.id, item.version + 1
+        )
+    event.resolve_processing_receipt(
+        error=RuntimeError("failed") if exit_type == "failed" else None,
+        cancelled=exit_type == "stopped",
+    )
+    await asyncio.gather(*attention.running)
+    states = {row.id: row.status for row in await attention.store.inbox(SCOPE.owner)}
+    assert states == {other.id: "working", item.id: expected}
+    await attention.store.recover()
+    states = {row.id: row.status for row in await attention.store.inbox(SCOPE.owner)}
+    assert states == {other.id: "unknown", item.id: expected}

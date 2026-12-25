@@ -5,7 +5,12 @@ from datetime import datetime
 
 from astrbot.api import star
 from astrbot.api.event import AstrMessageEvent, filter
-from astrbot.core.attention import ActionDenied, ActionScope
+from astrbot.core.attention import (
+    ActionDenied,
+    ActionScope,
+    checked_options,
+    checked_text,
+)
 from astrbot.core.db.attention import ItemConflict
 
 
@@ -53,13 +58,14 @@ class Main(star.Star):
         version: int = 0,
         follow_up: str = "",
         suggestions: list[str] | None = None,
+        recommendation: str = "",
     ) -> str:
         """Report real delegated work to the owner's inbox, one item per decision or outcome.
         Use needs_you for a concrete question that blocks work. Suggest brief, relevant replies
         when real options exist. The owner can also type their own reply. Wait for the answer.
         Describe the business decision in plain language. Keep tool names and JSON out of the card.
-        Use working for progress, waiting for an external result, done only on evidence of
-        completion, or canceled. Update the same item using the returned ID and version.
+        Use working only during this turn. Before stopping, update the same item with its ID
+        and version to waiting for an external result, needs_you, done with evidence or canceled.
         Never use for simple reminders, greetings, credentials or tool authorization.
         An owner answer is not permission to send a message.
 
@@ -71,9 +77,22 @@ class Main(star.Star):
             version(number): Latest returned version when updating, 0 when creating.
             follow_up(string): Optional future ISO timestamp with offset for waiting items.
             suggestions(array[string]): Up to four distinct replies in the owner's language, each at most 80 characters. Only for needs_you. Do not include a custom reply option.
+            recommendation(string): When one option is preferable, put it first and explain why here in one short sentence. Omit when there is no clear preference.
         """
         try:
             scope = _scope(event)
+            if (
+                (question := event.get_extra("inbox_question")) is not None
+                and not item_id
+                and status == "needs_you"
+            ):
+                choices, reason = checked_options(suggestions, recommendation)
+                question.update(
+                    content=checked_text(content, 2000),
+                    suggestions=choices,
+                    recommendation=reason,
+                )
+                return "The question will appear on the current item. Do not post it again."
             if (
                 not scope.session_id
                 and event.get_platform_name() == "haulbot_workbench"
@@ -91,7 +110,9 @@ class Main(star.Star):
                 version=version,
                 follow_up=when.timestamp() if when else None,
                 suggestions=suggestions,
+                recommendation=recommendation,
             )
+            self.context.attention.track_work(event, item)
         except ItemConflict:
             return (
                 "error: this item has changed or cannot be updated. Do not recreate it."

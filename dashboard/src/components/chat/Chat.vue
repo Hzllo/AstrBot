@@ -1280,20 +1280,20 @@ const currentBotSession = computed(() => {
   return null;
 });
 
-// Employee replies settle outside the chat stream. Refresh only when its pending messages change.
+// A decision may finish in Inbox while this conversation is cached or streaming.
 const attention = useAttentionStore();
 watch(
   () => {
     const chat = currentBotSession.value;
-    if (!chat?.employee) return;
-    return attention.needsYou
-      .filter(item => item.session_id === chat.sessionId && item.draft != null)
-      .map(item => item.id)
+    if (!chat?.employee || !props.active || isSessionRunning(chat.sessionId)) return;
+    return chat.sessionId + ":" + attention.items
+      .filter(item => item.session_id === chat.sessionId && item.kind === "task")
+      .map(item => item.id + ":" + item.version)
       .join(",");
   },
-  (pending, previous) => {
+  (revision) => {
     const id = currSessionId.value;
-    if (id && pending !== undefined && previous !== undefined && !isSessionRunning(id)) {
+    if (id && revision !== undefined && loadedSessions[id]) {
       void loadSessionMessages(id, true, false, true);
     }
   },

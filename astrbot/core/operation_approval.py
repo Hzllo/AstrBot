@@ -11,6 +11,8 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from mcp.types import CallToolResult, TextContent
+
 from astrbot.core.attention import ActionDenied, ActionScope, Attention, fingerprint
 
 if TYPE_CHECKING:
@@ -138,15 +140,41 @@ def tool_preview(
     return preview(arguments), None
 
 
-def confirmed_result(tool: FunctionTool, text: str) -> bool:
-    """The employee adapter returns plain-language errors without an error flag."""
+def unconfirmed_delivery(message: str) -> CallToolResult:
+    return CallToolResult(
+        isError=True,
+        structuredContent={"delivery": "unknown"},
+        content=[TextContent(type="text", text=message)],
+    )
+
+
+def approval_result(tool: FunctionTool, texts: list[str]) -> str:
+    """An unconfirmed delivery differs from an explicit tool rejection."""
+    if any(text.lstrip().lower().startswith(("error:", "error ")) for text in texts):
+        return "failed"
     if _employee_send(tool):
+        if len(texts) != 1:
+            return "unknown"
         try:
-            receipt = json.loads(text)
+            receipt = json.loads(texts[0])
         except ValueError:
-            return False
-        return isinstance(receipt, dict) and bool(receipt.get("message_id"))
-    return not text.lstrip().lower().startswith(("error:", "error "))
+            return "unknown"
+        if (
+            not isinstance(receipt, dict)
+            or not isinstance(receipt.get("message_id"), str)
+            or not receipt["message_id"].strip()
+        ):
+            return "unknown"
+    return "done"
+
+
+def interrupted_outcome(error: BaseException) -> str:
+    """After dispatch, losing the result must never imply that a retry is safe."""
+    if isinstance(
+        error, (TimeoutError, ConnectionError, asyncio.CancelledError, GeneratorExit)
+    ):
+        return "unknown"
+    return "failed"
 
 
 def _workspace_level(root: Path, path: str, write: bool) -> str:
@@ -320,8 +348,8 @@ async def guarded_operation(
         await attention.check_dispatch(scope, item, safe)
         started = True
         yield
-    except BaseException:
-        await attention.finish(item, "unknown" if started else "expired")
+    except BaseException as exc:
+        await attention.finish(item, interrupted_outcome(exc) if started else "expired")
         raise
     else:
         await attention.finish(item, "done")

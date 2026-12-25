@@ -144,6 +144,9 @@ class MainAgentSession(NativeAgentSession):
                     outstanding.pop(message.get("tool_call_id"), None)
                 req.contexts.append(message)
             req.contexts.pop()  # Remove the sentinel used to close an unfinished batch.
+        if event.get_extra("private_conversation_id"):
+            # Read the original context, but leave private results with the submitting host.
+            req.conversation = None
         if not explicit:
             event.set_extra("provider_request", req)
         collected = CollectedInput(

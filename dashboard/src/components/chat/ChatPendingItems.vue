@@ -1,21 +1,27 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { ChevronDown, MessageCircleQuestion, ShieldCheck } from "@lucide/vue";
-import { useModuleI18n } from "@/i18n/composables";
+import { useI18n, useModuleI18n } from "@/i18n/composables";
 import { useAttentionStore } from "@/stores/attention";
 import InboxCard from "./InboxCard.vue";
 import { inboxPresentation } from "./inboxPresentation";
 
 const { tm } = useModuleI18n("features/chat");
+const { t } = useI18n();
 const center = useAttentionStore();
 const status = computed(() => center.state.inbox);
 </script>
 
 <template>
-  <section v-if="center.pendingHere.length || center.failedHere" class="chat-pending" :aria-label="tm('attention.needs_you')">
+  <section v-if="center.pendingHere.length || center.workingHere.length || center.failedHere" class="chat-pending" :aria-label="t('core.navigation.inbox')">
     <div v-if="status.failed || center.failedHere" role="alert" class="text-error text-body-2">
       {{ tm(center.failedHere ? "attention.actionFailed" : "attention.loadFailed") }}
       <v-btn size="small" variant="text" @click="status.failedActionId = ''; center.load('inbox')">{{ tm("attention.retry") }}</v-btn>
+    </div>
+    <div v-for="item in center.workingHere" :key="item.id" class="progress" role="status">
+      <v-progress-circular size="14" width="2" indeterminate color="primary" aria-hidden="true" />
+      <strong>{{ tm("attention.working") }}</strong>
+      <span class="subject">{{ item.title }}</span>
     </div>
     <details v-for="(item, index) in center.pendingHere" :key="item.id + ':' + item.version"
       name="chat-pending" :open="index === 0">
@@ -51,16 +57,16 @@ const status = computed(() => center.state.inbox);
 }
 details + details { border-top: 1px solid rgba(var(--v-theme-on-surface), .1); }
 details[open] { padding-bottom: 12px; }
-summary {
+summary, .progress {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 10px 0;
   font-size: 13px;
-  cursor: pointer;
   list-style: none;
   white-space: nowrap;
 }
+summary { cursor: pointer; }
 summary::-webkit-details-marker { display: none; }
 summary strong, summary > svg:first-child { color: rgb(var(--v-theme-primary)); }
 summary > svg { flex: none; }

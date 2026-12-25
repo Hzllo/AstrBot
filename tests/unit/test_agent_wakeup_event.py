@@ -184,6 +184,41 @@ async def test_send_exception_preserves_accounting(wakeup_event, prior_send):
 
 
 @pytest.mark.asyncio
+async def test_inbox_suppresses_automatic_output(wakeup_event):
+    from astrbot.core.pipeline.respond.stage import RespondStage
+
+    event, send, metric = wakeup_event
+    event.source = "inbox"
+    event.set_result(event.plain_result("private answer"))
+    await RespondStage().process(event)
+    assert event.get_result() is None
+    send.assert_not_awaited()
+    metric.assert_not_awaited()
+    assert not event._has_send_oper
+
+
+@pytest.mark.asyncio
+async def test_queued_owner_input_rechecks_login(wakeup_event, monkeypatch):
+    from astrbot.core.agent_input import admit_agent_input
+    from astrbot.core.attention import ActionScope
+
+    event, _, _ = wakeup_event
+    active = True
+    login = SimpleNamespace(owner="owner", current=lambda: active)
+    event.set_extra(
+        "action_scope", ActionScope("owner", event.unified_msg_origin, "room", login)
+    )
+    context = SimpleNamespace(get_config=lambda **kwargs: {})
+    monkeypatch.setattr(
+        "astrbot.core.agent_input.collect_plugin_capabilities", lambda *_: ([], [])
+    )
+    queued = SimpleNamespace(event=event)
+    assert await admit_agent_input(context, queued)
+    active = False
+    assert not await admit_agent_input(context, queued)
+
+
+@pytest.mark.asyncio
 async def test_none_message_does_not_send(wakeup_event):
     event, send, metric = wakeup_event
     await event.send(None)

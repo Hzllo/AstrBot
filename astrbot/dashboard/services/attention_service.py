@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from astrbot.core.agent_wakeup import wake_main_agent
@@ -11,6 +13,9 @@ from astrbot.core.db.attention import ItemConflict
 from astrbot.core.platform.message_session import (
     build_thread_unified_msg_origin,
     build_webchat_unified_msg_origin,
+)
+from astrbot.core.platform.sources.webchat.message_parts_helper import (
+    build_webchat_message_parts,
 )
 from astrbot.dashboard.responses import ApiError
 
@@ -120,6 +125,12 @@ class AttentionService:
         for row in rows:
             pending = self.attention.pending.get(row.id)
             content = row.content
+            if (
+                row.delivery
+                and row.status == "needs_you"
+                and row.delivery.get("feedback")
+            ):
+                content += "\n" + row.delivery["feedback"]
             target = row.delivery["recipient"] if row.delivery else None
             label = None
             if (
@@ -141,11 +152,6 @@ class AttentionService:
                     "draft": row.delivery["draft"]
                     if row.delivery and row.status == "needs_you"
                     else None,
-                    "can_remember": bool(
-                        row.delivery
-                        and row.status == "needs_you"
-                        and row.delivery["question"]
-                    ),
                     "operation_label": label,
                     "status": row.status,
                     "updated": row.updated,
@@ -154,6 +160,9 @@ class AttentionService:
                     "session_id": self.session_id(row),
                     "answer": row.answer,
                     "suggestions": row.suggestions if row.status == "needs_you" else [],
+                    "recommendation": row.recommendation
+                    if row.status == "needs_you"
+                    else None,
                 }
             )
         return result
@@ -165,22 +174,54 @@ class AttentionService:
             )
             return
         item = await self.store.get(self.owner, item_id, decision.version)
+        if decision.action == "archive":
+            if item.status != "unknown":
+                raise ItemConflict
+            await self.store.change(item, status="archived")
+            return
         if item.status != "needs_you":
             raise ItemConflict
+        attachments = []
+        if decision.attachments:
+            try:
+                attachments = await build_webchat_message_parts(
+                    [{"type": "file", **a.model_dump()} for a in decision.attachments],
+                    get_attachment_by_id=self.chat.db.get_attachment_by_id,
+                    strict=True,
+                )
+            except ValueError as exc:
+                raise ApiError("Attachment unavailable.", 400) from exc
+            if not all(Path(part["path"]).is_file() for part in attachments):
+                raise ApiError("Attachment unavailable.", 400)
         if item.delivery:
-            if item.kind != "task" or decision.action not in ("send", "cancel"):
+            if item.kind != "task" or decision.action not in (
+                "answer",
+                "send",
+                "cancel",
+            ):
                 raise ItemConflict
             platform = self._employee(item)
             if not platform:
-                if decision.action == "cancel" and not decision.remember:
+                if decision.action == "cancel":
                     await self.store.change(item, status="canceled")
                     return
                 raise ItemConflict
-            await platform.decide_reply(
-                self.context, self.login, item, decision.answer, decision.remember
-            )
+            if decision.action == "answer":
+                await platform.continue_reply(
+                    self.context,
+                    self.login,
+                    item,
+                    self.username,
+                    self.session_id(item),
+                    decision.answer,
+                    attachments,
+                )
+            else:
+                await platform.decide_reply(
+                    self.context, self.login, item, decision.action
+                )
             return
-        if decision.remember or decision.action == "send":
+        if decision.action == "send":
             raise ItemConflict
         if decision.action == "cancel":
             if item.kind != "task":
@@ -193,7 +234,12 @@ class AttentionService:
                 raise ItemConflict
             if pending.in_tool:
                 await self.attention.decide(
-                    self.owner, item.id, item.version, False, answer=decision.answer
+                    self.owner,
+                    item.id,
+                    item.version,
+                    False,
+                    answer=decision.answer,
+                    attachments=attachments,
                 )
                 return
         scope = await self.session_scope(self.session_id(item), item.mode_limit)
@@ -222,7 +268,11 @@ class AttentionService:
             )
         else:
             updated = await self.store.change(
-                item, status="working", answer=decision.answer, suggestions=[]
+                item,
+                status="working",
+                answer=decision.answer,
+                suggestions=[],
+                recommendation=None,
             )
             prompt = (
                 "The owner answered an inbox question. This is not authorization for an external action. "
@@ -247,14 +297,19 @@ class AttentionService:
                 source="inbox",
                 source_id=item.id,
                 action_scope=scope,
+                working_item=updated,
                 user_prompt=prompt,
+                attachments=attachments,
             )
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
             if updated is not None:
                 await self.store.change(
                     updated,
                     status="needs_you",
                     answer=None,
                     suggestions=item.suggestions,
+                    recommendation=item.recommendation,
                 )
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             raise ApiError("Could not resume the original session.", 409) from exc

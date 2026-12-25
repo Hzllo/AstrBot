@@ -102,7 +102,6 @@ class AttentionStore:
                 update(InboxItem)
                 .where(
                     InboxItem.kind == "task",
-                    col(InboxItem.request_key).is_not(None),
                     InboxItem.status == "working",
                 )
                 .values(

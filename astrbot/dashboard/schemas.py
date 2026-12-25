@@ -333,7 +333,15 @@ class InboxItemView(BaseModel):
     operation_label: str | None
     kind: Literal["task", "approval"]
     status: Literal[
-        "needs_you", "working", "waiting", "done", "canceled", "expired", "unknown"
+        "needs_you",
+        "working",
+        "waiting",
+        "done",
+        "failed",
+        "canceled",
+        "expired",
+        "unknown",
+        "archived",
     ]
     version: int
     session_id: str
@@ -342,8 +350,8 @@ class InboxItemView(BaseModel):
     follow_up: float | None
     answer: str | None
     suggestions: list[str]
+    recommendation: str | None
     draft: str | None
-    can_remember: bool
 
 
 class InboxResponse(BaseModel):
@@ -352,20 +360,27 @@ class InboxResponse(BaseModel):
     data: list[InboxItemView]
 
 
+class InboxAttachment(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    attachment_id: str = Field(min_length=1, max_length=36)
+    filename: str = Field(min_length=1, max_length=255)
+
+
 class InboxDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    action: Literal["approve", "reject", "answer", "cancel", "send"]
-    remember: bool = Field(default=False, strict=True)
+    action: Literal["approve", "reject", "answer", "cancel", "send", "archive"]
     version: int = Field(ge=1, strict=True)
     answer: str | None = Field(default=None, min_length=1, max_length=2000)
+    attachments: list[InboxAttachment] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_answer(self):
-        if (self.action in ("answer", "send")) != (self.answer is not None):
-            raise ValueError("An answer or outgoing message requires text.")
-        if self.remember and self.action not in ("send", "cancel"):
-            raise ValueError("Only outgoing reply decisions can be remembered.")
+        if (self.action == "answer") != bool(self.answer or self.attachments):
+            raise ValueError(
+                "Only a reply to the assistant accepts text or attachments."
+            )
         return self
 
 

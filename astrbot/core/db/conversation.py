@@ -9,7 +9,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
-from sqlalchemy import insert, literal
+from sqlalchemy import case, insert, literal
 from sqlalchemy.orm import aliased
 from sqlalchemy.orm.attributes import flag_modified
 from sqlmodel import col, delete, func, select, text, update
@@ -1252,6 +1252,25 @@ class ConversationStore:
                 await self._prune_plugin_context(session, conv)
             await session.commit()
             return ConversationAppendResult(committed)
+
+    async def display_events(self, snapshot: ConversationSnapshot, plugin_type: str):
+        """Read message positions and one plugin's display data at the same revision."""
+        event = ConversationEvent
+        async with self.db.get_db() as session:
+            query = (
+                select(
+                    event.event_id,
+                    event.created_at,
+                    case((event.type == plugin_type, event.payload)),
+                )
+                .where(
+                    event.conversation_ref == snapshot.conversation.id,
+                    event.seq <= snapshot.revision.head_seq,
+                    col(event.type).in_(("message.appended", plugin_type)),
+                )
+                .order_by(event.seq)
+            )
+            return (await session.execute(query)).all()
 
     async def events(
         self,

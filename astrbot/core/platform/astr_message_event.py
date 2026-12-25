@@ -137,6 +137,9 @@ def can_share_login(original: Any, incoming: Any) -> bool:
         extra = getattr(event, "get_extra", None)
         if not extra:
             return None
+        # Private replies retain their own execution and delivery scope.
+        if extra("private_conversation_id"):
+            return False
         owner = extra("feishu_turn")
         if isinstance(owner, _FeishuTurn):
             return owner

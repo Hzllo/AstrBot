@@ -11,7 +11,8 @@ export type InboxGroup = "needs_you" | "working" | "waiting" | "done" | "cancele
 
 export function inboxGroup(item: InboxItemView): InboxGroup {
   if (item.status === "expired") return "canceled";
-  if (item.status === "unknown") return "working";
+  if (item.status === "unknown") return "needs_you";
+  if (item.status === "failed" || item.status === "archived") return "done";
   return item.status;
 }
 
@@ -27,6 +28,8 @@ export const useAttentionStore = defineStore("attention", () => {
   const inChat = (item: InboxItemView) => route.name === "ChatDetail" && item.session_id === route.params.conversationId;
   const pendingHere = computed(() => needsYou.value.filter(inChat)
     .sort((a, b) => (a.expires ?? Infinity) - (b.expires ?? Infinity)));
+  const workingHere = computed(() => items.value.filter(item =>
+    item.kind === "task" && item.status === "working" && inChat(item)));
   const notice = ref<InboxItemView | null>(null);
   const visible = (item: InboxItemView) =>
     (route.name === "Inbox" && group.value === "needs_you") || inChat(item);
@@ -117,5 +120,5 @@ export const useAttentionStore = defineStore("attention", () => {
     }
   }
 
-  return { group, reminders, items, needsYou, pendingHere, failedHere, notice, state, reset, load, refresh, act };
+  return { group, reminders, items, needsYou, pendingHere, workingHere, failedHere, notice, state, reset, load, refresh, act };
 });

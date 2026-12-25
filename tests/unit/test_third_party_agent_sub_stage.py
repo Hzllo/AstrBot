@@ -10,6 +10,7 @@ from astrbot.core.provider.entities import LLMResponse
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("private", [False, True])
 @pytest.mark.parametrize(
     ("runner_type", "runner_class_name", "config_key"),
     [
@@ -24,6 +25,7 @@ async def test_third_party_runner_receives_inline_profile_config(
     runner_type: str,
     runner_class_name: str,
     config_key: str,
+    private: bool,
 ):
     inline_config = {config_key: "inline-secret"}
     runner = MagicMock()
@@ -95,13 +97,23 @@ async def test_third_party_runner_receives_inline_profile_config(
         Reply(id="quoted", sender_nickname="Alice", chain=[Plain("Tomorrow at ten.")])
     ]
     event.platform_meta.support_streaming_message = True
-    event.get_extra.return_value = None
+    extras = {"private_conversation_id": "conversation"} if private else {}
+    event.get_extra.side_effect = extras.get
+    event.set_extra.side_effect = extras.__setitem__
 
     results = [item async for item in stage.process(event, "")]
 
-    assert results == [None]
+    request = runner.reset.await_args.kwargs["request"]
+    if private:
+        assert results == []
+        assert extras["final_reply"] == "done"
+        event.set_result.assert_not_called()
+        assert request.session_id == "private:" + event.unified_msg_origin
+    else:
+        assert results == [None]
+        assert request.session_id == event.unified_msg_origin
     assert runner.reset.await_args.kwargs["provider_config"] is inline_config
-    assert runner.reset.await_args.kwargs["request"].prompt == (
+    assert request.prompt == (
         "hello\n\n<Quoted Message>\n(Alice): Tomorrow at ten.\n</Quoted Message>"
     )
     assert "persona_id" not in config["agent"]["config"]

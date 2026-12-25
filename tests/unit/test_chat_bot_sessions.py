@@ -1,7 +1,6 @@
 """ChatUI bot sessions: main session, existing sessions and reply relay."""
 
 import asyncio
-import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -194,7 +193,6 @@ async def test_bot_sessions_run_as_the_bot_and_keep_main_history_local(
 @pytest.mark.asyncio
 async def test_existing_session_history_comes_from_its_conversation(database):
     service = make_service(database)
-    await database.create_conversation(user_id=GROUP, platform_id="研发群")
     history = [
         {"role": "system", "content": "persona"},
         {
@@ -210,11 +208,11 @@ async def test_existing_session_history_comes_from_its_conversation(database):
         {"role": "assistant", "content": None, "tool_calls": [{"id": "t"}]},
         {"role": "assistant", "content": "十点。"},
     ]
+    conversation = await database.conversation_store.create(
+        umo=GROUP, platform_id="研发群", content=history
+    )
     service.conv_mgr = SimpleNamespace(
-        get_curr_conversation_id=AsyncMock(return_value="cid"),
-        get_conversation=AsyncMock(
-            return_value=SimpleNamespace(history=json.dumps(history), updated_at=0)
-        ),
+        get_curr_conversation_id=AsyncMock(return_value=conversation.conversation_id)
     )
     data = await service.get_session("owner", encode_bot_session_id(GROUP))
     assert [
@@ -471,3 +469,80 @@ async def test_bot_relay_waits_for_the_owner_before_sending(database, action):
     else:
         platform.send_by_session.assert_not_awaited()
         assert run.status == "failed"
+
+
+@pytest.mark.asyncio
+async def test_employee_reviews_are_private_and_never_enter_model_messages(database):
+    from astrbot.core.conversation_mgr import ConversationManager
+    from astrbot.builtin_stars.haulbot_feishu_employee.adapter import (
+        FeishuEmployeeAdapter,
+    )
+    from astrbot.core.attention import fingerprint
+
+    service = make_service(database)
+    manager = ConversationManager(database)
+    context = SimpleNamespace(conversations=manager)
+    cid = (
+        await database.conversation_store.create(umo=GROUP, platform_id="研发群")
+    ).conversation_id
+    service.conv_mgr = SimpleNamespace(
+        get_curr_conversation_id=AsyncMock(return_value=cid)
+    )
+    item = SimpleNamespace(
+        owner="owner", delivery={"cid": cid, "source": "question"}, umo=GROUP
+    )
+    await manager.append_message(
+        "Hello?", cid=cid, message_id="employee:" + fingerprint(GROUP, "question")
+    )
+    await FeishuEmployeeAdapter.record_review(
+        context, item, "pending", note="No matching rule"
+    )
+    await manager.append_message("A later message", cid=cid)
+    await FeishuEmployeeAdapter.record_review(
+        context,
+        item,
+        "instruction",
+        message=[
+            {"type": "plain", "text": "Greet them and remember my preference"},
+            {"type": "file", "filename": "brief.pdf", "attachment_id": "attachment"},
+        ],
+    )
+    await FeishuEmployeeAdapter.record_reply(
+        context, cid, GROUP, "Hello!", {"message_id": "receipt"}
+    )
+    await FeishuEmployeeAdapter.record_review(
+        context,
+        item,
+        "done",
+        reply_id="receipt",
+        rule={"condition": "greetings", "action": "auto"},
+        started=100,
+    )
+    login = SimpleNamespace(owner="owner", current=lambda: True)
+    session = encode_bot_session_id(GROUP)
+    data = await service.get_session("owner", session, feishu_turn=login)
+    rows = [r["content"] for r in data["history"]]
+    assert rows.pop(2)["message"][0]["text"] == "A later message"
+    assert [r["type"] for r in rows] == ["user", "bot", "user", "bot"]
+    assert rows[1]["review"]["status"] == "pending"
+    assert rows[2]["message"][0]["text"] == "Greet them and remember my preference"
+    assert rows[2]["message"][1]["filename"] == "brief.pdf" and rows[2]["local_only"]
+    assert rows[3]["review"]["rule"]["action"] == "auto"
+    assert rows[3]["message"] == [{"type": "plain", "text": "Hello!"}]
+    assert rows[3]["agent_stats"]["start_time"] == 100
+    assert "receipt" not in str(rows)
+    assert "owner" not in str(rows)
+    page = await service.get_session("owner", session, page_size=2, feishu_turn=login)
+    assert page["total"] == 5 and page["has_more"]
+    assert [r["content"] for r in page["history"]] == rows[2:]
+    for other in (
+        None,
+        SimpleNamespace(owner="other", current=lambda: True),
+        SimpleNamespace(owner="owner", current=lambda: False),
+    ):
+        data = await service.get_session("owner", session, feishu_turn=other)
+        assert data["total"] == 3
+        assert "preference" not in str(data) and "greetings" not in str(data)
+        assert "brief.pdf" not in str(data)
+    snapshot = await database.conversation_store.read(cid)
+    assert len(snapshot.entries) == 3 and "preference" not in str(snapshot.messages)

@@ -39,7 +39,14 @@ Save **Reply options** separately for each bot. Keep HaulBot signed in and the e
 
 In the local conversation, try “From now on, reply automatically about opening hours in this group and ask me first about prices.” You can also ask to list, change or delete rules. A one-time send instruction creates no rule.
 
-Handle a pending message in Inbox or above the message box. Choose **Send suggestion**, **Edit reply** or **Don’t reply**. A choice applies once unless you select the option to remember it for identical text in that group or direct chat. Approval deadlines do not apply to these messages. A verified manual reply in Feishu closes the matching item on the next sync.
+Find the same message under **Inbox → Needs you** or above the message box in its chat. Pending replies have no approval deadline. A verified manual reply in Feishu closes the item on the next sync.
+
+- AI can offer several next steps and explain a recommendation. Picking one submits its text to AI.
+- Choose **Tell AI what to do** to add context, change the approach, ask for research or request a reply. Use **Upload File**, paste an image or drop files such as PDFs and spreadsheets, then select **Submit to AI**. Attaching files alone never authorizes sending or changes to standing rules.
+- For example, “Check the meeting time in the attachment and tell only me about any conflicts” stays local. You can respond again if another decision is needed. “Check the time and tell them when we meet” follows the chat’s permissions. Only the intended text goes to the original message. To send files, request that separately in the chat.
+- Check the recipient and text before selecting **Send suggestion** to send the displayed draft. **Don’t reply** skips just this message.
+
+The original chat shows your private input, tool activity, results and delivery receipts. If delivery is uncertain, check Feishu first. Then select **I’ve checked, archive** to close the item without resending.
 
 ## Sending messages
 

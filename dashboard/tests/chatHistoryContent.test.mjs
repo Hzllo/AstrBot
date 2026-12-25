@@ -4,7 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 import ts from "typescript";
 
-test("history pages retain reasoning boundaries and complete tool results", () => {
+function historyContext() {
   const source = readFileSync(
     new URL("../src/composables/useMessages.ts", import.meta.url),
     "utf8",
@@ -33,9 +33,18 @@ test("history pages retain reasoning boundaries and complete tool results", () =
   };
   visit(ast);
   assert.equal(functions.length, names.size);
-  const context = vm.createContext({ exports: {} });
+  const context = vm.createContext({
+    exports: {},
+    t: (key, params) => key.split(".").at(-1) + (params ? " " + Object.values(params).join(" ") : ""),
+    operationTitle: name => name,
+  });
   vm.runInContext(ts.transpile(functions.join("\n")), context);
 
+  return context;
+}
+
+test("history pages retain reasoning boundaries and complete tool results", () => {
+  const context = historyContext();
   const parts = [
     { type: "think", think: "Before the tool" },
     {
@@ -58,4 +67,29 @@ test("history pages retain reasoning boundaries and complete tool results", () =
     { kind: "thinking", parts: parts.slice(3, 4) },
     { kind: "content", parts: parts.slice(4) },
   ]);
+});
+
+test("inbox history separates the private follow-up, executed steps and confirmed reply", () => {
+  const { normalizeHistoryRecord, messageBlocks } = historyContext();
+  const message = (text, extra) => normalizeHistoryRecord({
+    content: { message: text ? [{ type: "plain", text }] : [], ...extra },
+  }).content;
+  const owner = message("Check before replying", { type: "user", local_only: true });
+  assert.match(owner.message[0].text, /localOnly/);
+  assert.equal(owner.message[1].text, "Check before replying");
+  const review = {
+    status: "done",
+    steps: [{ name: "lookup", status: "completed" }, { name: "reply", status: "completed" }],
+    rule: { condition: "Office hours", action: "auto" },
+  };
+  const reply = message("At nine", { review });
+  assert.deepEqual(Array.from(messageBlocks(reply), b => b.kind), ["thinking", "content"]);
+  assert.equal(reply.reasoning, "lookup\n\nreply");
+  assert.match(reply.message[1].text, /sentReply At nine/);
+  assert.match(reply.message[2].text, /delivered.*savedRule rule_auto Office hours/s);
+  const question = message("", { review: { status: "needs_you", note: "Which date?" } });
+  assert.match(question.message[0].text, /Which date\?.*notSent/s);
+  assert.doesNotMatch(question.message[0].text, /delivered|sentReply/);
+  const interrupted = message("", { review: { status: "unknown" } });
+  assert.equal(interrupted.message[0].text, "unknown");
 });

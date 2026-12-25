@@ -13,7 +13,7 @@ from astrbot.core.agent.runners.deerflow.deerflow_agent_runner import (
     DeerFlowAgentRunner,
 )
 from astrbot.core.agent.runners.dify.dify_agent_runner import DifyAgentRunner
-from astrbot.core.agent_input import matches_provider_wake_prefix
+from astrbot.core.agent_input import defer_agent_reply, matches_provider_wake_prefix
 from astrbot.core.astr_agent_runtime.history import ConversationHistoryObserver
 from astrbot.core.astr_agent_runtime.hooks import MainAgentHooks
 from astrbot.core.conversation_mgr import ConversationManager
@@ -261,7 +261,7 @@ class ThirdPartyAgentSubStage(Stage):
 
         final_chain, is_runner_error = aggregator.finalize(runner.get_final_llm_resp())
         event.set_extra(THIRD_PARTY_RUNNER_ERROR_EXTRA_KEY, is_runner_error)
-        if event.get_extra("defer_reply") is True:
+        if defer_agent_reply(event):
             if not is_runner_error:
                 event.set_extra(
                     "final_reply", MessageChain(final_chain).get_plain_text()
@@ -294,8 +294,10 @@ class ThirdPartyAgentSubStage(Stage):
 
         # make provider request
         req = ProviderRequest()
-        deferred = event.get_extra("defer_reply") is True
-        req.session_id = ("inbound:" if deferred else "") + event.unified_msg_origin
+        inbound = event.get_extra("defer_reply") is True
+        deferred = defer_agent_reply(event)
+        prefix = "inbound:" if inbound else "private:" if deferred else ""
+        req.session_id = prefix + event.unified_msg_origin
         req.prompt = event.message_str
         prefix_text = event.message_str
         if event.get_platform_name() == "lark":
@@ -388,7 +390,7 @@ class ThirdPartyAgentSubStage(Stage):
             self.unsupported_streaming_strategy == "turn_off"
             and not event.platform_meta.support_streaming_message
         )
-        if event.get_extra("defer_reply") is True:
+        if deferred:
             streaming_response = False
         streaming_used = streaming_response and not stream_to_general
 

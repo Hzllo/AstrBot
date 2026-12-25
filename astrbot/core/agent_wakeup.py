@@ -12,6 +12,7 @@ if TYPE_CHECKING:
 
     from astrbot.core.agent.runtime import AgentSessionRef
     from astrbot.core.attention import ActionScope
+    from astrbot.core.db.po import InboxItem
     from astrbot.core.platform.astr_message_event import AstrMessageEvent
 
 
@@ -28,6 +29,8 @@ async def wake_main_agent(
     tool_result: "tuple[str, CallToolResult] | None" = None,
     source_event: "AstrMessageEvent | None" = None,
     action_scope: "ActionScope | None" = None,
+    working_item: "InboxItem | None" = None,
+    attachments: list[dict] | None = None,
 ) -> None:
     """Queue a triggered user turn without waiting for agent execution.
 
@@ -43,6 +46,8 @@ async def wake_main_agent(
         tool_result: Tool name and typed output, kept separate from trigger instructions.
         source_event: Original caller identity and restrictions for background work.
         action_scope: Host-bound account and permission limit for a scheduled turn or inbox answer.
+        working_item: Claimed inbox item whose progress belongs to this turn.
+        attachments: Already resolved chat attachments for the new input.
 
     Raises:
         ValueError: If the source or target session is invalid,
@@ -72,4 +77,14 @@ async def wake_main_agent(
         event.set_extra("action_scope", action_scope)
     if stop_signal is not None:
         event.set_extra("_background_stop_signal", stop_signal)
+    if attachments:
+        from astrbot.core.platform.sources.webchat.message_parts_helper import (
+            webchat_message_parts_to_message_chain,
+        )
+
+        event.message_obj.message.extend(
+            webchat_message_parts_to_message_chain(attachments, strict=True).chain
+        )
     await ctx.get_event_queue().put(event)
+    if working_item is not None:
+        ctx.attention.track_work(event, working_item)

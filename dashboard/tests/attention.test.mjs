@@ -68,8 +68,13 @@ test("dismissal and refresh do not answer or repeat a question, but the next ver
   assert.equal(center.notice.version, 2);
   rows = [{ ...question, status: "unknown", version: 3 }];
   await center.refresh();
-  assert.equal(center.notice, null);
-  assert.equal(center.needsYou.length, 0);
+  assert.equal(center.notice.id, question.id);
+  assert.equal(center.needsYou.length, 1);
+  const { inboxGroup } = load("stores/attention", api);
+  for (const [status, expected] of Object.entries({
+    unknown: "needs_you", failed: "done", archived: "done",
+    done: "done", expired: "canceled", working: "working", waiting: "waiting",
+  })) assert.equal(inboxGroup({ ...question, status }), expected);
   center.reset(null);
   assert.equal(storage.size, 0);
 });
@@ -80,15 +85,19 @@ test("the open chat shows all its requests inline while other chats can still no
   const approval = { ...here, id: "permission", kind: "approval", expires: 120 };
   const urgent = { ...approval, id: "urgent", expires: 50 };
   const elsewhere = { ...question, id: "elsewhere", session_id: "other" };
-  let rows = [here, approval, urgent, { ...here, id: "old", status: "done" }];
+  const working = { ...here, id: "active", status: "working" };
+  let rows = [here, approval, urgent, { ...here, id: "old", status: "done" }, working,
+    { ...working, id: "remote", session_id: "other" }, { ...approval, status: "working" }];
   const center = load("stores/attention", { route, inbox: () => ok(rows) }).useAttentionStore();
   center.reset("owner");
   await center.load("inbox");
   assert.deepEqual(Array.from(center.pendingHere, item => item.id), ["urgent", "permission", "question"]);
+  assert.deepEqual(Array.from(center.workingHere, item => item.id), ["active"]);
   assert.deepEqual(Array.from(center.needsYou, item => item.id), ["question", "permission", "urgent"]);
   assert.equal(center.notice, null);
   rows = [{ ...here, version: 2 }, elsewhere];
   await center.load("inbox");
+  assert.equal(center.workingHere.length, 0);
   assert.equal(center.notice.id, "elsewhere");
   route.params.conversationId = "other";
   await vue.nextTick();
@@ -145,6 +154,9 @@ test("inline approvals and replies act on the displayed item without leaving cha
     const props = { item, inChat: true };
     return vueSetup("components/chat/InboxCard.vue", {
       ...props, inboxPresentation, defineProps: () => props, useAttentionStore: () => center,
+      useMediaHandling: () => ({
+        stagedFiles: vue.ref([]), activeUploadViews: vue.ref([]), failedUploadViews: vue.ref([]),
+      }),
       useModuleI18n: () => ({ tm: key => key }), useRouter: () => ({ push: () => assert.fail("left chat") }),
     });
   }
@@ -175,6 +187,7 @@ test("inline approvals and replies act on the displayed item without leaving cha
   const options = card({ ...question, suggestions: ["上午", "下午"] });
   const buttons = await renderUi(options);
   assert.match(buttons, /上午.*下午.*attention.custom/);
+  assert.doesNotMatch(buttons, /attention.recommended/);
   assert.doesNotMatch(buttons, /attention.approve|attention.reject|attention.answer/);
   options.binding.decide("answer", "上午");
   options.binding.custom.value = true;
@@ -189,29 +202,57 @@ test("inline approvals and replies act on the displayed item without leaving cha
   reply.binding.reply.value = "  下午  ";
   assert.doesNotMatch(await renderUi(reply), /disabled/);
   reply.binding.decide("answer");
-  const outbound = card({ ...question, id: "reply", can_remember: true, draft: "明天取货", target: "测试群" });
+  const outbound = card({ ...question, id: "reply", draft: "明天取货", target: "测试群" });
   const proposed = await renderUi(outbound);
-  assert.match(proposed, /测试群.*明天取货.*attention.skipReply.*attention.editReply.*attention.sendSuggestion/);
-  assert.doesNotMatch(proposed, /attention.approve|attention.answer/);
-  outbound.binding.decide("send", "明天取货");
-  outbound.binding.custom.value = true;
-  assert.equal(outbound.binding.reply.value, "明天取货");
-  outbound.binding.reply.value = "明天上午取货";
-  outbound.binding.remember.value = true;
+  assert.match(proposed, /测试群.*明天取货.*attention.skipReply.*attention.instruct.*attention.sendSuggestion/);
+  assert.doesNotMatch(proposed, /attention.approve|attention.rememberReply/);
   outbound.binding.decide("send");
+  outbound.binding.custom.value = true;
+  assert.equal(outbound.binding.reply.value, "");
+  assert.match(await renderUi(outbound), /attention.instructionHint.*attention.submitInstruction/);
+  outbound.binding.reply.value = "让对方明天上午取货";
+  outbound.binding.decide("answer");
+  const choices = card({ ...question, draft: "建议正文", suggestions: ["先对照日历", "先问参加人数"], recommendation: "时间可能冲突" });
+  const suggested = await renderUi(choices);
+  assert.match(suggested, /attention.chooseNext.*attention.recommended.*先对照日历.*时间可能冲突.*先问参加人数.*attention.instruct/);
+  choices.binding.decide("answer", "先对照日历");
+  choices.binding.custom.value = true;
+  const attachment = { attachment_id: "uploaded", filename: "notes.pdf" };
+  choices.binding.stagedFiles.value.push({ ...attachment, type: "file", original_name: "notes.pdf", url: "blob:local" });
+  assert.match(await renderUi(choices), /type="file" multiple.*notes.pdf/);
+  choices.binding.uploading.value = 1;
+  choices.binding.decide("answer");
+  choices.binding.uploading.value = 0;
+  choices.binding.decide("answer");
+  choices.binding.reply.value = "先看文件再决定";
+  choices.binding.decide("answer");
   const empty = card({ ...question, id: "empty", draft: "" });
-  assert.match(await renderUi(empty), /disabled[^>]*>attention.sendReply/);
-  assert.doesNotMatch(await renderUi(empty), /attention.rememberReply/);
+  assert.match(await renderUi(empty), /disabled[^>]*>attention.submitInstruction/);
+  assert.doesNotMatch(await renderUi(empty), /attention.sendSuggestion/);
   empty.binding.decide("cancel");
-  assert.deepEqual(decisions, [
+  const unknown = card({ ...question, id: "lost", status: "unknown" });
+  const uncertain = await renderUi(unknown);
+  assert.match(uncertain, /attention.unknown.*attention.archive/);
+  assert.doesNotMatch(uncertain, /attention.approve|attention.reject|attention.sendSuggestion|attention.answer/);
+  unknown.binding.decide("archive");
+  for (const status of ["failed", "archived", "done"]) {
+    const result = await renderUi(card({ ...question, status }));
+    assert.match(result, new RegExp("attention." + (status === "done" ? "succeeded" : status)));
+    assert.doesNotMatch(result, /attention.approve|attention.reject|attention.sendSuggestion|attention.answer/);
+  }
+  assert.deepEqual(structuredClone(decisions), [
     { id: "tool", action: "approve", version: 5 },
     { id: "question", action: "answer", version: 1, answer: "只查询洛杉矶仓库" },
     { id: "question", action: "answer", version: 1, answer: "上午" },
     { id: "question", action: "answer", version: 1, answer: "改为明天" },
     { id: "question", action: "answer", version: 1, answer: "下午" },
-    { id: "reply", action: "send", version: 1, answer: "明天取货" },
-    { id: "reply", action: "send", version: 1, answer: "明天上午取货", remember: true },
+    { id: "reply", action: "send", version: 1 },
+    { id: "reply", action: "answer", version: 1, answer: "让对方明天上午取货" },
+    { id: "question", action: "answer", version: 1, answer: "先对照日历" },
+    { id: "question", action: "answer", version: 1, attachments: [attachment] },
+    { id: "question", action: "answer", version: 1, answer: "先看文件再决定", attachments: [attachment] },
     { id: "empty", action: "cancel", version: 1 },
+    { id: "lost", action: "archive", version: 1 },
   ]);
 });
 

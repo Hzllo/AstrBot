@@ -106,7 +106,11 @@ async def apply_persona(
     if event.get_extra("enable_inline_genui"):
         req.system_prompt += CHATUI_INLINE_GENUI_SYSTEM_PROMPT
 
-    if not req.conversation and event.get_extra("defer_reply") is not True:
+    if (
+        not req.conversation
+        and event.get_extra("defer_reply") is not True
+        and not event.get_extra("private_conversation_id")
+    ):
         return
 
     (
