@@ -1,0 +1,52 @@
+<script setup lang="ts">
+import { Check, ChevronDown, RefreshCw } from "@lucide/vue";
+import StyledMenu from "@/components/shared/StyledMenu.vue";
+import { useModuleI18n } from "@/i18n/composables";
+import { useSessionPermission } from "@/stores/sessionPermission";
+
+const permission = useSessionPermission();
+const { tm } = useModuleI18n("features/chat");
+const choices = ["ask", "auto", "full"] as const;
+</script>
+
+<template>
+  <button v-if="permission.failed" type="button" class="mode-trigger mode-failed"
+    :title="tm('permission.failed')" @click="permission.open(permission.sessionId)">
+    <RefreshCw :size="13" />
+    {{ tm("permission.retry") }}
+  </button>
+  <StyledMenu v-else location="bottom start" :offset="8" :max-width="390">
+    <template #activator="{ props }">
+      <button v-bind="props" type="button" class="mode-trigger"
+        :class="{ 'full-access': permission.mode === 'full' }"
+        :disabled="permission.busy" :aria-label="tm('permission.title') + ' ' + tm(`permission.${permission.mode}`)">
+        <v-progress-circular v-if="permission.busy" indeterminate size="14" width="2" />
+        <template v-else>
+          {{ tm(`permission.${permission.mode}`) }}
+          <ChevronDown :size="13" />
+        </template>
+      </button>
+    </template>
+    <v-list-subheader>{{ tm("permission.title") }}</v-list-subheader>
+    <v-list-item v-for="choice in choices" :key="choice"
+      class="styled-menu-item" :class="{ 'full-access': permission.mode === choice && choice === 'full' }"
+      :active="permission.mode === choice" @click="permission.select(choice)">
+      <v-list-item-title>{{ tm(`permission.${choice}`) }}</v-list-item-title>
+      <div class="mode-description">{{ tm(`permission.${choice}Hint`) }}</div>
+      <template #append><Check v-if="permission.mode === choice" :size="16" /></template>
+    </v-list-item>
+  </StyledMenu>
+</template>
+
+<style scoped>
+.mode-trigger {
+  display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; flex: none;
+  font-size: 12px; font-weight: 500; border-radius: 12px; padding: 3px 8px;
+  background: rgba(var(--v-theme-on-surface), .06); min-height: 22px;
+}
+.mode-trigger:hover { background: rgba(var(--v-theme-on-surface), .1); }
+.mode-failed { color: rgb(var(--v-theme-error)); }
+.full-access { color: #af4800 !important; }
+.v-theme--PurpleThemeDark .full-access { color: #ff9149 !important; }
+.mode-description { font-size: 12px; opacity: .78; line-height: 1.5; margin: 2px 10px 2px 0; white-space: normal; }
+</style>

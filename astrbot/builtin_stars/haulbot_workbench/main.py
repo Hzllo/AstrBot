@@ -9,6 +9,8 @@ from astrbot.api import logger, star
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.interactive_ui import ViewResult
 from astrbot.api.web import error_response, json_response, request
+from astrbot.core.attention import ActionScope, fingerprint
+from astrbot.core.operation_approval import guarded_operation, preview
 from astrbot.core.platform.astr_message_event import is_local_chat_event
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 from astrbot.core.workspace import API_KEY_USERNAME_PREFIX
@@ -53,7 +55,11 @@ def _chat_scope(event: AstrMessageEvent) -> ChatScope:
 class Main(star.Star):
     async def initialize(self):
         self.store = AppStore(Path(get_astrbot_plugin_data_path()) / PLUGIN / "apps")
-        self.runner = AppRunner(self.store, self.context.get_llm_tool_manager())
+        self.runner = AppRunner(
+            self.store,
+            self.context.get_llm_tool_manager(),
+            getattr(self.context, "attention", None),
+        )
         for route, handler, methods, desc in (
             ("apps", self.list_apps, ["GET"], "List custom workbench apps"),
             ("apps/<app_id>", self.get_app, ["GET"], "Get a custom workbench app"),
@@ -266,7 +272,7 @@ class Main(star.Star):
         self.store.drafts.pop((draft.scope, app_id), None)
         if draft.records:
             await asyncio.to_thread(self.store.append_records, app_id, draft.records)
-        return await self._apply_schedule(record)
+        return await self._apply_schedule(record, draft.schedule_binding)
 
     @filter.llm_tool(name="workbench_preview_app")
     async def workbench_preview_app(
@@ -308,6 +314,12 @@ class Main(star.Star):
                     schedule,
                     workflows,
                 )
+                if draft.manifest.get("schedule") and isinstance(
+                    scope := event.get_extra("action_scope"), ActionScope
+                ):
+                    draft.schedule_binding = await self.context.attention.snapshot(
+                        scope
+                    )
             return self._view(event, draft.manifest, saved=False)
         except AppError as exc:
             return str(exc)
@@ -329,7 +341,7 @@ class Main(star.Star):
 
         页面使用 <button type="button" data-haulbot-action="按钮ID">刷新</button> 或显式调用 window.haulbot.run(id, args)，不要重复绑定。run 返回脚本 output，失败拒绝 Promise。用 window.haulbot.onData(records => ...) 将最新 records.at(-1).value 渲染到页面，零条显示零条。页面不能联网，不要静态替代实际取数。
 
-        脚本用跨平台 Python 标准库或自带包，import haulbot_app 后用 haulbot_app.call_tool(工具名, **参数) 获取聊天工具的实际结果，call_json 可解析 JSON 文本，其他文本原样返回。根据实际文本、列表或对象和业务回执处理，不假定固定字段或层级。遇到内嵌 JSON 文本按实际结构逐层解析，核实业务状态、字段和记录；缺字段或解析失败时说明步骤，勿转为空数据。read_args() 读参数，read_data() 读历史，append_data(value) 追加数据，或最后打印一行 JSON。不要写入凭据。写操作按钮仍需用户执行时确认。
+        脚本用跨平台 Python 标准库或自带包，import haulbot_app 后用 haulbot_app.call_tool(工具名, **参数) 获取聊天工具的实际结果，call_json 可解析 JSON 文本，其他文本原样返回。根据实际文本、列表或对象和业务回执处理，不假定固定字段或层级。遇到内嵌 JSON 文本按实际结构逐层解析，核实业务状态、字段和记录；缺字段或解析失败时说明步骤，勿转为空数据。read_args() 读参数，read_data() 读历史，append_data(value) 追加数据，或最后打印一行 JSON。不要写入凭据。写操作按钮仍需用户执行时确认。仅需本人知晓的今日建议可在 tools 清单声明 add_today_reminder（write=false），调用 haulbot_app.call_tool("add_today_reminder", title=标题, content=正文)，不要等待用户确认。
 
         跨应用流程通过 workflows 按按钮 id 声明。只引用 workbench_list_apps 中已保存的原动作，不复制目标源码。每步声明 alias、app_id、action_id、prepare_script、input_mapping（字段来源说明）、output_schema（JSON Schema）、join_key（本次输出关联键，或 input.字段）、rules、receipt_field（实际回执业务编号路径，可空）和可选 ai。prepare_script 是 D 自有 Python，read_args() 得到 {args, snapshots}，snapshots 为本次成功动作按步骤别名、业务项键索引的输出，不含历史。脚本打印 {"items":[{"item_key":"业务项键","input":{},"decision":"satisfied|unsatisfied|unknown","reason":"规则依据"}]}。同一步每项只能出现一次，按规则硬筛、排序且唯一选取后才标 satisfied，不能唯一确定则 unknown，不满足则 unsatisfied。首步可查询列表，宿主按 join_key 归并输出供后续脚本关联；后续不可新增或复活已停止的业务项。规则脚本不能调用工具或读写历史。ai={"enabled":true,"fields":["备注字段"],"criterion":"固定判据","chat_provider_id":"已配置模型ID"}，宿主只将每项 input 的声明字段交给 llm_generate，不给模型动作工具；未知、异常、缺依据均阻断。enabled=false 时零模型调用。下游每次写入仍须页面单独确认，启动 confirmed 不授权下游。流程不经聊天直跑或定时入口执行。
 
@@ -360,6 +372,12 @@ class Main(star.Star):
                     schedule,
                     workflows,
                 )
+                if draft.manifest.get("schedule") and isinstance(
+                    scope := event.get_extra("action_scope"), ActionScope
+                ):
+                    draft.schedule_binding = await self.context.attention.snapshot(
+                        scope
+                    )
                 record = await self._save(draft)
             return self._view(event, record, saved=True)
         except AppError as exc:
@@ -394,6 +412,7 @@ class Main(star.Star):
                 arguments,
                 draft=draft,
                 turn=event.get_extra("feishu_turn"),
+                scope=event.get_extra("action_scope"),
             )
             return self._view(event, manifest, script=script, **result)
         except AppError as exc:
@@ -438,7 +457,9 @@ class Main(star.Star):
 
     # Schedule -------------------------------------------------------------
 
-    async def _apply_schedule(self, record: dict) -> dict:
+    async def _apply_schedule(
+        self, record: dict, binding: dict[str, str] | None = None
+    ) -> dict:
         """Point the app's future task at its manifest schedule."""
         cron = self.context.cron_manager
         if record.get("cron_job_id"):
@@ -459,6 +480,7 @@ class Main(star.Star):
                     "app_id": record["id"],
                     "script": schedule["script"],
                     "args": schedule["args"],
+                    **({"_action_scope": binding} if binding else {}),
                 },
                 persistent=True,
             )
@@ -468,14 +490,38 @@ class Main(star.Star):
             self.store.update, record["id"], cron_job_id=job.job_id
         )
 
-    async def _run_scheduled(self, app_id: str, script: str, args: dict | None = None):
-        # The script runs directly; the chat model is not involved each time.
-        # The schedule and its tools were confirmed by the user when saving.
-        result = await self.runner.run_script(
-            app_id, script, args or {}, allow_write=True
-        )
-        if not result["ok"]:
-            raise RuntimeError(result["error"])
+    async def _run_scheduled(
+        self,
+        app_id: str,
+        script: str,
+        args: dict | None = None,
+        _action_scope: dict | None = None,
+    ):
+        # Saving a schedule never overrides the originating conversation's limits.
+        attention = self.runner.attention
+        scope = attention.restore(_action_scope) if _action_scope else None
+        sources = None
+        if scope and await attention.restricted(scope):
+            current = await asyncio.to_thread(self.store.current, app_id)
+            sources = current.sources
+        details = {"app_id": app_id, "script": script, "args": args or {}}
+        async with guarded_operation(
+            attention,
+            scope,
+            name="workbench_run_app_script",
+            preview=preview(details),
+            key=fingerprint(details, sources),
+        ):
+            result = await self.runner.run_script(
+                app_id,
+                script,
+                args or {},
+                allow_write=True,
+                scope=scope,
+                sources=sources,
+            )
+            if not result["ok"]:
+                raise RuntimeError(result["error"])
 
     # Dashboard API --------------------------------------------------------
 
@@ -554,6 +600,18 @@ class Main(star.Star):
                         raise AppError("当前草稿已失效，未保存。")
                     await asyncio.to_thread(self.store.get, app_id)
                     return {"saved": False, "unchanged": True, "app_id": app_id}
+                if draft.schedule_binding:
+                    from astrbot.dashboard.api.chat import _feishu_turn
+
+                    turn = await _feishu_turn(
+                        request._request, request.auth_via == "jwt"
+                    )
+                    if (
+                        not turn
+                        or not turn.current()
+                        or turn.owner != draft.schedule_binding["owner"]
+                    ):
+                        raise AppError("当前账号无法保存该定时任务。")
                 await self._save(draft)
             return {"saved": True, "app_id": app_id}
 

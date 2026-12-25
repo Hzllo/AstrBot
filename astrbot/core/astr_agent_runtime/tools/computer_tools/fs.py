@@ -323,6 +323,7 @@ def _decode_escaped_text(value: str) -> str:
 
 @dataclass
 class FileReadTool(FunctionTool):
+    workspace_limit: Path | None = field(default=None, init=False, repr=False)
     name: str = "astrbot_file_read_tool"
     description: str = "read file content. Supports text, image, and PDF (text extraction), docx and epub files."
     parameters: dict = field(
@@ -399,10 +400,14 @@ class FileReadTool(FunctionTool):
                 context.context.event.unified_msg_origin,
             )
             file_descriptor = None
-            if restricted:
+            if self.workspace_limit and current_workspace_root != self.workspace_limit:
+                raise PermissionError("The workspace changed.")
+            if restricted or self.workspace_limit:
                 file_descriptor = open_file_in_allowed_roots(
                     normalized_path,
-                    _read_allowed_roots(
+                    (self.workspace_limit,)
+                    if self.workspace_limit
+                    else _read_allowed_roots(
                         context.context.event.unified_msg_origin,
                         current_workspace_root,
                     ),
@@ -443,6 +448,8 @@ class FileReadTool(FunctionTool):
 
 @dataclass
 class FileWriteTool(FunctionTool):
+    # Set on the invocation's private copy, never on a shared tool registration.
+    workspace_limit: Path | None = field(default=None, init=False, repr=False)
     name: str = "astrbot_file_write_tool"
     description: str = "Write UTF-8 text content to a file."
     parameters: dict = field(
@@ -499,7 +506,19 @@ class FileWriteTool(FunctionTool):
                 context.context.event.unified_msg_origin,
             )
             file_descriptor = None
-            if restricted:
+            if self.workspace_limit:
+                if current_workspace_root != self.workspace_limit or Path(
+                    normalized_path
+                ).suffix.lower() not in {".md", ".txt", ".csv"}:
+                    raise PermissionError("The draft target changed.")
+                self.workspace_limit.mkdir(parents=True, exist_ok=True)
+                file_descriptor = open_file_in_allowed_roots(
+                    normalized_path,
+                    (self.workspace_limit,),
+                    access="create",
+                    create_parents=True,
+                )
+            elif restricted:
                 if current_workspace_root is not None:
                     current_workspace_root.mkdir(parents=True, exist_ok=True)
                 file_descriptor = open_file_in_allowed_roots(
@@ -681,6 +700,7 @@ class FileEditTool(FunctionTool):
 
 @dataclass
 class GrepTool(FunctionTool):
+    workspace_limit: Path | None = field(default=None, init=False, repr=False)
     name: str = "astrbot_grep_tool"
     description: str = "Search and read file contents using ripgrep."
     parameters: dict = field(
@@ -889,11 +909,15 @@ class GrepTool(FunctionTool):
             )
             contents: list[str] = []
             for search_path in search_paths:
+                if self.workspace_limit:
+                    if current_workspace_root != self.workspace_limit or not Path(
+                        search_path
+                    ).resolve().is_relative_to(self.workspace_limit):
+                        raise PermissionError("The search target changed.")
+                    _reject_multi_link_file(search_path)
                 sandboxed = (
-                    restricted
-                    and computer_util.get_process_sandbox_status()["status"]
-                    == "detected"
-                )
+                    restricted or self.workspace_limit is not None
+                ) and computer_util.get_process_sandbox_status()["status"] == "detected"
                 if sandboxed:
                     path_object = Path(search_path)
                     matching_roots = [

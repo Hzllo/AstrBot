@@ -43,6 +43,7 @@ def event(local: bool):
 class Tools:
     def __init__(self):
         self.calls = []
+        self._check_tool_permission = AsyncMock(return_value=None)
 
         async def read(event, chat_id):
             self.calls.append((event.get_extra("chatui_origin"), chat_id))
@@ -1722,3 +1723,63 @@ print(json.dumps(value))
         handler.return_value = SimpleNamespace(structuredContent=expected)
         structured_only = await plugin.press_button(app_id, "read", {}, confirmed=False)
         assert structured_only["output"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["ask", "full"])
+async def test_scheduled_app_can_only_remind_its_bound_owner(plugin, database, mode):
+    from astrbot.builtin_stars.haulbot_attention.main import Main as AttentionPlugin
+    from astrbot.core.attention import ActionScope, Attention
+    from tests.fixtures.helpers import pending_approval
+
+    attention = Attention(database, {})
+    plugin.context.attention = plugin.runner.attention = attention
+    tool = object.__new__(AttentionPlugin)
+    tool.context = plugin.context
+    plugin.tools.tools["add_today_reminder"] = SimpleNamespace(
+        name="add_today_reminder",
+        active=True,
+        handler_module_path=tool.__module__,
+        handler=tool.add_today_reminder,
+    )
+    script = (
+        "import haulbot_app\n"
+        'print(haulbot_app.call_tool("add_today_reminder", title="看车", content="检查车辆安排"))'
+    )
+    app_id = json.loads(
+        await save(
+            plugin,
+            scripts={"collect.py": script},
+            buttons=[{"id": "refresh", "label": "提醒", "script": "collect.py"}],
+            tools=[{"name": "add_today_reminder", "write": False}],
+        )
+    )["app_id"]
+    scope = ActionScope("owner", "webchat:FriendMessage:room", "room", limit=mode)
+    saved = await attention.snapshot(scope)
+    attention.login = SimpleNamespace(owner="other", current=lambda: True)
+    with pytest.raises(PermissionError):
+        await plugin._run_scheduled(app_id, "collect.py", _action_scope=saved)
+    attention.login = SimpleNamespace(owner="owner", current=lambda: True)
+    task = asyncio.create_task(
+        plugin._run_scheduled(app_id, "collect.py", _action_scope=saved)
+    )
+    if mode == "ask":
+        item = await pending_approval(attention)
+        assert not await attention.store.reminders("owner", attention.today())
+        assert item.title == "workbench_run_app_script"
+        await attention.decide("owner", item.id, item.version, True)
+    await asyncio.wait_for(task, 5)
+    (item,) = await attention.store.reminders("owner", attention.today())
+    assert item.title == "看车"
+    plugin.tools._check_tool_permission.assert_awaited()
+    if mode == "full":
+        plugin.tools._check_tool_permission.return_value = "forbidden"
+        with pytest.raises(RuntimeError, match="当前身份不能使用工具"):
+            await plugin._run_scheduled(app_id, "collect.py", _action_scope=saved)
+        assert await attention.store.reminders("owner", attention.today()) == [item]
+    before = plugin.store.read_data(app_id)
+    await attention.store.acknowledge("owner", item.id)
+    assert plugin.store.read_data(app_id) == before
+    approvals = await attention.store.inbox("owner")
+    assert [i.status for i in approvals] == (["done"] if mode == "ask" else [])
+    assert not await attention.store.reminders("other", attention.today())

@@ -51,7 +51,7 @@ def open_windows_file(
     root: Path,
     parts: tuple[str, ...],
     *,
-    access: Literal["read", "write", "edit"],
+    access: Literal["read", "write", "edit", "create"],
     create_parents: bool,
 ) -> int:
     """Open a checked workspace file through stable, non-reparse handles.
@@ -78,7 +78,12 @@ def open_windows_file(
     """
     import msvcrt
 
-    modes = {"read": os.O_RDONLY, "write": os.O_WRONLY, "edit": os.O_RDWR}
+    modes = {
+        "read": os.O_RDONLY,
+        "write": os.O_WRONLY,
+        "edit": os.O_RDWR,
+        "create": os.O_WRONLY,
+    }
     if access not in modes:
         raise ValueError(f"Unsupported restricted file access mode: {access}.")
     # Native relative opens must receive one ordinary component, never an ADS,
@@ -158,10 +163,13 @@ def open_windows_file(
                 desired_access = 0x100080  # SYNCHRONIZE | READ_ATTRIBUTES
                 if access in {"read", "edit"}:
                     desired_access |= 0x80000000  # GENERIC_READ
-                if access in {"write", "edit"}:
+                if access in {"write", "edit", "create"}:
                     desired_access |= 0x40000000  # GENERIC_WRITE
             handle = ctypes.c_void_p()
             io_status = _IoStatusBlock()
+            disposition = 3 if create_parents and index > len(root_parts) else 1
+            if terminal and access == "create":
+                disposition = 2  # FILE_CREATE fails when another writer won the race.
             status = create_file(
                 ctypes.byref(handle),
                 desired_access,
@@ -170,7 +178,7 @@ def open_windows_file(
                 None,
                 0x80,  # FILE_ATTRIBUTE_NORMAL
                 0x3,  # Share read/write, but keep opened objects from being renamed.
-                3 if create_parents and index > len(root_parts) else 1,
+                disposition,
                 0x200020 | (0x40 if terminal else 0x1),
                 # OPEN_REPARSE_POINT | SYNCHRONOUS_IO_NONALERT | NON_DIRECTORY/DIRECTORY
                 None,

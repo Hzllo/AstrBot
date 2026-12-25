@@ -19,6 +19,7 @@ from astrbot.core.agent.runtime import (
     InputReceipt,
     TurnStatus,
 )
+from astrbot.core.attention import ActionDenied, ActionScope
 from astrbot.core.utils.active_event_registry import active_event_registry
 from astrbot.core.utils.config_number import coerce_int_config
 
@@ -130,6 +131,16 @@ class SubAgentService:
         self._callers[caller.scope] = caller
         return caller
 
+    @staticmethod
+    async def _check_runtime(caller: AgentCaller, runtime: str) -> None:
+        if runtime == "astrbot":
+            return
+        scope = caller.event.get_extra("action_scope")
+        if isinstance(scope, ActionScope) and await caller.context.attention.restricted(
+            scope
+        ):
+            raise ActionDenied("This subagent cannot enforce operation approvals.")
+
     async def spawn(
         self,
         context: SubAgentContext,
@@ -180,6 +191,7 @@ class SubAgentService:
             caller=caller,
             send_to_user=caller.agent_context.send_to_user,
         )
+        await self._check_runtime(caller, runtime)
         session = await self.runtimes[runtime].open_session(
             caller.scope.umo,
             options={"profile": "subagent", **options},
@@ -556,6 +568,7 @@ class SubAgentService:
                 send_to_user=turn.send_to_user,
                 sequence=turn.turn_id,
             )
+            await self._check_runtime(caller, agent.runtime)
             session = await self.runtimes[agent.runtime].open_session(
                 agent.scope.umo,
                 session_id=agent.conversation_id,

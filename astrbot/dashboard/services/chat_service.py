@@ -17,11 +17,16 @@ from typing import Any
 from urllib.parse import unquote
 
 from astrbot.core import logger, sp
+from astrbot.core.attention import ActionDenied, ActionScope, Attention
 from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
 from astrbot.core.db import BaseDatabase
 from astrbot.core.db.conversation import ContextUnavailableError
-from astrbot.core.platform.message_session import MessageSession
-from astrbot.core.platform.message_type import MessageType
+from astrbot.core.operation_approval import outbound
+from astrbot.core.platform.message_session import (
+    MessageSession,
+    build_thread_unified_msg_origin,
+    build_webchat_unified_msg_origin,
+)
 from astrbot.core.platform.register import platform_cls_map
 from astrbot.core.platform.sources.webchat.message_parts_helper import (
     build_webchat_message_parts,
@@ -431,18 +436,6 @@ def extract_platform_message_text(content: dict | None) -> str:
     return "".join(texts)
 
 
-def build_webchat_unified_msg_origin(session) -> str:
-    message_type = (
-        MessageType.GROUP_MESSAGE.value
-        if session.is_group
-        else MessageType.FRIEND_MESSAGE.value
-    )
-    return (
-        f"{session.platform_id}:{message_type}:"
-        f"{session.platform_id}!{session.creator}!{session.session_id}"
-    )
-
-
 BOT_SESSION_PREFIX = "bot-"
 BOT_SESSION_LOCAL_ONLY = "机器人会话只能在本机 ChatUI 中使用。"
 # Names people know a bot's platform by; others are called 外部平台.
@@ -594,10 +587,6 @@ def conversation_text(content: object) -> str:
     )
 
 
-def build_thread_unified_msg_origin(creator: str, thread_id: str) -> str:
-    return f"webchat:{MessageType.FRIEND_MESSAGE.value}:webchat!{creator}!{thread_id}"
-
-
 def serialize_thread(thread) -> dict:
     from astrbot.core.utils.datetime_utils import to_utc_isoformat
 
@@ -664,6 +653,7 @@ class ChatRunState:
     revision: int = 0
     status: str = "running"
     task: asyncio.Task[None] | None = None
+    relay_scope: ActionScope | None = None
     relay_umo: str | None = None
     """Bot session whose real platform also receives the final reply."""
 
@@ -1719,6 +1709,18 @@ class ChatService:
                     )
                 ).scalar_one_or_none()
 
+        relay_scope = None
+        if relay_umo and getattr(feishu_turn, "owner", None):
+            attention = self.core_lifecycle.star_context.attention
+            mode, _ = await attention.store.permission(feishu_turn.owner, relay_umo)
+            relay_scope = ActionScope(
+                feishu_turn.owner,
+                relay_umo,
+                webchat_conv_id,
+                feishu_turn,
+                limit=mode,
+                stop=asyncio.Event(),
+            )
         back_queue = webchat_queue_mgr.get_or_create_back_queue(
             message_id,
             webchat_conv_id,
@@ -1731,6 +1733,7 @@ class ChatService:
             platform_history_id=platform_history_id,
             back_queue=back_queue,
             relay_umo=relay_umo,
+            relay_scope=relay_scope,
             user_message_created_at=(
                 saved_user_record.created_at
                 if saved_user_record is not None and not skip_user_history
@@ -1945,8 +1948,35 @@ class ChatService:
         try:
             if platform is None:
                 raise RuntimeError("The bot is not running.")
-            await platform.send_by_session(
-                MessageSession.from_str(umo), MessageChain(chain)
+            attention = getattr(
+                getattr(self.core_lifecycle, "star_context", None), "attention", None
+            )
+            if (
+                isinstance(attention, Attention)
+                and not run.relay_scope
+                and await attention.store.has_restrictions(umo)
+            ):
+                raise ActionDenied("Session login required.")
+            message = MessageChain(chain)
+            async with outbound(
+                attention,
+                run.relay_scope,
+                umo,
+                message.get_plain_text(with_other_comps_mark=True),
+                run.run_id,
+            ):
+                await platform.send_by_session(MessageSession.from_str(umo), message)
+        except ActionDenied:
+            run.status = "failed"
+            self._publish_chat_run(
+                run,
+                {
+                    "type": "error",
+                    "data": {
+                        "code": "bot_relay_denied",
+                        "message": "未获授权，回复未发送到外部会话。",
+                    },
+                },
             )
         except Exception as exc:
             logger.warning(
@@ -2120,6 +2150,13 @@ class ChatService:
 
     async def stop_session(self, username: str, session_id: str) -> dict:
         if bot_umo := await self.resolve_bot_session_umo(session_id):
+            for run in self.chat_runs.values():
+                if (
+                    run.username == username
+                    and run.session_id == session_id
+                    and run.relay_scope
+                ):
+                    run.relay_scope.stop.set()
             return {
                 "stopped_count": active_event_registry.request_agent_stop_all(bot_umo)
             }
@@ -2286,6 +2323,24 @@ class ChatService:
             await self.db.delete_attachments(attachment_ids)
         except Exception as e:
             logger.warning(f"Failed to delete attachments: {e}")
+
+    async def new_restricted_session(
+        self, username: str, owner: str, mode: str
+    ) -> dict:
+        """Publish the new WebChat session and its initial policy in one transaction."""
+        from astrbot.core.db.po import PlatformSession, SessionPermission
+
+        session = PlatformSession(creator=username, platform_id="webchat", is_group=0)
+        policy = SessionPermission(
+            owner=owner, umo=build_webchat_unified_msg_origin(session), mode=mode
+        )
+        async with self.db.get_db() as db, db.begin():
+            db.add_all([session, policy])
+        return {
+            "session_id": session.session_id,
+            "platform_id": session.platform_id,
+            "permission": {"mode": mode, "version": policy.version},
+        }
 
     async def new_session(self, username: str, platform_id: str) -> dict:
         session = await self.db.create_platform_session(

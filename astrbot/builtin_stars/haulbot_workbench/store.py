@@ -185,6 +185,7 @@ class Draft:
     sources: dict[str, str]
     records: list[dict] = field(default_factory=list)
     scope: ChatScope | None = None
+    schedule_binding: dict[str, str] | None = None
     draft_id: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 

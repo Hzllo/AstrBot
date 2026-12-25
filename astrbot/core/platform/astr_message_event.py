@@ -97,7 +97,8 @@ never carry it. Check it with :func:`is_local_chat_event`.
 class _FeishuTurn:
     """Non-serializable owner input, checked against the owning login service."""
 
-    def __init__(self, service, session: tuple, generation: int):
+    def __init__(self, service, session: tuple, generation: int, *, owner: str = ""):
+        self.owner = owner
         self._service, self._session, self._generation = service, session, generation
 
     def __repr__(self):

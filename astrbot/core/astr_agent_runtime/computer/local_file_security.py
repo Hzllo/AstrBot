@@ -13,7 +13,7 @@ def open_file_in_allowed_roots(
     path: str,
     allowed_roots: tuple[Path, ...],
     *,
-    access: Literal["read", "write", "edit"],
+    access: Literal["read", "write", "edit", "create"],
     create_parents: bool = False,
 ) -> int:
     """Open a regular file without following attacker-controlled path links.
@@ -21,7 +21,7 @@ def open_file_in_allowed_roots(
     Args:
         path: Absolute normalized file path selected by the caller.
         allowed_roots: Trusted directories that may contain the file.
-        access: Whether the descriptor is used for reading, writing, or editing.
+        access: Read, write, edit, or exclusively create a new file.
         create_parents: Whether missing parent directories and the final file may
             be created.
 
@@ -127,6 +127,8 @@ def open_file_in_allowed_roots(
 
         if access == "read":
             file_flags = os.O_RDONLY
+        elif access == "create":
+            file_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         elif access == "write":
             file_flags = os.O_WRONLY
         elif access == "edit":
@@ -139,9 +141,9 @@ def open_file_in_allowed_roots(
 
         final_name = parts[-1]
         try:
-            file_fd = os.open(final_name, file_flags, dir_fd=directory_fd)
+            file_fd = os.open(final_name, file_flags, 0o666, dir_fd=directory_fd)
         except FileNotFoundError:
-            if not create_parents:
+            if not create_parents or access == "create":
                 raise
             try:
                 file_fd = os.open(

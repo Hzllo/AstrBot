@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+from astrbot.core.attention import Mode
 from astrbot.core.message.components import UIInteraction, ViewContext
 from astrbot.core.message.interactive_ui import ViewActionRequest, ViewError, view_store
 from astrbot.dashboard.async_utils import run_maybe_async
@@ -460,13 +461,19 @@ async def create_chat_session(
     request: Request,
     auth: AuthContext = Depends(require_chat_scope),
     service: ChatService = Depends(get_service),
+    permission_mode: Mode = "full",
 ):
-    return await _run(
-        lambda: service.new_session(
-            auth.username,
-            request.query_params.get("platform_id") or "webchat",
+    platform_id = request.query_params.get("platform_id") or "webchat"
+    if permission_mode != "full":
+        turn = await _feishu_turn(request, auth.via == "jwt")
+        if not turn or not turn.owner or platform_id != "webchat":
+            raise ApiError("A dashboard login and a WebChat session are required.", 403)
+        return ok(
+            await service.new_restricted_session(
+                auth.username, turn.owner, permission_mode
+            )
         )
-    )
+    return await _run(lambda: service.new_session(auth.username, platform_id))
 
 
 @router.post("/chat/sessions/batch-delete")

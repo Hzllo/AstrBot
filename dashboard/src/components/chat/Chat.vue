@@ -99,6 +99,18 @@
           <SquarePen :size="18" class="sidebar-action-icon mr-2" />
           <span>{{ tm("actions.newChat") }}</span>
         </v-btn>
+        <template v-if="!props.chatboxMode">
+          <v-btn v-for="tab in attentionTabs" :key="tab.id" class="new-chat-btn attention-link"
+            :class="{ 'icon-only': isSidebarCollapsed }" variant="text" :icon="isSidebarCollapsed"
+            :aria-label="tm(`attention.${tab.id}`) + (tab.count ? ' ' + tab.count : '')"
+            @click="mobileDrawer.SET(false); center.show(tab.id)">
+            <component :is="tab.icon" :size="18" class="sidebar-action-icon" />
+            <span v-if="!isSidebarCollapsed">{{ tm(`attention.${tab.id}`) }}</span>
+            <span v-if="tab.count" class="attention-count">{{ tab.count > 99 ? '99+' : tab.count }}</span>
+            <v-tooltip v-if="isSidebarCollapsed" activator="parent" location="right"
+              :text="tm(`attention.${tab.id}`)" :open-delay="0" />
+          </v-btn>
+        </template>
         <v-btn
           v-if="!props.chatboxMode && !sidebarNavigation"
           class="new-chat-btn"
@@ -420,7 +432,7 @@
             :staged-images-url="stagedImagesUrl"
             :staged-audio-url="stagedAudioUrl"
             :staged-files="stagedNonImageFiles"
-            :disabled="sending"
+            :disabled="sending || !canOperate"
             :is-recording="isRecording"
             :recording-mode="recordingMode"
             :voice-busy="voiceBusy"
@@ -579,6 +591,12 @@
               aria-hidden="true"
             />
           </button>
+          <button v-if="pendingHere" type="button" class="attention-pending" @click="center.show('inbox')">
+            <Inbox :size="16" />
+            <strong>{{ tm("attention.needs_you") }}</strong>
+            <span>{{ pendingHere.target ? tm("attention.sendMessage") : pendingHere.title }}</span>
+            <ChevronRight :size="16" />
+          </button>
           <div v-if="currentBotSession">
             <v-alert
               class="bot-session-notice"
@@ -604,7 +622,7 @@
             :staged-images-url="stagedImagesUrl"
             :staged-audio-url="stagedAudioUrl"
             :staged-files="stagedNonImageFiles"
-            :disabled="sending"
+            :disabled="sending || !canOperate"
             :is-recording="isRecording"
             :recording-mode="recordingMode"
             :voice-busy="voiceBusy"
@@ -779,6 +797,8 @@ import { useDisplay } from "vuetify";
 import { isAxiosError } from "axios";
 import {
   ArrowDown,
+  Bell,
+  Inbox,
   Bot,
   ChevronLeft,
   ChevronDown,
@@ -793,6 +813,9 @@ import {
 import { chatApi, providerApi, type ChatBot } from "@/api/v1";
 import ChatSettingsDialog from "@/components/chat/ChatSettingsDialog.vue";
 import ChatToolbarContext from "@/components/chat/ChatToolbarContext.vue";
+import { useAttentionStore } from "@/stores/attention";
+import { useSessionPermission } from "@/stores/sessionPermission";
+import { getAuthSession } from "@/api/http";
 import ProjectDialog, {
   type ProjectFormData,
 } from "@/components/chat/ProjectDialog.vue";
@@ -877,6 +900,12 @@ const { tm } = useModuleI18n("features/chat");
 const { tm: welcomeTm } = useModuleI18n("features/welcome");
 const confirmDialog = useConfirmDialog();
 const toast = useToast();
+const center = useAttentionStore();
+const permission = useSessionPermission();
+const attentionTabs = computed(() => [
+  { id: "inbox" as const, icon: Inbox, count: center.needsYou.length },
+  { id: "reminders" as const, icon: Bell, count: center.reminders.length },
+]);
 const {
   sessions,
   sessionsPagination,
@@ -887,6 +916,13 @@ const {
   deleteSession,
   updateSessionTitle,
 } = useSessions(props.chatboxMode);
+const canOperate = computed(() => props.chatboxMode || permission.ready);
+const pendingHere = computed(() => !props.chatboxMode && currSessionId.value
+  ? center.needsYou.find(item => item.session_id === currSessionId.value)
+  : undefined);
+watch([currSessionId, () => props.active], ([id, active]) => {
+  if (active && !props.chatboxMode && (id || permission.sessionId)) permission.open(id);
+}, { immediate: true, flush: "sync" });
 const {
   projects,
   selectedProjectId,
@@ -1716,6 +1752,7 @@ function formatUsagePercent(value: number) {
 }
 
 async function startNewChat() {
+  if (!props.chatboxMode) permission.open("");
   selectedProjectId.value = null;
   replyTarget.value = null;
   await newChat();
@@ -1735,6 +1772,7 @@ function openEditProjectDialog(project: Project) {
 }
 
 async function selectProject(projectId: string) {
+  if (!props.chatboxMode) permission.open("");
   selectedProjectId.value = projectId;
   currSessionId.value = "";
   replyTarget.value = null;
@@ -2023,7 +2061,13 @@ provide(workbenchChatKey, async ({ mode, text, sessionId }) => {
 });
 
 async function sendCurrentMessage(viewText?: string) {
+  if (!canOperate.value || sending.value) {
+    if (viewText !== undefined) throw new Error(tm("permission.failed"));
+    return;
+  }
   if (viewText === undefined && !canSend.value) return;
+  const login = getAuthSession();
+  const initialMode = permission.mode;
 
   const draftSessionId = activeDraftSessionId;
   const draftText = viewText ?? draft.value;
@@ -2035,7 +2079,7 @@ async function sendCurrentMessage(viewText?: string) {
     const targetProjectId = selectedProjectId.value;
     const targetProject = selectedProject.value;
     if (!sessionId) {
-      sessionId = await newSession();
+      sessionId = await newSession(props.chatboxMode ? undefined : initialMode);
       await nextTick();
       draft.value = draftText;
       if (targetProjectId) {
@@ -2052,6 +2096,11 @@ async function sendCurrentMessage(viewText?: string) {
       }
       // 关联项目后再刷新，否则新会话会短暂出现在"对话"列表
       await getSessions();
+    }
+
+    if ((!props.chatboxMode && (!(await permission.canSend(sessionId)) || permission.mode !== initialMode)) ||
+        login !== getAuthSession() || currSessionId.value !== sessionId) {
+      throw new Error(tm("permission.failed"));
     }
 
     const messageId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
@@ -2090,6 +2139,7 @@ async function sendCurrentMessage(viewText?: string) {
       botRecord,
     });
   } catch (error) {
+    if (!props.chatboxMode && (!draftSessionId || !permission.ready)) toast.error(tm("permission.failed"));
     console.error("Failed to send message:", error);
     if (viewText !== undefined) throw error;
   } finally {
@@ -2199,7 +2249,7 @@ function cancelMessageEdit() {
 }
 
 async function saveMessageEdit() {
-  if (!currSessionId.value || !editingMessage.value) return;
+  if (!canOperate.value || !currSessionId.value || !editingMessage.value) return;
   const sessionId = currSessionId.value;
   const target = editingMessage.value;
   savingMessageEdit.value = true;
@@ -2248,6 +2298,7 @@ async function handleRegenerateMessage(
   selection?: RegenerateModelSelection,
 ) {
   if (
+    !canOperate.value ||
     !currSessionId.value ||
     isUserMessage(message) ||
     message.can_retry === false
@@ -2971,6 +3022,51 @@ async function stopCurrentSession() {
   letter-spacing: 0;
   font-size: 14px;
   font-weight: 500;
+}
+
+.attention-link { grid-template-columns: 0 1fr 0; }
+.attention-link :deep(.v-btn__content) {
+  width: 100%;
+  justify-content: flex-start;
+}
+.attention-count {
+  margin-inline-start: auto;
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 12px;
+  font-size: 12px;
+  color: rgb(var(--v-theme-primary));
+  background: rgba(var(--v-theme-primary), .09);
+}
+.icon-only .attention-count {
+  position: absolute;
+  top: 0;
+  right: -2px;
+  min-width: 14px;
+  padding: 0 3px;
+  font-size: 10px;
+  line-height: 14px;
+  background: rgb(var(--v-theme-primary));
+  color: rgb(var(--v-theme-on-primary));
+}
+.attention-pending {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 12px;
+  padding: 9px 12px;
+  margin-bottom: 8px;
+  width: 100%;
+  background: rgba(var(--v-theme-primary), .07);
+  color: rgb(var(--v-theme-primary));
+  font-size: 13px;
+  white-space: nowrap;
+}
+.attention-pending span {
+  text-align: start;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sidebar-back-btn {

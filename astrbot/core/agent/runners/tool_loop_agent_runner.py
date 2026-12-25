@@ -37,7 +37,9 @@ from astrbot.core.agent.message import (
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.agent.tool_image_cache import CachedImage, tool_image_cache
 from astrbot.core.agent_output_content import content_from_chain
+from astrbot.core.attention import ActionDenied, ActionScope, Attention
 from astrbot.core.exceptions import ConversationPersistenceError, EmptyModelOutputError
+from astrbot.core.operation_approval import authorize_tool, confirmed_result
 from astrbot.core.provider.entities import (
     LLMResponse,
     ProviderRequest,
@@ -1851,7 +1853,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                 #  Some API may return None for tools with no parameters
                 if func_tool_args is None:
                     func_tool_args = {}
-                logger.info(f"使用工具：{func_tool_name}，参数：{func_tool_args}")
+                logger.info("Using tool %s", func_tool_name)
 
                 if not func_tool or not func_tool.active:
                     available_tools = [
@@ -2003,7 +2005,10 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             name=func_tool_name,
                             arguments=func_tool_args or {},
                             error=RuntimeErrorInfo(
-                                code="invalid_tool_call", message=str(e)
+                                code="permission_denied"
+                                if isinstance(e, ActionDenied)
+                                else "invalid_tool_call",
+                                message=str(e),
                             ),
                             content=(PlainOutput(text=f"error: {e}"),),
                         )
@@ -2226,26 +2231,63 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         """
         from ..output import ExtensionOutput, ImageOutput, InlineMedia
 
+        agent = getattr(self.run_context, "context", None)
+        attention = getattr(getattr(agent, "context", None), "attention", None)
+        scope = (
+            agent.event.get_extra("action_scope")
+            if isinstance(attention, Attention)
+            else None
+        )
+        approved = None
+        safe = "full"
         execution_id = new_event_id()
         content: list[OutputComponent] = []
         status = TurnStatus.COMPLETED
         error: RuntimeErrorInfo | None = None
         structured = None
         exit_code = None
-        if self._events.active:
-            if completed := self._finish_message():
-                await self._events.emit(completed)
-            await self._events.emit(
-                ToolStarted(
-                    execution_id=execution_id,
-                    call_id=call_id,
-                    name=tool.name,
-                    arguments=arguments,
-                )
-            )
-        self._tool_execution_started = True
         executor = None
+        outcome = "expired"
         try:
+            if isinstance(scope, ActionScope):
+                # Detach final arguments from mutable hooks before the owner sees them.
+                arguments = copy.deepcopy(arguments)
+
+                async def authorize():
+                    nonlocal tool, approved, safe
+                    tool, approved, safe = await authorize_tool(
+                        attention, scope, self.run_context, tool, call_id, arguments
+                    )
+
+                await self._await_or_stop(authorize())
+                if self._is_stop_requested():
+                    raise _ToolExecutionInterrupted("Stopped before dispatch.")
+            if self._events.active:
+                if completed := self._finish_message():
+                    await self._events.emit(completed)
+                await self._events.emit(
+                    ToolStarted(
+                        execution_id=execution_id,
+                        call_id=call_id,
+                        name=tool.name,
+                        arguments=copy.deepcopy(arguments) if scope else arguments,
+                    )
+                )
+            if isinstance(scope, ActionScope):
+                await attention.check_dispatch(scope, approved, safe)
+                if scope.umo != agent.event.unified_msg_origin:
+                    raise ActionDenied("The session changed.")
+                wrapped = getattr(tool, "_wrapped", None)
+                if not tool.active or (
+                    wrapped is not None
+                    and (
+                        not wrapped.active
+                        or not any(entry is wrapped for entry in tool._mgr.func_list)
+                    )
+                ):
+                    raise ActionDenied("This tool was disabled.")
+            self._tool_execution_started = True
+            outcome = "unknown"
             executor = self._iter_tool_executor_results(
                 self.tool_executor.execute(
                     tool=tool, run_context=self.run_context, **arguments
@@ -2293,7 +2335,15 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                                 content=tuple(progress),
                             )
                         )
+                    if approved and any(
+                        isinstance(block, TextContent)
+                        and not confirmed_result(tool, block.text)
+                        for block in item.content
+                    ):
+                        status = TurnStatus.FAILED
                 yield item
+            if status == TurnStatus.COMPLETED and exit_code in (None, 0):
+                outcome = "done"
         except (asyncio.CancelledError, _ToolExecutionInterrupted, GeneratorExit):
             status = TurnStatus.CANCELLED
             raise
@@ -2304,7 +2354,9 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
         finally:
             if executor is not None:
                 await self._close_executor(executor)
-            if self._events.active:
+            if approved:
+                await attention.finish(approved, outcome)
+            if self._events.active and self._tool_execution_started:
                 await self._events.emit(
                     ToolFinished(
                         execution_id=execution_id,

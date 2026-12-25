@@ -176,6 +176,18 @@ To return to the model configured in the selected profile, open the model select
 > [!NOTE]
 > To keep message delivery ordered, keep only one ChatUI page open for the same browser session. If you open chat in multiple tabs, the system may ask you to reconnect.
 
+### Inbox, today’s reminders and chat permissions
+
+After signing in, open **Chat**. The two entries below **New Chat** have separate counters for the current account.
+
+- **Today’s reminders** lists notices you have yet to acknowledge today. Try asking “Remind me to eat today.” Select **Got it** to remove that reminder. Your conversations, approvals, workbench data and next scheduled run stay unchanged. HaulBot uses the configured time zone or the local system time.
+- **Inbox** groups bot items under **Needs you**, **In progress**, **Waiting for others**, **Completed** and **Canceled**. Dismissing an in-app notification leaves the item available. A reply resumes the original task. Check the destination and content before choosing **Allow once**. A pending approval expires after three minutes, when you stop the task, change its permissions or restart Core. If the outcome is unknown, check the external system before retrying.
+- **Action permissions** appear next to the model at the top of each chat. The default, **Full access**, respects existing role, tool and sandbox restrictions. **Ask for approval** prompts before network access, file writes and external messages. **Approve for me** permits trusted low-risk actions and prompts before sending, deleting, executing scripts or performing unknown actions. Set the mode for each chat, including before the first message. Side threads share their parent chat’s permissions. If verification fails, reload permissions before sending.
+
+Open **Future Tasks → New Task**, select **Only add to today’s reminders** and enter the title, text and time. No destination chat is required. Recurring schedules continue after acknowledgment. Local schedules require Core to be running at the scheduled time.
+
+Chat models and authorized workbench scripts can call the built-in `add_today_reminder(title, content)` tool. Declare it in the workbench tool list. Scheduled scripts created in chat require the original account to be signed in and respect the originating chat’s permissions. Only the account owner can acknowledge reminders in the interface. Use `report_bot_item` for questions that require a response. No extra skill installation is required.
+
 ## Visual Configuration
 
 Select `Config` in the sidebar, then choose the profile to edit from the selector at the top. Sections appear in this order: `AI`, `Platforms & Messages`, `Access Control`, `Plugin`, and `Ext.`. Use the search control at the top to find a setting. The profile selector, search button, and section navigation stay fixed while only the configuration pane on the right scrolls.

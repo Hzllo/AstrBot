@@ -1202,3 +1202,60 @@ async def test_file_edit_still_decodes_escapes_when_the_text_does_not_match(
 
     assert "Replaced 1 occurrence" in result
     assert (workspace / "notes.txt").read_text(encoding="utf-8") == "alpha\ngamma\n"
+
+
+@pytest.mark.asyncio
+async def test_session_auto_only_creates_new_workspace_drafts(monkeypatch, tmp_path):
+    from copy import copy
+
+    from astrbot.core.operation_approval import tool_level
+
+    workspace = _setup_local_fs_tools(monkeypatch, tmp_path)
+    context = _make_context()
+    registered = fs_tools.FileWriteTool()
+    draft = copy(registered)
+    assert (
+        await tool_level(context, fs_tools.FileReadTool(), {"path": "note.md"}) == "ask"
+    )
+    assert (
+        await tool_level(
+            context, fs_tools.FileReadTool(), {"path": str(tmp_path / "outside.txt")}
+        )
+        == "full"
+    )
+    assert await tool_level(context, registered, {"path": "run.sh"}) == "full"
+    assert await tool_level(context, draft, {"path": "notes/note.md"}) == "auto"
+    assert draft.workspace_limit == workspace and registered.workspace_limit is None
+    result = await draft.call(context, path="notes/note.md", content="draft")
+    assert result.startswith("File written successfully:")
+    assert await tool_level(context, registered, {"path": "notes/note.md"}) == "full"
+    assert (
+        await draft.call(context, path="notes/note.md", content="overwrite")
+    ).startswith("Error")
+    assert (workspace / "notes" / "note.md").read_text() == "draft"
+    assert not (tmp_path / "outside.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_auto_read_and_search_recheck_workspace_before_use(monkeypatch, tmp_path):
+    from astrbot.core.operation_approval import tool_level
+
+    workspace = _setup_local_fs_tools(monkeypatch, tmp_path)
+    context = _make_context()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("must not be read")
+    inside = workspace / "note.txt"
+    inside.write_text("safe")
+    read, search = fs_tools.FileReadTool(), fs_tools.GrepTool()
+    for tool in (read, search):
+        assert await tool_level(context, tool, {"path": "note.txt"}) == "ask"
+    assert await read.call(context, path="note.txt") == "safe"
+    inside.unlink()
+    try:
+        inside.symlink_to(outside)
+    except OSError:
+        pytest.skip("Creating symlinks requires host privileges.")
+    assert (await read.call(context, path="note.txt")).startswith("Error")
+    assert (await search.call(context, path="note.txt", pattern="read")).startswith(
+        "Error"
+    )

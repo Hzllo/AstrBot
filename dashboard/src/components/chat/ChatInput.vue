@@ -719,7 +719,7 @@ const sessionPlatformId = computed(
 const sessionIsGroup = computed(() => Boolean(props.currentSession?.is_group));
 
 const canSend = computed(() => {
-  return (
+  return !props.disabled && (
     (props.prompt && props.prompt.trim()) ||
     props.stagedImagesUrl.length > 0 ||
     props.stagedAudioUrl ||

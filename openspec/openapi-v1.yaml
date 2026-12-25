@@ -74,6 +74,7 @@ tags:
   - name: Provider Sources
   - name: Providers
   - name: Chat
+  - name: Attention
   - name: IM
   - name: Files
   - name: Plugins
@@ -1332,6 +1333,13 @@ paths:
       operationId: createChatSession
       x-astrbot-scope: chat
       parameters:
+        - name: permission_mode
+          in: query
+          description: Initial policy for a new webchat session. Restricted modes require a dashboard login.
+          schema:
+            type: string
+            enum: [ask, auto, full]
+            default: full
         - name: platform_id
           in: query
           schema:
@@ -5792,6 +5800,164 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
       x-astrbot-scope: chat
+  /api/v1/today-reminders:
+    get:
+      tags:
+      - Attention
+      summary: Today Reminders
+      operationId: listTodayReminders
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TodayRemindersResponse'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/today-reminders/{reminder_id}/acknowledge:
+    post:
+      tags:
+      - Attention
+      summary: Acknowledge Reminder
+      operationId: acknowledgeReminder
+      parameters:
+      - name: reminder_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Reminder Id
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/inbox:
+    get:
+      tags:
+      - Attention
+      summary: Inbox
+      operationId: listInbox
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InboxResponse'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/inbox/{item_id}/decision:
+    post:
+      tags:
+      - Attention
+      summary: Decide Inbox Item
+      operationId: decideInboxItem
+      parameters:
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Item Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InboxDecisionRequest'
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+  /api/v1/session-permissions/{session_id}:
+    get:
+      tags:
+      - Attention
+      summary: Get Permission
+      operationId: getSessionPermission
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionPermissionResponse'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+    put:
+      tags:
+      - Attention
+      summary: Set Permission
+      operationId: setSessionPermission
+      parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Session Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionPermissionRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionPermissionResponse'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+      security:
+      - BearerAuth: []
+
   /api/v1/memory/status:
     get:
       tags:
@@ -7999,9 +8165,210 @@ components:
           default: json
       additionalProperties: false
 
+    InboxDecisionRequest:
+      properties:
+        action:
+          type: string
+          enum:
+          - approve
+          - reject
+          - answer
+          - cancel
+          title: Action
+        version:
+          type: integer
+          minimum: 1.0
+          title: Version
+        answer:
+          anyOf:
+          - type: string
+            maxLength: 2000
+            minLength: 1
+          - type: 'null'
+          title: Answer
+      additionalProperties: false
+      type: object
+      required:
+      - action
+      - version
+      title: InboxDecisionRequest
+    InboxItemView:
+      properties:
+        id:
+          type: string
+          title: Id
+        title:
+          type: string
+          title: Title
+        content:
+          type: string
+          title: Content
+        target:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Target
+        kind:
+          type: string
+          enum:
+          - task
+          - approval
+          title: Kind
+        status:
+          type: string
+          enum:
+          - needs_you
+          - working
+          - waiting
+          - done
+          - canceled
+          - expired
+          - unknown
+          title: Status
+        version:
+          type: integer
+          title: Version
+        session_id:
+          type: string
+          title: Session Id
+        updated:
+          type: number
+          title: Updated
+        expires:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Expires
+        follow_up:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Follow Up
+        answer:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Answer
+      type: object
+      required:
+      - id
+      - title
+      - content
+      - target
+      - kind
+      - status
+      - version
+      - session_id
+      - updated
+      - expires
+      - follow_up
+      - answer
+      title: InboxItemView
+    InboxResponse:
+      properties:
+        status:
+          type: string
+          const: ok
+          title: Status
+        message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Message
+        data:
+          items:
+            $ref: '#/components/schemas/InboxItemView'
+          type: array
+          title: Data
+      type: object
+      required:
+      - status
+      - data
+      title: InboxResponse
+    ReminderView:
+      properties:
+        id:
+          type: string
+          title: Id
+        title:
+          type: string
+          title: Title
+        content:
+          type: string
+          title: Content
+      type: object
+      required:
+      - id
+      - title
+      - content
+      title: ReminderView
+    SessionPermissionRequest:
+      properties:
+        mode:
+          type: string
+          enum:
+          - ask
+          - auto
+          - full
+          title: Mode
+        version:
+          type: integer
+          minimum: 0.0
+          title: Version
+      additionalProperties: false
+      type: object
+      required:
+      - mode
+      - version
+      title: SessionPermissionRequest
+    SessionPermissionResponse:
+      properties:
+        status:
+          type: string
+          const: ok
+          title: Status
+        message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Message
+        data:
+          $ref: '#/components/schemas/SessionPermissionRequest'
+      type: object
+      required:
+      - status
+      - data
+      title: SessionPermissionResponse
+    TodayRemindersResponse:
+      properties:
+        status:
+          type: string
+          const: ok
+          title: Status
+        message:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Message
+        data:
+          items:
+            $ref: '#/components/schemas/ReminderView'
+          type: array
+          title: Data
+      type: object
+      required:
+      - status
+      - data
+      title: TodayRemindersResponse
+
     CronJobRequest:
       type: object
       properties:
+        reminder_title:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: Add a private reminder at the scheduled time. The note becomes its body.
         name:
           type: string
         cron_expression:

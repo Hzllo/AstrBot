@@ -147,6 +147,9 @@ def create_dashboard_asgi_app(
         ),
         tms_mcp=getattr(core_lifecycle.provider_manager.llm_tools, "tms_mcp", None),
     )
+    auth_service.attention = getattr(
+        getattr(core_lifecycle, "star_context", None), "attention", None
+    )
     app.state.services = SimpleNamespace(
         config_profiles=ConfigProfileService(core_lifecycle, db, runtime=stats.runtime),
         config_display=ConfigDisplayService(core_lifecycle),

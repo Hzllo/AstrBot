@@ -30,6 +30,7 @@
     "description": "自動メッセージ配信に対応しているのは次のプラットフォームのみです。スケジュールタスクの完了後、これらのプラットフォーム上の対象会話にのみ結果を配信できます。"
   },
   "card": {
+    "todayReminder": "今日のリマインダー",
     "onceAt": "1 回のみ · {time}",
     "runAt": "実行時刻：{time}",
     "nextRun": "次回実行：{time}",
@@ -106,6 +107,9 @@
     "notAvailable": "—"
   },
   "form": {
+    "reminderOnly": "今日のリマインダーにのみ追加",
+    "reminderTitle": "リマインダーのタイトル",
+    "reminderContent": "リマインダーの内容",
     "title": "タスクを新規作成",
     "editTitle": "タスクを編集",
     "chatHint": "ここで追加しなくても、チャットから HaulBot にスケジュールタスクの作成を依頼できます。",

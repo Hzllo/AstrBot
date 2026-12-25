@@ -425,6 +425,19 @@ class CronJobManager:
             try:
                 if job.job_type == "basic":
                     await self._run_basic_job(job)
+                elif job.job_type == "active_agent" and (job.payload or {}).get(
+                    "reminder_title"
+                ):
+                    attention = self.ctx.attention
+                    scope = attention.restore(
+                        job.payload["_action_scope"], require_login=False
+                    )
+                    await attention.add_reminder(
+                        scope,
+                        job.payload["reminder_title"],
+                        job.payload["note"],
+                        f"{job.job_id}:{start_time.isoformat()}",
+                    )
                 elif job.job_type == "active_agent":
                     await self._run_active_agent_job(job, start_time=start_time)
                     status = "dispatched"
@@ -491,6 +504,11 @@ class CronJobManager:
 
         from astrbot.core.agent_wakeup import wake_main_agent
 
+        scope = None
+        if binding := payload.get("_action_scope"):
+            scope = self.ctx.attention.restore(binding)
+            if scope.umo != umo:
+                raise ValueError("The scheduled session changed.")
         cfg = self.ctx.get_config(umo=umo)
         role = (
             "admin"
@@ -508,6 +526,7 @@ class CronJobManager:
             umo=umo,
             source="cron",
             source_id=job.job_id,
+            action_scope=scope,
             user_prompt=PROACTIVE_AGENT_CRON_WOKE_USER_PROMPT.format(
                 cron_job=json.dumps(extras["cron_job"], ensure_ascii=False)
             ),

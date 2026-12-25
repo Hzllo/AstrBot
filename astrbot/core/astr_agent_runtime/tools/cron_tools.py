@@ -10,8 +10,21 @@ from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runtime import get_agent_permissions
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+from astrbot.core.attention import ActionScope, checked_text
 from astrbot.core.cron.manager import CronJobSchedulingError
 from astrbot.core.platform.message_type import MessageType
+
+
+def _owned_schedule(job: Any, scope: ActionScope | None) -> bool:
+    payload = getattr(job, "payload", None)
+    if not isinstance(payload, dict) or "_action_scope" not in payload:
+        return True
+    binding = payload["_action_scope"]
+    return (
+        isinstance(scope, ActionScope)
+        and isinstance(binding, dict)
+        and binding.get("owner") == scope.owner
+    )
 
 
 def _extract_job_session(job: Any) -> str | None:
@@ -79,6 +92,10 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
                     "type": "string",
                     "description": "Detailed instructions for your future agent to execute when it wakes.",
                 },
+                "reminder_title": {
+                    "type": "string",
+                    "description": "On create, use this title and note as a private Today reminder at the scheduled time. No model call, chat reply or external message. For today without a specific time use add_today_reminder instead.",
+                },
                 "run_once": {
                     "type": "boolean",
                     "description": "Run only once and delete after execution. Use with run_at.",
@@ -103,6 +120,8 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
         if cron_mgr is None:
             return "error: cron manager is not available."
 
+        event = context.context.event
+        scope = getattr(event, "get_extra", lambda key: None)("action_scope")
         action = str(kwargs.get("action") or "").strip().lower()
         if action == "create":
             cron_expression = kwargs.get("cron_expression")
@@ -131,6 +150,21 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
                 "origin": "tool",
                 "allow_admin_role": get_agent_permissions(context).is_admin,
             }
+
+            if isinstance(scope, ActionScope):
+                payload[
+                    "_action_scope"
+                ] = await context.context.context.attention.snapshot(scope)
+            if kwargs.get("reminder_title"):
+                if "_action_scope" not in payload:
+                    return "error: a scheduled reminder requires a signed-in owner."
+                try:
+                    payload["reminder_title"] = checked_text(
+                        kwargs["reminder_title"], 120
+                    )
+                    checked_text(note, 2000)
+                except ValueError as exc:
+                    return f"error: {exc}"
 
             tz_name = str(
                 context.context.context.get_config(
@@ -203,7 +237,7 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
                 return "error: no editable fields were provided."
 
             job = await cron_mgr.db.get_cron_job(str(job_id))
-            if not job:
+            if not job or not _owned_schedule(job, scope):
                 return f"error: cron job {job_id} not found."
             same_session = _extract_job_session(job) == current_umo
             can_manage = _job_belongs_to_current_sender(
@@ -254,6 +288,10 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
                 note = str(kwargs.get("note") or "").strip()
                 if not note:
                     return "error: note cannot be empty when action=edit."
+                if payload.get("reminder_title") and len(note) > 2000:
+                    return (
+                        "error: reminder content may contain at most 2000 characters."
+                    )
                 payload["note"] = note
                 updates["description"] = note
 
@@ -300,7 +338,9 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
             return f"Updated future task {job.job_id} ({job.name})."
 
         if action == "list":
-            all_jobs = await cron_mgr.list_jobs()
+            all_jobs = [
+                j for j in await cron_mgr.list_jobs() if _owned_schedule(j, scope)
+            ]
             is_group = event.get_message_type() == MessageType.GROUP_MESSAGE
             jobs = [
                 job

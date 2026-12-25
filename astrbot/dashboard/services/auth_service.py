@@ -14,6 +14,7 @@ import pyotp
 
 from astrbot import logger
 from astrbot.core import DEMO_MODE, sp
+from astrbot.core.attention import Attention, fingerprint
 from astrbot.core.config.astrbot_config import AstrBotConfig
 from astrbot.core.db import BaseDatabase
 from astrbot.core.memory.identity import MemoryIdentityStore, parse_memory_identity
@@ -208,6 +209,19 @@ class AuthService:
         self._identity_generation = 0
         self._session: TmsSession | None = None
         self._feishu_session: tuple | None = None
+        self.attention: Attention | None = None
+
+    def _owner_turn(self, claims: dict, session: tuple, generation: int) -> _FeishuTurn:
+        if claims.get("auth_source") == "tms":
+            owner = fingerprint(
+                "tms", tms_base_url(), data_base_url(), claims["tms_user_id"]
+            )
+        else:
+            owner = fingerprint("local", claims["username"])
+        turn = _FeishuTurn(self, session, generation, owner=owner)
+        if self.attention and turn.current():
+            self.attention.login = turn
+        return turn
 
     async def feishu_turn(self, verified_claims: dict):
         """Capture a route-verified JWT without passing claims to the Agent."""
@@ -238,7 +252,7 @@ class AuthService:
                     return None
             elif snapshot is not None or not is_local_login_enabled(self.config):
                 return None
-        turn = _FeishuTurn(self, session, generation)
+        turn = self._owner_turn(verified_claims, session, generation)
         return turn if turn.current() else None
 
     def _activate_feishu_session(self, token: str) -> None:
@@ -246,6 +260,7 @@ class AuthService:
             token, self.config["dashboard"]["jwt_secret"], algorithms=["HS256"]
         )
         self._feishu_session = (claims["sid"], claims["username"], claims["exp"])
+        self._owner_turn(claims, self._feishu_session, self._identity_generation)
 
     async def setup_status(self) -> AuthServiceResult:
         return AuthServiceResult(

@@ -287,6 +287,10 @@ export type CreateConfigProfileRequest = {
 export type CronJobPatchRequest = CronJobRequest;
 
 export type CronJobRequest = {
+    /**
+     * Add a private reminder at the scheduled time. The note becomes its body.
+     */
+    reminder_title?: string;
     name?: string;
     cron_expression?: string;
     timezone?: string;
@@ -333,6 +337,39 @@ export type HTTPValidationError = {
 export type ImMessageRequest = {
     umo: string;
     message: (string | Array<MessagePart>);
+};
+
+export type InboxDecisionRequest = {
+    action: 'approve' | 'reject' | 'answer' | 'cancel';
+    version: number;
+    answer?: (string | null);
+};
+
+export type action2 = 'approve' | 'reject' | 'answer' | 'cancel';
+
+export type InboxItemView = {
+    id: string;
+    title: string;
+    content: string;
+    target: (string | null);
+    kind: 'task' | 'approval';
+    status: 'needs_you' | 'working' | 'waiting' | 'done' | 'canceled' | 'expired' | 'unknown';
+    version: number;
+    session_id: string;
+    updated: number;
+    expires: (number | null);
+    follow_up: (number | null);
+    answer: (string | null);
+};
+
+export type kind = 'task' | 'approval';
+
+export type status = 'needs_you' | 'working' | 'waiting' | 'done' | 'canceled' | 'expired' | 'unknown';
+
+export type InboxResponse = {
+    status: "ok";
+    message?: (string | null);
+    data: Array<InboxItemView>;
 };
 
 export type InstalledPlugin = {
@@ -694,6 +731,12 @@ export type PypiIndexTestRequest = {
     index_url: string;
 };
 
+export type ReminderView = {
+    id: string;
+    title: string;
+    content: string;
+};
+
 export type RenameRequest = {
     name: string;
 };
@@ -739,13 +782,26 @@ export type backend = 'bubblewrap' | 'seatbelt' | 'appcontainer';
 /**
  * detected means the executable was found and a minimal workspace sandbox launched successfully; missing means the corresponding executable was not found; unavailable means it was found but sandbox startup failed; unsupported means this platform has no Local process sandbox backend. These identifiers are independent of the UI language.
  */
-export type status = 'detected' | 'missing' | 'unavailable' | 'unsupported';
+export type status2 = 'detected' | 'missing' | 'unavailable' | 'unsupported';
 
 export type SessionGroupRequest = {
     name?: string;
     umos?: Array<(string)>;
     add_umos?: Array<(string)>;
     remove_umos?: Array<(string)>;
+};
+
+export type SessionPermissionRequest = {
+    mode: 'ask' | 'auto' | 'full';
+    version: number;
+};
+
+export type mode2 = 'ask' | 'auto' | 'full';
+
+export type SessionPermissionResponse = {
+    status: "ok";
+    message?: (string | null);
+    data: SessionPermissionRequest;
 };
 
 export type SessionRuleRequest = {
@@ -785,7 +841,7 @@ export type SourceSelectionGroup = {
     items: Array<(string)> | null;
 };
 
-export type kind = 'tool' | 'skill';
+export type kind2 = 'tool' | 'skill';
 
 export type source2 = 'plugin' | 'mcp' | 'local' | 'astrbot';
 
@@ -838,6 +894,12 @@ export type T2iTemplateRequest = {
     name: string;
     content: string;
     [key: string]: unknown | string;
+};
+
+export type TodayRemindersResponse = {
+    status: "ok";
+    message?: (string | null);
+    data: Array<ReminderView>;
 };
 
 export type ToolPermissionPatch = {
@@ -932,7 +994,7 @@ export type VirtualPersonOutput = {
 /**
  * empty: nothing was selected; error holds the reason.
  */
-export type status2 = 'pending' | 'processing' | 'completed' | 'failed' | 'paused' | 'unavailable' | 'conflict' | 'empty';
+export type status3 = 'pending' | 'processing' | 'completed' | 'failed' | 'paused' | 'unavailable' | 'conflict' | 'empty';
 
 export type VirtualPersonOutputs = {
     persona: VirtualPersonOutput;
@@ -1718,6 +1780,10 @@ export type ListChatBotsError = unknown;
 
 export type CreateChatSessionData = {
     query?: {
+        /**
+         * Initial policy for a new webchat session. Restricted modes require a dashboard login.
+         */
+        permission_mode?: 'ask' | 'auto' | 'full';
         platform_id?: string;
     };
 };
@@ -4352,6 +4418,56 @@ export type GetChatViewActionApiV1ChatViewsViewIdActionsInteractionIdGetData = {
 export type GetChatViewActionApiV1ChatViewsViewIdActionsInteractionIdGetResponse = (unknown);
 
 export type GetChatViewActionApiV1ChatViewsViewIdActionsInteractionIdGetError = (HTTPValidationError);
+
+export type ListTodayRemindersResponse = (TodayRemindersResponse);
+
+export type ListTodayRemindersError = (ErrorEnvelope);
+
+export type AcknowledgeReminderData = {
+    path: {
+        reminder_id: string;
+    };
+};
+
+export type AcknowledgeReminderResponse = (SuccessEnvelope);
+
+export type AcknowledgeReminderError = (ErrorEnvelope);
+
+export type ListInboxResponse = (InboxResponse);
+
+export type ListInboxError = (ErrorEnvelope);
+
+export type DecideInboxItemData = {
+    body: InboxDecisionRequest;
+    path: {
+        item_id: string;
+    };
+};
+
+export type DecideInboxItemResponse = (SuccessEnvelope);
+
+export type DecideInboxItemError = (ErrorEnvelope);
+
+export type GetSessionPermissionData = {
+    path: {
+        session_id: string;
+    };
+};
+
+export type GetSessionPermissionResponse = (SessionPermissionResponse);
+
+export type GetSessionPermissionError = (ErrorEnvelope);
+
+export type SetSessionPermissionData = {
+    body: SessionPermissionRequest;
+    path: {
+        session_id: string;
+    };
+};
+
+export type SetSessionPermissionResponse = (SessionPermissionResponse);
+
+export type SetSessionPermissionError = (ErrorEnvelope);
 
 export type GetMemoryStatusResponse = (SuccessEnvelope);
 

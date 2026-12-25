@@ -6163,3 +6163,157 @@ async def test_chatui_origin_is_set_only_for_dashboard_login_sessions(
             response = await asgi_client.post(path, json=body, headers=headers)
             assert response.status_code == 200, path
             assert origins.pop() is expected, (path, expected)
+
+
+@pytest.mark.asyncio
+async def test_personal_inbox_reminders_and_session_permission_api(
+    asgi_app, asgi_client, database, monkeypatch
+):
+    from astrbot.core.attention import ActionScope, Attention
+    from astrbot.dashboard.services.chat_service import build_webchat_unified_msg_origin
+
+    services = asgi_app.state.services
+    attention = Attention(database, {})
+    services.chat.db = database
+    services.auth.attention = services.chat.core_lifecycle.star_context.attention = (
+        attention
+    )
+    services.auth.config["dashboard"]["jwt_secret"] = JWT_SECRET
+
+    def sign_in(username):
+        token = jwt.encode(
+            {"username": username, "sid": username, "exp": int(time.time()) + 3600},
+            JWT_SECRET,
+            algorithm="HS256",
+        )
+        services.auth._activate_feishu_session(token)
+        return {"Authorization": f"Bearer {token}"}
+
+    headers = sign_in("owner")
+    owner = attention.login.owner
+    session = await database.create_platform_session(
+        creator="owner", platform_id="webchat", is_group=0
+    )
+    scope = ActionScope(
+        owner,
+        build_webchat_unified_msg_origin(session),
+        session.session_id,
+        attention.login,
+    )
+    await attention.add_reminder(scope, "记得吃饭", "今日记得吃饭", "event")
+    question = await attention.report(
+        scope, title="联系司机", content="哪个时间？", status="needs_you"
+    )
+    base = "/api/v1"
+    created = await asgi_client.get(
+        f"{base}/chat/sessions/new", params={"permission_mode": "auto"}, headers=headers
+    )
+    bound = created.json()["data"]
+    created_policy = await asgi_client.get(
+        f"{base}/session-permissions/{bound['session_id']}", headers=headers
+    )
+    assert (
+        created_policy.json()["data"]
+        == bound["permission"]
+        == {"mode": "auto", "version": 1}
+    )
+    policy = f"{base}/session-permissions/{session.session_id}"
+    assert (await asgi_client.get(policy, headers=headers)).json()["data"] == {
+        "mode": "full",
+        "version": 0,
+    }
+    change = {"mode": "ask", "version": 0}
+    assert (await asgi_client.put(policy, json=change, headers=headers)).json()[
+        "data"
+    ] == {"mode": "ask", "version": 1}
+    assert (
+        await asgi_client.put(policy, json=change, headers=headers)
+    ).status_code == 409
+    assert await attention.restricted(scope)
+    path = f"{base}/today-reminders"
+    assert (await asgi_client.get(path)).status_code == 401
+    assert (
+        await asgi_client.get(path, headers={"Authorization": "ApiKey invalid"})
+    ).status_code in (401, 403)
+    reminders = await asgi_client.get(path, headers=headers)
+    assert reminders.headers["cache-control"] == "no-store"
+    (meal,) = reminders.json()["data"]
+    assert set(meal) == {"id", "title", "content"}
+    ack = f"{path}/{meal['id']}/acknowledge"
+    inbox = f"{base}/inbox"
+    decision = f"{inbox}/{question.id}/decision"
+    answer = {"action": "answer", "answer": "下午", "version": 1}
+    other = sign_in("other")
+    assert (await asgi_client.get(path, headers=other)).json()["data"] == []
+    assert (await asgi_client.get(inbox, headers=other)).json()["data"] == []
+    assert (await asgi_client.get(policy, headers=other)).status_code == 404
+    assert (
+        await asgi_client.post(decision, json=answer, headers=other)
+    ).status_code == 409
+    await asgi_client.post(ack, headers=other)
+    assert (await asgi_client.get(path, headers=headers)).status_code == 403
+    headers = sign_in("owner")
+    assert (await asgi_client.get(path, headers=headers)).json()["data"] == [meal]
+    assert (await asgi_client.post(ack, headers=headers)).status_code == 200
+    assert not (await asgi_client.get(path, headers=headers)).json()["data"]
+    (item,) = (await asgi_client.get(inbox, headers=headers)).json()["data"]
+    assert item["id"] == question.id and item["status"] == "needs_you"
+    assert not {"owner", "umo", "request_key"}.intersection(item)
+    assert (
+        await asgi_client.post(
+            decision, headers=headers, json={"action": "approve", "version": 1}
+        )
+    ).status_code == 409
+    assert (
+        await asgi_client.post(
+            decision, headers=headers, json={**answer, "owner": "other"}
+        )
+    ).status_code in (400, 422)
+    wake = AsyncMock()
+    monkeypatch.setattr(
+        "astrbot.dashboard.services.attention_service.wake_main_agent", wake
+    )
+    assert (
+        await asgi_client.post(decision, headers=headers, json=answer)
+    ).status_code == 200
+    assert (
+        await asgi_client.post(decision, headers=headers, json=answer)
+    ).status_code == 409
+    wake.assert_awaited_once()
+    assert wake.await_args.kwargs["source"] == "inbox"
+    assert wake.await_args.kwargs["umo"] == scope.umo
+    assert (await asgi_client.get(inbox, headers=headers)).json()["data"][0][
+        "status"
+    ] == "working"
+
+
+def test_attention_contract_has_only_personal_operations(asgi_app):
+    contract = yaml.safe_load(
+        (Path(__file__).parents[1] / "openspec/openapi-v1.yaml").read_text()
+    )
+    runtime = asgi_app.openapi()
+    routes = {
+        path: methods
+        for path, methods in runtime["paths"].items()
+        if path.startswith(
+            ("/api/v1/inbox", "/api/v1/today-reminders", "/api/v1/session-permissions")
+        )
+    }
+    assert sum(len(methods) for methods in routes.values()) == 6
+    for path, methods in routes.items():
+        for method, route in methods.items():
+            published = contract["paths"][path][method]
+            assert published["security"] == [{"BearerAuth": []}]
+            assert "x-astrbot-scope" not in route
+            assert route["operationId"] == published["operationId"]
+            assert route.get("requestBody") == published.get("requestBody")
+    for name in (
+        "SessionPermissionRequest",
+        "InboxDecisionRequest",
+        "ReminderView",
+        "InboxItemView",
+    ):
+        assert (
+            runtime["components"]["schemas"][name]
+            == contract["components"]["schemas"][name]
+        )

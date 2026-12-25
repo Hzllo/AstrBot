@@ -3,6 +3,7 @@
 提供统一的测试辅助工具，减少测试代码重复。
 """
 
+import asyncio
 import shutil
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -591,3 +592,14 @@ def create_mock_updater_install(
         return str(plugin_dir)
 
     return mock_install
+
+
+async def pending_approval(attention):
+    """Wait for the committed request so tests exercise the same read as the UI."""
+    async with asyncio.timeout(3):
+        for _ in range(300):
+            for row in await attention.store.inbox("owner"):
+                if row.kind == "approval" and row.status == "needs_you":
+                    return row
+            await asyncio.sleep(0.01)
+    raise AssertionError("Missing pending approval.")

@@ -300,8 +300,70 @@ class ChatThreadMessageRequest(OpenModel):
     flags: ChatFlags | None = None
 
 
+class SessionPermissionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["ask", "auto", "full"]
+    version: int = Field(ge=0, strict=True)
+
+
+class SessionPermissionResponse(BaseModel):
+    status: Literal["ok"]
+    message: str | None = None
+    data: SessionPermissionRequest
+
+
+class ReminderView(BaseModel):
+    id: str
+    title: str
+    content: str
+
+
+class TodayRemindersResponse(BaseModel):
+    status: Literal["ok"]
+    message: str | None = None
+    data: list[ReminderView]
+
+
+class InboxItemView(BaseModel):
+    id: str
+    title: str
+    content: str
+    target: str | None
+    kind: Literal["task", "approval"]
+    status: Literal[
+        "needs_you", "working", "waiting", "done", "canceled", "expired", "unknown"
+    ]
+    version: int
+    session_id: str
+    updated: float
+    expires: float | None
+    follow_up: float | None
+    answer: str | None
+
+
+class InboxResponse(BaseModel):
+    status: Literal["ok"]
+    message: str | None = None
+    data: list[InboxItemView]
+
+
+class InboxDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    action: Literal["approve", "reject", "answer", "cancel"]
+    version: int = Field(ge=1, strict=True)
+    answer: str | None = Field(default=None, min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def check_answer(self):
+        if (self.action == "answer") != (self.answer is not None):
+            raise ValueError("Only answers require text.")
+        return self
+
+
 class CronJobRequest(OpenModel):
-    pass
+    reminder_title: str | None = Field(default=None, min_length=1, max_length=120)
 
 
 class CommandUpdateRequest(BaseModel):

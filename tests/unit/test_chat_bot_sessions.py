@@ -416,3 +416,55 @@ async def test_unauthorized_lookups_are_retried_later(
     await service.list_bot_sessions("owner", sessions)
     await asyncio.gather(*service._name_lookup_tasks)
     assert preferences.values == {} and service._name_lookups == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["approve", "reject", "stop"])
+async def test_bot_relay_waits_for_the_owner_before_sending(database, action):
+    from astrbot.core.attention import ActionScope, Attention
+    from tests.fixtures.helpers import pending_approval
+
+    platform = SimpleNamespace(
+        meta=lambda: SimpleNamespace(id="研发群"), send_by_session=AsyncMock()
+    )
+    service = make_service(database, platform)
+    attention = Attention(database, {})
+    service.core_lifecycle.star_context = SimpleNamespace(attention=attention)
+    session_id = encode_bot_session_id(GROUP)
+    scope = ActionScope("owner", GROUP, session_id, stop=asyncio.Event())
+    await attention.set_mode(scope, "ask", 0)
+    run = ChatRunState(
+        run_id="run",
+        username="owner",
+        session_id=session_id,
+        turn_id="turn",
+        platform_history_id="",
+        back_queue=asyncio.Queue(),
+        relay_umo=GROUP,
+        relay_scope=scope,
+    )
+    for frame in (
+        {"type": "plain", "data": "internal", "chain_type": "reasoning"},
+        {"type": "plain", "data": "十点开会。"},
+        {"type": "end"},
+    ):
+        run.back_queue.put_nowait(frame)
+    task = asyncio.create_task(service._consume_chat_run(run))
+    item = await pending_approval(attention)
+    platform.send_by_session.assert_not_awaited()
+    assert attention.pending[item.id].preview == "十点开会。"
+    assert attention.pending[item.id].target == GROUP
+    if action == "stop":
+        scope.stop.set()
+    else:
+        await attention.decide("owner", item.id, item.version, action == "approve")
+    await asyncio.wait_for(task, 3)
+    if action == "approve":
+        platform.send_by_session.assert_awaited_once()
+        assert (
+            platform.send_by_session.await_args.args[1].get_plain_text() == "十点开会。"
+        )
+        assert run.status == "completed"
+    else:
+        platform.send_by_session.assert_not_awaited()
+        assert run.status == "failed"

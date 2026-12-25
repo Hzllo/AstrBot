@@ -14,6 +14,7 @@ import secrets
 import subprocess
 import sys
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -21,7 +22,14 @@ from types import SimpleNamespace
 from aiohttp import web
 
 from astrbot import logger
+from astrbot.core.attention import ActionScope, Attention, fingerprint
+from astrbot.core.operation_approval import (
+    guarded_operation,
+    plugin_level,
+    tool_preview,
+)
 from astrbot.core.platform.astr_message_event import CHATUI_ORIGIN_EXTRA, _FeishuTurn
+from astrbot.core.resource_settings import tool_ref
 
 from .store import SCRIPT_FILE, AppError, AppStore, Draft
 
@@ -136,6 +144,9 @@ class AppToolEvent:
     def __init__(self, app_id: str, run_id: str, turn: _FeishuTurn | None) -> None:
         self.unified_msg_origin = f"haulbot_workbench:FriendMessage:{app_id}"
         self.message_obj = SimpleNamespace(message_id=run_id)
+        self.role = (
+            "admin" if isinstance(turn, _FeishuTurn) and turn.current() else "member"
+        )
         self._extras = {
             CHATUI_ORIGIN_EXTRA: True,
             "feishu_turn": turn,
@@ -169,6 +180,8 @@ async def call_tool(
     allow_write: bool = False,
     turn: _FeishuTurn | None = None,
     structured: bool = False,
+    scope: ActionScope | None = None,
+    attention: Attention | None = None,
 ):
     """Run one HaulBot tool for an app script, if its manifest and run allow it.
 
@@ -193,6 +206,46 @@ async def call_tool(
         raise AppError(f"工具 {name} 当前不可用。")
     if not isinstance(args, dict):
         raise AppError("工具参数需是对象。")
+    event = AppToolEvent(manifest["id"], run_id, turn)
+    if scope is None and getattr(turn, "owner", None):
+        scope = ActionScope(turn.owner, event.unified_msg_origin, "", turn)
+    if scope:
+        if not attention:
+            raise AppError("无法核实操作权限。")
+        event.set_extra("action_scope", scope)
+        context = SimpleNamespace(context=SimpleNamespace(event=event))
+
+        async def check_permission() -> None:
+            if (
+                await tool_manager._check_tool_permission(
+                    name, context, tool_ref(tool).key
+                )
+                is not None
+            ):
+                raise AppError(f"当前身份不能使用工具 {name}。")
+
+        await check_permission()
+        summary, target = tool_preview(tool, args, scope.umo)
+        async with guarded_operation(
+            attention,
+            scope,
+            name=name,
+            preview=summary,
+            target=target,
+            key=fingerprint(run_id, name, args),
+            safe=plugin_level(tool),
+        ):
+            await check_permission()
+            scope.check()
+            if tool_manager.get_func(name) is not tool or not getattr(
+                tool, "active", True
+            ):
+                raise AppError("工具已变更。")
+            return await _invoke_tool(tool, event, args, structured)
+    return await _invoke_tool(tool, event, args, structured)
+
+
+async def _invoke_tool(tool, event: AppToolEvent, args: dict, structured: bool):
     if getattr(tool, "mcp_client", None) is not None:
         result = await tool.call(
             SimpleNamespace(tool_call_timeout=TOOL_TIMEOUT), **args
@@ -209,8 +262,8 @@ async def call_tool(
             return value
         return content
     if not tool.handler:
-        raise AppError(f"工具 {name} 不能在脚本中调用。")
-    result = tool.handler(AppToolEvent(manifest["id"], run_id, turn), **args)
+        raise AppError(f"工具 {tool.name} 不能在脚本中调用。")
+    result = tool.handler(event, **args)
     if inspect.isasyncgen(result):
         values = [value async for value in result if value is not None]
         result = values[0] if len(values) == 1 else values or None
@@ -222,7 +275,11 @@ async def call_tool(
 class AppRunner:
     """Owns the loopback tool entry and runs registered app scripts."""
 
-    def __init__(self, store: AppStore, tool_manager) -> None:
+    def __init__(
+        self, store: AppStore, tool_manager, attention: Attention | None = None
+    ) -> None:
+        self.attention = attention
+        self._scopes: dict[str, ActionScope] = {}
         self.store = store
         self.tool_manager = tool_manager
         self.tokens: dict[str, tuple[str, str]] = {}
@@ -289,6 +346,7 @@ class AppRunner:
             if run_id in self._prepare_runs:
                 raise AppError("流程规则脚本不能调用工具，只能处理本次输入。")
             draft, turn = self._calls.get(run_id, (None, None))
+            scope = self._scopes.get(run_id)
             name = str(body.get("name") or "")
             try:
                 return await call_tool(
@@ -302,6 +360,8 @@ class AppRunner:
                     allow_write=run_id in self._write_runs,
                     turn=turn,
                     structured=body.get("structured") is True,
+                    scope=scope,
+                    attention=self.attention,
                 )
             except Exception as exc:
                 reason = str(exc) if isinstance(exc, AppError) else type(exc).__name__
@@ -349,6 +409,8 @@ class AppRunner:
         for token, (owner, _run) in list(self.tokens.items()):
             if owner == app_id:
                 self.tokens.pop(token, None)
+                if bound := self._scopes.get(_run):
+                    bound.run_ended.set()
 
     async def run_script(
         self,
@@ -362,6 +424,7 @@ class AppRunner:
         sources: dict[str, str] | None = None,
         draft: Draft | None = None,
         turn: _FeishuTurn | None = None,
+        scope: ActionScope | None = None,
     ) -> dict:
         """Run one registered script of an app; its JSON output is appended as data.
 
@@ -399,6 +462,8 @@ class AppRunner:
         token, run_id = secrets.token_urlsafe(32), secrets.token_hex(8)
         self.tokens[token] = (app_id, run_id)
         self._calls[run_id] = (draft, turn)
+        if scope:
+            self._scopes[run_id] = replace(scope, run_ended=asyncio.Event())
         if allow_write:
             self._write_runs.add(run_id)
         if prepare:
@@ -432,6 +497,8 @@ class AppRunner:
 
             # Imports resolve beside the entry script in the same verified snapshot.
             await asyncio.to_thread(prepare_files)
+            if scope:
+                self._scopes[run_id].check()
             process = await asyncio.create_subprocess_exec(
                 *command,
                 cwd=str(module_dir if draft else app_dir),
@@ -467,6 +534,8 @@ class AppRunner:
         finally:
             self.tokens.pop(token, None)
             self._calls.pop(run_id, None)
+            if bound := self._scopes.pop(run_id, None):
+                bound.run_ended.set()
             self._write_runs.discard(run_id)
             self._prepare_runs.discard(run_id)
             records = self._pending_records.pop(run_id)

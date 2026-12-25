@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from astrbot.core.agent.runtime import AgentSessionRef
     from astrbot.core.star.context import Context
 
-WakeupSource = Literal["cron", "background_task", "plugin"]
+WakeupSource = Literal["cron", "background_task", "plugin", "inbox"]
 
 
 class AgentWakeupEvent(AstrMessageEvent):
@@ -63,7 +63,7 @@ class AgentWakeupEvent(AstrMessageEvent):
         Raises:
             ValueError: If the source or target platform identity is invalid.
         """
-        if source not in ("cron", "background_task", "plugin"):
+        if source not in ("cron", "background_task", "plugin", "inbox"):
             raise ValueError(f"Unsupported agent wakeup source: {source!r}")
         if platform_meta.id != session.platform_id:
             raise ValueError("Wakeup platform metadata must match the target session.")
@@ -101,6 +101,8 @@ class AgentWakeupEvent(AstrMessageEvent):
         self.role = role
         if source_event is not None:
             self.plugins_name = copy.copy(source_event.plugins_name)
+            if scope := source_event.get_extra("action_scope"):
+                self.set_extra("action_scope", scope)
             self.set_extra(
                 "_api_key_allow_admin_role",
                 source_event.get_extra("_api_key_allow_admin_role"),

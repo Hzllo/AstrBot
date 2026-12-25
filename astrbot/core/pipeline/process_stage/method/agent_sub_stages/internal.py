@@ -76,7 +76,9 @@ class InternalAgentSubStage(Stage):
         consumed = activated = typing = False
         turn = None
         is_wakeup = isinstance(event, AgentWakeupEvent)
-        emit_output = not (is_wakeup and event.source in ("cron", "background_task"))
+        emit_output = not (
+            is_wakeup and event.source in ("cron", "background_task", "inbox")
+        )
         target = event.agent_session if isinstance(event, AgentWakeupEvent) else None
         try:
             agent_config = self.ctx.astrbot_config.get("agent", {})
@@ -264,6 +266,9 @@ class InternalAgentSubStage(Stage):
                         ],
                     )
                 )
+            elif event.get_extra("action_scope"):
+                event.set_result(event.plain_result(str(error)))
+                yield
             else:
                 await event.send(MessageChain().message(str(error)))
         finally:

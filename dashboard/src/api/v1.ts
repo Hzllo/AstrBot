@@ -36,6 +36,10 @@ import {
   type DynamicConfig,
   type EnabledPatch,
   type GhproxyTestRequest,
+  type InboxDecisionRequest,
+  type InboxItemView,
+  type ReminderView,
+  type SessionPermissionRequest,
   type KnowledgeBaseCreateRequest,
   type KnowledgeBaseRequest,
   type LoginRequest,
@@ -911,10 +915,10 @@ export const chatApi = {
       openApiV1.listChatSessions({ query: generatedQuery(params) }),
     );
   },
-  createSession(platformId?: string) {
+  createSession(platformId?: string, permissionMode?: PermissionMode) {
     return typed<any>(
       openApiV1.createChatSession({
-        query: platformId ? { platform_id: platformId } : undefined,
+        query: { platform_id: platformId, permission_mode: permissionMode },
       }),
     );
   },
@@ -2049,6 +2053,30 @@ export interface MemoryRetrievalItem {
   uri: string; name: string; context_type: 'memory' | 'resource';
   abstract?: string; score?: number;
 }
+
+export type { InboxDecisionRequest, InboxItemView, ReminderView, SessionPermissionRequest };
+export type PermissionMode = SessionPermissionRequest['mode'];
+
+export const attentionApi = {
+  reminders(signal: AbortSignal) {
+    return typed<ReminderView[]>(openApiV1.listTodayReminders({ signal, authSession: getAuthSession() }));
+  },
+  acknowledge(reminder_id: string) {
+    return typed<void>(openApiV1.acknowledgeReminder({ path: { reminder_id }, authSession: getAuthSession() }));
+  },
+  inbox(signal: AbortSignal) {
+    return typed<InboxItemView[]>(openApiV1.listInbox({ signal, authSession: getAuthSession() }));
+  },
+  decide(item_id: string, body: InboxDecisionRequest) {
+    return typed<void>(openApiV1.decideInboxItem({ path: { item_id }, body, authSession: getAuthSession() }));
+  },
+  permission(session_id: string) {
+    return typed<SessionPermissionRequest>(openApiV1.getSessionPermission({ path: { session_id }, authSession: getAuthSession() }));
+  },
+  setPermission(session_id: string, body: SessionPermissionRequest) {
+    return typed<SessionPermissionRequest>(openApiV1.setSessionPermission({ path: { session_id }, body, authSession: getAuthSession() }));
+  },
+};
 
 export const memoryApi = {
   status(signal?: AbortSignal, authSession = getAuthSession()) {

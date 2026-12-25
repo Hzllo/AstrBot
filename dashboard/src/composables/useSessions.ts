@@ -1,6 +1,6 @@
 import { ref, computed, reactive } from 'vue';
 import { useRouter } from 'vue-router';
-import { chatApi, configRouteApi } from '@/api/v1';
+import { chatApi, configRouteApi, type PermissionMode } from '@/api/v1';
 import { buildWebchatUmoDetails, getStoredSelectedChatConfigId } from '@/utils/chatConfigBinding';
 
 export interface Session {
@@ -75,10 +75,13 @@ export function useSessions(chatboxMode: boolean = false) {
         }
     }
 
-    async function newSession() {
+    async function newSession(mode?: PermissionMode) {
         try {
             const selectedConfigId = getStoredSelectedChatConfigId();
-            const response = await chatApi.createSession();
+            const response = await chatApi.createSession(undefined, mode);
+            if (mode && mode !== 'full' && response.data.data?.permission?.mode !== mode) {
+                throw new Error('The initial session permission was not saved.');
+            }
             const sessionId = response.data.data.session_id;
             const platformId = response.data.data.platform_id;
 

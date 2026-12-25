@@ -240,15 +240,25 @@
             }}</v-card-title>
             <v-card-text class="px-5 pb-2">
               <div class="dashboard-form-grid dashboard-form-grid--single">
+                <v-switch
+                  v-model="newJob.reminder"
+                  :label="tm('form.reminderOnly')"
+                  :disabled="!!editingJobId"
+                  density="compact"
+                  color="primary"
+                  hide-details
+                />
                 <v-text-field
                   v-model="newJob.name"
-                  :label="tm('form.name')"
+                  :maxlength="newJob.reminder ? 120 : undefined"
+                  :label="tm(newJob.reminder ? 'form.reminderTitle' : 'form.name')"
                   variant="outlined"
                   density="comfortable"
                 />
                 <v-textarea
                   v-model="newJob.note"
-                  :label="tm('form.note')"
+                  :maxlength="newJob.reminder ? 2000 : undefined"
+                  :label="tm(newJob.reminder ? 'form.reminderContent' : 'form.note')"
                   variant="outlined"
                   density="comfortable"
                   rows="5"
@@ -371,7 +381,7 @@
                   />
                 </div>
 
-                <UmoSelector v-model="newJob.session" :label="tm('form.session')" />
+                <UmoSelector v-if="!newJob.reminder" v-model="newJob.session" :label="tm('form.session')" />
               </div>
             </v-card-text>
             <v-card-actions class="justify-end px-5 pb-5">
@@ -432,6 +442,7 @@ type ScheduleMode =
   | "cron";
 type IntervalUnit = "minutes" | "hours" | "days";
 const newJob = ref({
+  reminder: false,
   schedule_mode: "once" as ScheduleMode,
   name: "",
   note: "",
@@ -578,6 +589,7 @@ async function loadTargetNames() {
 }
 
 function deliveryTargetText(item: any): string {
+  if (item.payload?.reminder_title) return tm("card.todayReminder");
   const umo = getJobSession(item);
   return umo ? umoLabel(umo, botNames.value, umoInfos.value[umo]) : tm("card.noDeliveryTarget");
 }
@@ -809,6 +821,7 @@ function toIsoDatetime(value: string): string {
 function resetNewJob() {
   newJob.value = {
     schedule_mode: "once",
+    reminder: false,
     name: "",
     note: "",
     cron_expression: "",
@@ -831,7 +844,8 @@ function openEdit(job: any) {
   const schedule = readScheduleFromJob(job);
   newJob.value = {
     schedule_mode: schedule.schedule_mode,
-    name: job.name || "",
+    reminder: Boolean(job.payload?.reminder_title),
+    name: job.payload?.reminder_title || job.name || "",
     note: job.note || job.description || "",
     cron_expression: schedule.cron_expression,
     run_at: toDatetimeLocalValue(job.run_at),
@@ -1038,11 +1052,15 @@ function buildPayload() {
   const cronExpression = runOnce ? "" : buildCronExpression();
   return {
     run_once: runOnce,
-    name: newJob.value.name.trim(),
+    name: newJob.value.reminder && isEditing.value
+      ? jobs.value.find(job => job.job_id === editingJobId.value)?.name ?? newJob.value.name.trim()
+      : newJob.value.name.trim(),
     note: newJob.value.note.trim(),
     cron_expression: cronExpression,
     run_at: runOnce ? toIsoDatetime(newJob.value.run_at) : "",
-    session: newJob.value.session,
+    ...(newJob.value.reminder
+      ? { reminder_title: newJob.value.name.trim() }
+      : { session: newJob.value.session }),
     timezone: newJob.value.timezone,
     enabled: newJob.value.enabled,
   };

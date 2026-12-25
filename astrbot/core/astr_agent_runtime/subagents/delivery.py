@@ -276,6 +276,8 @@ class AgentResultDelivery:
             caller.event.plugins_name if caller else agent.owner.get("plugins_name")
         )
         if caller:
+            if action_scope := caller.event.get_extra("action_scope"):
+                event.set_extra("action_scope", action_scope)
             event.set_extra(
                 "_background_stop_signal",
                 active_event_registry.get_background_stop_signal(caller.event),

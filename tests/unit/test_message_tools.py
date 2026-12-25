@@ -644,3 +644,56 @@ async def test_member_cannot_send_to_other_session_when_sandbox_admin_off():
     assert result.startswith("error: Permission denied.")
     ctx.context.context.send_message.assert_not_awaited()
     assert "Message sent" in await tool.call(ctx, messages=msg, session="oc_xxx")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow", [True, False])
+async def test_restricted_external_stream_is_held_until_a_single_decision(
+    database, allow
+):
+    import asyncio
+
+    from astrbot.core.attention import ActionScope, Attention
+    from astrbot.core.message.message_event_result import (
+        MessageChain,
+        ResultContentType,
+    )
+    from tests.fixtures.helpers import pending_approval
+
+    stage = _make_respond_stage()
+    attention = stage.attention = Attention(database, {"platform": [{"id": "test"}]})
+    attention.login = SimpleNamespace(owner="owner", current=lambda: True)
+    event = _DummyRespondEvent("", [])
+    event.event_kind = "message"
+    event.message_obj = SimpleNamespace(message_id="turn")
+    event.unified_msg_origin = "test:FriendMessage:person"
+    event.send_streaming = AsyncMock()
+    await attention.set_mode(
+        ActionScope("owner", event.unified_msg_origin, ""), "auto", 0
+    )
+
+    async def stream():
+        yield MessageChain(type="reasoning").message("private")
+        yield MessageChain().message("已确认")
+        yield MessageChain().message("下午送达")
+
+    event._result = (
+        MessageEventResult()
+        .set_result_content_type(ResultContentType.STREAMING_RESULT)
+        .set_async_stream(stream())
+    )
+    task = asyncio.create_task(stage.process(event))
+    item = await pending_approval(attention)
+    event.send.assert_not_awaited()
+    event.send_streaming.assert_not_awaited()
+    assert attention.pending[item.id].preview == "已确认下午送达"
+    event._result.chain[0].text = "changed"
+    await attention.decide("owner", item.id, item.version, allow)
+    await task
+    event.send_streaming.assert_not_awaited()
+    assert event.get_result() is None
+    if allow:
+        event.send.assert_awaited_once()
+        assert event.send.await_args.args[0].get_plain_text() == "已确认下午送达"
+    else:
+        event.send.assert_not_awaited()

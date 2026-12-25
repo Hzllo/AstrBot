@@ -251,6 +251,7 @@ class AstrBotCoreLifecycle:
             self.cron_manager,
             agent_runtimes=self.agent_runtimes,
         )
+        await self.star_context.attention.store.recover()
         runtime = AstrAgentRuntime(
             self.star_context,
             agent_configs=self.agent_configs,

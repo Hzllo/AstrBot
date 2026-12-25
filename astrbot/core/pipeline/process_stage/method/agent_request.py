@@ -47,6 +47,24 @@ class AgentRequestSubStage(Stage):
             if isinstance(event, AgentWakeupEvent) and event.agent_session is not None
             else agent_config.get("runtime", "astrbot")
         )
+        from astrbot.core.attention import ActionDenied, Attention
+
+        attention = getattr(self.ctx.plugin_manager.context, "attention", None)
+        if isinstance(attention, Attention):
+            try:
+                scope = await attention.bind(event)
+                if scope and await attention.restricted(scope):
+                    if event.get_platform_name() != "webchat":
+                        event.set_extra("enable_streaming", False)
+                    if runtime_name != "astrbot":
+                        raise ActionDenied(
+                            "This runtime cannot enforce operation approvals."
+                        )
+            except ActionDenied as exc:
+                if event.get_platform_name() == "webchat":
+                    event.set_result(event.plain_result(str(exc)))
+                    yield
+                return
         event.trace.record(
             "agent_start",
             kind="agent",

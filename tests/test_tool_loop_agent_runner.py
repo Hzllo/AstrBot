@@ -3237,3 +3237,52 @@ async def test_append_tool_result_images_bounds_size_and_keeps_original(
         "original 2000x400" in t and "multiply coordinates by" in t for t in texts
     )
     assert any(bad.file_path in t and "omitted:" in t for t in texts)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow", [True, False])
+async def test_approval_precedes_tool_started_and_executor(
+    database, runner, provider_request, mock_tool_executor, mock_hooks, allow
+):
+    from astrbot.core.attention import ActionScope, Attention
+    from tests.fixtures.helpers import pending_approval
+
+    guard = Attention(database, {})
+    scope = ActionScope("owner", "webchat:FriendMessage:room", "room")
+    await guard.set_mode(scope, "ask", 0)
+    event = SimpleNamespace(
+        unified_msg_origin=scope.umo,
+        get_extra={"action_scope": scope, "turn_id": "turn"}.get,
+    )
+    context = SimpleNamespace(context=SimpleNamespace(attention=guard), event=event)
+    executor = MagicMock(wraps=mock_tool_executor)
+    args = {"query": "original"}
+    await runner.reset(
+        provider=MockToolCallProvider("test_tool", args),
+        request=provider_request,
+        run_context=ContextWrapper(context=context),
+        tool_executor=executor,
+        agent_hooks=mock_hooks,
+    )
+    events = []
+
+    async def consume():
+        async for item in runner.step():
+            events.append(item.type)
+
+    task = asyncio.create_task(consume())
+    item = await pending_approval(guard)
+    assert mock_hooks.tool_start_called
+    assert "tool.started" not in events
+    executor.execute.assert_not_called()
+    args["query"] = "changed"
+    await guard.decide("owner", item.id, 1, allow)
+    await asyncio.wait_for(task, 3)
+    if allow:
+        executor.execute.assert_called_once()
+        assert executor.execute.call_args.kwargs["query"] == "original"
+        assert events.count("tool.started") == events.count("tool.finished") == 1
+        assert (await guard.store.inbox("owner"))[0].status == "done"
+    else:
+        assert "tool.rejected" in events and "tool.started" not in events
+        executor.execute.assert_not_called()

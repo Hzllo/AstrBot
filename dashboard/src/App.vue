@@ -2,6 +2,7 @@
   <RouterView></RouterView>
   <WaitingForRestart ref="globalWaitingRef" />
   <UpgradeRecoveryDialog />
+  <AttentionCenter />
 
   <!-- 全局唯一 snackbar -->
   <!-- Keyed by toast: a snackbar that stays open for the next queued toast never restarts its timer. -->
@@ -24,6 +25,7 @@
 
 <script setup>
 import { RouterView } from 'vue-router';
+import AttentionCenter from '@/components/chat/AttentionCenter.vue'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useToastStore } from '@/stores/toast'
 import WaitingForRestart from '@/components/shared/WaitingForRestart.vue'

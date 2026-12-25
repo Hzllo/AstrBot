@@ -1,0 +1,6 @@
+name: haulbot_attention
+display_name: 消息中心与今日提醒
+desc: 为登录用户添加仅需知晓的提醒，或报告需要用户参与的机器人事项。
+author: HAULGO LOGISTICS
+version: 1.0.0
+astrbot_version: ">=4.30.0-beta.2"

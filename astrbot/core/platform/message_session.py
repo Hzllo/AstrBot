@@ -28,3 +28,19 @@ class MessageSession:
 
 
 MessageSesion = MessageSession  # back compatibility
+
+
+def build_webchat_unified_msg_origin(session) -> str:
+    message_type = (
+        MessageType.GROUP_MESSAGE.value
+        if session.is_group
+        else MessageType.FRIEND_MESSAGE.value
+    )
+    return (
+        f"{session.platform_id}:{message_type}:"
+        f"{session.platform_id}!{session.creator}!{session.session_id}"
+    )
+
+
+def build_thread_unified_msg_origin(creator: str, thread_id: str) -> str:
+    return f"webchat:{MessageType.FRIEND_MESSAGE.value}:webchat!{creator}!{thread_id}"

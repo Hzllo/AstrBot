@@ -57,6 +57,10 @@ async def runtime(monkeypatch):
     Yields:
         Controls for provider execution, delivery, and pipeline completion.
     """
+    from astrbot.core.star.star_handler import star_handlers_registry
+
+    # Test collection may import decorators without instantiating their plugins.
+    monkeypatch.setattr(star_handlers_registry, "_handlers", [])
     config = copy.deepcopy(DEFAULT_CONFIG)
     config["provider_settings"]["streaming_response"] = False
     config["provider_settings"]["wake_prefix"] = "/llm "
@@ -176,7 +180,9 @@ async def runtime(monkeypatch):
             provider=provider,
             request=prepared.request,
             run_context=ContextWrapper(
-                context=SimpleNamespace(event=event, send_to_user=True, _output_turn=None)
+                context=SimpleNamespace(
+                    context=plugin_context, event=event, send_to_user=True, _output_turn=None
+                )
             ),
             tool_executor=MagicMock(),
             agent_hooks=BaseAgentRunHooks(),
@@ -231,7 +237,7 @@ async def runtime(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["cron", "background_task", "plugin"])
+@pytest.mark.parametrize("source", ["cron", "background_task", "plugin", "inbox"])
 async def test_wakeup_output_policy_preserves_explicit_sends_and_history(runtime, source):
     """Keep explicit sends and history when automatic replies are disabled.
 

@@ -790,3 +790,53 @@ class Platform:
 @dataclass
 class Stats:
     platform: list[Platform] = field(default_factory=list)
+
+
+class TodayReminder(SQLModel, table=True):
+    """Only the owner can acknowledge a reminder. No relationship to inbox items."""
+
+    __tablename__ = "today_reminders"
+    __table_args__ = (Index("ix_today_owner_day", "owner", "day", "acknowledged"),)
+
+    id: str = Field(primary_key=True)
+    owner: str
+    day: str
+    title: str
+    content: str
+    created: float
+    acknowledged: bool = False
+
+
+class SessionPermission(SQLModel, table=True):
+    """The version invalidates prior decisions even when a mode is changed back."""
+
+    __tablename__ = "session_permissions"
+
+    owner: str = Field(primary_key=True)
+    umo: str = Field(primary_key=True)
+    mode: str
+    version: int = 1
+
+
+class InboxItem(SQLModel, table=True):
+    """An owner's bot question, work update or single live approval."""
+
+    __tablename__ = "inbox_items"
+    __table_args__ = (Index("ix_inbox_owner_status", "owner", "status", "updated"),)
+
+    id: str = Field(default_factory=new_event_id, primary_key=True)
+    owner: str
+    umo: str
+    session_id: str
+    kind: str
+    title: str
+    content: str
+    status: str
+    version: int = 1
+    updated: float
+    answer: str | None = None
+    follow_up: float | None = None
+    mode_limit: str = "full"
+    policy_revision: int | None = None
+    request_key: str | None = None
+    expires: float | None = None

@@ -30,6 +30,7 @@
     "description": "只有以下平台支持主动推送消息。未来任务完成后，HaulBot 才能把结果投递回这些平台的目标会话。"
   },
   "card": {
+    "todayReminder": "今日提醒",
     "onceAt": "一次性 · {time}",
     "runAt": "执行时间：{time}",
     "nextRun": "下次执行：{time}",
@@ -106,6 +107,9 @@
     "notAvailable": "—"
   },
   "form": {
+    "reminderOnly": "只添加到今日提醒",
+    "reminderTitle": "提醒标题",
+    "reminderContent": "提醒内容",
     "title": "新建任务",
     "editTitle": "编辑任务",
     "chatHint": "你可以直接通过聊天的方式来让 HaulBot 创建未来任务，而不必在此添加。",

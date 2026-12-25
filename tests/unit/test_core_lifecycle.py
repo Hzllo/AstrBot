@@ -385,6 +385,7 @@ class TestAstrBotCoreLifecycleInitialize:
 
         mock_star_context = MagicMock()
         mock_star_context._register_tasks = []
+        mock_star_context.attention.store.recover = AsyncMock()
 
         mock_plugin_manager = MagicMock()
         mock_plugin_manager.reload = AsyncMock()
@@ -461,6 +462,7 @@ class TestAstrBotCoreLifecycleInitialize:
 
         # Verify database initialized
         mock_db.initialize.assert_awaited_once()
+        mock_star_context.attention.store.recover.assert_awaited_once()
 
         # Verify html renderer initialized
         mock_html_renderer.initialize.assert_awaited_once()
@@ -552,7 +554,9 @@ class TestAstrBotCoreLifecycleInitialize:
             ),
             patch(
                 "astrbot.core.core_lifecycle.Context",
-                return_value=MagicMock(_register_tasks=[]),
+                return_value=MagicMock(
+                    _register_tasks=[], **{"attention.store.recover": AsyncMock()}
+                ),
             ),
             patch(
                 "astrbot.core.core_lifecycle.PluginManager",

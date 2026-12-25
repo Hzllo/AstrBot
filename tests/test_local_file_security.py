@@ -197,3 +197,22 @@ def test_workspace_open_rejects_paths_outside_root(tmp_path, access):
 def test_workspace_open_rejects_directory_as_file(tmp_path):
     with pytest.raises(IsADirectoryError):
         open_file_in_allowed_roots(str(tmp_path), (tmp_path,), access="read")
+
+
+def test_automatic_draft_creation_cannot_overwrite_a_new_file(tmp_path):
+    draft = tmp_path / "draft.md"
+    descriptor = open_file_in_allowed_roots(
+        str(draft),
+        (tmp_path,),
+        access="create",
+        create_parents=True,
+    )
+    with os.fdopen(descriptor, "w") as output:
+        output.write("saved by someone else")
+    if os.name != "nt":
+        assert not draft.stat().st_mode & 0o111
+    with pytest.raises(FileExistsError):
+        open_file_in_allowed_roots(
+            str(draft), (tmp_path,), access="create", create_parents=True
+        )
+    assert draft.read_text() == "saved by someone else"

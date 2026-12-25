@@ -2,11 +2,14 @@ import asyncio
 import math
 import random
 from collections.abc import AsyncGenerator
+from copy import deepcopy
 
 import astrbot.core.message.components as Comp
 from astrbot.core import logger
+from astrbot.core.attention import ActionDenied, Attention
 from astrbot.core.message.components import BaseMessageComponent, ComponentType
 from astrbot.core.message.message_event_result import MessageChain, ResultContentType
+from astrbot.core.operation_approval import outbound
 from astrbot.core.platform.astr_message_event import (
     AstrMessageEvent,
     streaming_response_event,
@@ -46,6 +49,7 @@ def _resolve_log_base(value: float | str | None) -> float:
 
 @register_stage
 class RespondStage(Stage):
+    attention: Attention | None = None
     # 组件类型到其非空判断函数的映射
     _component_validators = {
         Comp.Plain: lambda comp: bool(
@@ -80,6 +84,11 @@ class RespondStage(Stage):
 
     async def initialize(self, ctx: PipelineContext) -> None:
         self.ctx = ctx
+        self.attention = getattr(
+            getattr(getattr(ctx, "plugin_manager", None), "context", None),
+            "attention",
+            None,
+        )
         self.config = ctx.astrbot_config
         self.platform_settings: dict = self.config.get("platform_settings", {})
 
@@ -238,6 +247,53 @@ class RespondStage(Stage):
             )
             return
 
+        attention = self.attention
+        scope = None
+        if isinstance(attention, Attention) and event.get_platform_name() != "webchat":
+            try:
+                scope = await attention.bind(event)
+                restricted = scope and await attention.restricted(scope)
+            except ActionDenied:
+                event.clear_result()
+                return
+            if restricted:
+                # Do not hand the adapter a partial draft before the owner's decision.
+                if (
+                    result.result_content_type == ResultContentType.STREAMING_RESULT
+                    and result.async_stream
+                ):
+                    async for chunk in result.async_stream:
+                        if chunk.type not in {
+                            "break",
+                            "reasoning",
+                            "tool_call",
+                            "tool_call_result",
+                            "agent_stats",
+                        }:
+                            result.chain.extend(chunk.chain)
+                    result.squash_plain()
+                if not result.chain:
+                    event.clear_result()
+                    return
+                draft = result.derive(deepcopy(result.chain))
+                try:
+                    async with outbound(
+                        attention,
+                        scope,
+                        event.unified_msg_origin,
+                        draft.get_plain_text(with_other_comps_mark=True),
+                        event.message_obj.message_id,
+                    ):
+                        if scope.umo != event.unified_msg_origin:
+                            raise ActionDenied("The recipient changed.")
+                        await event.send(draft)
+                    await call_event_hook(event, EventType.OnAfterMessageSentEvent)
+                except ActionDenied:
+                    pass
+                finally:
+                    event.clear_result()
+                return
+
         logger.info(
             f"Prepare to send - {event.get_sender_name()}/{event.get_sender_id()}: {event._outline_chain(result.chain)}",
             extra={"category": "user_chat"},
@@ -268,6 +324,7 @@ class RespondStage(Stage):
                 """
                 nonlocal outline_bytes, outline_truncated
                 iterator = stream.__aiter__()
+                first = True
                 while True:
                     # Tool/plugin sends during generation are independent responses.
                     generation_token = streaming_response_event.set(None)
@@ -277,6 +334,10 @@ class RespondStage(Stage):
                         break
                     finally:
                         streaming_response_event.reset(generation_token)
+                    if first and scope:
+                        first = False
+                        if await attention.restricted(scope):
+                            raise ActionDenied("Approval mode changed before sending.")
                     if chain.type not in {
                         "break",
                         "reasoning",

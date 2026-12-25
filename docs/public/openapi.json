@@ -1848,6 +1848,20 @@
         "x-astrbot-scope": "chat",
         "parameters": [
           {
+            "name": "permission_mode",
+            "in": "query",
+            "description": "Initial policy for a new webchat session. Restricted modes require a dashboard login.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ask",
+                "auto",
+                "full"
+              ],
+              "default": "full"
+            }
+          },
+          {
             "name": "platform_id",
             "in": "query",
             "schema": {

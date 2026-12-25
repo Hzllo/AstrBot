@@ -44,6 +44,10 @@ def chat(monkeypatch, tmp_path):
             yield ""
 
     service = object.__new__(chat_service.ChatService)
+    service.core_lifecycle = Mock()
+    service.core_lifecycle.star_context.attention.store.permission = AsyncMock(
+        return_value=("ask", 1)
+    )
     service.db = SimpleNamespace(
         get_attachment_by_id=AsyncMock(),
         get_platform_session_by_id=AsyncMock(
@@ -188,6 +192,8 @@ async def test_http_chat_and_followup_use_verified_jwt_only(chat):
         return_value=f"bot:{MessageType.FRIEND_MESSAGE.value}:owner"
     )
     await send("Bot session")
+    relay = next(run.relay_scope for run in service.chat_runs.values() if run.relay_umo)
+    assert relay.limit == "ask" and relay.owner == first.event.get_extra("feishu_turn").owner
     service.resolve_bot_session_umo = AsyncMock(return_value=None)
     await auth.logout()
     assert not first.event.get_extra("feishu_turn").current()
