@@ -6694,7 +6694,7 @@ components:
           - 6m
           - 1y
           title: Collection Range
-          default: 1y
+          default: 3m
       additionalProperties: false
       type: object
       required:

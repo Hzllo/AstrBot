@@ -112,12 +112,16 @@ class Main(star.Star):
         return await self._employee_tool(
             event,
             lambda connection: connection.worker.request(
-                "feishu.cli", {"argv": argv, **({"stdin": stdin} if stdin else {})}, timeout=180
+                "feishu.cli",
+                {"argv": argv, **({"stdin": stdin} if stdin else {})},
+                timeout=180,
             ),
             cli=True,
         )
 
-    async def _employee_tool(self, event: AstrMessageEvent, call, *, send=False, cli=False) -> str:
+    async def _employee_tool(
+        self, event: AstrMessageEvent, call, *, send=False, cli=False
+    ) -> str:
         from astrbot.core.pipeline.waking_check.stage import _ExternalAdminTurn
         from astrbot.core.platform.astr_message_event import _FeishuTurn
 

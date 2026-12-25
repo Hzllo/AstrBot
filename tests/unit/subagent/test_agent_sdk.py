@@ -622,9 +622,16 @@ async def test_native_sessions_persist_at_supported_execution_boundaries(sdk, de
             ] == [
                 "conversation.created",
                 "turn.started",
+                "plugin.haulbot_memory.denied",
                 "turn.finished",
             ]
-            assert next(event for event in events if event.type == "turn.started").event_id == "webchat-turn"
+            started = next(event for event in events if event.type == "turn.started")
+            assert started.event_id == "webchat-turn"
+            # This SDK fixture has no memory service. Only this turn is excluded.
+            denied = next(
+                event for event in events if event.type == "plugin.haulbot_memory.denied"
+            )
+            assert denied.payload == {"turn_id": started.event_id}
             assert events[-1].payload == {
                 "turn_id": "webchat-turn",
                 "status": "completed",
