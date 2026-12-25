@@ -15,7 +15,7 @@ from astrbot.core.pipeline.waking_check.stage import (
     [
         (False, "member"),
         (True, "admin"),
-        (None, "admin"),
+        (None, "member"),
     ],
 )
 async def test_waking_check_enforces_api_key_admin_authorization(
@@ -23,7 +23,7 @@ async def test_waking_check_enforces_api_key_admin_authorization(
     expected_role,
     monkeypatch,
 ):
-    """Only explicitly authorized API requests may assume a configured admin ID."""
+    """A listed WebChat username alone does not grant administrator access."""
     stage = WakingCheckStage()
     stage.ctx = SimpleNamespace(
         astrbot_config={
@@ -57,10 +57,6 @@ async def test_waking_check_enforces_api_key_admin_authorization(
         "get_handlers_by_event_type",
         lambda *_args, **_kwargs: [],
     )
-
-    async def return_handlers(_event, handlers):
-        return handlers
-
 
     await stage.process(event)
 

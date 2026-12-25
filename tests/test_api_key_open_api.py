@@ -206,6 +206,33 @@ async def test_open_send_message_with_api_key(
     assert send_data["status"] == "ok"
 
 
+@pytest.fixture
+def api_key_chat_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_chat_response(
+        _chat_service,
+        username: str,
+        post_data: dict,
+        *,
+        chatui_origin: bool,
+        feishu_turn=None,
+    ) -> dict:
+        assert chatui_origin is False
+        assert feishu_turn is None
+        return ok(
+            {
+                "session_id": post_data.get("session_id")
+                or post_data.get("conversation_id"),
+                "creator": username,
+                "allow_admin_role": post_data.get("_api_key_allow_admin_role"),
+            }
+        )
+
+    monkeypatch.setattr(
+        open_api_routes, "_build_streaming_chat_response", fake_chat_response
+    )
+
+
+@pytest.mark.usefixtures("api_key_chat_response")
 @pytest.mark.asyncio
 async def test_open_chat_send_auto_session_id_and_username(
     app: FastAPIAppAdapter,
@@ -221,34 +248,15 @@ async def test_open_chat_send_auto_session_id_and_username(
         name_prefix="chat-send-key",
     )
 
-    async def fake_chat_response(_chat_service, username: str, post_data: dict):
-        return ok(
-            {
-                "session_id": post_data.get("session_id"),
-                "creator": username,
-                "allow_admin_role": post_data.get("_api_key_allow_admin_role"),
-            }
-        )
-
-    monkeypatch = pytest.MonkeyPatch()
-    monkeypatch.setattr(
-        open_api_routes,
-        "_build_streaming_chat_response",
-        fake_chat_response,
+    send_res = await test_client.post(
+        "/api/v1/chat",
+        json={
+            "message": "hello",
+            "username": "alice_auto_session",
+            "enable_streaming": False,
+        },
+        headers={"X-API-Key": raw_key},
     )
-    try:
-        send_res = await test_client.post(
-            "/api/v1/chat",
-            json={
-                "message": "hello",
-                "username": "alice_auto_session",
-                "enable_streaming": False,
-            },
-            headers={"X-API-Key": raw_key},
-        )
-    finally:
-        monkeypatch.undo()
-
     assert send_res.status_code == 200
     send_data = await send_res.get_json()
     assert send_data["status"] == "ok"
@@ -312,12 +320,12 @@ async def test_open_chat_send_auto_session_id_and_username(
     )
 
 
+@pytest.mark.usefixtures("api_key_chat_response")
 @pytest.mark.asyncio
 async def test_chat_admin_subscope_allows_configured_admin_username(
     app: FastAPIAppAdapter,
     authenticated_header: dict,
     core_lifecycle_td: AstrBotCoreLifecycle,
-    monkeypatch: pytest.MonkeyPatch,
 ):
     """A chat-admin key may use an administrator ID from configuration."""
     test_client = app.test_client()
@@ -328,20 +336,6 @@ async def test_chat_admin_subscope_allows_configured_admin_username(
         name_prefix="chat-admin-key",
     )
 
-    async def fake_chat_response(_chat_service, username: str, post_data: dict):
-        return ok(
-            {
-                "session_id": post_data.get("session_id"),
-                "creator": username,
-                "allow_admin_role": post_data.get("_api_key_allow_admin_role"),
-            }
-        )
-
-    monkeypatch.setattr(
-        open_api_routes,
-        "_build_streaming_chat_response",
-        fake_chat_response,
-    )
     admin_username = str(core_lifecycle_td.astrbot_config["admins_id"][0])
 
     response = await test_client.post(
@@ -500,12 +494,12 @@ async def test_open_api_auth_validation_and_key_carriers(
         assert isinstance(data["data"]["bot_ids"], list)
 
 
+@pytest.mark.usefixtures("api_key_chat_response")
 @pytest.mark.asyncio
 async def test_open_chat_send_conversation_alias_and_blank_username(
     app: FastAPIAppAdapter,
     authenticated_header: dict,
     core_lifecycle_td: AstrBotCoreLifecycle,
-    monkeypatch: pytest.MonkeyPatch,
 ):
     test_client = app.test_client()
     raw_key, _ = await _create_api_key(
@@ -513,18 +507,6 @@ async def test_open_chat_send_conversation_alias_and_blank_username(
         authenticated_header,
         scopes=["chat"],
         name_prefix="chat-conversation-key",
-    )
-
-    async def fake_chat_response(_chat_service, _username: str, post_data: dict):
-        resolved_session_id = post_data.get("session_id") or post_data.get(
-            "conversation_id"
-        )
-        return ok({"session_id": resolved_session_id})
-
-    monkeypatch.setattr(
-        open_api_routes,
-        "_build_streaming_chat_response",
-        fake_chat_response,
     )
 
     conversation_id = f"open_api_conversation_{uuid.uuid4().hex[:10]}"
@@ -564,6 +546,7 @@ async def test_open_chat_send_conversation_alias_and_blank_username(
     assert blank_username_data["message"] == "username is empty"
 
 
+@pytest.mark.usefixtures("api_key_chat_response")
 @pytest.mark.asyncio
 async def test_open_chat_send_config_resolution(
     app: FastAPIAppAdapter,
@@ -605,20 +588,6 @@ async def test_open_chat_send_config_resolution(
         app._dashboard_server.core_lifecycle.umop_config_router,
         "delete_route",
         delete_route,
-    )
-
-    async def fake_chat_response(_chat_service, username: str, post_data: dict):
-        return ok(
-            {
-                "session_id": post_data.get("session_id"),
-                "creator": username,
-            }
-        )
-
-    monkeypatch.setattr(
-        open_api_routes,
-        "_build_streaming_chat_response",
-        fake_chat_response,
     )
 
     invalid_config_id_res = await test_client.post(

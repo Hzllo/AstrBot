@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from PIL import Image as PILImage
 
-from astrbot.core.agent.events import ExecutionMetrics, TextDelta
+from astrbot.core.agent.config import StoredAgentConfig
 from astrbot.core.agent.message import (
     ImageURLPart,
     Message,
@@ -24,7 +24,7 @@ from astrbot.core.agent.message import (
     load_messages,
 )
 from astrbot.core.agent.output import PlainOutput
-from astrbot.core.agent.tool import FunctionTool, ToolSet
+from astrbot.core.agent.tool import FunctionTool
 from astrbot.core.astr_agent_runtime import AstrAgentRuntime
 from astrbot.core.astr_agent_runtime import main_agent as main
 from astrbot.core.astr_agent_runtime import session as native_session
@@ -211,7 +211,7 @@ def harness(tmp_path, monkeypatch):
     )
     from astrbot.core.agent.runtime import TurnResult
 
-    async def run(runner, turn, max_steps):
+    async def run(runner, turn, max_steps, *, memory_writer=None) -> TurnResult:
         captured.append(runner)
         # This harness bypasses step() to inspect prepared input before execution.
         runner._message_parts = []
@@ -497,24 +497,23 @@ async def test_subagent_config_does_not_remove_main_tools(harness):
         False
     )
     stage = None
-    previous_router = None
+    runtime = harness.ctx.agent_runtimes["astrbot"]
+    runtime.subagents.runtimes = {"astrbot"}
+    runtime.agent_configs.get = AsyncMock(
+        side_effect=lambda config_id: StoredAgentConfig(
+            config_id=config_id, name=config_id, runtime="astrbot"
+        )
+    )
 
-    for enabled, dedupe, assigned, router in [
-        (False, True, "tool_a", "Router initial"),
-        (True, True, "tool_a", "Router enabled"),
-        (True, True, "tool_b", "Router reassigned"),
-        (True, False, "tool_b", "Router shared"),
-        (False, False, "tool_b", "Router disabled"),
+    for enabled, worker in [
+        (False, "worker_a"),
+        (True, "worker_a"),
+        (True, "worker_b"),
+        (False, "worker_b"),
     ]:
-        config = {
-            "main_enable": enabled,
-            "remove_main_duplicate_tools": dedupe,
-            "router_system_prompt": router,
-            "agents": [{"name": "worker", "tools": [assigned]}],
-        }
         harness.config["agent"]["config"]["subagents"] = {
             "enabled": enabled,
-            "config_ids": [],
+            "config_ids": [worker],
         }
         event = make_event()
         event.platform_meta.support_proactive_message = False
@@ -524,10 +523,8 @@ async def test_subagent_config_does_not_remove_main_tools(harness):
             SUBAGENT_TOOL_NAMES if enabled else set()
         )
         assert ("<agent_configs>" in req.system_prompt) == enabled
-        assert router not in req.system_prompt
-        if previous_router:
-            assert previous_router not in req.system_prompt
-        previous_router = router
+        for name in ("worker_a", "worker_b"):
+            assert (name in req.system_prompt) == (enabled and name == worker)
 
 
 @pytest.mark.asyncio
@@ -1289,9 +1286,13 @@ async def test_quoted_voice_transcription_stays_in_the_reply(harness, tmp_path):
         wav.writeframes(b"\x00\x00" * 160)
     harness.config["provider_stt_settings"]["enable"] = True
     harness.context.get_using_stt_provider_async = AsyncMock(
-        return_value=SimpleNamespace(get_text=AsyncMock(return_value="Tomorrow at ten."))
+        return_value=SimpleNamespace(
+            get_text=AsyncMock(return_value="Tomorrow at ten.")
+        )
     )
-    reply = Reply(id="quoted", sender_nickname="Alice", chain=[Record(file=str(audio_path))])
+    reply = Reply(
+        id="quoted", sender_nickname="Alice", chain=[Record(file=str(audio_path))]
+    )
     event = make_event([reply, Plain("Can you explain?")], text="Can you explain?")
 
     await process_event(harness, event, preprocess_first=True)

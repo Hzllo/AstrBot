@@ -11,8 +11,9 @@ import aiohttp
 import pytest
 import pytest_asyncio
 
+# Keep the same module instance across Core plugin reloads during the suite.
+from astrbot.builtin_stars.haulbot_workbench import runner
 from astrbot.builtin_stars.haulbot_workbench.main import LOCAL_ONLY, Main
-from astrbot.builtin_stars.haulbot_workbench.runner import AppRunner
 from astrbot.builtin_stars.haulbot_workbench.store import (
     AppError,
     AppStore,
@@ -79,7 +80,7 @@ async def plugin(tmp_path):
         get_llm_tool_manager=lambda: tools,
     )
     main.store = AppStore(tmp_path / "apps")
-    main.runner = AppRunner(main.store, tools)
+    main.runner = runner.AppRunner(main.store, tools)
     main.tools, main.jobs = tools, jobs
     yield main
     await main.runner.close()
@@ -302,10 +303,9 @@ async def test_write_tools_must_be_confirmed_as_writes(plugin):
             schedule=None,
         )
     )["app_id"]
-    from astrbot.builtin_stars.haulbot_workbench.runner import call_tool
 
     with pytest.raises(AppError, match="写操作"):
-        await call_tool(
+        await runner.call_tool(
             plugin.tools,
             plugin.store.get(app_id),
             "feishu_send_message",
@@ -402,8 +402,6 @@ async def test_scripts_get_only_runtime_environment(plugin, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_script_output_is_capped_while_reading(plugin, monkeypatch):
-    from astrbot.builtin_stars.haulbot_workbench import runner
-
     monkeypatch.setattr(runner, "MAX_OUTPUT", 10)
     app_id = json.loads(
         await save(
@@ -1304,9 +1302,6 @@ async def test_flow_concurrent_save_cannot_replace_verified_entry_or_dependency(
     monkeypatch,
     phase,
 ):
-
-    from astrbot.builtin_stars.haulbot_workbench import runner
-
     flow = await flow_setup(plugin)
     original_app = plugin.store.get(flow.c)
     sources = {

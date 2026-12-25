@@ -1,4 +1,5 @@
 import hashlib
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,7 +12,9 @@ from fastapi.responses import JSONResponse
 from astrbot.core.memory.manager import MemoryOperationError
 from astrbot.dashboard.api.memory import get_service, memory_session, router
 from astrbot.dashboard.responses import ApiError
+from astrbot.dashboard.services.auth_service import AuthService
 from astrbot.dashboard.services.memory_service import MemoryService
+from astrbot.dashboard.services.tms_session import TmsSession
 from astrbot.dashboard.services.tools_service import ToolsService, ToolsServiceError
 
 ROOT = "viking://user/tms-7"
@@ -115,9 +118,8 @@ async def test_personal_memory_routes_require_the_jwt_accounts_memory_identity(
     call = AsyncMock(return_value={})
     setattr(service, operation, call)
     service.status = AsyncMock(return_value={"state": "ready"})
-    app.state.services = SimpleNamespace(
-        auth=SimpleNamespace(config={"dashboard": {"local_login_enable": True}})
-    )
+    auth = AuthService(None, {"dashboard": {"local_login_enable": True}})
+    app.state.services = SimpleNamespace(auth=auth)
     app.dependency_overrides[get_service] = lambda: service
 
     @app.exception_handler(ApiError)
@@ -129,7 +131,10 @@ async def test_personal_memory_routes_require_the_jwt_accounts_memory_identity(
     app.include_router(router, prefix="/api/v1")
     claims = {"username": "owner", "auth_source": "password"}
     if tms_user_id is not None:
-        claims.update(auth_source="tms", tms_user_id=tms_user_id)
+        auth._session = TmsSession(
+            "current", {"userId": tms_user_id}, "", "", int(time.time()) + 300
+        )
+        claims.update(auth_source="tms", tms_user_id=tms_user_id, sid=auth._session.sid)
     token = jwt.encode(claims, app.state.jwt_secret, algorithm="HS256")
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
@@ -150,6 +155,21 @@ async def test_personal_memory_routes_require_the_jwt_accounts_memory_identity(
         else:
             assert response.status_code == 200
             call.assert_awaited_once()
+        if tms_user_id == "7":
+            # The JWT remains signed while its server-side session changes or expires.
+            call.reset_mock()
+            auth._session.sid = "replacement"
+            response = await client.request(
+                method, "/api/v1/memory" + path, **parameters
+            )
+            assert response.status_code == 401
+            auth._session.sid = claims["sid"]
+            auth._session.expires = int(time.time()) - 1
+            response = await client.request(
+                method, "/api/v1/memory" + path, **parameters
+            )
+            assert response.status_code == 401
+            call.assert_not_awaited()
     api.assert_not_awaited()
 
 
