@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>鲲运</title>
+  <link rel="stylesheet" href="./settings.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1 data-text="heading"></h1>
+      <span id="status" role="status"></span>
+    </header>
+    <p data-text="intro"></p>
+    <section id="binding" hidden>
+      <strong id="mask"></strong>
+      <div class="actions">
+        <button type="button" id="replace" data-text="replace"></button>
+        <button type="button" id="clear" class="danger" data-text="clear"></button>
+      </div>
+    </section>
+    <form id="form" autocomplete="off" hidden>
+      <p id="warning" data-text="warning" hidden></p>
+      <label for="account" data-text="account"></label>
+      <input id="account" required maxlength="128" autocapitalize="none" autocomplete="off" spellcheck="false">
+      <label for="password" data-text="password"></label>
+      <input id="password" type="password" required maxlength="512" autocomplete="off">
+      <p class="hint" data-text="private"></p>
+      <div class="actions">
+        <button type="submit" id="save" class="primary" data-text="save"></button>
+        <button type="button" id="cancel" data-text="cancel"></button>
+      </div>
+    </form>
+    <section id="confirmation" hidden>
+      <p data-text="question"></p>
+      <div class="actions">
+        <button type="button" id="remove" class="danger" data-text="remove"></button>
+        <button type="button" id="back" data-text="cancel"></button>
+      </div>
+    </section>
+    <p id="message" role="alert"></p>
+    <button id="retry" type="button" data-text="retry" hidden></button>
+  </main>
+  <script type="module" src="./settings.js"></script>
+</body>
+</html>

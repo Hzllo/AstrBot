@@ -1,0 +1,32 @@
+* { box-sizing: border-box; }
+[hidden], #message:empty { display: none; }
+body {
+  margin: 0;
+  color: var(--astrbot-color-text, CanvasText);
+  background: transparent;
+  font: 15px/1.6 system-ui, sans-serif;
+  --accent: color-mix(in srgb, var(--astrbot-color-primary, #1767b3) 68%, #00234a);
+  --outline: var(--astrbot-color-border, color-mix(in srgb, currentColor 22%, transparent));
+  --error: color-mix(in srgb, var(--astrbot-color-error, #bf3a32) 70%, #660810);
+}
+main { max-width: 600px; margin: 0 auto; padding: clamp(18px, 5vw, 38px); }
+header, .actions, #binding:not([hidden]) { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+header, #binding { justify-content: space-between; }
+h1 { font-size: 22px; line-height: 1.35; margin: 0; }
+p { margin: 12px 0 22px; text-wrap: pretty; }
+#status { font-size: 13px; border-radius: 12px; padding: 2px 10px; background: color-mix(in srgb, currentColor 7%, transparent); }
+#status[data-ready="true"] { color: var(--astrbot-color-success, #187951); background: color-mix(in srgb, currentColor 10%, transparent); }
+section { border: 1px solid var(--outline); border-radius: 15px; padding: 16px; }
+label { font-weight: 600; display: block; margin: 16px 0 6px; }
+button, input { border: 1px solid var(--outline); border-radius: 10px; padding: 10px 14px; color: inherit; background: transparent; font: inherit; }
+input { width: 100%; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button { line-height: 1.45; cursor: pointer; font-weight: 550; }
+button:hover:enabled { background: color-mix(in srgb, currentColor 7%, transparent); }
+button:disabled { opacity: .55; cursor: default; }
+.primary, .primary:hover:enabled { color: var(--astrbot-color-on-primary, white); border-color: var(--accent); background: var(--accent); }
+.danger, #message[data-error="true"], #warning { color: var(--error); }
+.hint { font-size: 13px; color: color-mix(in srgb, currentColor 78%, transparent); }
+#message { margin-bottom: 10px; }
+html[data-theme="dark"] body { --error: #ff928e; }
+html[data-theme="dark"] #status[data-ready="true"] { color: #71dbb0; }

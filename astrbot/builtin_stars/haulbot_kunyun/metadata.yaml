@@ -1,0 +1,12 @@
+name: haulbot_kunyun
+display_name: 鲲运
+desc: 使用配置的鲲运账号查询海外操作、车辆派送和尾程仓管。仅查询。
+author: HAULGO LOGISTICS
+version: "1.0.0"
+astrbot_version: ">=4.30.4"
+category: utility
+views:
+  - name: settings
+    title: 账号配置
+    description: 验证、更换或清除鲲运账号
+    target: plugin_page
