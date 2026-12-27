@@ -1,0 +1,20 @@
+{
+  "kunyun_account": {
+    "type": "string",
+    "description": "鲲运账号",
+    "hint": "获准查询的会话共用此账号。清空两项并保存即可停止查询。",
+    "default": ""
+  },
+  "kunyun_password": {
+    "type": "string",
+    "description": "鲲运密码",
+    "hint": "密码保存在系统凭据库中，不会回显。更换时请填写完整账号和密码。",
+    "default": "",
+    "secret": true
+  },
+  "kunyun_ref": {
+    "type": "string",
+    "default": "",
+    "invisible": true
+  }
+}

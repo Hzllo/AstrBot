@@ -1,41 +1,19 @@
 {
   "metadata": {
-    "display_name": "Kunyun",
-    "desc": "Read overseas operations, dispatch and warehouse data with the configured Kunyun account."
+    "display_name": "External System Connector",
+    "desc": "Query Kunyun overseas operations, vehicle dispatch and warehouse data. Read only."
   },
-  "views": {
-    "settings": {
-      "title": "Account settings",
-      "heading": "Kunyun account",
-      "intro": "Read overseas operations, dispatch and warehouse data with the configured Kunyun account.",
-      "empty": "Not configured",
-      "ready": "Read only",
-      "blocked": "Verification required",
-      "loading": "Loading",
-      "pending": "Removal pending",
-      "account": "Kunyun account",
-      "password": "Password",
-      "private": "Credentials stay in the system vault. All sessions allowed to use this tool share the account. Members have access by default. Review tool permissions and persona settings before saving.",
-      "save": "Save and verify",
-      "replace": "Change account",
-      "clear": "Clear account",
-      "warning": "Changing accounts revokes the existing connection first. If verification fails, enter the credentials again.",
-      "question": "Clearing the account stops queries and removes saved credentials from this device.",
-      "remove": "Confirm removal",
-      "cancel": "Cancel",
-      "retry": "Retry",
-      "checking": "Verifying…",
-      "saved": "Connected. Kunyun queries are available.",
-      "cleared": "Account cleared. Queries are off.",
-      "stale": "Your sign-in or settings changed. Reopen settings.",
-      "invalid_input": "Enter the account and password.",
-      "credentials": "Check your account and password.",
-      "challenge": "Complete the additional verification in Kunyun.",
-      "vault": "Check access to your system credential vault and try again.",
-      "no_menu": "This account has no supported menu access.",
-      "unavailable": "Service unavailable. Try again later.",
-      "origin": "The Kunyun service address changed. Connection stopped.",
-      "description": "Verify, change or clear the Kunyun account."
+  "config": {
+    "haulbot_kunyun": {
+      "description": "External System Connector"
+    },
+    "kunyun_account": {
+      "description": "Kunyun account",
+      "hint": "Authorized sessions share this account. Clear both fields and save to stop queries."
+    },
+    "kunyun_password": {
+      "description": "Kunyun password",
+      "hint": "Stored in the system credential vault and never shown again. Enter both credentials to replace them."
     }
   }
 }

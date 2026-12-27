@@ -5,12 +5,13 @@ import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 import yaml
 
+from astrbot.api import AstrBotConfig
 from astrbot.builtin_stars.haulbot_kunyun import accounts, client, main
 from astrbot.builtin_stars.haulbot_kunyun.catalog import (
     PAGES,
@@ -32,14 +33,13 @@ def event():
 
 
 @pytest.fixture
-def env(monkeypatch):
+def env(monkeypatch, tmp_path):
     grants = {}
-    storage = {}
     seen = []
     calls = []
     fixture = SimpleNamespace(
         calls=calls,
-        store=storage,
+        path=tmp_path / "plugin.json",
         vault=grants,
         api=client.API,
         menus=set(PAGES),
@@ -117,29 +117,26 @@ def env(monkeypatch):
     monkeypatch.setattr(accounts, "_vault", keychain)
     monkeypatch.setattr(accounts, "http_client", factory)
     fixture.seen = seen
-    fixture.plugin = main.Main(SimpleNamespace(register_web_api=Mock()))
-    fixture.plugin.get_kv_data = AsyncMock(side_effect=storage.get)
-    fixture.plugin.put_kv_data = AsyncMock(side_effect=storage.__setitem__)
-    fixture.plugin.delete_kv_data = AsyncMock(side_effect=storage.pop)
     return fixture
 
 
 async def start(env):
-    await env.plugin.initialize()
-    return await env.plugin.accounts.status()
-
-
-async def configure(env):
-    manager = env.plugin.accounts
-    status = await manager.status()
-    return await manager.configure(
-        {
-            "revision": status["revision"],
-            "account": "sample",
-            "password": "fixture-only",
-        },
-        clear=False,
+    config = AstrBotConfig(
+        str(env.path), schema=json.loads((ROOT / "_conf_schema.json").read_text())
     )
+    env.meta = SimpleNamespace(config=config)
+    context = SimpleNamespace(get_registered_star={accounts.PLUGIN: env.meta}.get)
+    env.plugin = main.Main(context, config)
+    await env.plugin.initialize()
+    return env.meta.config
+
+
+async def configure(env, account="sample", password="fixture-only"):
+    env.meta.config.save_config(
+        {**env.meta.config, "kunyun_account": account, "kunyun_password": password}
+    )
+    await env.plugin.terminate()
+    return await start(env)
 
 
 async def tool(env, action, filters=None, **kw):
@@ -147,61 +144,73 @@ async def tool(env, action, filters=None, **kw):
 
 
 @pytest.mark.asyncio
-async def test_default_no_requests_and_only_three_settings_routes(env):
-    status = await start(env)
+async def test_standard_plugin_config_no_page_or_unconfigured_requests(env):
+    config = await start(env)
     meta = yaml.safe_load((ROOT / "metadata.yaml").read_text())
-    assert meta["name"] == "haulbot_kunyun"
-    assert not status["account"]
-    routes = env.plugin.context.register_web_api.call_args_list
-    assert {call.args[0].split("/")[-1] for call in routes} == {
-        "configure",
-        "clear",
-        "status",
-    }
+    assert meta["name"] == "haulbot_kunyun" and meta["display_name"] == "外部系统连接器"
+    assert not meta.get("views") and not (ROOT / "views").exists()
+    assert not config["kunyun_account"] and not config["kunyun_password"]
+    assert config.schema["kunyun_password"]["secret"]
     for action in ("O08", "O11", "catalog"):
-        assert "账号配置" in (await tool(env, action))["error"]
-    for key in ("account", "password"):
-        body = {
-            "account": "user",
-            "password": "mock",
-            "revision": status["revision"],
-            key: "",
-        }
-        with pytest.raises(QueryError):
-            await env.plugin.accounts.configure(body, clear=False)
+        assert "外部系统连接器 → 插件配置" in (await tool(env, action))["error"]
+    for form in (
+        {"kunyun_account": "user", "kunyun_password": ""},
+        {"kunyun_account": "", "kunyun_password": "mock"},
+        {"kunyun_account": "user", "kunyun_password": "mock", "unrelated": "x"},
+        {"kunyun_account": "user", "kunyun_password": "mock", "kunyun_ref": "bad"},
+    ):
+        with pytest.raises(ValueError):
+            config.save_config(form)
     for action in ("write", "W05.create", "update", "https://example.invalid"):
         assert "仅开放" in (await tool(env, action))["error"]
-    assert not env.calls and not env.store and not env.vault
+    assert not env.calls and not env.vault
 
 
 @pytest.mark.asyncio
-async def test_save_use_revoke_and_restart(env):
-    await start(env)
-    status = await configure(env)
-    assert status["account"] == "s***le"
-    assert "fixture-only" not in str(env.store) and "sample" not in str(env.store)
+async def test_save_use_revoke_and_restart(env, monkeypatch):
+    original = await start(env)
+    snapshots = []
+    write = AstrBotConfig._write_config_snapshot
+
+    def capture(self, snapshot, revision, indent):
+        snapshots.append(snapshot)
+        return write(self, snapshot, revision, indent)
+
+    monkeypatch.setattr(AstrBotConfig, "_write_config_snapshot", capture)
+    empty = dict(original)
+    config = await configure(env)
+    assert config["kunyun_account"] == "s***le"
+    assert config["kunyun_password"] == ""
+    assert not env.calls and len(env.vault) == 1
+    config.save_config(dict(config))
+    assert len(env.vault) == 1
+    with pytest.raises(ValueError, match="配置已变化"):
+        config.save_config(empty)
+    assert (await tool(env, "warehouses"))["warehouses"] == {"8": "North"}
     assert [p for _, p in env.calls] == [
         "/config.json",
         LOGIN,
         client.MENU,
         client.WAREHOUSES,
     ]
-    assert (await tool(env, "warehouses"))["warehouses"] == {"8": "North"}
     await env.plugin.terminate()
     await start(env)
     assert len(env.calls) == 4
     assert not (await tool(env, "O11"))["rows"]
     assert env.calls.count(("POST", LOGIN)) == 2
-    with pytest.raises(QueryError):
-        await env.plugin.accounts.configure(
-            {"revision": status["revision"]}, clear=True
-        )
-    current = await env.plugin.accounts.status()
-    await env.plugin.accounts.configure({"revision": current["revision"]}, clear=True)
-    assert not env.vault and not env.store
+    old_ref = dict(env.meta.config)
+    changed = await configure(env, "second", "replacement")
+    assert len(env.vault) == 1 and changed["kunyun_account"] == "s***nd"
+    with pytest.raises(ValueError, match="配置已变化"):
+        changed.save_config(old_ref)
+    cleared = await configure(env, "", "")
+    assert not env.vault and cleared == empty
     before = len(env.calls)
-    assert "账号配置" in (await tool(env, "W15"))["error"]
+    assert "插件配置" in (await tool(env, "W15"))["error"]
     assert len(env.calls) == before
+    assert snapshots
+    for secret in ("fixture-only", "sample", "second", "replacement"):
+        assert secret not in str(snapshots) and secret not in env.path.read_text()
 
 
 @pytest.mark.asyncio
@@ -227,43 +236,57 @@ async def test_unauthorized_menu_and_warehouse_are_closed(env):
 
 
 @pytest.mark.asyncio
-async def test_invalid_origin_and_wrong_password_revoke_old_binding(env):
+async def test_invalid_origin_and_wrong_password_fail_closed_on_first_use(env):
     await start(env)
+    await configure(env)
     env.api = "https://api.kunyun.link-trans.com.other.invalid"
-    with pytest.raises(QueryError, match="地址"):
-        await configure(env)
+    assert "地址" in (await tool(env, "catalog"))["error"]
     assert env.calls == [("GET", "/config.json")]
     env.api = client.API
-    await configure(env)
     env.deny_login = True
-    with pytest.raises(QueryError, match="登录失败"):
-        await configure(env)
-    assert not env.vault and not env.store
-    assert "账号配置" in (await tool(env, "O11"))["error"]
+    assert "登录失败" in (await tool(env, "catalog"))["error"]
+    assert "插件配置" in (await tool(env, "catalog"))["error"]
+    assert env.calls.count(("POST", LOGIN)) == 1
+    assert not env.seen
+    env.deny_login = False
+    await configure(env, "new_account", "changed")
+    assert "O11" in await tool(env, "catalog")
 
 
 @pytest.mark.asyncio
 async def test_vault_delete_failure_cannot_reanimate_binding(env):
     await start(env)
-    status = await configure(env)
+    await configure(env)
     env.locked = True
-    with pytest.raises(QueryError):
-        await env.plugin.accounts.configure(
-            {"revision": status["revision"]}, clear=True
-        )
+    with pytest.raises(ValueError, match="locked"):
+        await configure(env, "", "")
     await env.plugin.terminate()
     env.locked = False
-    current = await start(env)
-    assert current["removePending"]
-    assert "账号配置" in (await tool(env, "O11"))["error"]
-    await env.plugin.accounts.configure({"revision": current["revision"]}, clear=True)
-    assert not env.vault and not env.store
+    await start(env)
+    assert "插件配置" in (await tool(env, "O11"))["error"]
+    assert not env.calls
+    await configure(env, "", "")
+    assert not env.vault
+
+
+@pytest.mark.asyncio
+async def test_locked_vault_does_not_store_credentials_or_enable_query(env):
+    await start(env)
+    env.locked = True
+    with pytest.raises(ValueError, match="locked"):
+        await configure(env)
+    assert "fixture-only" not in env.path.read_text()
+    assert "sample" not in env.path.read_text()
+    await env.plugin.terminate()
+    await start(env)
+    assert "插件配置" in (await tool(env, "O11"))["error"]
+    assert not env.calls and not env.vault
 
 
 @pytest.mark.asyncio
 async def test_inflight_revoke_discards_late_results(env):
     await start(env)
-    status = await configure(env)
+    await configure(env)
     entered = asyncio.Event()
 
     async def late(*_):
@@ -276,7 +299,7 @@ async def test_inflight_revoke_discards_late_results(env):
     env.execute = late
     reading = asyncio.create_task(tool(env, "O11"))
     await asyncio.wait_for(entered.wait(), 3)
-    await env.plugin.accounts.configure({"revision": status["revision"]}, clear=True)
+    await configure(env, "", "")
     result = await reading
     assert "error" in result and "STALE" not in str(result)
 
@@ -608,12 +631,12 @@ async def test_reauthentication_once_and_no_repeated_bad_password(env):
     a, b = await asyncio.gather(tool(env, "O11"), tool(env, "O11"))
     assert a["rows"] == b["rows"] == []
     assert env.calls.count(("POST", LOGIN)) == 2
-    env.plugin.accounts.binding.session.expires = 0
+    env.plugin.accounts.session.expires = 0
     env.deny_login = True
     for _ in range(3):
         assert "error" in await tool(env, "O11")
     assert env.calls.count(("POST", LOGIN)) == 3
-    assert (await env.plugin.accounts.status())["blocked"] == "credentials"
+    assert env.plugin.accounts.session.blocked == "credentials"
 
 
 @pytest.mark.asyncio
@@ -881,18 +904,16 @@ async def test_tracking_expansion_uses_screen_parameters_and_parent(env):
 
 
 @pytest.mark.asyncio
-async def test_invalid_binding_never_uses_the_vault_or_network(env):
-    await env.plugin.initialize()
-    for value in [
-        {"ref": "bad", "mask": "K***"},
-        {"ref": "a" * 32, "mask": "not-masked"},
-        {"ref": "b" * 32, "removePending": False},
-        None,
-    ]:
-        env.store[accounts.KEY] = value
-        with pytest.raises(QueryError, match="配置不可用"):
-            await env.plugin.accounts.status()
+async def test_invalid_binding_never_uses_the_vault_or_network(env, monkeypatch):
+    def unexpected(*args):
+        pytest.fail("Invalid binding reached the vault")
+
+    monkeypatch.setattr(accounts, "_vault", unexpected)
+    for ref, mask in (("bad", "K***"), ("a" * 32, "not-masked"), (None, "K***")):
+        env.path.write_text(json.dumps({"kunyun_ref": ref, "kunyun_account": mask}))
+        await start(env)
         assert "配置不可用" in (await tool(env, "catalog"))["error"]
+        await env.plugin.terminate()
     assert not env.calls
 
 

@@ -275,7 +275,10 @@ class Client:
             self.check()
             session = self.session
             if session.blocked:
-                raise QueryError(session.blocked, "鲲运需要重新验证，请打开账号配置。")
+                raise QueryError(
+                    session.blocked,
+                    "请在「外部系统连接器」的「插件配置」中重新填写鲲运账号和密码。",
+                )
             if (
                 session.token
                 and session.generation != rejected

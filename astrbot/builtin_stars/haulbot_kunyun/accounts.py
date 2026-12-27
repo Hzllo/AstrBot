@@ -7,13 +7,12 @@ import sys
 from collections.abc import Awaitable, Callable
 from uuid import uuid4
 
-from astrbot.core.utils.plugin_kv_store import PluginKVStoreMixin
+from astrbot.api import AstrBotConfig
 
 from .catalog import QueryError, invalid
 from .client import Client, Session, http_client
 
 PLUGIN = "haulbot_kunyun"
-KEY = "binding"
 
 
 def _vault(service: str, operation: str, secret: str = "") -> str | None:
@@ -63,167 +62,129 @@ def _mask(name: str) -> str:
 
 
 def stale() -> QueryError:
-    return QueryError("stale", "账号配置已变化，请重新打开鲲运设置。")
+    return QueryError(
+        "stale", "配置已变化，请重新打开「外部系统连接器」的「插件配置」。"
+    )
 
 
-class Binding:
-    def __init__(self, saved: dict) -> None:
-        self.saved = saved
-        self.revision = uuid4().hex
-        self.session = Session()
-        self.revoked = False
-        self.jobs: set[asyncio.Task] = set()
+class ConnectorConfig(AstrBotConfig):
+    """Keep the native plugin form and store only a mask and a vault reference."""
 
-    @property
-    def service(self) -> str:
-        return "HaulBot/Kunyun/" + self.saved["ref"]
-
-    def check(self) -> None:
-        if self.revoked:
-            raise stale()
-
-    def status(self) -> dict:
-        self.check()
-        return {
-            "revision": self.revision,
-            "account": self.saved.get("mask", ""),
-            "removePending": bool(self.saved.get("removePending")),
-            "blocked": self.session.blocked,
-        }
-
-    async def credentials(self) -> tuple[str, str]:
-        self.check()
-        secret = await asyncio.to_thread(_vault, self.service, "load")
-        self.check()
+    def save_config(
+        self, replace_config: dict | None = None, *, indent: int = 2
+    ) -> None:
+        if replace_config is None:
+            super().save_config(indent=indent)
+            return
         try:
-            account = json.loads(secret) if secret else {}
-            return _credentials(account["account"], account["password"])
-        except (ValueError, KeyError, TypeError, QueryError):
-            raise QueryError("vault", "请在本机重新配置鲲运账号。") from None
+            self._save_credentials(replace_config)
+        except QueryError as exc:
+            raise ValueError(str(exc)) from None
 
-    def revoke(self) -> None:
-        self.revoked = True
-        self.session.reset()
-        for job in self.jobs:
-            job.cancel()
+    def _save_credentials(self, form: dict) -> None:
+        if (
+            set(form) - self.keys()
+            or not {"kunyun_account", "kunyun_password"} <= form.keys()
+        ):
+            raise invalid("请同时填写鲲运账号和密码。")
+        ref = self["kunyun_ref"]
+        if form.get("kunyun_ref", "") != ref:
+            raise stale()
+        account, password = form["kunyun_account"], form["kunyun_password"]
+        if account and account == self["kunyun_account"]:
+            if password:
+                raise invalid("更换凭据时，请填写完整的鲲运账号和密码。")
+            return
+        credentials = (
+            None if account == password == "" else _credentials(account, password)
+        )
+        if ref:
+            if not isinstance(ref, str) or not re.fullmatch("[0-9a-f]{32}", ref):
+                raise invalid("鲲运配置不可用。")
+            # A locked vault must never reactivate a revoked account on restart.
+            super().save_config({"kunyun_account": "", "kunyun_password": ""})
+            _vault("HaulBot/Kunyun/" + ref, "delete")
+        if credentials is None:
+            super().save_config({"kunyun_ref": ""})
+            return
+        username, password = credentials
+        ref = uuid4().hex
+        super().save_config({"kunyun_ref": ref})
+        secret = json.dumps(
+            {"account": username, "password": password}, ensure_ascii=False
+        )
+        _vault("HaulBot/Kunyun/" + ref, "save", secret)
+        super().save_config({"kunyun_account": _mask(username)})
 
 
 class Accounts:
-    """Only a non-secret reference and an account mask go into preferences."""
+    """One session per plugin load. The first read authenticates the saved account."""
 
-    def __init__(self, store: PluginKVStoreMixin) -> None:
-        self.store = store
-        self.lock = asyncio.Lock()
-        self.binding: Binding | None = None
+    def __init__(self, config: ConnectorConfig) -> None:
+        self.config = config
+        self.ref = config["kunyun_ref"]
+        self.session = Session()
         self.closed = False
+        self.jobs: set[asyncio.Task] = set()
 
-    async def _get(self) -> Binding:
-        if self.closed:
+    def check(self) -> None:
+        if self.closed or self.ref != self.config["kunyun_ref"]:
             raise stale()
-        if not self.binding or self.binding.revoked:
-            saved = await self.store.get_kv_data(KEY, {})
-            if not isinstance(saved, dict):
-                raise QueryError("vault", "鲲运配置不可用。")
-            if saved:
-                ref, mask = saved.get("ref"), saved.get("mask")
-                pending = (
-                    set(saved) == {"ref", "removePending"}
-                    and saved["removePending"] is True
-                )
-                bound = (
-                    set(saved) == {"ref", "mask"}
-                    and isinstance(mask, str)
-                    and re.fullmatch(r".\*{3}(?:..)?", mask)
-                )
-                if not (
-                    isinstance(ref, str)
-                    and re.fullmatch("[0-9a-f]{32}", ref)
-                    and (pending or bound)
-                ):
-                    raise QueryError("vault", "鲲运配置不可用。")
-            self.binding = Binding(saved)
-        return self.binding
-
-    async def status(self) -> dict:
-        async with self.lock:
-            return (await self._get()).status()
-
-    async def _erase(self, binding: Binding) -> None:
-        """Revoke persistently before touching the keychain, even if it is locked."""
-        binding.revoke()
-        if not binding.saved:
-            return
-        await self.store.put_kv_data(
-            KEY,
-            {"ref": binding.saved["ref"], "removePending": True},
-        )
-        await asyncio.to_thread(_vault, binding.service, "delete")
-        await self.store.delete_kv_data(KEY)
-
-    async def configure(self, body: dict, *, clear: bool) -> dict:
-        if set(body) != (
-            {"revision"} if clear else {"revision", "account", "password"}
-        ):
-            raise invalid()
-        credentials = None if clear else _credentials(body["account"], body["password"])
-        async with self.lock:
-            old = await self._get()
-            if body["revision"] != old.revision:
-                raise stale()
-            await self._erase(old)
-            if credentials is None:
-                return (await self._get()).status()
-            username, password = credentials
-            ref = uuid4().hex
-            new = Binding({"ref": ref, "mask": _mask(username)})
-            async with http_client() as http:
-                await new.session.login(http, new.check, username, password)
-            new.check()
-            # A crash during save must not leave a usable half-written binding.
-            await self.store.put_kv_data(KEY, {"ref": ref, "removePending": True})
-            secret = json.dumps(
-                {"account": username, "password": password}, ensure_ascii=False
+        mask = self.config["kunyun_account"]
+        if not mask:
+            raise QueryError(
+                "unconfigured",
+                "请在「技能中心 → 插件 → 外部系统连接器 → 插件配置」中填写鲲运账号和密码，请勿在聊天中发送凭据。",
             )
-            await asyncio.to_thread(_vault, new.service, "save", secret)
-            new.check()
-            await self.store.put_kv_data(KEY, new.saved)
-            self.binding = new
-            return new.status()
+        if not (
+            isinstance(self.ref, str)
+            and re.fullmatch("[0-9a-f]{32}", self.ref)
+            and isinstance(mask, str)
+            and re.fullmatch(r".\*{3}(?:..)?", mask)
+        ):
+            raise QueryError("vault", "鲲运配置不可用。")
+
+    async def credentials(self) -> tuple[str, str]:
+        self.check()
+        secret = await asyncio.to_thread(_vault, "HaulBot/Kunyun/" + self.ref, "load")
+        self.check()
+        try:
+            account = json.loads(secret) if secret else {}
+            credentials = _credentials(account["account"], account["password"])
+            if _mask(credentials[0]) != self.config["kunyun_account"]:
+                raise ValueError
+            return credentials
+        except (ValueError, KeyError, TypeError, QueryError):
+            raise QueryError(
+                "vault",
+                "请在「外部系统连接器」的「插件配置」中重新填写鲲运账号和密码。",
+            ) from None
 
     async def run(self, query: Callable[[Client], Awaitable[dict]]) -> dict:
-        async with self.lock:
-            binding = await self._get()
-            if not binding.saved or binding.saved.get("removePending"):
-                raise QueryError(
-                    "unconfigured",
-                    "请在 HaulBot 的「鲲运 → 账号配置」中完成验证，请勿在聊天中发送凭据。",
-                )
+        self.check()
 
         async def execute() -> dict:
             async with http_client() as http:
-                client = Client(
-                    binding.session, http, binding.credentials, binding.check
-                )
+                client = Client(self.session, http, self.credentials, self.check)
                 await client.authenticate()
                 return await query(client)
 
         task = asyncio.create_task(execute(), name="kunyun:read")
-        binding.jobs.add(task)
+        self.jobs.add(task)
         try:
             result = await task
-            binding.check()
+            self.check()
             return result
         except asyncio.CancelledError:
-            if binding.revoked:
+            if self.closed:
                 raise stale() from None
             raise
         finally:
-            binding.jobs.discard(task)
+            self.jobs.discard(task)
 
     async def close(self) -> None:
-        async with self.lock:
-            self.closed = True
-            if self.binding:
-                self.binding.revoke()
-                await asyncio.gather(*self.binding.jobs, return_exceptions=True)
-                self.binding = None
+        self.closed = True
+        self.session.reset()
+        for job in self.jobs:
+            job.cancel()
+        await asyncio.gather(*self.jobs, return_exceptions=True)

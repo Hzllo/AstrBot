@@ -1,9 +1,8 @@
-"""Exercise the product loader, settings bridge and a signed-in chat turn."""
+"""Exercise the product loader, native configuration dialog and a signed-in chat turn."""
 
 import asyncio
 import importlib
 import json
-import re
 import sys
 import time
 import zipfile
@@ -29,14 +28,13 @@ from astrbot.core.resource_settings import (
 )
 from astrbot.core.skills import skill_manager
 from astrbot.core.star import star_manager
-from astrbot.core.utils import plugin_kv_store
 from astrbot.dashboard import server
 
 pytest_plugins = ("test_plugin_manager", "test_fastapi_v1_dashboard")
 
 NAME = "haulbot_kunyun"
 MODULE = "astrbot.builtin_stars." + NAME
-BASE = "/api/v1/plugins/extensions/" + NAME + "/"
+CONFIG = "/api/v1/plugins/config"
 
 
 @pytest.fixture
@@ -66,17 +64,17 @@ async def test_builtin_settings_and_chat(
     resource_preferences,
     mock_context,
     asgi_client,
-    asgi_app,
+    tmp_path,
     fake_core_lifecycle,
     fake_db,
     monkeypatch,
 ):
     pm = plugin_manager_pm
+    monkeypatch.setattr(pm, "plugin_config_path", str(tmp_path / "config"))
     monkeypatch.setattr(pm, "context", mock_context)
     monkeypatch.setattr(mock_context, "registered_web_apis", [])
     monkeypatch.setattr(star_manager, "sync_command_configs", AsyncMock())
     monkeypatch.setattr(skill_manager, "sp", resource_preferences)
-    monkeypatch.setattr(plugin_kv_store, "sp", resource_preferences)
     monkeypatch.setattr(func_tool_manager, "sp", resource_preferences)
     monkeypatch.setattr(llm_tools, "func_list", [])
     monkeypatch.delitem(sys.modules, MODULE + ".main", raising=False)
@@ -85,7 +83,8 @@ async def test_builtin_settings_and_chat(
         assert await pm.load(specified_dir_name=NAME) == (True, None)
         meta = mock_context.get_registered_star(NAME)
         assert meta.reserved and meta.activated
-        assert [view.name for view in meta.views] == ["settings"]
+        assert meta.display_name == "外部系统连接器"
+        assert not meta.views and not mock_context.registered_web_apis
         skills = skill_manager.SkillManager().list_skills(active_only=True)
         skill = next(s for s in skills if s.name == "kunyun")
         assert skill.preset and skill.readonly and skill.plugin_name == NAME
@@ -104,44 +103,54 @@ async def test_builtin_settings_and_chat(
         assert props["fields"]["items"] == {"type": "string"}
 
         fake_core_lifecycle.star_context = mock_context
-        asgi_app.state.services.plugin_pages.plugin_manager = pm
-        assert len(mock_context.registered_web_apis) == 3
-        fake_db.add_api_key("abk_offline", scopes=["plugin"])
+        fake_core_lifecycle.plugin_manager = pm
+        fake_db.add_api_key("abk_offline", scopes=["chat"])
+        params = {"plugin_id": NAME}
+        assert (await asgi_client.get(CONFIG, params=params)).status_code == 401
         response = await asgi_client.get(
-            BASE + "status", headers={"X-API-Key": "abk_offline"}
+            CONFIG, params=params, headers={"X-API-Key": "abk_offline"}
         )
         assert response.status_code == 403
-        assert (await asgi_client.get(BASE + "status")).status_code == 401
         exp = int(time.time()) + 600
         claims = {"exp": exp, "username": "tester", "auth_source": "password"}
         headers = {
             "Authorization": "Bearer "
             + jwt.encode(claims, JWT_SECRET, algorithm="HS256")
         }
-        view = await asgi_client.get(
-            f"/api/v1/plugins/{NAME}/views/settings", headers=headers
-        )
-        assert view.status_code == 200
-        assert view.json()["status"] == "ok", view.json().get("message")
-        path = view.json()["data"]["content_path"]
-        page = await asgi_client.get(path)
-        assert page.status_code == 200
-        assert 'type="password"' in page.text
-        for asset in ("settings.css", "settings.js"):
-            assert f"./{asset}" in page.text
-            response = await asgi_client.get(path.split("?")[0] + asset)
+
+        async def form():
+            response = await asgi_client.get(CONFIG, params=params, headers=headers)
             assert response.status_code == 200
-            assert response.headers["access-control-allow-origin"] == "*"
-        bridge = re.search(r'src="(/api/plugin/page/bridge-sdk.js[^"]*)"', page.text)
-        assert bridge
-        sdk = await asgi_client.get(bridge[1])
-        assert sdk.status_code == 200
-        initial = json.loads(
-            sdk.text.rsplit("__setInitialContext(", 1)[1].split(");")[0]
-        )
+            assert "offline-input" not in response.text
+            return response.json()["data"]
+
+        async def save(config, auth=headers):
+            response = await asgi_client.put(
+                CONFIG, json={**params, "config": config}, headers=auth
+            )
+            assert "offline-input" not in response.text
+            return response
+
+        initial = await form()
+        schema = initial["metadata"][NAME]["items"]
+        visible = [
+            key for key, setting in schema.items() if not setting.get("invisible")
+        ]
+        assert visible == ["kunyun_account", "kunyun_password"]
+        assert all(initial["config"][key] == "" for key in visible)
+        assert schema["kunyun_password"]["secret"] is True
+        assert initial["i18n"]["zh-CN"]["metadata"]["display_name"] == "外部系统连接器"
         for lang in ("zh-CN", "en-US", "ja-JP", "ru-RU"):
-            texts = initial["i18n"][lang]["views"]["settings"]
-            assert texts["account"] and texts["password"] and texts["save"]
+            labels = initial["i18n"][lang]
+            assert "views" not in labels
+            assert (
+                labels["config"][NAME]["description"]
+                == labels["metadata"]["display_name"]
+            )
+            for key in visible:
+                assert labels["config"][key]["description"]
+                assert labels["config"][key]["hint"]
+
         adapter = WebChatAdapter({"id": "webchat"}, {}, asyncio.Queue())
 
         async def chat_event(**extra):
@@ -152,7 +161,6 @@ async def test_builtin_settings_and_chat(
 
         event = await chat_event()
         plugin = meta.star_cls
-        credentials = importlib.import_module(MODULE + ".accounts")
         upstream = importlib.import_module(MODULE + ".client")
         vault = {}
         calls = []
@@ -190,44 +198,33 @@ async def test_builtin_settings_and_chat(
         def factory():
             return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
-        monkeypatch.setattr(credentials, "_vault", store)
-        monkeypatch.setattr(credentials, "http_client", factory)
-        status = await asgi_client.get(BASE + "status", headers=headers)
-        assert status.status_code == 200, status.text
-        assert status.headers["cache-control"] == "no-store"
-        assert not status.json()["account"] and not calls
+        def mock_services():
+            module = importlib.import_module(MODULE + ".accounts")
+            monkeypatch.setattr(module, "_vault", store)
+            monkeypatch.setattr(module, "http_client", factory)
+
+        mock_services()
         body = {
-            "revision": status.json()["revision"],
-            "account": "example",
-            "password": "offline-input",
+            **initial["config"],
+            "kunyun_account": "example",
+            "kunyun_password": "offline-input",
         }
-        denied = await asgi_client.post(
-            BASE + "configure", json={**body, "user": "other"}, headers=headers
-        )
-        assert denied.status_code == 400 and not calls
-        configured = await asgi_client.post(
-            BASE + "configure", json=body, headers=headers
-        )
-        assert configured.status_code == 200, configured.text
-        assert (
-            "offline-input" not in configured.text
-            and configured.json()["account"] == "e***le"
-        )
-        assert len(vault) == 1 and len(calls) == 4
-        current = {"revision": configured.json()["revision"]}
-        for bad_headers in (
-            {"X-API-Key": "abk_offline"},
-            {
-                "Authorization": "Bearer "
-                + jwt.encode({**claims, "exp": 1}, JWT_SECRET, algorithm="HS256")
-            },
-        ):
-            assert (
-                await asgi_client.post(
-                    BASE + "clear", json=current, headers=bad_headers
-                )
-            ).status_code in (401, 403)
-        assert len(vault) == 1 and len(calls) == 4
+        assert (await save(body, {"X-API-Key": "abk_offline"})).status_code == 403
+        denied = await save({**body, "user": "other"})
+        assert denied.json()["status"] == "error" and not calls and not vault
+        configured = await save(body)
+        assert configured.json()["status"] == "ok", configured.text
+        assert plugin.accounts.closed and not mock_context.registered_web_apis
+        assert len(vault) == 1 and not calls
+        mock_services()
+        current = (await form())["config"]
+        assert current["kunyun_account"] == "e***le" and not current["kunyun_password"]
+        config_file = Path(pm.plugin_config_path) / f"{NAME}_config.json"
+        assert json.loads(config_file.read_text(encoding="utf-8-sig")) == current
+        assert "example" not in str(current) and "offline-input" not in str(current)
+        assert (await save(initial["config"])).json()["status"] == "error"
+        assert len(vault) == 1 and not calls
+        tool = llm_tools.get_func("kunyun_query")
         args = {
             "action": "O11",
             "filters": {"containerNos": "BOX"},
@@ -276,36 +273,25 @@ async def test_builtin_settings_and_chat(
 
         await update_setting(ref, permission="admin")
         assert "Permission denied" in await run(other)
-        assert len(calls) == 4
+        assert not calls
         event.role = "admin"
         assert json.loads(await run(event))["rows"] == [{"orderNumber": "WORK"}]
         await update_setting(ref, permission="member")
         assert json.loads(await run(other))["source"]["system"] == "鲲运实时"
         assert len(calls) == 6
-        assert (
-            await asgi_client.post(
-                BASE + "clear", json={"revision": body["revision"]}, headers=headers
-            )
-        ).status_code == 403
-        assert len(vault) == 1
         assert await pm.reload(NAME) == (True, None)
-        assert plugin.accounts.closed and len(mock_context.registered_web_apis) == 3
+        assert not mock_context.registered_web_apis
         assert len(llm_tools.func_list) == 1 and llm_tools.get_func("kunyun_query")
         assert len(calls) == 6
-        credentials = importlib.import_module(MODULE + ".accounts")
-        monkeypatch.setattr(credentials, "_vault", store)
-        monkeypatch.setattr(credentials, "http_client", factory)
+        mock_services()
         assert json.loads(await run(other))["rows"] == [{"orderNumber": "WORK"}]
         assert len(calls) == 11
-        refreshed = await asgi_client.get(BASE + "status", headers=headers)
-        assert refreshed.json()["account"] == "e***le"
-        gone = await asgi_client.post(
-            BASE + "clear",
-            json={"revision": refreshed.json()["revision"]},
-            headers=headers,
-        )
-        assert gone.status_code == 200 and not vault and not gone.json()["account"]
-        assert "账号配置" in json.loads(await run(other))["error"]
+        refreshed = (await form())["config"]
+        assert refreshed == current
+        gone = await save({**refreshed, "kunyun_account": "", "kunyun_password": ""})
+        assert gone.json()["status"] == "ok" and not vault
+        assert (await form())["config"] == initial["config"]
+        assert "插件配置" in json.loads(await run(other))["error"]
         assert len(calls) == 11
     finally:
         if meta := mock_context.get_registered_star(NAME):
@@ -323,12 +309,12 @@ async def test_standard_archive_install_and_reload_without_builtin(
     tmp_path,
 ):
     pm = plugin_manager_pm
+    monkeypatch.setattr(pm, "plugin_config_path", str(tmp_path / "config"))
     monkeypatch.setattr(pm, "context", mock_context)
     monkeypatch.setattr(pm, "reserved_plugin_path", str(tmp_path / "empty"))
     monkeypatch.setattr(mock_context, "registered_web_apis", [])
     monkeypatch.setattr(star_manager, "sync_command_configs", AsyncMock())
     monkeypatch.setattr(skill_manager, "sp", resource_preferences)
-    monkeypatch.setattr(plugin_kv_store, "sp", resource_preferences)
     monkeypatch.setattr(func_tool_manager, "sp", resource_preferences)
     monkeypatch.setattr(llm_tools, "func_list", [])
     root = Path(pm.plugin_store_path)
@@ -347,7 +333,10 @@ async def test_standard_archive_install_and_reload_without_builtin(
         assert (root / NAME / "skills/kunyun/SKILL.md").is_file()
         assert await pm.reload(NAME) == (True, None)
         assert len(llm_tools.func_list) == 1
-        assert len(mock_context.registered_web_apis) == 3
+        reloaded = mock_context.get_registered_star(NAME)
+        assert not reloaded.views and not mock_context.registered_web_apis
+        assert reloaded.display_name == "外部系统连接器"
+        assert reloaded.config.schema["kunyun_password"]["secret"]
     finally:
         if meta := mock_context.get_registered_star(NAME):
             await meta.star_cls.terminate()

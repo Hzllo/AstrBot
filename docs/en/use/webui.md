@@ -34,6 +34,7 @@ The main sidebar’s **List** contains Overview, Chat, Cockpit, Inbox, Today’s
 | Config → System Config | System Settings → General, Appearance, Network, or Security, depending on the setting |
 | Commands / Command Management | Extensions → Handlers → Command |
 | Standalone MCP / Skills entries | Extensions → MCP Servers / Skills |
+| Extensions → Account settings (Kunyun) | Skill Center → Plugins → External System Connector → gear icon (Extension Config) |
 | System Settings → General → Cache → Export diagnostics | System Settings → Maintenance → Diagnostics → Export diagnostics |
 | System Settings → Appearance → Customize Sidebar | Removed; the sidebar uses the default menu layout |
 | Custom Rules / Session Management | Config → Manage session mappings; old links redirect automatically |
@@ -212,6 +213,7 @@ Select `Config` in the sidebar, then choose the profile to edit from the selecto
 - `Access Control` contains administrator IDs and the session whitelist, including whitelist logs and administrator exemptions.
 - `Platforms & Messages` contains message-trigger, session-isolation, and delivery settings.
 - `Plugin` selects the plugins enabled for this profile. To edit an individual plugin's parameters, open `Extensions` and click that plugin's gear icon (`Extension Config`).
+- **External System Connector** comes preinstalled. Enter your Kunyun account and password and select **Save and Close**. The first query signs in to Kunyun. No requests are made until you configure the account. Credentials stay in the system vault. Reopening the form shows only the masked account. All authorized sessions share it. Clear both fields and save to stop queries.
 - `Ext.` contains segmented reply, group chat context, and text-to-image settings (output toggle, word count threshold, rendering strategy, service endpoint, and custom templates).
 
 Under `Ext. → Segmented Reply`, turn on `Enable Segmented Reply` to configure segmentation, intervals, and content cleanup. Turning it off hides the detailed options. Random intervals, the log base, the segmentation regex, and split-word lists also depend on the selected mode.

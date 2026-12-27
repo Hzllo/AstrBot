@@ -1,14 +1,13 @@
-"""Official Kunyun connector. Configuration is exclusive to the authenticated UI."""
+"""External System Connector. Only Kunyun reads are exposed."""
 
 import asyncio
 import json
 import time
 
-from astrbot.api import logger, star
+from astrbot.api import AstrBotConfig, logger, star
 from astrbot.api.event import AstrMessageEvent, filter
-from astrbot.api.web import error_response, json_response, request
 
-from .accounts import PLUGIN, Accounts
+from .accounts import PLUGIN, Accounts, ConnectorConfig
 from .catalog import (
     READS,
     QueryError,
@@ -20,8 +19,6 @@ from .catalog import (
 )
 from .client import Client
 from .query import view
-
-NO_CACHE = {"Cache-Control": "no-store"}
 
 
 def _encode(data: dict) -> str:
@@ -48,58 +45,17 @@ def _encode(data: dict) -> str:
 
 
 class Main(star.Star):
-    async def initialize(self) -> None:
-        self.accounts = Accounts(self)
-        for operation, handler, method in (
-            ("status", self.status, "GET"),
-            ("configure", self.configure, "POST"),
-            ("clear", self.clear, "POST"),
-        ):
-            self.context.register_web_api(
-                f"/{PLUGIN}/{operation}",
-                handler,
-                [method],
-                f"Kunyun account {operation}",
-            )
+    def __init__(self, context: star.Context, config: AstrBotConfig) -> None:
+        super().__init__(context)
+        metadata = context.get_registered_star(PLUGIN)
+        if not metadata or metadata.config is not config:
+            raise RuntimeError("Missing connector configuration")
+        # The standard form masks secret inputs but would persist their values as JSON.
+        metadata.config = ConnectorConfig(config.config_path, schema=config.schema)
+        self.accounts = Accounts(metadata.config)
 
     async def terminate(self) -> None:
         await self.accounts.close()
-
-    async def _settings(self, operation: str):
-        try:
-            if request.auth_via != "jwt" or not request.username:
-                return error_response("stale", status_code=403, headers=NO_CACHE)
-            if operation == "status":
-                data = await self.accounts.status()
-            else:
-                if (
-                    not request.content_type
-                    or request.content_type.split(";")[0] != "application/json"
-                ):
-                    raise invalid()
-                body = await request.json()
-                if not isinstance(body, dict):
-                    raise invalid()
-                data = await self.accounts.configure(body, clear=operation == "clear")
-            return json_response(data, headers=NO_CACHE)
-        except QueryError as exc:
-            return error_response(
-                exc.code,
-                status_code=403 if exc.code == "stale" else 400,
-                headers=NO_CACHE,
-            )
-        except Exception as exc:
-            logger.error("Kunyun configuration failed (%s)", type(exc).__name__)
-            return error_response("unavailable", status_code=503, headers=NO_CACHE)
-
-    async def status(self):
-        return await self._settings("status")
-
-    async def configure(self):
-        return await self._settings("configure")
-
-    async def clear(self):
-        return await self._settings("clear")
 
     @filter.llm_tool(name="kunyun_query")
     async def kunyun_query(
