@@ -3,11 +3,13 @@
 import asyncio
 import copy
 import json
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
+from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
 from mcp.types import (
     BlobResourceContents,
     CallToolResult,
@@ -29,6 +31,7 @@ from astrbot.core.astr_agent_runtime.main_agent import builder as native_builder
 from astrbot.core.astr_agent_runtime.main_agent.request import prepare_request
 from astrbot.core.astr_agent_runtime.runner import AgentRunner
 from astrbot.core.config.default import DEFAULT_CONFIG
+from astrbot.core.cron.manager import CronJobManager
 from astrbot.core.event_bus import EventBus
 from astrbot.core.log import _log_context
 from astrbot.core.message.message_event_result import MessageChain
@@ -239,6 +242,59 @@ async def runtime(monkeypatch):
         task.cancel()
     await asyncio.gather(*pending, return_exceptions=True)
     await native.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("deliver", "fail", "status"),
+    [(False, False, "failed"), (True, False, "completed"), (False, True, "failed")],
+)
+async def test_scheduled_turn_waits_for_pipeline_without_posting_internal_output(
+    runtime,
+    database,
+    deliver,
+    fail,
+    status,
+):
+    manager = CronJobManager(database)
+    runtime.deliver = deliver
+    runtime.fail = fail
+    runtime.gate.clear()
+    await manager.start(runtime.context)
+    manager.scheduler.pause()
+    finished = asyncio.get_running_loop().create_future()
+    manager.scheduler.add_listener(
+        finished.set_result, EVENT_JOB_EXECUTED | EVENT_JOB_ERROR
+    )
+    try:
+        job = await manager.add_active_job(
+            name="team update",
+            cron_expression=None,
+            run_once=True,
+            payload={
+                "session": "target:GroupMessage:user_group",
+                "note": "Send an update",
+                "run_at": datetime.now(UTC).isoformat(),
+                "expected_delivery": "message",
+            },
+        )
+        manager.scheduler.resume()
+        await asyncio.wait_for(runtime.started.wait(), 3)
+        assert not finished.done()
+        assert not await database.get_cron_job(job.job_id)
+        (running,) = await manager.history.list_runs("", before=None, limit=1)
+        assert running.status == "running"
+        runtime.gate.set()
+        result = await asyncio.wait_for(finished, 3)
+        assert result.exception is None and result.job_id == job.job_id
+        (run,) = await manager.history.list_runs("", before=None, limit=1)
+        assert run.id == running.id and run.status == status
+        assert [
+            call.args[1].get_plain_text()
+            for call in runtime.context.send_message.await_args_list
+        ] == (["Explicit delivery"] if deliver else [])
+    finally:
+        await manager.shutdown()
 
 
 @pytest.mark.asyncio

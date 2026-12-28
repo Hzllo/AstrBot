@@ -287,10 +287,6 @@ export type CreateConfigProfileRequest = {
 export type CronJobPatchRequest = CronJobRequest;
 
 export type CronJobRequest = {
-    /**
-     * Add a private reminder at the scheduled time. The note becomes its body.
-     */
-    reminder_title?: string;
     name?: string;
     cron_expression?: string;
     timezone?: string;
@@ -305,8 +301,28 @@ export type CronJobRequest = {
     payload?: {
         [key: string]: unknown;
     };
-    [key: string]: unknown | string | boolean;
 };
+
+export type CronRunsResponse = {
+    status: "ok";
+    message?: (string | null);
+    data: Array<CronRunView>;
+};
+
+export type CronRunView = {
+    id: number;
+    job_id: string;
+    name: string;
+    session: string;
+    started_at: number;
+    finished_at: (number | null);
+    status: 'running' | 'waiting' | 'completed' | 'failed' | 'unknown';
+    reason: string;
+    message_id: string;
+    mention_all: boolean;
+};
+
+export type status = 'running' | 'waiting' | 'completed' | 'failed' | 'unknown';
 
 export type DynamicConfig = {
     [key: string]: unknown;
@@ -374,7 +390,7 @@ export type InboxItemView = {
 
 export type kind = 'task' | 'approval';
 
-export type status = 'needs_you' | 'working' | 'waiting' | 'done' | 'failed' | 'canceled' | 'expired' | 'unknown' | 'archived';
+export type status2 = 'needs_you' | 'working' | 'waiting' | 'done' | 'failed' | 'canceled' | 'expired' | 'unknown' | 'archived';
 
 export type InboxResponse = {
     status: "ok";
@@ -792,7 +808,7 @@ export type backend = 'bubblewrap' | 'seatbelt' | 'appcontainer';
 /**
  * detected means the executable was found and a minimal workspace sandbox launched successfully; missing means the corresponding executable was not found; unavailable means it was found but sandbox startup failed; unsupported means this platform has no Local process sandbox backend. These identifiers are independent of the UI language.
  */
-export type status2 = 'detected' | 'missing' | 'unavailable' | 'unsupported';
+export type status3 = 'detected' | 'missing' | 'unavailable' | 'unsupported';
 
 export type SessionGroupRequest = {
     name?: string;
@@ -1004,7 +1020,7 @@ export type VirtualPersonOutput = {
 /**
  * empty: nothing was selected; error holds the reason.
  */
-export type status3 = 'pending' | 'processing' | 'completed' | 'failed' | 'paused' | 'unavailable' | 'conflict' | 'empty';
+export type status4 = 'pending' | 'processing' | 'completed' | 'failed' | 'paused' | 'unavailable' | 'conflict' | 'empty';
 
 export type VirtualPersonOutputs = {
     persona: VirtualPersonOutput;
@@ -4135,6 +4151,20 @@ export type InstallPipPackageData = {
 export type InstallPipPackageResponse = (SuccessEnvelope);
 
 export type InstallPipPackageError = unknown;
+
+export type ListCronRunsData = {
+    query?: {
+        /**
+         * Return runs older than this run ID
+         */
+        before?: number;
+        limit?: number;
+    };
+};
+
+export type ListCronRunsResponse = (CronRunsResponse);
+
+export type ListCronRunsError = unknown;
 
 export type ListCronJobsData = {
     query?: {

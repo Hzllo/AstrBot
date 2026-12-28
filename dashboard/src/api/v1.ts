@@ -33,6 +33,7 @@ import {
   type CreateApiKeyRequest,
   type CronJobPatchRequest,
   type CronJobRequest,
+  type CronRunView,
   type DynamicConfig,
   type EnabledPatch,
   type GhproxyTestRequest,
@@ -1156,23 +1157,28 @@ export const sessionApi = {
   },
 };
 
+export type { CronRunView };
+
 export const cronApi = {
   list(params?: CronJobListParams) {
-    return typed<any>(openApiV1.listCronJobs({ query: generatedQuery(params) }));
+    return typed<any>(openApiV1.listCronJobs({ query: generatedQuery(params), authSession: getAuthSession() }));
+  },
+  runs(limit: number, before?: number, signal?: AbortSignal) {
+    return typed<CronRunView[]>(openApiV1.listCronRuns({ query: { limit, before }, signal, authSession: getAuthSession() }));
   },
   create(payload: CronJobRequest) {
-    return typed<any>(openApiV1.createCronJob({ body: payload }));
+    return typed<any>(openApiV1.createCronJob({ body: payload, authSession: getAuthSession() }));
   },
   update(jobId: string, payload: CronJobPatchRequest) {
     return typed<any>(
-      openApiV1.updateCronJob({ path: { job_id: jobId }, body: payload }),
+      openApiV1.updateCronJob({ path: { job_id: jobId }, body: payload, authSession: getAuthSession() }),
     );
   },
   delete(jobId: string) {
-    return typed<any>(openApiV1.deleteCronJob({ path: { job_id: jobId } }));
+    return typed<any>(openApiV1.deleteCronJob({ path: { job_id: jobId }, authSession: getAuthSession() }));
   },
   run(jobId: string) {
-    return typed<any>(openApiV1.runCronJob({ path: { job_id: jobId } }));
+    return typed<any>(openApiV1.runCronJob({ path: { job_id: jobId }, authSession: getAuthSession() }));
   },
 };
 

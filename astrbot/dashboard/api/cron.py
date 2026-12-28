@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from astrbot.dashboard.responses import ApiError, ok
-from astrbot.dashboard.schemas import CronJobRequest
+from astrbot.dashboard.schemas import CronJobRequest, CronRunsResponse
 from astrbot.dashboard.services.cron_service import CronService, CronServiceError
 
 from .auth import (
@@ -82,6 +82,22 @@ async def _run_job(job_id: str, service: CronService, owner: str):
     try:
         await service.run_job_now(job_id, owner=owner)
         return ok(message="started")
+    except CronServiceError as exc:
+        _raise_cron_error(exc)
+
+
+@router.get("/cron/runs", operation_id="listCronRuns", response_model=CronRunsResponse)
+async def list_cron_runs(
+    response: Response,
+    before: int | None = Query(default=None, gt=0),
+    limit: int = Query(default=50, ge=1, le=100),
+    _auth: AuthContext = Depends(require_system_scope),
+    service: CronService = Depends(get_service),
+    owner: str = Depends(get_owner),
+):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return ok(await service.list_runs(owner=owner, before=before, limit=limit))
     except CronServiceError as exc:
         _raise_cron_error(exc)
 

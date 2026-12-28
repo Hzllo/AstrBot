@@ -130,6 +130,18 @@ class _FeishuTurn:
             and other.current()
         )
 
+    def owns_chat_input(self, event: Any) -> bool:
+        """Only the signed-in owner's local message can authorize employee sends."""
+        return (
+            bool(self.owner)
+            and self.current()
+            and getattr(event, "event_kind", None) == "message"
+            and event.get_platform_name() == "webchat"
+            and is_local_chat_event(event)
+            and event.get_extra("feishu_turn") is self
+            and event.get_extra("_api_key_allow_admin_role") is None
+        )
+
 
 def can_share_login(original: Any, incoming: Any) -> bool:
     """Steering executes with the original event's authority."""

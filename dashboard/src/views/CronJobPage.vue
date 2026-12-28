@@ -23,9 +23,9 @@
             <v-btn
               variant="text"
               color="primary"
-              :loading="loading"
+              :loading="tab === 'history' ? loadingRuns : loading"
               prepend-icon="mdi-refresh"
-              @click="loadJobs"
+              @click="refresh"
             >
               {{ tm("actions.refresh") }}
             </v-btn>
@@ -40,7 +40,49 @@
           </div>
         </div>
 
-        <section class="task-surface">
+        <v-tabs v-model="tab" color="primary" class="mb-4" :aria-label="tm('page.title')">
+          <v-tab value="jobs">{{ tm("history.pending") }}</v-tab>
+          <v-tab value="history">{{ tm("history.title") }}</v-tab>
+        </v-tabs>
+
+        <section v-if="tab === 'history'" class="task-list pb-3" :aria-label="tm('history.title')">
+          <v-progress-linear v-if="loadingRuns && !runs.length" indeterminate color="primary" />
+          <v-alert v-else-if="runsFailed" type="error" variant="tonal">
+            {{ tm("history.loadFailed") }}
+          </v-alert>
+          <div v-else-if="!runs.length" class="text-center text-medium-emphasis pa-8">
+            {{ tm("history.empty") }}
+          </div>
+          <OutlinedActionListItem v-for="run in runs" :key="run.id" :title="run.name" class="run-record">
+            <template #title-extra>
+              <v-chip size="small" :color="runColors[run.status]" variant="tonal">
+                <span class="text-high-emphasis">{{ tm(`history.status.${run.status}`) }}</span>
+              </v-chip>
+            </template>
+            <div v-if="run.reason" class="text-body-2">
+              {{ tm(`history.reason.${run.reason}`) }}
+            </div>
+            <div v-if="run.message_id" class="text-body-2 run-receipt">
+              {{ tm(run.mention_all ? "history.mentioned" : "history.sent", { id: run.message_id }) }}
+            </div>
+            <div class="task-meta text-caption text-medium-emphasis">
+              <span v-if="run.session" class="task-meta-item">
+                <v-icon size="small" class="me-1">mdi-send-outline</v-icon>
+                {{ deliveryTargetText(run) }}
+              </span>
+              <span>{{ tm("history.started", { time: formatTime(run.started_at * 1000) }) }}</span>
+              <span v-if="run.finished_at">
+                {{ tm("history.finished", { time: formatTime(run.finished_at * 1000) }) }}
+              </span>
+            </div>
+          </OutlinedActionListItem>
+          <v-btn v-if="moreRuns" variant="text" color="primary" class="align-self-center"
+            :loading="loadingRuns" @click="loadRuns(true)">
+            {{ tm("history.more") }}
+          </v-btn>
+        </section>
+
+        <section v-else class="task-surface">
           <v-progress-linear
             v-if="loading && !jobs.length"
             indeterminate
@@ -65,7 +107,7 @@
                 clearable
                 hide-details
               />
-              <div class="d-flex align-center ga-2">
+              <div class="target-filter d-flex align-center ga-2">
                 <UmoSelector
                   :model-value="selectedUmoFilter === NO_DELIVERY_TARGET_FILTER ? '' : selectedUmoFilter || ''"
                   :items="jobUmos"
@@ -74,9 +116,9 @@
                   class="flex-grow-1"
                   @update:model-value="value => selectedUmoFilter = String(value || '')"
                 />
-                  <v-checkbox
+                <v-checkbox
                   v-if="jobs.some(job => !getJobSession(job))"
-                    class="no-delivery-target-filter"
+                  class="no-delivery-target-filter"
                   :model-value="selectedUmoFilter === NO_DELIVERY_TARGET_FILTER"
                   :label="tm('filters.noDeliveryTarget')"
                   hide-details
@@ -98,24 +140,30 @@
                 v-for="item in sortedJobs"
                 :key="item.job_id"
                 :title="item.name || tm('table.notAvailable')"
-                clickable
+                :clickable="item.status !== 'retired'"
                 @click="openEdit(item)"
               >
                 <template #title-extra>
                   <v-chip
                     size="x-small"
-                    :color="item.run_once ? 'orange' : 'primary'"
+                    :color="item.status === 'retired' ? 'grey' : item.run_once ? 'orange' : 'primary'"
                     variant="tonal"
                   >
                     {{ scheduleProductLabel(item) }}
                   </v-chip>
                 </template>
 
-                <div class="task-description text-body-2 text-medium-emphasis">
+                <div v-if="item.status === 'retired'" class="text-body-2 text-medium-emphasis text-break">
+                  {{ item.note }}
+                </div>
+                <div v-else class="task-description text-body-2 text-medium-emphasis">
                   {{ taskPreview(item) }}
                 </div>
 
-                <div class="task-meta text-caption text-medium-emphasis">
+                <div v-if="item.status === 'retired'" class="mt-1 text-caption text-medium-emphasis">
+                  {{ tm("card.retired") }}
+                </div>
+                <div v-else class="task-meta text-caption text-medium-emphasis">
                   <span class="task-meta-item">
                     <v-icon size="small" class="me-1">mdi-send-outline</v-icon>
                     {{ deliveryTargetText(item) }}
@@ -146,6 +194,7 @@
                       />
                     </template>
                     <v-list-item
+                      v-if="item.status !== 'retired'"
                       class="styled-menu-item"
                       prepend-icon="mdi-pencil-outline"
                       @click.stop="openEdit(item)"
@@ -155,6 +204,7 @@
                       </v-list-item-title>
                     </v-list-item>
                     <v-list-item
+                      v-if="item.status !== 'retired'"
                       class="styled-menu-item"
                       prepend-icon="mdi-play-circle-outline"
                       :disabled="runningJobIds.has(item.job_id)"
@@ -178,6 +228,7 @@
 
                 <template #control>
                   <v-switch
+                    v-if="item.status !== 'retired'"
                     v-model="item.enabled"
                     inset
                     density="compact"
@@ -240,25 +291,15 @@
             }}</v-card-title>
             <v-card-text class="px-5 pb-2">
               <div class="dashboard-form-grid dashboard-form-grid--single">
-                <v-switch
-                  v-model="newJob.reminder"
-                  :label="tm('form.reminderOnly')"
-                  :disabled="!!editingJobId"
-                  density="compact"
-                  color="primary"
-                  hide-details
-                />
                 <v-text-field
                   v-model="newJob.name"
-                  :maxlength="newJob.reminder ? 120 : undefined"
-                  :label="tm(newJob.reminder ? 'form.reminderTitle' : 'form.name')"
+                  :label="tm('form.name')"
                   variant="outlined"
                   density="comfortable"
                 />
                 <v-textarea
                   v-model="newJob.note"
-                  :maxlength="newJob.reminder ? 2000 : undefined"
-                  :label="tm(newJob.reminder ? 'form.reminderContent' : 'form.note')"
+                  :label="tm('form.note')"
                   variant="outlined"
                   density="comfortable"
                   rows="5"
@@ -381,7 +422,8 @@
                   />
                 </div>
 
-                <UmoSelector v-if="!newJob.reminder" v-model="newJob.session" :label="tm('form.session')" />
+                <UmoSelector v-if="needsSession" v-model="newJob.session" :label="tm('form.session')"
+                  :disabled="editingJob?.payload?.origin === 'tool'" />
               </div>
             </v-card-text>
             <v-card-actions class="justify-end px-5 pb-5">
@@ -405,21 +447,34 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useTheme } from "vuetify";
-import { botApi, conversationApi, cronApi, sessionApi } from "@/api/v1";
-import { useModuleI18n } from "@/i18n/composables";
+import { botApi, conversationApi, cronApi, sessionApi, type CronRunView } from "@/api/v1";
+import { getAuthSession, onAuthSessionChange } from "@/api/http";
+import { useI18n, useModuleI18n } from "@/i18n/composables";
 import OutlinedActionListItem from "@/components/shared/OutlinedActionListItem.vue";
 import StyledMenu from "@/components/shared/StyledMenu.vue";
 import UmoSelector from "@/components/shared/UmoSelector.vue";
 import { platformLabel } from "@/utils/platformTemplates.mjs";
 import { umoLabel } from "@/utils/umoLabel.mjs";
 
-const { tm } = useModuleI18n("features/cron");
+const { tm, getRaw } = useModuleI18n("features/cron");
+const { locale } = useI18n();
 const { tm: platformTm } = useModuleI18n("features/platform");
 const theme = useTheme();
 
 const isDark = computed(() => theme.global.current.value.dark);
+const tab = ref<"jobs" | "history">("jobs");
+const runs = ref<CronRunView[]>([]);
+const loadingRuns = ref(false);
+const moreRuns = ref(false);
+const runsFailed = ref(false);
+const runColors: Record<CronRunView["status"], string> = {
+  running: "primary", waiting: "warning", completed: "success", failed: "error", unknown: "warning",
+};
+const pageSize = 25;
+let runsRequest: AbortController | undefined;
+let refreshTimer: number | undefined;
 const loading = ref(false);
 const jobs = ref<any[]>([]);
 const taskSearch = ref("");
@@ -442,7 +497,6 @@ type ScheduleMode =
   | "cron";
 type IntervalUnit = "minutes" | "hours" | "days";
 const newJob = ref({
-  reminder: false,
   schedule_mode: "once" as ScheduleMode,
   name: "",
   note: "",
@@ -506,6 +560,8 @@ const sortedJobs = computed(() =>
 );
 
 const isEditing = computed(() => !!editingJobId.value);
+const editingJob = computed(() => jobs.value.find(job => job.job_id === editingJobId.value));
+const needsSession = computed(() => editingJob.value?.job_type !== "basic");
 const dialogTitle = computed(() =>
   tm(isEditing.value ? "form.editTitle" : "form.title"),
 );
@@ -552,7 +608,7 @@ function formatTime(val: any, fallback = tm("table.notAvailable")): string {
   if (!val) return fallback;
   try {
     const date = new Date(val);
-    return Number.isNaN(date.getTime()) ? fallback : date.toLocaleString();
+    return Number.isNaN(date.getTime()) ? fallback : date.toLocaleString(locale.value);
   } catch {
     return String(val);
   }
@@ -573,11 +629,13 @@ const botNames = ref<Record<string, string>>({});
 const umoInfos = ref<Record<string, { user_alias?: string; auto_name?: string }>>({});
 
 async function loadTargetNames() {
+  const session = getAuthSession();
   try {
     const [bots, active] = await Promise.all([
       conversationApi.filterOptions(),
       sessionApi.activeUmos(),
     ]);
+    if (session !== getAuthSession()) return;
     if (bots.data.status === "ok") botNames.value = bots.data.data?.bot_names || {};
     if (active.data.status === "ok")
       umoInfos.value = Object.fromEntries(
@@ -589,7 +647,6 @@ async function loadTargetNames() {
 }
 
 function deliveryTargetText(item: any): string {
-  if (item.payload?.reminder_title) return tm("card.todayReminder");
   const umo = getJobSession(item);
   return umo ? umoLabel(umo, botNames.value, umoInfos.value[umo]) : tm("card.noDeliveryTarget");
 }
@@ -611,7 +668,7 @@ function lastRunTooltipText(item: any): string {
   if (!lastError) {
     return lastRun;
   }
-  return `${lastRun} · ${lastError}`;
+  return `${lastRun} · ${getRaw(`history.reason.${lastError}`) || lastError}`;
 }
 
 function scheduleProductLabel(item: any): string {
@@ -707,10 +764,54 @@ function weekdayText(value: number): string {
   return tm(`form.weekdays.${keyMap[value]}`);
 }
 
+function stopRuns() {
+  window.clearTimeout(refreshTimer);
+  runsRequest?.abort();
+  loadingRuns.value = false;
+}
+
+async function loadRuns(append = false) {
+  stopRuns();
+  runsRequest = new AbortController();
+  const { signal } = runsRequest;
+  loadingRuns.value = true;
+  runsFailed.value = false;
+  try {
+    const before = append ? runs.value[runs.value.length - 1]?.id : undefined;
+    const { data } = await cronApi.runs(pageSize + 1, before, signal);
+    if (signal.aborted) return;
+    if (data.status !== "ok" || !Array.isArray(data.data)) {
+      runsFailed.value = true;
+      return;
+    }
+    moreRuns.value = data.data.length > pageSize;
+    const page = data.data.slice(0, pageSize);
+    runs.value = append ? runs.value.concat(page) : page;
+    if (!append && page.some(run => run.status === "running" || run.status === "waiting")) {
+      refreshTimer = window.setTimeout(() => loadRuns(), 5000);
+    }
+  } catch {
+    if (!signal.aborted) runsFailed.value = true;
+  } finally {
+    if (!signal.aborted) loadingRuns.value = false;
+  }
+}
+
+function refresh() {
+  return tab.value === "history" ? loadRuns() : loadJobs();
+}
+
+watch(tab, () => {
+  stopRuns();
+  void refresh();
+});
+
 async function loadJobs() {
+  const session = getAuthSession();
   loading.value = true;
   try {
     const res = await cronApi.list();
+    if (session !== getAuthSession()) return;
     if (res.data.status === "ok") {
       const data = Array.isArray(res.data.data) ? res.data.data : [];
       jobs.value = data.map((job: any) => ({
@@ -728,8 +829,10 @@ async function loadJobs() {
 }
 
 async function loadPlatforms() {
+  const session = getAuthSession();
   try {
     const res = await botApi.stats();
+    if (session !== getAuthSession()) return;
     if (res.data.status === "ok" && Array.isArray(res.data.data?.platforms)) {
       proactivePlatforms.value = res.data.data.platforms
         .filter((p: any) => p?.meta?.support_proactive_message)
@@ -821,7 +924,6 @@ function toIsoDatetime(value: string): string {
 function resetNewJob() {
   newJob.value = {
     schedule_mode: "once",
-    reminder: false,
     name: "",
     note: "",
     cron_expression: "",
@@ -844,8 +946,7 @@ function openEdit(job: any) {
   const schedule = readScheduleFromJob(job);
   newJob.value = {
     schedule_mode: schedule.schedule_mode,
-    reminder: Boolean(job.payload?.reminder_title),
-    name: job.payload?.reminder_title || job.name || "",
+    name: job.name || "",
     note: job.note || job.description || "",
     cron_expression: schedule.cron_expression,
     run_at: toDatetimeLocalValue(job.run_at),
@@ -1052,15 +1153,11 @@ function buildPayload() {
   const cronExpression = runOnce ? "" : buildCronExpression();
   return {
     run_once: runOnce,
-    name: newJob.value.reminder && isEditing.value
-      ? jobs.value.find(job => job.job_id === editingJobId.value)?.name ?? newJob.value.name.trim()
-      : newJob.value.name.trim(),
+    name: newJob.value.name.trim(),
     note: newJob.value.note.trim(),
     cron_expression: cronExpression,
     run_at: runOnce ? toIsoDatetime(newJob.value.run_at) : "",
-    ...(newJob.value.reminder
-      ? { reminder_title: newJob.value.name.trim() }
-      : { session: newJob.value.session }),
+    ...(needsSession.value ? { session: newJob.value.session.trim() } : {}),
     timezone: newJob.value.timezone,
     enabled: newJob.value.enabled,
   };
@@ -1073,6 +1170,10 @@ function validateJobForm(): boolean {
   }
   if (!newJob.value.note.trim()) {
     toast(tm("messages.noteRequired"), "warning");
+    return false;
+  }
+  if (needsSession.value && !newJob.value.session.trim()) {
+    toast(tm("messages.sessionRequired"), "warning");
     return false;
   }
   return validateScheduleFields();
@@ -1157,7 +1258,8 @@ async function createJob() {
       createDialog.value = false;
       editingJobId.value = "";
       resetNewJob();
-      await loadJobs();
+      if (tab.value === "jobs") await loadJobs();
+      else tab.value = "jobs";
     } else {
       toast(res.data.message || tm("messages.createFailed"), "error");
     }
@@ -1207,10 +1309,32 @@ async function submitJob() {
   await createJob();
 }
 
-onMounted(() => {
-  loadJobs();
-  loadPlatforms();
+function loadPage() {
+  void refresh();
+  void loadPlatforms();
   void loadTargetNames();
+}
+
+const stopSessionWatch = onAuthSessionChange(() => {
+  stopRuns();
+  jobs.value = [];
+  runs.value = [];
+  moreRuns.value = false;
+  runsFailed.value = false;
+  botNames.value = {};
+  umoInfos.value = {};
+  proactivePlatforms.value = [];
+  selectedUmoFilter.value = "";
+  taskSearch.value = "";
+  createDialog.value = false;
+  editingJobId.value = "";
+  resetNewJob();
+  if (getAuthSession()) loadPage();
+});
+onMounted(loadPage);
+onBeforeUnmount(() => {
+  stopSessionWatch();
+  stopRuns();
 });
 </script>
 
@@ -1295,6 +1419,15 @@ onMounted(() => {
   overflow: hidden;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 1;
+}
+
+.run-record {
+  cursor: default;
+}
+
+.run-receipt {
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 
 .task-meta {
@@ -1399,6 +1532,15 @@ onMounted(() => {
 
   .task-filter-bar {
     align-items: stretch;
+  }
+
+  .target-filter {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .task-filter-bar :deep(.v-text-field) {
+    width: 100%;
   }
 
   .schedule-field,

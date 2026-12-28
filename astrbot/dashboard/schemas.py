@@ -384,8 +384,40 @@ class InboxDecisionRequest(BaseModel):
         return self
 
 
-class CronJobRequest(OpenModel):
-    reminder_title: str | None = Field(default=None, min_length=1, max_length=120)
+class CronJobRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    note: str | None = None
+    description: str | None = None
+    cron_expression: str | None = None
+    timezone: str | None = None
+    session: str | None = None
+    persona_id: str | None = None
+    provider_id: str | None = None
+    enabled: bool | None = None
+    run_once: bool | None = None
+    run_at: str | None = None
+    payload: dict[str, Any] | None = None
+
+
+class CronRunView(BaseModel):
+    id: int
+    job_id: str
+    name: str
+    session: str
+    started_at: float
+    finished_at: float | None
+    status: Literal["running", "waiting", "completed", "failed", "unknown"]
+    reason: str
+    message_id: str
+    mention_all: bool
+
+
+class CronRunsResponse(BaseModel):
+    status: Literal["ok"]
+    message: str | None = None
+    data: list[CronRunView]
 
 
 class CommandUpdateRequest(BaseModel):

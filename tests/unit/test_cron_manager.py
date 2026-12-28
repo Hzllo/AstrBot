@@ -46,7 +46,9 @@ def mock_context():
 @pytest.fixture
 def cron_manager(mock_db):
     """Create a CronJobManager instance."""
-    return CronJobManager(mock_db)
+    manager = CronJobManager(mock_db)
+    manager.history = AsyncMock()
+    return manager
 
 
 @pytest.fixture
@@ -557,7 +559,7 @@ class TestScheduleJob:
         mock_db.list_cron_jobs = AsyncMock(return_value=[])
         mock_db.update_cron_job = AsyncMock()
         await cron_manager.start(mock_context)
-        cron_manager._schedule_job(sample_cron_job)
+        await cron_manager._schedule_job(sample_cron_job)
 
         # Verify job was added to scheduler
         assert cron_manager.scheduler.get_job("test-job-id") is not None
@@ -574,7 +576,7 @@ class TestScheduleJob:
         mock_db.update_cron_job = AsyncMock()
 
         await cron_manager.start(mock_context)
-        cron_manager._schedule_job(sample_cron_job)
+        await cron_manager._schedule_job(sample_cron_job)
 
         aps_job = cron_manager.scheduler.get_job("test-job-id")
         assert aps_job is not None
@@ -596,7 +598,7 @@ class TestScheduleJob:
         mock_db.list_cron_jobs = AsyncMock(return_value=[])
         mock_db.update_cron_job = AsyncMock()
         await cron_manager.start(mock_context)
-        cron_manager._schedule_job(sample_cron_job)
+        await cron_manager._schedule_job(sample_cron_job)
 
         assert cron_manager.scheduler.get_job("test-job-id") is not None
 
@@ -612,7 +614,7 @@ class TestScheduleJob:
 
         with patch("astrbot.core.cron.manager.logger") as mock_logger:
             await cron_manager.start(mock_context)
-            cron_manager._schedule_job(sample_cron_job)
+            await cron_manager._schedule_job(sample_cron_job)
 
         # Should still schedule with system timezone
         assert cron_manager.scheduler.get_job("test-job-id") is not None
@@ -635,7 +637,7 @@ class TestScheduleJob:
         mock_db.list_cron_jobs = AsyncMock(return_value=[])
         mock_db.update_cron_job = AsyncMock()
         await cron_manager.start(mock_context)
-        cron_manager._schedule_job(job)
+        await cron_manager._schedule_job(job)
 
         assert cron_manager.scheduler.get_job("run-once-job") is not None
 
@@ -695,7 +697,7 @@ class TestRunActiveAgentJob:
         if allow_admin_role is not None:
             sample_cron_job.payload["allow_admin_role"] = allow_admin_role
         await cron_manager._run_active_agent_job(
-            sample_cron_job, datetime(2026, 11, 1, tzinfo=timezone.utc)
+            sample_cron_job, datetime(2026, 11, 1, tzinfo=timezone.utc), MagicMock()
         )
         expected = (
             "admin" if still_admin and allow_admin_role is not False else "member"
@@ -722,7 +724,7 @@ class TestRunActiveAgentJob:
         sample_cron_job.payload = {"session": session}
         with pytest.raises(ValueError, match="has no target UMO"):
             await cron_manager._run_active_agent_job(
-                sample_cron_job, datetime(2026, 11, 1, tzinfo=timezone.utc)
+                sample_cron_job, datetime(2026, 11, 1, tzinfo=timezone.utc), MagicMock()
             )
         wake.assert_not_awaited()
         mock_context.get_config.assert_not_called()
@@ -751,8 +753,15 @@ class TestRunActiveAgentJob:
         }
         sample_cron_job.job_type = "active_agent"
         mock_db.get_cron_job.return_value = sample_cron_job
+
+        async def finish(*args, cron_execution, **kwargs):
+            assert cron_execution.run.status == "running"
+            cron_execution.run.status = "completed"
+
+        wake.side_effect = finish
         await cron_manager._run_job(sample_cron_job.job_id)
-        assert mock_db.update_cron_job.await_args.kwargs["status"] == "dispatched"
+        assert mock_db.update_cron_job.await_args.kwargs["status"] == "completed"
+        cron_manager.history.finish.assert_awaited_once()
         kwargs = wake.await_args.kwargs
         assert kwargs["umo"] == "target:GroupMessage:group-id"
         assert kwargs["source"] == "cron"
@@ -802,7 +811,7 @@ class TestGetNextRunTime:
         mock_db.list_cron_jobs = AsyncMock(return_value=[])
         mock_db.update_cron_job = AsyncMock()
         await cron_manager.start(mock_context)
-        cron_manager._schedule_job(sample_cron_job)
+        await cron_manager._schedule_job(sample_cron_job)
 
         next_run = cron_manager._get_next_run_time("test-job-id")
 

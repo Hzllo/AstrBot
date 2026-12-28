@@ -2585,3 +2585,160 @@ async def test_owner_can_teach_a_rule_without_sending_a_reply(
         c.args[0] in ("reply.decide", "send")
         for c in adapter.worker.request.await_args_list
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "success",
+        "implicit",
+        "uncertain",
+        "interrupted",
+        "worker_denied",
+        "wrong_chat",
+        "wrong_login",
+        "missing_mention",
+        "refused",
+    ],
+)
+async def test_scheduled_employee_delivery_tracks_only_bound_receipts(
+    database,
+    adapter,
+    reply_context,
+    scenario,
+):
+    """Exercise owner ChatUI -> one-shot wakeup -> employee channel without a network."""
+    from astrbot.core.astr_agent_runtime.tools.cron_tools import FutureTaskTool
+    from astrbot.core.cron.manager import CronJobManager
+    from astrbot.core.platform.astr_message_event import is_local_chat_event
+    from astrbot.core.provider.entities import ProviderRequest
+    from astrbot.dashboard.services.cron_service import CronService
+
+    ctx = reply_context
+    manager = ctx.cron_manager = CronJobManager(database)
+    ctx.get_event_queue = lambda: adapter._event_queue
+    ctx.get_config = lambda **_: {"timezone": "Asia/Shanghai"}
+    plugin = Main(ctx)
+    plugin.connection = adapter.connection
+    service = CronService(SimpleNamespace(star_context=ctx, cron_manager=manager))
+    ctx.llm_generate.return_value = SimpleNamespace(
+        completion_text='{"send":true,"identifiers":0}'
+    )
+    prompt = "等下九点四十五分的时候，在群里@大家，让大家记得吃早茶；地点是金铂天地"
+    body = "大家记得吃早茶，地点是金铂天地。"
+    original = employee_chat(adapter, ctx, prompt)
+    await ctx.attention.bind(original)
+    context = SimpleNamespace(context=SimpleNamespace(context=ctx, event=original))
+    await manager.start(ctx)
+    manager.scheduler.pause()
+    try:
+        receipt = await FutureTaskTool().call(
+            context,
+            action="create",
+            name="群里提醒吃早茶",
+            run_once=True,
+            run_at="2099-12-28T09:45:00+08:00",
+            note="在当前绑定的飞书群里 @所有人，提醒大家吃早茶。",
+            expected_delivery=None if scenario == "implicit" else "mention_all",
+        )
+        (job,) = await manager.list_jobs()
+        assert job.job_id in receipt and job.payload["_owner_instruction"] == prompt
+        assert "_owner_instruction" not in service.serialize_job(job)["payload"]
+        if scenario == "success":
+            original.message_obj.message_str = original.message_str = (
+                "只把时间改到九点五十分"
+            )
+            updated = await FutureTaskTool().call(
+                context,
+                action="edit",
+                job_id=job.job_id,
+                note=job.payload["note"],
+                run_at="2099-12-28T09:50:00+08:00",
+            )
+            assert updated.startswith("Updated future task")
+            (edited,) = await manager.list_jobs()
+            assert edited.payload["_owner_instruction"] == prompt
+            assert edited.payload["expected_delivery"] == "mention_all"
+            original.set_extra("_api_key_allow_admin_role", False)
+            assert job.job_id not in await FutureTaskTool().call(context, action="list")
+            assert (
+                await FutureTaskTool().call(context, action="delete", job_id=job.job_id)
+            ).startswith("error:")
+        task = asyncio.create_task(manager._run_job(job.job_id))
+        event = await asyncio.wait_for(adapter._event_queue.get(), 2)
+        assert event.unified_msg_origin == original.unified_msg_origin
+        assert prompt in event.message_str
+        assert not is_local_chat_event(event) and not event.get_extra("feishu_turn")
+        req = ProviderRequest()
+        await plugin.employee_reply_context(event, req)
+        assert "feishu_send_message" in req.system_prompt
+        assert "不要调用发送工具" not in req.system_prompt
+        assert await plugin.feishu_cli(event, ["--help"]) == SESSION_REQUIRED
+        if scenario == "uncertain":
+            adapter.worker.request.return_value = {"identity": "user"}
+        elif scenario == "interrupted":
+            adapter.worker.request.side_effect = asyncio.CancelledError
+        elif scenario == "worker_denied":
+            adapter.worker.request.side_effect = WorkerError(
+                "Denied", code="CHAT_NOT_ALLOWED"
+            )
+        elif scenario == "wrong_login":
+            ctx.attention.login._service._identity_generation += 1
+        elif scenario == "refused":
+            ctx.llm_generate.return_value = SimpleNamespace(
+                completion_text='{"send":false}'
+            )
+        request = plugin.feishu_send_message(
+            event,
+            body,
+            chat_id="oc_wrong" if scenario == "wrong_chat" else "",
+            mention_all=scenario != "missing_mention",
+        )
+        if scenario == "interrupted":
+            with pytest.raises(asyncio.CancelledError):
+                await request
+        else:
+            outcome = await request
+        if scenario in (
+            "success",
+            "implicit",
+            "uncertain",
+            "interrupted",
+            "worker_denied",
+        ):
+            adapter.worker.request.assert_awaited_once()
+            method, payload = adapter.worker.request.await_args.args
+            assert method == "send" and payload["chat_id"] == "oc_chat"
+            assert payload["text"] == '<at user_id="all">所有人</at> ' + body
+            assert (
+                json.loads(ctx.llm_generate.await_args.kwargs["prompt"])["owner"]
+                == prompt
+            )
+            repeat = await plugin.feishu_send_message(event, body, mention_all=True)
+            assert repeat.startswith("error:")
+            adapter.worker.request.assert_awaited_once()
+        else:
+            assert outcome.startswith("error:")
+            adapter.worker.request.assert_not_awaited()
+        event.resolve_processing_receipt()
+        await asyncio.wait_for(task, 2)
+        (run,) = await service.list_runs(owner="owner")
+        assert run["status"] == {
+            "success": "completed",
+            "implicit": "completed",
+            "uncertain": "unknown",
+            "interrupted": "unknown",
+        }.get(scenario, "failed")
+        if scenario in ("uncertain", "interrupted"):
+            assert run["reason"] == "unconfirmed"
+        if scenario == "worker_denied":
+            assert run["reason"] == "delivery"
+        confirmed = scenario in ("success", "implicit")
+        assert run["message_id"] == ("sent" if confirmed else "")
+        assert run["mention_all"] is confirmed
+        assert not await manager.list_jobs()
+        assert not await ctx.attention.store.reminders("owner", ctx.attention.today())
+        assert not await ctx.attention.store.inbox("owner")
+    finally:
+        await manager.shutdown()

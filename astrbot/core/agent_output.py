@@ -318,6 +318,8 @@ async def present_turn(
             if not text and payload.error:
                 text = payload.error.message
             event.trace.record("agent_tool_result", tool_result=text)
+            if execution := event.get_extra("cron_execution"):
+                execution.observe_tool(name, payload, text)
             if (steps := event.get_extra("inbox_steps")) is not None:
                 steps.append(
                     {

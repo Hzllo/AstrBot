@@ -10,8 +10,9 @@ from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runtime import get_agent_permissions
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
-from astrbot.core.attention import ActionScope, checked_text
+from astrbot.core.attention import ActionScope
 from astrbot.core.cron.manager import CronJobSchedulingError
+from astrbot.core.platform.astr_message_event import _FeishuTurn
 from astrbot.core.platform.message_type import MessageType
 
 
@@ -64,6 +65,9 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
     description: str = (
         "Manage your future tasks. "
         "Use action='create' to schedule a recurring cron task or one-time run_at task. "
+        "Every scheduled task wakes the agent to perform the action in this session. "
+        "Distinguish reminding the owner from sending a reminder to other people. "
+        "Preserve the recipient, text and requested mentions. Only schedule what the user requested. "
         "Use action='edit' to update an existing task. "
         "Use action='list' to inspect existing tasks. "
         "Use action='delete' to remove a task by job_id. "
@@ -92,13 +96,14 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
                     "type": "string",
                     "description": "Detailed instructions for your future agent to execute when it wakes.",
                 },
-                "reminder_title": {
+                "expected_delivery": {
                     "type": "string",
-                    "description": "On create, use this title and note as a private Today reminder at the scheduled time. No model call, chat reply or external message. For today without a specific time use add_today_reminder instead.",
+                    "enum": ["message", "mention_all"],
+                    "description": "For an explicit send to this chat, require a delivery receipt. Use mention_all only if the user requested a real @everyone. Omit for personal to-dos, checks or conditional sends.",
                 },
                 "run_once": {
                     "type": "boolean",
-                    "description": "Run only once and delete after execution. Use with run_at.",
+                    "description": "Execute once and retain the result in run history. Use with run_at.",
                 },
                 "run_at": {
                     "type": "string",
@@ -123,6 +128,24 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
         event = context.context.event
         scope = getattr(event, "get_extra", lambda key: None)("action_scope")
         action = str(kwargs.get("action") or "").strip().lower()
+        if any(
+            key not in self.parameters["properties"] and not key.startswith("_")
+            for key in kwargs
+        ):
+            return "error: unsupported future task parameter. Use only the declared fields."
+        delivery = kwargs.get("expected_delivery")
+        if delivery is not None and delivery not in ("message", "mention_all"):
+            return "error: invalid expected_delivery."
+        owner_instruction = ""
+        if (
+            isinstance(scope, ActionScope)
+            and isinstance(scope.login, _FeishuTurn)
+            and scope.login.owns_chat_input(event)
+            and event.get_extra("employee_chat")
+            == scope.umo
+            == event.unified_msg_origin
+        ):
+            owner_instruction = event.message_obj.message_str.strip()
         if action == "create":
             cron_expression = kwargs.get("cron_expression")
             run_at = kwargs.get("run_at")
@@ -155,16 +178,10 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
                 payload[
                     "_action_scope"
                 ] = await context.context.context.attention.snapshot(scope)
-            if kwargs.get("reminder_title"):
-                if "_action_scope" not in payload:
-                    return "error: a scheduled reminder requires a signed-in owner."
-                try:
-                    payload["reminder_title"] = checked_text(
-                        kwargs["reminder_title"], 120
-                    )
-                    checked_text(note, 2000)
-                except ValueError as exc:
-                    return f"error: {exc}"
+            if owner_instruction:
+                payload["_owner_instruction"] = owner_instruction
+            if delivery:
+                payload["expected_delivery"] = delivery
 
             tz_name = str(
                 context.context.context.get_config(
@@ -194,9 +211,6 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
                 )
             except CronJobSchedulingError:
                 return "error: failed to schedule task due to invalid configuration."
-            # add_active_job writes next_run_time to the DB via a fire-and-forget
-            # task, so job.next_run_time can still be None here; read the live
-            # value straight from the scheduler instead.
             next_run = cron_mgr.get_next_run_time(job.job_id) or job.next_run_time
             if next_run is not None:
                 # Scheduler/DB values are always UTC, even when naive (SQLite
@@ -221,7 +235,11 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
                 if run_once
                 else f"expression '{cron_expression}' (next {next_run})"
             )
-            return f"Scheduled future task {job.job_id} ({job.name}) {suffix}."
+            return (
+                f"Scheduled future task {job.job_id} ({job.name}) {suffix}. "
+                "The agent will execute in this conversation. "
+                "Only scheduled. Execution and delivery have not yet occurred."
+            )
 
         event = context.context.event
         current_umo = event.unified_msg_origin
@@ -271,6 +289,8 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
                     f"{action} it. Only whoever created it can {action} it."
                 )
 
+            if (job.payload or {}).get("_owner_instruction") and not owner_instruction:
+                return "error: manage this task in the original owner chat."
             if action == "delete":
                 await cron_mgr.delete_job(str(job_id))
                 return f"Deleted cron job {job_id}."
@@ -288,10 +308,13 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
                 note = str(kwargs.get("note") or "").strip()
                 if not note:
                     return "error: note cannot be empty when action=edit."
-                if payload.get("reminder_title") and len(note) > 2000:
-                    return (
-                        "error: reminder content may contain at most 2000 characters."
-                    )
+                if note != payload.get("note"):
+                    if "_owner_instruction" in payload:
+                        payload["_owner_instruction"] = owner_instruction
+                    if delivery:
+                        payload["expected_delivery"] = delivery
+                    else:
+                        payload.pop("expected_delivery", None)
                 payload["note"] = note
                 updates["description"] = note
 
@@ -339,7 +362,12 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
 
         if action == "list":
             all_jobs = [
-                j for j in await cron_mgr.list_jobs() if _owned_schedule(j, scope)
+                j
+                for j in await cron_mgr.list_jobs()
+                if _owned_schedule(j, scope)
+                and (
+                    owner_instruction or not (j.payload or {}).get("_owner_instruction")
+                )
             ]
             is_group = event.get_message_type() == MessageType.GROUP_MESSAGE
             jobs = [

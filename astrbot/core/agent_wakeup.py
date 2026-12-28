@@ -1,8 +1,10 @@
 """Submit a programmatic main-agent input through the normal event queue."""
 
 import asyncio
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from astrbot.core.attention import ActionDenied
 from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent, WakeupSource
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.star.context import Context
@@ -12,6 +14,7 @@ if TYPE_CHECKING:
 
     from astrbot.core.agent.runtime import AgentSessionRef
     from astrbot.core.attention import ActionScope
+    from astrbot.core.cron.execution import CronExecution
     from astrbot.core.db.po import InboxItem
     from astrbot.core.platform.astr_message_event import AstrMessageEvent
 
@@ -31,8 +34,9 @@ async def wake_main_agent(
     action_scope: "ActionScope | None" = None,
     working_item: "InboxItem | None" = None,
     attachments: list[dict] | None = None,
+    cron_execution: "CronExecution | None" = None,
 ) -> None:
-    """Queue a triggered user turn without waiting for agent execution.
+    """Queue a triggered turn. Tracked schedules wait for the pipeline receipt.
 
     Args:
         ctx: Session configuration and agent services.
@@ -48,6 +52,7 @@ async def wake_main_agent(
         action_scope: Host-bound account and permission limit for a scheduled turn or inbox answer.
         working_item: Claimed inbox item whose progress belongs to this turn.
         attachments: Already resolved chat attachments for the new input.
+        cron_execution: Host-owned execution record for a due schedule.
 
     Raises:
         ValueError: If the source or target session is invalid,
@@ -73,6 +78,25 @@ async def wake_main_agent(
         tool_result=tool_result,
         source_event=source_event,
     )
+    if cron_execution is not None:
+        run = cron_execution.run
+        if source != "cron" or run.job_id != source_id or run.session != umo:
+            raise ValueError("Scheduled turn does not match the run.")
+        if action_scope:
+            if action_scope.owner != run.owner or action_scope.umo != umo:
+                raise ActionDenied("Scheduled turn does not match its owner.")
+            action_scope = replace(action_scope, cron_run_id=run.id)
+        if event.get_platform_name() == "feishu_employee":
+            if (
+                not action_scope
+                or not action_scope.login
+                or not cron_execution.instruction
+            ):
+                raise ActionDenied("This schedule lacks an owner instruction.")
+            event.set_extra("employee_chat", umo)
+            event.set_extra("inbox_steps", [])
+        event.set_extra("cron_execution", cron_execution)
+        receipt = event.request_processing_receipt()
     if action_scope:
         event.set_extra("action_scope", action_scope)
     if stop_signal is not None:
@@ -88,3 +112,6 @@ async def wake_main_agent(
     await ctx.get_event_queue().put(event)
     if working_item is not None:
         ctx.attention.track_work(event, working_item)
+    if cron_execution is not None:
+        await receipt
+        cron_execution.settle(event)

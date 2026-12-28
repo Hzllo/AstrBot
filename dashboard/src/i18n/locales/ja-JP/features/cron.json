@@ -6,7 +6,7 @@
   "page": {
     "title": "スケジュールタスク",
     "beta": "実験的機能",
-    "subtitle": "指定時刻にタスクを自動実行し、完了後に結果を対象の会話へ配信します。",
+    "subtitle": "HaulBot は指定時刻にタスクを実行します。各回の結果は「実行履歴」で確認できます。",
     "proactive": {
       "link": "対応メッセージプラットフォーム",
       "supported": "結果の自動配信に対応している設定済みプラットフォームは次のとおりです",
@@ -27,10 +27,9 @@
   },
   "platformDialog": {
     "title": "対応メッセージプラットフォーム",
-    "description": "自動メッセージ配信に対応しているのは次のプラットフォームのみです。スケジュールタスクの完了後、これらのプラットフォーム上の対象会話にのみ結果を配信できます。"
+    "description": "次のプラットフォームではタスクの指示に応じてメッセージを送信できます。"
   },
   "card": {
-    "todayReminder": "今日のリマインダー",
     "onceAt": "1 回のみ · {time}",
     "runAt": "実行時刻：{time}",
     "nextRun": "次回実行：{time}",
@@ -41,13 +40,14 @@
     "everyHours": "{count} 時間ごと",
     "everyDays": "{count} 日ごと",
     "customCron": "カスタム · {cron}",
-    "noDeliveryTarget": "配信先が未設定です"
+    "noDeliveryTarget": "会話未設定",
+    "retired": "旧形式の個人用リマインダーは無効です。続けるには会話を指定してタスクを作成し直してください。"
   },
   "filters": {
     "search": "タスク名と内容を検索",
-    "umo": "配信先で絞り込み",
+    "umo": "会話で絞り込む",
     "noUmos": "UMO がありません",
-    "noDeliveryTarget": "配信先が未設定です",
+    "noDeliveryTarget": "会話未設定",
     "noMatches": "条件に一致するスケジュールタスクがありません。"
   },
   "overview": {
@@ -107,9 +107,6 @@
     "notAvailable": "—"
   },
   "form": {
-    "reminderOnly": "今日のリマインダーにのみ追加",
-    "reminderTitle": "リマインダーのタイトル",
-    "reminderContent": "リマインダーの内容",
     "title": "タスクを新規作成",
     "editTitle": "タスクを編集",
     "chatHint": "ここで追加しなくても、チャットから HaulBot にスケジュールタスクの作成を依頼できます。",
@@ -149,7 +146,7 @@
     "cron": "Cron 式 *",
     "cronPlaceholder": "0 9 * * *",
     "runAt": "実行時刻 *",
-    "session": "配信先（任意）",
+    "session": "実行先の会話 *",
     "noUmos": "利用可能なセッションがありません",
     "timezone": "タイムゾーン（任意、例：Asia/Shanghai）",
     "enabled": "有効"
@@ -161,7 +158,7 @@
     "deleteSuccess": "削除しました",
     "deleteFailed": "削除に失敗しました",
     "nameRequired": "タスク名を入力してください",
-    "sessionRequired": "配信先を選択してください",
+    "sessionRequired": "実行先の会話を選択してください",
     "noteRequired": "タスク要件を入力してください",
     "cronRequired": "Cron 式を入力してください",
     "runAtRequired": "実行時刻を選択してください",
@@ -169,9 +166,41 @@
     "dailyTimeRequired": "毎日の実行時刻を選択してください",
     "weeklyTimeRequired": "毎週の実行曜日と時刻を選択してください",
     "monthlyTimeRequired": "毎月の実行日と時刻を選択してください",
-    "createSuccess": "作成しました",
+    "createSuccess": "指定時刻に実行するよう予約しました。",
     "createFailed": "作成に失敗しました",
-    "runStarted": "実行を開始しました",
+    "runStarted": "実行を要求しました。結果は「実行履歴」で確認してください。",
     "runFailed": "実行に失敗しました"
+  },
+  "history": {
+    "pending": "実行予定",
+    "title": "実行履歴",
+    "empty": "実行履歴はまだありません。",
+    "loadFailed": "実行履歴を読み込めません。更新してください。",
+    "more": "さらに読み込む",
+    "started": "開始 {time}",
+    "finished": "終了 {time}",
+    "sent": "飛書が送信を確認しました。メッセージ ID {id}",
+    "mentioned": "飛書が全員へのメンション付き送信を確認しました。メッセージ ID {id}",
+    "status": {
+      "running": "実行中",
+      "waiting": "確認待ち",
+      "completed": "成功",
+      "failed": "失敗",
+      "unknown": "結果の確認が必要"
+    },
+    "reason": {
+      "no_delivery": "指定したメッセージの送信を確認できませんでした。",
+      "mention": "全員へのメンションを確認できませんでした。",
+      "agent": "タスクを完了できませんでした。会話とモデルを確認してください。",
+      "no_action": "操作が実行されませんでした。",
+      "tool": "ツールの実行に失敗したか、承認されませんでした。",
+      "delivery": "送信の検証に失敗したか、送信を拒否されました。",
+      "unconfirmed": "送信結果が不明です。再送する前に元の会話を確認してください。",
+      "interrupted": "実行が中断しました。再試行する前に結果を確認してください。",
+      "missed": "実行期限を過ぎたため送信しませんでした。",
+      "account": "元のアカウントがログアウトしたか、会話へのアクセス権が失効しました。",
+      "script": "ワークベンチのスクリプトに失敗しました。",
+      "decision": "メッセージセンターで結果を確認してください。"
+    }
   }
 }

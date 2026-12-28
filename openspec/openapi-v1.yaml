@@ -5255,6 +5255,34 @@ paths:
         "200":
           $ref: "#/components/responses/Ok"
 
+  /api/v1/cron/runs:
+    get:
+      tags: [Cron]
+      summary: List task executions visible to the current account, newest first
+      operationId: listCronRuns
+      x-astrbot-scope: system
+      parameters:
+        - name: before
+          in: query
+          description: Return runs older than this run ID
+          schema:
+            type: integer
+            minimum: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        "200":
+          description: Execution records with Unix timestamps in seconds
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CronRunsResponse"
+
   /api/v1/cron/jobs:
     get:
       tags: [Cron]
@@ -8410,14 +8438,53 @@ components:
       - data
       title: TodayRemindersResponse
 
+    CronRunView:
+      type: object
+      required: [id, job_id, name, session, started_at, finished_at, status, reason, message_id, mention_all]
+      properties:
+        id:
+          type: integer
+        job_id:
+          type: string
+        name:
+          type: string
+        session:
+          type: string
+        started_at:
+          type: number
+        finished_at:
+          anyOf:
+            - type: number
+            - type: 'null'
+        status:
+          type: string
+          enum: [running, waiting, completed, failed, unknown]
+        reason:
+          type: string
+        message_id:
+          type: string
+        mention_all:
+          type: boolean
+
+    CronRunsResponse:
+      type: object
+      required: [status, data]
+      properties:
+        status:
+          type: string
+          const: ok
+        message:
+          anyOf:
+            - type: string
+            - type: 'null'
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/CronRunView"
+
     CronJobRequest:
       type: object
       properties:
-        reminder_title:
-          type: string
-          minLength: 1
-          maxLength: 120
-          description: Add a private reminder at the scheduled time. The note becomes its body.
         name:
           type: string
         cron_expression:
@@ -8446,7 +8513,7 @@ components:
         payload:
           type: object
           additionalProperties: true
-      additionalProperties: true
+      additionalProperties: false
 
     CronJobPatchRequest:
       allOf:

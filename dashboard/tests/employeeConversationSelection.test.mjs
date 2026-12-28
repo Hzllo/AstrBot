@@ -82,7 +82,7 @@ test("shared status and proactive platform labels change only for employee bots"
 test("proactive platform loading retains ordinary adapter names when no display name is provided", async () => {
   const proactivePlatforms = ref([]);
   const load = source("../views/CronJobPage").script.match(/async function loadPlatforms\(\)[\s\S]*?\n}/)[0];
-  const context = vm.createContext({ proactivePlatforms, botApi: { stats: async () => response({ platforms: [
+  const context = vm.createContext({ proactivePlatforms, getAuthSession: () => "owner", botApi: { stats: async () => response({ platforms: [
     { id: employeeId, name: "运输助手", meta: { name: "feishu_employee", support_proactive_message: true } },
     { id: "lark-bot", name: "Ignored", meta: { name: "lark", support_proactive_message: true } },
     { id: "custom-bot", type: "custom", meta: { support_proactive_message: true } },

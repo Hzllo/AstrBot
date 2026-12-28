@@ -1,0 +1,65 @@
+"""Collect observable results from one scheduled agent turn."""
+
+from dataclasses import dataclass, field
+
+from astrbot.core.agent.events import ToolFinished, ToolRejected, TurnStatus
+from astrbot.core.db.po import CronRun
+
+_SEND_TOOLS = {"feishu_send_message", "send_message_to_user"}
+
+
+@dataclass
+class CronExecution:
+    run: CronRun
+    instruction: str = field(default="", repr=False)
+    expected_delivery: str = ""
+    tool_completed: bool = False
+    failed_tools: set[str] = field(default_factory=set)
+
+    def observe_tool(
+        self, name: str, result: ToolFinished | ToolRejected, text: str
+    ) -> None:
+        if name in _SEND_TOOLS and not self.expected_delivery:
+            self.expected_delivery = "message"
+        detail = result.structured_result if isinstance(result, ToolFinished) else None
+        if isinstance(detail, dict) and detail.get("delivery") == "unknown":
+            self.run.status, self.run.reason = "unknown", "unconfirmed"
+        elif (
+            isinstance(result, ToolRejected)
+            or result.status != TurnStatus.COMPLETED
+            or result.exit_code not in (None, 0)
+            or text.lstrip().lower().startswith(("error:", "error "))
+        ):
+            self.failed_tools.add(name)
+        else:
+            self.failed_tools.discard(name)
+            self.tool_completed = True
+
+    def settle(self, event) -> None:
+        """A queue acknowledgement or a model's final text is not delivery evidence."""
+        run = self.run
+        if run.status != "running":
+            return
+        employee = event.get_extra("employee_chat")
+        delivered = run.message_id if employee else event._has_send_oper
+        required = self.expected_delivery or event.get_extra("employee_send_requested")
+        if event.get_extra("agent_failed") or event.get_extra(
+            "_third_party_runner_error"
+        ):
+            run.status, run.reason = "failed", "agent"
+        elif (self.failed_tools & _SEND_TOOLS) and not delivered:
+            run.status, run.reason = "failed", "delivery"
+        elif self.failed_tools - _SEND_TOOLS:
+            run.status, run.reason = "failed", "tool"
+        elif run.item_id:
+            run.status = "waiting"
+            if required and not delivered:
+                run.reason = "no_delivery"
+        elif required and not delivered:
+            run.status, run.reason = "failed", "no_delivery"
+        elif self.expected_delivery == "mention_all" and not run.mention_all:
+            run.status, run.reason = "failed", "mention"
+        elif self.tool_completed or delivered:
+            run.status = "completed"
+        else:
+            run.status, run.reason = "failed", "no_action"

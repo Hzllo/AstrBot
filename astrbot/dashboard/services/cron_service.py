@@ -5,7 +5,7 @@ import traceback
 from datetime import UTC, datetime
 
 from astrbot.core import logger
-from astrbot.core.attention import ActionScope, checked_text
+from astrbot.core.attention import ActionScope
 from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
 
 
@@ -36,11 +36,11 @@ class CronService:
 
         payload = dict(data["payload"]) if isinstance(data.get("payload"), dict) else {}
         payload.pop("_action_scope", None)
+        payload.pop("_owner_instruction", None)
         data["payload"] = payload
         data["note"] = payload.get("note") or data.get("description") or ""
         data["run_at"] = payload.get("run_at")
         data["run_once"] = data.get("run_once", False)
-        data.pop("status", None)
         return data
 
     @staticmethod
@@ -65,6 +65,25 @@ class CronService:
         except Exception as exc:
             logger.error(traceback.format_exc())
             raise CronServiceError(f"Failed to list jobs: {exc!s}") from exc
+
+    async def list_runs(
+        self, *, owner: str, before: int | None = None, limit: int = 50
+    ) -> list[dict]:
+        history = self._get_cron_manager().history
+        runs = await history.list_runs(owner, before=before, limit=limit)
+        attention = self.core_lifecycle.star_context.attention
+        pending = {
+            request.scope.cron_run_id
+            for request in attention.pending.values()
+            if request.scope.owner == owner and not request.decision.done()
+        }
+        results = []
+        for run in runs:
+            data = run.model_dump(exclude={"owner", "item_id"})
+            if run.id in pending and run.status == "running":
+                data["status"] = "waiting"
+            results.append(data)
+        return results
 
     async def create_job(self, payload: object, *, owner: str = "") -> dict:
         try:
@@ -109,17 +128,10 @@ class CronService:
                 "origin": "api",
             }
 
-            if payload.get("reminder_title"):
-                if not owner:
-                    raise CronServiceError(
-                        "A reminder requires an authenticated owner."
-                    )
-                job_payload["reminder_title"] = checked_text(
-                    payload["reminder_title"], 120
-                )
-                checked_text(note, 2000)
-            if owner and (session or job_payload.get("reminder_title")):
-                scope = ActionScope(owner, session or "schedule", "")
+            if not session:
+                raise CronServiceError("An agent task needs a target session.")
+            if owner:
+                scope = ActionScope(owner, session, "")
                 job_payload[
                     "_action_scope"
                 ] = await self.core_lifecycle.star_context.attention.snapshot(scope)
@@ -153,6 +165,8 @@ class CronService:
                 raise CronServiceError("Job not found")
 
             updates = {}
+            if job.retired:
+                raise CronServiceError("Recreate this retired schedule with a target.")
             if "name" in payload:
                 name = str(payload.get("name") or "").strip()
                 if not name:
@@ -185,7 +199,7 @@ class CronService:
         try:
             cron_mgr = self._get_cron_manager()
             job = await cron_mgr.db.get_cron_job(job_id)
-            if job and not self._owned(job, owner):
+            if not job or not self._owned(job, owner):
                 raise CronServiceError("Job not found")
             await cron_mgr.delete_job(job_id)
         except CronServiceError:
@@ -200,6 +214,8 @@ class CronService:
             job = await cron_mgr.db.get_cron_job(job_id)
             if not job or not self._owned(job, owner):
                 raise CronServiceError("Job not found")
+            if job.retired:
+                raise CronServiceError("A retired schedule cannot run.")
             task = asyncio.create_task(cron_mgr.run_job_now(job_id))
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
@@ -232,20 +248,11 @@ class CronService:
     ) -> None:
         merged_payload = dict(job.payload) if isinstance(job.payload, dict) else {}
         if "payload" in payload and isinstance(payload.get("payload"), dict):
-            merged_payload.update(
-                {
-                    k: v
-                    for k, v in payload["payload"].items()
-                    if k
-                    not in {
-                        "_action_scope",
-                        "reminder_title",
-                        "origin",
-                        "sender_id",
-                        "allow_admin_role",
-                    }
-                }
-            )
+            if "session" in payload["payload"]:
+                raise CronServiceError("Set the target through the session field.")
+            for key in ("persona_id", "provider_id"):
+                if key in payload["payload"]:
+                    merged_payload[key] = payload["payload"][key]
 
         if "session" in payload:
             session = str(payload.get("session") or "").strip()
@@ -254,24 +261,27 @@ class CronService:
             else:
                 merged_payload.pop("session", None)
 
+        previous_note = merged_payload.get("note")
         self._merge_note(payload, job, merged_payload, updates)
-        if merged_payload.get("reminder_title"):
-            merged_payload["reminder_title"] = checked_text(
-                payload.get("reminder_title", merged_payload["reminder_title"]), 120
+        if previous_note != merged_payload.get("note"):
+            merged_payload.pop("expected_delivery", None)
+            if "_owner_instruction" in merged_payload:
+                merged_payload["_owner_instruction"] = merged_payload["note"]
+        target = merged_payload.get("session")
+        if not target:
+            raise CronServiceError("An agent task needs a target session.")
+        binding = merged_payload.get("_action_scope")
+        if merged_payload.get("origin") != "api":
+            if target != (job.payload or {}).get("session") or (
+                binding and target != binding.get("umo")
+            ):
+                raise CronServiceError("A chat task cannot change its source session.")
+        elif binding and target != binding["umo"]:
+            merged_payload[
+                "_action_scope"
+            ] = await self.core_lifecycle.star_context.attention.snapshot(
+                ActionScope(binding["owner"], target, "")
             )
-            checked_text(merged_payload.get("note"), 2000)
-        if binding := merged_payload.get("_action_scope"):
-            target = merged_payload.get("session") or "schedule"
-            if target != binding["umo"]:
-                if merged_payload.get("origin") == "tool":
-                    raise CronServiceError(
-                        "A chat task cannot change its source session."
-                    )
-                merged_payload[
-                    "_action_scope"
-                ] = await self.core_lifecycle.star_context.attention.snapshot(
-                    ActionScope(binding["owner"], target, "")
-                )
 
         next_run_once = (
             bool(payload.get("run_once"))

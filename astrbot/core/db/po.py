@@ -292,6 +292,26 @@ class Persona(TimestampMixin, SQLModel, table=True):
     )
 
 
+class CronRun(SQLModel, table=True):
+    """A single execution. One-shot schedules do not outlive their runs."""
+
+    __tablename__ = "cron_runs"
+    __table_args__ = (Index("ix_cron_runs_owner_id", "owner", "id"),)
+
+    id: int | None = Field(default=None, primary_key=True)
+    job_id: str
+    owner: str
+    name: str
+    session: str
+    started_at: float
+    finished_at: float | None = None
+    status: str = "running"
+    reason: str = ""
+    message_id: str = ""
+    mention_all: bool = False
+    item_id: str = ""
+
+
 class CronJob(TimestampMixin, SQLModel, table=True):
     """Cron job definition for scheduler and WebUI management."""
 
@@ -323,6 +343,13 @@ class CronJob(TimestampMixin, SQLModel, table=True):
         default=None, sa_type=DateTime(timezone=False)
     )
     last_error: str | None = Field(default=None, sa_type=Text)
+
+    @property
+    def retired(self) -> bool:
+        """Installed private reminders cannot be promoted to executable instructions."""
+        return self.status == "retired" or (
+            self.job_type == "active_agent" and "reminder_title" in (self.payload or {})
+        )
 
 
 class Preference(TimestampMixin, SQLModel, table=True):

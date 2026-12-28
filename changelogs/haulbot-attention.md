@@ -7,8 +7,12 @@
 | 消息中心 → 编辑后发送 | 告诉 AI 如何处理，或直接发送建议回复 |
 | 消息中心 → 已完成 | 已结束，区分执行成功、失败和已核实归档 |
 | 输入框上方的「需要你」提示条 | 自动展开的操作卡，可直接批准一次、拒绝或答复 |
+| 未来任务 → 任务列表 | 未来任务 → 待执行、执行记录 |
+| 新建 → 只添加到今日提醒 | 新建 → 任务需求、执行时间、执行会话 |
 
 确认今日提醒只移除该条提醒。聊天内和消息中心共用同一条审批或问题。
+
+未来任务到点按原会话权限执行。一次性任务和每次周期执行都有独立记录。飞书群发以发送回执为准，结果不明时请核实后再操作。已安装版本保存过仅供本人查看的 `reminder_title` 计划。升级时停用并保留这些计划，防止把旧内容自动外发。当所有支持的升级来源均已停用或删除这类计划后，移除启动检查。
 
 - 机器人问题可带选项和推荐理由。自定义回复支持文字、图片和文件，也可以只交附件给 AI。
 - 处理过程与飞书回执显示在原会话。运行结束时结果未知的事项进入「需要你」，核实后可归档，不会自动重发。
@@ -28,8 +32,12 @@
 | Inbox → Edit reply | Tell AI what to do or send the suggested text |
 | Inbox → Completed | Finished, with separate success, failure and archived results |
 | Needs you banner | A card opens above the message box with Allow once, Reject or a reply field |
+| Future Tasks → Task list | Future Tasks → Scheduled and Run history |
+| New Task → Only add to today’s reminders | New Task → Instructions, schedule and target conversation |
 
 Acknowledging a reminder removes only that reminder. Chat and Inbox share each request and its outcome.
+
+Scheduled actions respect the original chat’s permissions. Every run has a separate record. Check unconfirmed Feishu messages in the original chat before retrying. Installed builds saved private schedules with `reminder_title`. Upgrades disable and retain them to prevent unintended delivery. Remove the startup check once all supported upgrade sources have disabled or removed these schedules.
 
 - Questions can offer options and a reason for the recommended choice. Custom replies accept text, images or files, including files alone.
 - The source chat shows tool activity and Feishu receipts. An interrupted action with no verified result moves to Needs you for manual verification. Archiving never repeats it.

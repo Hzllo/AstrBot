@@ -6,13 +6,17 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
+from apscheduler.events import EVENT_JOB_MISSED, JobExecutionEvent
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 
 from astrbot import logger
+from astrbot.core.attention import ActionDenied
+from astrbot.core.cron.execution import CronExecution
 from astrbot.core.db import BaseDatabase
-from astrbot.core.db.po import CronJob
+from astrbot.core.db.cron import CronRunStore
+from astrbot.core.db.po import CronJob, CronRun
 
 if TYPE_CHECKING:
     from astrbot.core.star.context import Context
@@ -29,13 +33,18 @@ PROACTIVE_AGENT_CRON_WOKE_USER_PROMPT = (
     "{cron_job}\n\n"
     "You are now responding to a scheduled task. "
     "Do not greet the user or ask questions unless strictly necessary. "
-    "Use the existing conversation and available tools to complete the task. "
+    "Use the existing conversation and available tools to execute the action now. "
+    "A reminder addressed to others requires sending to those recipients. "
+    "Use add_today_reminder only for the owner's own to-do, and report_bot_item only "
+    "for a decision that needs the owner. Do not recreate this schedule. "
+    "Do not substitute an inbox item or a private reminder for an external action. "
     "If contacting the user, explain why and refer to the task naturally. "
     "Proceed according to your system instructions. "
     "Output using same language as previous conversation. "
     "You can use `send_message_to_user` to send images, files, and other generated artifacts. "
-    "Only messages sent through `send_message_to_user` are delivered to the user. "
-    "Use it for all user-facing messages, including any necessary summary. "
+    "For a bound employee chat use the platform's verified send tool. "
+    "Keep execution details, private instructions and receipts out of external messages. "
+    "Never repeat an unconfirmed send or switch channels. "
     'When finished, respond only with "Task complete".'
     "\n</system_reminder>"
 )
@@ -112,7 +121,10 @@ class CronJobManager:
 
     def __init__(self, db: BaseDatabase) -> None:
         self.db = db
+        self.history = CronRunStore(db)
         self.scheduler = AsyncIOScheduler()
+        self.scheduler.add_listener(self._missed, EVENT_JOB_MISSED)
+        self._missed_tasks: set[asyncio.Task] = set()
         self._basic_handlers: dict[str, Callable[..., Any]] = {}
         self._lock = asyncio.Lock()
         self._started = False
@@ -132,6 +144,7 @@ class CronJobManager:
             if not self._started:
                 self.scheduler.start()
                 self._started = True
+            await self.history.recover()
             await self.sync_from_db()
             self._db_synced = True
 
@@ -141,12 +154,41 @@ class CronJobManager:
                 return
             self.scheduler.shutdown(wait=False)
             await asyncio.sleep(0)
+            pending = {t for tasks in self._running_tasks.values() for t in tasks}
+            pending.discard(asyncio.current_task())
+            for task in pending:
+                if not task.cancelling():
+                    task.cancel()
+            await asyncio.gather(*pending, *self._missed_tasks, return_exceptions=True)
             self._started = False
             self._db_synced = False
+
+    def _missed(self, event: JobExecutionEvent) -> None:
+        # APScheduler skips the callback entirely after the grace period.
+        task = asyncio.create_task(
+            self._run_job(event.job_id, event.scheduled_run_time, missed=True)
+        )
+        self._missed_tasks.add(task)
+        task.add_done_callback(self._missed_done)
+
+    def _missed_done(self, task: asyncio.Task) -> None:
+        self._missed_tasks.discard(task)
+        if not task.cancelled() and (error := task.exception()):
+            logger.error(
+                "Failed to record a missed cron execution: %s", type(error).__name__
+            )
 
     async def sync_from_db(self) -> None:
         jobs = await self.db.list_cron_jobs()
         for job in jobs:
+            # Installed private schedules were never authorized to execute their notes.
+            if job.retired:
+                self._remove_scheduled(job.job_id)
+                if job.enabled or job.status != "retired":
+                    await self.db.update_cron_job(
+                        job.job_id, enabled=False, status="retired", next_run_time=None
+                    )
+                continue
             if not job.enabled or not job.persistent:
                 continue
             if job.job_type == "basic" and job.job_id not in self._basic_handlers:
@@ -156,7 +198,7 @@ class CronJobManager:
                 )
                 continue
             try:
-                self._schedule_job(job)
+                await self._schedule_job(job)
             except CronJobSchedulingError:
                 continue  # Error already logged in _schedule_job
 
@@ -184,7 +226,7 @@ class CronJobManager:
         )
         self._basic_handlers[job.job_id] = handler
         if enabled:
-            self._schedule_job(job)
+            await self._schedule_job(job)
         return job
 
     async def register_basic_handler(
@@ -205,7 +247,7 @@ class CronJobManager:
         self._basic_handlers[job_id] = handler
         if job.enabled:
             try:
-                self._schedule_job(job)
+                await self._schedule_job(job)
             except CronJobSchedulingError:
                 return False
         return True
@@ -223,6 +265,8 @@ class CronJobManager:
         run_once: bool = False,
         run_at: datetime | None = None,
     ) -> CronJob:
+        if "reminder_title" in payload:
+            raise CronJobSchedulingError("Private reminder schedules are retired.")
         # If run_once with run_at, store run_at in payload for later reference.
         if run_once and run_at:
             payload = {**payload, "run_at": run_at.isoformat()}
@@ -238,7 +282,7 @@ class CronJobManager:
             run_once=run_once,
         )
         if enabled:
-            self._schedule_job(job)
+            await self._schedule_job(job)
         return job
 
     async def update_job(self, job_id: str, **kwargs) -> CronJob | None:
@@ -246,6 +290,10 @@ class CronJobManager:
         if not current_job:
             return None
         candidate = current_job.model_copy(update=kwargs)
+        if current_job.retired or candidate.retired:
+            raise CronJobSchedulingError(
+                "Recreate this retired schedule with a target."
+            )
         if candidate.enabled:
             # Invalid edits must not overwrite the durable job or remove its
             # working schedule. Disabled legacy jobs can still be corrected.
@@ -255,7 +303,7 @@ class CronJobManager:
             return None
         self._remove_scheduled(job_id)
         if job.enabled:
-            self._schedule_job(job)
+            await self._schedule_job(job)
         return job
 
     async def delete_job(self, job_id: str) -> None:
@@ -349,7 +397,7 @@ class CronJobManager:
             logger.exception("Failed to build trigger for cron job %s", job.job_id)
             raise CronJobSchedulingError(str(e)) from e
 
-    def _schedule_job(self, job: CronJob) -> None:
+    async def _schedule_job(self, job: CronJob) -> None:
         if not self._started:
             self.scheduler.start()
             self._started = True
@@ -359,15 +407,15 @@ class CronJobManager:
                 self._run_job,
                 id=job.job_id,
                 trigger=trigger,
-                args=[job.job_id],
+                args=[
+                    job.job_id,
+                    trigger.run_date if isinstance(trigger, DateTrigger) else None,
+                ],
                 replace_existing=True,
                 misfire_grace_time=300,
             )
-            asyncio.create_task(
-                self.db.update_cron_job(
-                    job.job_id, next_run_time=self._get_next_run_time(job.job_id)
-                )
-            )
+            job.next_run_time = self._get_next_run_time(job.job_id)
+            await self.db.update_cron_job(job.job_id, next_run_time=job.next_run_time)
         except (ValueError, TypeError) as e:
             logger.exception("Failed to schedule cron job %s", job.job_id)
             raise CronJobSchedulingError(str(e)) from e
@@ -380,12 +428,6 @@ class CronJobManager:
 
     def get_next_run_time(self, job_id: str) -> datetime | None:
         """Read the live next-run time straight from the scheduler.
-
-        The DB copy of ``next_run_time`` is written via a fire-and-forget
-        task in ``_schedule_job``, so it can still be stale/None right after
-        ``add_active_job``/``update_job`` return. The scheduler itself is
-        updated synchronously, so callers that need an immediate answer
-        should use this instead of the job row's ``next_run_time`` field.
 
         Args:
             job_id: The scheduled job's ID.
@@ -402,9 +444,11 @@ class CronJobManager:
     async def _run_job(
         self,
         job_id: str,
+        scheduled_for: datetime | None = None,
         *,
         ignore_enabled: bool = False,
         delete_run_once: bool = True,
+        missed: bool = False,
     ) -> None:
         task = asyncio.current_task()
         if task is None or job_id in self._deleting_jobs:
@@ -414,54 +458,73 @@ class CronJobManager:
         self._running_tasks.setdefault(job_id, set()).add(task)
         try:
             job = await self.db.get_cron_job(job_id)
-            if not job or (not job.enabled and not ignore_enabled):
+            if not job or job.retired or (not job.enabled and not ignore_enabled):
                 return
-            start_time = datetime.now(UTC)
-            await self.db.update_cron_job(
-                job_id, status="running", last_run_at=start_time, last_error=None
-            )
-            status = "completed"
-            last_error = None
-            try:
-                if job.job_type == "basic":
-                    await self._run_basic_job(job)
-                elif job.job_type == "active_agent" and (job.payload or {}).get(
-                    "reminder_title"
+            # An old callback may have been queued before the owner rescheduled it.
+            if scheduled_for and (job.run_once or not missed):
+                trigger = self._build_trigger(job)
+                if (
+                    not isinstance(trigger, DateTrigger)
+                    or trigger.run_date != scheduled_for
                 ):
-                    attention = self.ctx.attention
-                    scope = attention.restore(
-                        job.payload["_action_scope"], require_login=False
-                    )
-                    await attention.add_reminder(
-                        scope,
-                        job.payload["reminder_title"],
-                        job.payload["note"],
-                        f"{job.job_id}:{start_time.isoformat()}",
-                    )
-                elif job.job_type == "active_agent":
-                    await self._run_active_agent_job(job, start_time=start_time)
-                    status = "dispatched"
+                    return
+            start_time = datetime.now(UTC)
+            payload = job.payload or {}
+            run = CronRun(
+                job_id=job_id,
+                owner=(payload.get("_action_scope") or {}).get("owner", ""),
+                name=job.name,
+                session=str(payload.get("session") or "").strip(),
+                started_at=start_time.timestamp(),
+            )
+            consume = job if job.run_once and delete_run_once else None
+            if not await self.history.begin(run, consume=consume):
+                return
+            try:
+                if consume:
+                    self._remove_scheduled(job_id)
                 else:
-                    raise ValueError(f"Unknown cron job type: {job.job_type}")
+                    await self.db.update_cron_job(
+                        job_id,
+                        status="running",
+                        last_run_at=start_time,
+                        last_error=None,
+                    )
+                if missed:
+                    run.status, run.reason = "failed", "missed"
+                elif job.job_type == "basic":
+                    await self._run_basic_job(job)
+                    run.status = "completed"
+                elif job.job_type == "active_agent":
+                    await self._run_active_agent_job(job, start_time, run)
+                else:
+                    raise ValueError("Unknown cron job type.")
             except asyncio.CancelledError:
-                status = "cancelled"
+                run.status, run.reason = "unknown", "interrupted"
                 raise
-            except Exception as e:  # noqa: BLE001
-                status = "failed"
-                last_error = str(e)
-                logger.error(f"Cron job {job_id} failed: {e!s}", exc_info=True)
-            finally:
-                next_run = self._get_next_run_time(job_id)
-                await self.db.update_cron_job(
+            except ActionDenied:
+                run.status, run.reason = "failed", "account"
+            except Exception as exc:
+                if run.status != "unknown":
+                    run.status = "failed"
+                    run.reason = "script" if job.job_type == "basic" else "agent"
+                logger.error(
+                    "Cron execution failed job_id=%s error_type=%s",
                     job_id,
-                    status=status,
-                    last_run_at=start_time,
-                    last_error=last_error,
-                    next_run_time=next_run,
+                    type(exc).__name__,
                 )
-                if job.run_once and delete_run_once and status != "cancelled":
-                    # One-shot runs remove themselves, excluding their own task.
-                    await self.delete_job(job_id)
+            finally:
+                await self.history.finish(run)
+                if not consume:
+                    await self.db.update_cron_job(
+                        job_id,
+                        status=run.status,
+                        last_run_at=start_time,
+                        last_error=run.reason
+                        if run.status in ("failed", "unknown")
+                        else None,
+                        next_run_time=self._get_next_run_time(job_id),
+                    )
         finally:
             running = self._running_tasks.get(job_id)
             if running is not None:
@@ -478,30 +541,32 @@ class CronJobManager:
         if asyncio.iscoroutine(result):
             await result
 
-    async def _run_active_agent_job(self, job: CronJob, start_time: datetime) -> None:
+    async def _run_active_agent_job(
+        self, job: CronJob, start_time: datetime, run: CronRun
+    ) -> None:
         payload = job.payload or {}
         umo = str(payload.get("session") or "").strip()
         if not umo:
             raise ValueError(f"Cron job {job.job_id!r} has no target UMO.")
         note = payload.get("note") or job.description or job.name
 
-        extras = {
-            "cron_job": {
-                "id": job.job_id,
-                "name": job.name,
-                "type": job.job_type,
-                "run_once": job.run_once,
-                "description": job.description,
-                "note": note,
-                "run_started_at": start_time.isoformat(),
-                "run_at": (
-                    job.payload.get("run_at") if isinstance(job.payload, dict) else None
-                ),
-                "session": umo,
-            },
-            "cron_payload": payload,
+        cron_job = {
+            "id": job.job_id,
+            "name": job.name,
+            "type": job.job_type,
+            "run_once": job.run_once,
+            "description": job.description,
+            "note": note,
+            "run_started_at": start_time.isoformat(),
+            "run_at": (
+                job.payload.get("run_at") if isinstance(job.payload, dict) else None
+            ),
+            "session": umo,
+            "expected_delivery": payload.get("expected_delivery"),
         }
 
+        if original := payload.get("_owner_instruction"):
+            cron_job["original_request"] = original
         from astrbot.core.agent_wakeup import wake_main_agent
 
         scope = None
@@ -527,8 +592,15 @@ class CronJobManager:
             source="cron",
             source_id=job.job_id,
             action_scope=scope,
+            cron_execution=CronExecution(
+                run=run,
+                instruction=note
+                if payload.get("origin") == "api" and scope
+                else payload.get("_owner_instruction", ""),
+                expected_delivery=payload.get("expected_delivery", ""),
+            ),
             user_prompt=PROACTIVE_AGENT_CRON_WOKE_USER_PROMPT.format(
-                cron_job=json.dumps(extras["cron_job"], ensure_ascii=False)
+                cron_job=json.dumps(cron_job, ensure_ascii=False)
             ),
             role=role,
         )

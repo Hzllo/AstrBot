@@ -70,6 +70,7 @@ class ActionScope:
     stop: asyncio.Event | None = field(default=None, repr=False)
     parent_umo: str = ""
     run_ended: asyncio.Event | None = field(default=None, repr=False)
+    cron_run_id: int | None = None
 
     @property
     def policy_key(self) -> str:

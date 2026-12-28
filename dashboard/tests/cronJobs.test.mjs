@@ -1,0 +1,61 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { vueSetup } from "./helpers/vueSetup.mjs";
+
+const ok = data => ({ data: { status: "ok", data } });
+
+function page(runs) {
+  let logout;
+  const { binding } = vueSetup("views/CronJobPage.vue", {
+    cronApi: { runs },
+    useTheme: () => ({}),
+    useModuleI18n: () => ({ tm: key => key }),
+    onBeforeUnmount() {},
+    getAuthSession: () => null,
+    onAuthSessionChange: fn => { logout = fn; },
+    AbortController,
+    window: { setTimeout() {}, clearTimeout() {} },
+  });
+  return { ...binding, logout };
+}
+
+test("agent schedules need a session while workbench scripts keep their own target", () => {
+  const p = page();
+  Object.assign(p.newJob.value, { name: "Tea", note: "Mention everyone", run_at: "2099-12-28T09:45" });
+  assert.equal(p.validateJobForm(), false);
+  assert.equal(p.snackbar.value.message, "messages.sessionRequired");
+  p.newJob.value.session = "bot:GroupMessage:room";
+  assert.equal(p.validateJobForm(), true);
+  const payload = p.buildPayload();
+  assert.equal(payload.session, p.newJob.value.session);
+  assert.equal(payload.run_once, true);
+  assert.equal("reminder_title" in payload, false);
+  p.jobs.value = [{ job_id: "script", job_type: "basic", name: "Script", description: "Run", cron_expression: "0 8 * * *" }];
+  p.openEdit(p.jobs.value[0]);
+  assert.equal(p.validateJobForm(), true);
+  assert.equal("session" in p.buildPayload(), false);
+});
+
+test("run history paginates by run ID and cannot restore results after sign-out", async () => {
+  const rows = Array.from({ length: 27 }, (_, i) => ({ id: 27 - i, job_id: "same", status: "completed" }));
+  let resolve, signal;
+  const p = page((limit, before, request) => {
+    if (rows.length) return ok(rows.filter(r => !before || r.id < before).slice(0, limit));
+    signal = request;
+    return new Promise(finish => { resolve = finish; });
+  });
+  await p.loadRuns();
+  assert.equal(p.runs.value.length, 25);
+  assert.equal(p.moreRuns.value, true);
+  await p.loadRuns(true);
+  assert.deepEqual(Array.from(p.runs.value, r => r.id), rows.map(r => r.id));
+  assert.equal(p.moreRuns.value, false);
+  rows.length = 0;
+  const pending = p.loadRuns();
+  p.logout();
+  assert.ok(signal.aborted);
+  resolve(ok([{ id: 28, status: "running" }]));
+  await pending;
+  assert.equal(p.runs.value.length, 0);
+  assert.equal(p.loadingRuns.value, false);
+});

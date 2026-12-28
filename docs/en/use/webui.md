@@ -38,7 +38,7 @@ The main sidebar’s **List** contains Overview, Chat, Cockpit, Inbox, Today’s
 | System Settings → General → Cache → Export diagnostics | System Settings → Maintenance → Diagnostics → Export diagnostics |
 | System Settings → Appearance → Customize Sidebar | Removed; the sidebar uses the default menu layout |
 | Custom Rules / Session Management | Config → Manage session mappings; old links redirect automatically |
-| Future Tasks / SubAgents | Future Tasks remains under Extensions; subagents are under Config → AI → Capabilities → Subagents |
+| Future Tasks / SubAgents | Extensions → Future Tasks → Scheduled and Run history. Subagents are under Config → AI → Capabilities → Subagents |
 | New Long-term Memory entry | Extensions → Long-term Memory, below Future Tasks and above System Settings |
 | Long-term Memory → Filesystem → Team knowledge (dedicated list) | Long-term Memory → Filesystem → Shared resources (standard OpenViking directory) |
 | New virtual persona initialization | Connect Feishu → Initialize my virtual persona |
@@ -200,7 +200,13 @@ After signing in, open **Inbox** or **Today’s reminders** below **Cockpit** in
 - **To check a result**, look under **In progress** for running tasks. If a run ends without a reliable outcome, the item returns to **Needs you** for verification. Check the target system and select **I’ve checked, archive**. Archiving closes the item without repeating the action. **Finished** lists successes, failures and archived items.
 - **Action permissions** appear to the right of the microphone at the bottom of the message box. Select the current mode to open the menu above it. The default, **Full access**, respects existing role, tool and sandbox restrictions. **Ask for approval** prompts before network access, file writes and external messages. **Approve for me** permits trusted low-risk actions and prompts before sending, deleting, executing scripts or performing unknown actions. Set the mode for each chat, including before the first message. Side threads share their parent chat’s permissions. If verification fails, reload permissions before sending.
 
-Open **Future Tasks → New Task**, select **Only add to today’s reminders** and enter the title, text and time. No destination chat is required. Recurring schedules continue after acknowledgment. Local schedules require Core to be running at the scheduled time.
+### Future Tasks
+
+Ask the assistant in the target chat or open **Future Tasks → New Task**. Enter a name, instructions and time, then select a **Target conversation**. **Scheduled** lists one-time and recurring tasks. Creating a task confirms the schedule. At the scheduled time the assistant acts in the selected chat. Workbench scripts run directly. Keep Core running and the original account signed in.
+
+For example, “At 9:45, mention everyone in this group and remind them to meet for tea at the mall” calls for a message with a real @everyone mention in the bound Feishu group. “Remind me at 9:45 to have tea” adds a personal reminder at that time. Use **Inbox** for decisions and approvals. Acknowledging a personal reminder leaves approvals and schedules unchanged.
+
+**Run history** shows the time, conversation and status of each run. One-time tasks leave **Scheduled** when triggered. Recurring tasks keep their next run. **Run now** adds a run and preserves the schedule. Message IDs and mentions appear after Feishu confirms delivery. For **Needs verification**, check the original chat before sending again. Old **Only add to today’s reminders** schedules are disabled. You can review or delete them. To continue, create a task and select its conversation.
 
 Chat models and authorized workbench scripts can call the built-in `add_today_reminder(title, content)` tool. Declare it in the workbench tool list. Scheduled scripts created in chat require the original account to be signed in and respect the originating chat’s permissions. Only the account owner can acknowledge reminders in the interface. Use `report_bot_item` for questions that require a response. With status `needs_you`, the optional `suggestions` array accepts up to four distinct replies of at most 80 characters each. To recommend a choice, put it first and give a short reason in `recommendation`. The interface provides the custom reply option. No extra skill installation is required.
 

@@ -46,10 +46,10 @@ from .media import prepare_attachment
 from .reply_policy import (
     PRIVATE_CONTENT,
     choose_reply,
-    local_owner,
     rule_scope,
     rules,
     send_denial,
+    send_owner,
 )
 from .worker_client import WorkerError, confirmed_delivery
 
@@ -637,7 +637,7 @@ class FeishuEmployeeAdapter(Platform):
                 raise ValueError("没有可发送的内容。")
             for index, part in enumerate(parts):
                 if owner_event:
-                    if not local_owner(owner_event).current() or self._closed:
+                    if not send_owner(owner_event).current() or self._closed:
                         raise ActionDenied("当前登录或机器人已失效。")
                     key = fingerprint(
                         target, owner_event.message_obj.message_id, index
@@ -654,8 +654,28 @@ class FeishuEmployeeAdapter(Platform):
                         raise WorkerError(
                             "Feishu did not confirm employee message delivery."
                         )
+                except asyncio.CancelledError:
+                    # The tool timeout can cancel this await after the worker sent it.
+                    if owner_event and (
+                        execution := owner_event.get_extra("cron_execution")
+                    ):
+                        execution.run.status, execution.run.reason = (
+                            "unknown",
+                            "unconfirmed",
+                        )
+                    raise
                 except (WorkerError, OSError) as exc:
-                    if not owner_event:
+                    if not owner_event or (
+                        not receipts
+                        and isinstance(exc, WorkerError)
+                        and exc.code
+                        in (
+                            "INVALID_SEND",
+                            "CHAT_NOT_ALLOWED",
+                            "NOT_RUNNING",
+                            "RESOURCE_DENIED",
+                        )
+                    ):
                         raise
                     raise WorkerError(
                         f"共 {len(parts)} 项，飞书已确认 {len(receipts)} 项。第 {index + 1} 项未确认，后续未发送。请先在飞书核对，不要直接重发。",
@@ -699,7 +719,7 @@ class FeishuEmployeeAdapter(Platform):
         return target
 
     async def send_from_chat(self, context, event, chain, chat_id="", user_id=""):
-        login = local_owner(event)
+        login = send_owner(event)
         if event.get_extra("employee_chat") != event.unified_msg_origin:
             raise ActionDenied("当前会话已变更，请重新指定收件人。")
         if event.get_extra("employee_receipt"):
@@ -752,7 +772,18 @@ class FeishuEmployeeAdapter(Platform):
                 receipt = await self.send_chain(chain, target, owner_event=event)
         except (ValueError, WorkerError) as exc:
             event.set_extra("employee_receipt", str(exc))
+            if execution := event.get_extra("cron_execution"):
+                if isinstance(exc, WorkerError) and exc.code == "DELIVERY_UNCERTAIN":
+                    execution.run.status, execution.run.reason = (
+                        "unknown",
+                        "unconfirmed",
+                    )
+                else:
+                    execution.run.status, execution.run.reason = "failed", "delivery"
             raise
+        if execution := event.get_extra("cron_execution"):
+            execution.run.message_id = receipt["message_id"]
+            execution.run.mention_all = "all" in mentions
         confirmed = len(receipt["receipts"])
         summary = f"飞书已确认向「{recipient}」发送 {confirmed} 条消息。"
         if "all" in mentions:

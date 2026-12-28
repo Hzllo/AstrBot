@@ -30,8 +30,9 @@ class Main(star.Star):
         """Add a private Today reminder for the owner to acknowledge, with no other action.
         Use for a requested reminder or a useful suggestion for today based on the conversation.
         For “今日提醒我吃饭” use title “记得吃饭” and content “今日记得吃饭”. Use the owner's language.
-        Do not ask for confirmation, track completion or also create an inbox item. For a specified
-        future time, use future_task with reminder_title instead. Never include credentials.
+        Today's reminders are for the owner only. A request to remind other people requires
+        delivery to those people. For a future time, schedule the action with future_task.
+        Only call this tool when the owner's own reminder is due. Never include credentials.
 
         Args:
             title(string): Short heading, at most 120 characters.
@@ -45,6 +46,8 @@ class Main(star.Star):
             if report := event.get_extra("report_tool_error"):
                 report(str(exc))
             return f"error: {exc}"
+        if execution := event.get_extra("cron_execution"):
+            execution.tool_completed = True
         return "Added to today's reminders."
 
     @filter.llm_tool(name="report_bot_item")
@@ -113,6 +116,10 @@ class Main(star.Star):
                 recommendation=recommendation,
             )
             self.context.attention.track_work(event, item)
+            if status == "needs_you" and (
+                execution := event.get_extra("cron_execution")
+            ):
+                execution.run.item_id = item.id
         except ItemConflict:
             return (
                 "error: this item has changed or cannot be updated. Do not recreate it."

@@ -266,40 +266,28 @@ async def test_question_is_not_a_tool_approval_or_a_completed_task(database):
     assert not await attention.store.reminders("owner", attention.today())
 
 
-async def test_direct_cron_reminder_has_no_chat_or_other_account_side_effects(database):
+async def test_scheduled_agent_task_is_owner_scoped(database):
     attention = Attention(database, {})
     ctx = SimpleNamespace(attention=attention)
     manager = CronJobManager(database)
     service = CronService(SimpleNamespace(star_context=ctx, cron_manager=manager))
     await manager.start(ctx)
     try:
-        payload = {
-            "name": "吃饭",
-            "reminder_title": "记得吃饭",
-            "note": "今日记得吃饭",
-            "cron_expression": "0 12 * * *",
-            "timezone": "UTC",
-        }
-        with pytest.raises(CronServiceError):
-            await service.create_job(payload)
-        job = await service.create_job(payload, owner="owner")
+        job = await service.create_job(
+            {
+                "name": "午餐",
+                "session": SCOPE.umo,
+                "note": "今日记得吃饭",
+                "cron_expression": "0 12 * * *",
+                "timezone": "UTC",
+            },
+            owner="owner",
+        )
         assert "_action_scope" not in job["payload"]
-        job_id = job["job_id"]
         assert not await service.list_jobs(owner="other")
         with pytest.raises(CronServiceError):
-            await service.delete_job(job_id, owner="other")
-        await manager.run_job_now(job_id)
-        before = await database.get_cron_job(job_id)
-        assert before.status == "completed"
-        (meal,) = await attention.store.reminders("owner", attention.today())
-        await attention.store.acknowledge("owner", meal.id)
-        after = await database.get_cron_job(job_id)
-        assert before.next_run_time == after.next_run_time
-        assert before.payload == after.payload
-        await manager.run_job_now(job_id)
-        (again,) = await attention.store.reminders("owner", attention.today())
-        assert meal.id != again.id and meal.title == again.title
-        assert not await attention.store.inbox("owner")
+            await service.delete_job(job["job_id"], owner="other")
+        assert not await attention.store.reminders("owner", attention.today())
     finally:
         await manager.shutdown()
 
@@ -419,7 +407,7 @@ async def test_thread_uses_parent_policy_and_preserves_thread_on_answer(
         ActionScope("other", scope.umo, "room", login).check()
 
 
-async def test_scheduled_chat_reminder_keeps_its_original_owner_and_session(database):
+async def test_scheduled_chat_task_keeps_its_original_owner_and_session(database):
     from astrbot.core.astr_agent_runtime.tools.cron_tools import FutureTaskTool
 
     attention = Attention(database, {})
@@ -446,7 +434,6 @@ async def test_scheduled_chat_reminder_keeps_its_original_owner_and_session(data
             name="午休",
             cron_expression="0 12 * * *",
             note="今日记得吃饭",
-            reminder_title="记得吃饭",
             _action_scope={"owner": "other"},
         )
         assert result.startswith("Scheduled future task")
@@ -463,10 +450,9 @@ async def test_scheduled_chat_reminder_keeps_its_original_owner_and_session(data
             {"payload": {"_action_scope": {"owner": "other"}}},
             owner="owner",
         )
-        await manager.run_job_now(job.job_id)
-        (meal,) = await attention.store.reminders("owner", attention.today())
-        assert meal.title == "记得吃饭" and not await attention.store.inbox("owner")
-        assert not await attention.store.reminders("other", attention.today())
+        stored = await database.get_cron_job(job.job_id)
+        assert stored.payload["_action_scope"] == await attention.snapshot(scope)
+        assert not await attention.store.reminders("owner", attention.today())
         await attention.set_mode(SCOPE, "ask", 0)
         independent = await service.create_job(
             {

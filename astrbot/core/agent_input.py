@@ -223,6 +223,7 @@ def defer_agent_reply(event: AstrMessageEvent) -> bool:
     return (
         event.get_extra("defer_reply") is True
         or bool(event.get_extra("private_conversation_id"))
+        or bool(event.get_extra("cron_execution"))
         or (isinstance(event, AgentWakeupEvent) and event.source == "inbox")
     )
 

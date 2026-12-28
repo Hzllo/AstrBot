@@ -11,6 +11,7 @@ from astrbot.core.db.po import (
     ChatRequestStat,
     ConversationEvent,
     ConversationV3,
+    CronRun,
     PlatformMessageHistory,
     Preference,
     ProviderStat,
@@ -141,6 +142,12 @@ async def delete_bot_data(
 
     async with core.db.get_db() as session:
         async with session.begin():
+            if "cron_jobs" in targets:
+                await session.execute(
+                    delete(CronRun).where(
+                        func.substr(CronRun.session, 1, len(prefix)) == prefix
+                    )
+                )
             if "conversations" in targets:
                 conversation_ids = select(ConversationV3.id).where(
                     ConversationV3.platform_id == bot_id

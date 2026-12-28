@@ -6353,6 +6353,70 @@ async def test_personal_inbox_reminders_and_session_permission_api(
     wake.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+async def test_cron_run_history_is_private_paginated_and_excludes_execution_context(
+    asgi_app, asgi_client, database
+):
+    from astrbot.core.attention import Attention
+    from astrbot.core.cron.manager import CronJobManager
+    from astrbot.core.db.po import CronRun
+
+    services = asgi_app.state.services
+    core = services.cron.core_lifecycle
+    attention = Attention(database, {})
+    services.auth.attention = core.star_context.attention = attention
+    services.auth.config["dashboard"]["jwt_secret"] = JWT_SECRET
+    core.cron_manager = CronJobManager(database)
+    token = jwt.encode(
+        {"username": "owner", "sid": "test", "exp": int(time.time()) + 3600},
+        JWT_SECRET,
+        algorithm="HS256",
+    )
+    services.auth._activate_feishu_session(token)
+    headers = {"Authorization": f"Bearer {token}"}
+    url = "/api/v1/cron/runs"
+    for owner in (attention.login.owner, attention.login.owner, "other"):
+        run = CronRun(
+            owner=owner,
+            job_id="schedule",
+            name="Group notice",
+            session="bot:GroupMessage:room",
+            started_at=time.time(),
+            message_id="confirmed",
+            mention_all=True,
+            status="completed",
+        )
+        await core.cron_manager.history.begin(run, consume=None)
+        await core.cron_manager.history.finish(run)
+    assert (await asgi_client.get(url)).status_code == 401
+    response = await asgi_client.get(url, params={"limit": 1}, headers=headers)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    (latest,) = response.json()["data"]
+    assert latest["message_id"] == "confirmed" and latest["mention_all"]
+    assert "item_id" not in latest and "owner" not in latest
+    older = await asgi_client.get(url, params={"before": latest["id"]}, headers=headers)
+    (previous,) = older.json()["data"]
+    assert previous["id"] < latest["id"]
+    assert (await asgi_client.get(url, headers=_jwt_headers())).json()["data"] == []
+    for params in ({"before": 0}, {"limit": 101}):
+        assert (
+            await asgi_client.get(url, params=params, headers=headers)
+        ).status_code in (400, 422)
+    for key in ("reminder_title", "_owner_instruction", "_action_scope"):
+        response = await asgi_client.post(
+            "/api/v1/cron/jobs",
+            headers=headers,
+            json={
+                key: "untrusted",
+                "session": run.session,
+                "cron_expression": "0 12 * * *",
+            },
+        )
+        assert response.status_code in (400, 422)
+    assert not await database.list_cron_jobs()
+
+
 def test_attention_contract_has_only_personal_operations(asgi_app):
     contract = yaml.safe_load(
         (Path(__file__).parents[1] / "openspec/openapi-v1.yaml").read_text()

@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from astrbot.dashboard.services.cron_service import CronService
+from astrbot.dashboard.services.cron_service import CronService, CronServiceError
 
 
 @pytest.mark.parametrize(
@@ -40,8 +40,8 @@ from astrbot.dashboard.services.cron_service import CronService
             "Asia/Shanghai",
             True,
         ),
-        (False, None, "UTC", "", "UTC", True),
-        (False, None, "", "", None, True),
+        (False, None, "UTC", "bot:GroupMessage:room", "UTC", True),
+        (False, None, "", "bot:GroupMessage:room", None, True),
     ],
 )
 @pytest.mark.asyncio
@@ -98,3 +98,12 @@ async def test_create_job_resolves_default_timezone(
         config_manager.get_conf.assert_called_once_with(session or None)
     else:
         config_manager.get_conf.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_an_agent_schedule_must_have_a_session():
+    manager = SimpleNamespace(add_active_job=AsyncMock())
+    service = CronService(SimpleNamespace(cron_manager=manager))
+    with pytest.raises(CronServiceError, match="target session"):
+        await service.create_job({"cron_expression": "0 9 * * *", "timezone": "UTC"})
+    manager.add_active_job.assert_not_awaited()

@@ -13,6 +13,7 @@ from astrbot.core.cron.manager import CronJobManager
 from astrbot.core.db.po import (
     ConversationV3,
     CronJob,
+    CronRun,
     PlatformMessageHistory,
     PlatformStat,
     ProviderStat,
@@ -88,6 +89,14 @@ async def test_cleanup_is_selective_and_matches_exact_platform(
                         timestamp=datetime(2026, 1, 1),
                     ),
                     ProviderStat(umo=umo, provider_id="shared"),
+                    CronRun(
+                        job_id=platform,
+                        name="Previous run",
+                        owner="owner",
+                        session=umo,
+                        started_at=1,
+                        status="completed",
+                    ),
                     CronJob(
                         job_id=platform,
                         name="Reminder",
@@ -137,6 +146,7 @@ async def test_cleanup_is_selective_and_matches_exact_platform(
                 (PlatformStat, "shared_platform_totals", "platform_id"),
                 (ProviderStat, "stats", "umo"),
                 (CronJob, "cron_jobs", "job_id"),
+                (CronRun, "cron_jobs", "session"),
             ]:
                 rows = (await session.execute(select(model))).scalars().all()
                 owners = {getattr(row, field).partition(":")[0] for row in rows}
