@@ -30,6 +30,7 @@ from astrbot.core.message.components import (
 from astrbot.core.message.message_event_result import MessageChain, MessageEventResult
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.provider.entities import ProviderRequest
+from astrbot.core.umo_alias import is_local_chat_umo
 from astrbot.core.utils.active_event_registry import active_event_registry
 from astrbot.core.utils.metrics import Metric
 from astrbot.core.utils.trace import TraceSpan
@@ -167,6 +168,14 @@ def is_local_chat_event(event: Any) -> bool:
     and confirmed there. External platforms, API keys and wakeups are excluded.
     """
     return event.get_extra(CHATUI_ORIGIN_EXTRA) is True
+
+
+def is_user_chat(event: Any) -> bool:
+    """Identify an unbound WebChat conversation. Caller authorization is separate."""
+    return (
+        is_local_chat_umo(event.unified_msg_origin)
+        and event.get_platform_name() == "webchat"
+    )
 
 
 class AstrMessageEvent(abc.ABC):

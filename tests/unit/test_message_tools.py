@@ -213,7 +213,9 @@ async def test_send_message_missing_platform_does_not_record_delivery():
 async def test_send_message_other_session_does_not_record_current_text():
     """Messages sent to another session do not affect current-session dedupe."""
     tool = SendMessageToUserTool()
-    ctx = _make_context(current_session="feishu:GroupMessage:oc_xxx")
+    ctx = _make_context(current_session="feishu:FriendMessage:feishu!owner!main")
+    ctx.context.event.get_platform_name = lambda: "webchat"
+    ctx.context.event.set_extra("chatui_origin", True)
     result = await tool.call(
         ctx,
         messages=[{"type": "plain", "text": "hello"}],
@@ -228,6 +230,24 @@ async def test_send_message_other_session_does_not_record_current_text():
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local", [True, False])
+@pytest.mark.parametrize("session", ["feishu:GroupMessage:oc_xxx", "feishu:FriendMessage:ou_private"])
+async def test_bound_bot_cannot_send_elsewhere_even_as_admin(local, session):
+    from astrbot.core.attention import ActionDenied
+    from astrbot.core.operation_approval import tool_level
+
+    ctx = _make_context(current_session=session)
+    ctx.context.event.get_platform_name = lambda: "webchat" if local else "feishu"
+    ctx.context.event.set_extra("chatui_origin", local)
+    tool = SendMessageToUserTool()
+    args = {"session": "feishu:GroupMessage:oc_other", "messages": [{"type": "plain", "text": "hello"}]}
+    with pytest.raises(ActionDenied):
+        await tool_level(ctx, tool, args)
+    assert (await tool.call(ctx, **args)).startswith("error: Permission denied.")
+    ctx.context.context.send_message.assert_not_awaited()
 
 
 @pytest.mark.asyncio

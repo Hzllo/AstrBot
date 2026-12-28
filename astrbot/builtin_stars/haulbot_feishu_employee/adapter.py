@@ -9,6 +9,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote
 from uuid import uuid4
 
@@ -45,12 +46,15 @@ from .media import prepare_attachment
 from .reply_policy import (
     PRIVATE_CONTENT,
     choose_reply,
-    explicit_send,
     local_owner,
     rule_scope,
     rules,
+    send_denial,
 )
 from .worker_client import WorkerError, confirmed_delivery
+
+if TYPE_CHECKING:
+    from astrbot.core.db import BaseDatabase
 
 TYPE = "feishu_employee"
 # Two recent rounds (two lines each) widen retrieval beyond the latest short reply.
@@ -126,6 +130,13 @@ def register_adapter(connection: EmployeeConnection) -> None:
             config_metadata=SCHEMA,
             support_streaming_message=True,
         )(FeishuEmployeeAdapter)
+
+
+def matches_recipient(target: dict, chat_id: str, user_id: str) -> bool:
+    """A supplied recipient may confirm, but never replace, the resolved chat."""
+    if user_id:
+        return not chat_id and user_id == target.get("peer_id")
+    return not chat_id or chat_id == target["chat_id"]
 
 
 @dataclass
@@ -468,7 +479,10 @@ class FeishuEmployeeAdapter(Platform):
         message.group_id = data["chat_id"] if data["chat_type"] == "group" else ""
         group_name = str(data.get("chat_name") or "")
         if message.group_id:
-            message.group = Group(message.group_id, group_name or None)
+            message.group = Group(
+                message.group_id,
+                group_name or self.target_name({"chat_id": message.group_id}),
+            )
         message.message_id = str(data["message_id"])
         message.message, message.message_str, message.raw_message = (
             components,
@@ -658,10 +672,28 @@ class FeishuEmployeeAdapter(Platform):
             "receipts": receipts,
         }
 
-    async def resolved_target(self, session):
-        target = self.session_target(session)
-        if target["chat_id"] not in self.route["group_chat_ids"]:
+    async def get_session_display_name(
+        self, session: MessageSession, db: "BaseDatabase"
+    ) -> str:
+        """Resolve the selected chat from the employee binding, never a local alias."""
+        try:
+            return self.target_name(await self.resolved_target(session))
+        except (ValueError, WorkerError, OSError):
+            return ""
+
+    async def resolved_target(
+        self, session: MessageSession, binding: dict | None = None
+    ) -> dict:
+        target = self.session_target(session, binding)
+        if session.message_type == MessageType.FRIEND_MESSAGE:
+            if self.worker is None:
+                raise WorkerError("当前飞书连接不可用。")
             peer = (await self.worker.request("session.target", target)).get("peer_id")
+            if (
+                self.connection.adapters.get(target["bot_id"]) is not self
+                or self._closed
+            ):
+                raise WorkerError("当前飞书机器人已变更。", code="CHAT_NOT_ALLOWED")
             self._check_target(target["chat_id"], "p2p", peer)
             target["peer_id"] = peer
         return target
@@ -673,15 +705,19 @@ class FeishuEmployeeAdapter(Platform):
         if event.get_extra("employee_receipt"):
             raise ActionDenied("本次外发已处理，请核对回执，不要重复发送。")
         # Reserve the whole turn before the first await, including parallel tool calls.
-        event.set_extra("employee_receipt", "未发送，请确认发送对象和正文。")
+        event.set_extra(
+            "employee_receipt", "未发送。无法确认当前会话的绑定，请检查机器人和账号。"
+        )
         target = await self.resolved_target(event.session)
-        if (
-            (chat_id and user_id)
-            or (chat_id and chat_id != target["chat_id"])
-            or (user_id and user_id != target.get("peer_id"))
-        ):
-            raise ActionDenied("只能发送到当前会话，请确认收件人。")
         recipient = self.target_name(target)
+
+        def denied(reason: str) -> ActionDenied:
+            message = f"未发送到「{recipient}」。{reason}"
+            event.set_extra("employee_receipt", message)
+            return ActionDenied(message)
+
+        if not matches_recipient(target, chat_id, user_id):
+            raise denied("指定的收件人与当前会话不符。")
         text = "".join(p.text for p in chain.chain if isinstance(p, Plain))
         mentions = [str(p.qq) for p in chain.chain if isinstance(p, At)]
         media = [
@@ -690,8 +726,8 @@ class FeishuEmployeeAdapter(Platform):
             if isinstance(p, (Image, File))
         ]
         if PRIVATE_CONTENT.search(text) or len(set(mentions)) != len(mentions):
-            raise ActionDenied("请移除私密链接或重复提及。")
-        if not await explicit_send(
+            raise denied("请移除私密链接或重复提及。")
+        if reason := await send_denial(
             context,
             event,
             recipient,
@@ -699,19 +735,15 @@ class FeishuEmployeeAdapter(Platform):
             mentions,
             media,
         ):
-            event.set_extra(
-                "employee_receipt",
-                "未发送。请确认要发给谁、具体正文，以及是否需要 @ 或附件。",
-            )
-            raise ActionDenied(event.get_extra("employee_receipt"))
+            raise denied(reason)
         binding = await self.connection.cli_identity(login)
         current = self.session_target(event.session, binding)
         if any(target.get(key) != value for key, value in current.items()):
-            raise ActionDenied("当前会话已变更。")
+            raise denied("当前会话已变更。")
         try:
             if review := event.get_extra("employee_review"):
                 if media or not text.strip():
-                    raise ActionDenied("当前待回复消息只能发送文字，请先确认回复正文。")
+                    raise denied("当前待回复消息只能发送文字，请先确认回复正文。")
                 text = " ".join(
                     [*(self._mention(target, user) for user in mentions), text]
                 )
@@ -750,6 +782,13 @@ class FeishuEmployeeAdapter(Platform):
         ):
             raise ValueError("Feishu session belongs to another employee or tenant.")
         self._check_target(values[2])
+        expected = (
+            MessageType.GROUP_MESSAGE
+            if values[2] in self.route["group_chat_ids"]
+            else MessageType.FRIEND_MESSAGE
+        )
+        if session.message_type != expected:
+            raise ValueError("Feishu session type does not match the selected chat.")
         return {
             "bot_id": self.config["id"],
             "chat_id": values[2],
@@ -765,7 +804,7 @@ class FeishuEmployeeAdapter(Platform):
                 + self.config.get("private_targets", [])
                 if item["id"] == target_id
             ),
-            target_id,
+            "名称未知",
         )
 
     async def refresh_replies(self, store, items) -> bool:

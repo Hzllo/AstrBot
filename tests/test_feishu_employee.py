@@ -1412,12 +1412,14 @@ async def test_feishu_tools_require_verified_turn_not_channel(adapter):
     worker.assert_not_awaited()
 
     adapter.connection.cli_identity = AsyncMock(return_value={"version": "v1"})
-    main_session = owner_event(_bot_umo="研发群:FriendMessage:研发群!owner!sid")
+    main_session = owner_event(_chatui_origin=True, _bot_umo="研发群:FriendMessage:研发群!owner!sid")
     existing = owner_event(_bot_umo=group)
     assert existing.unified_msg_origin == group
     assert existing.get_message_type().value == "GroupMessage"
     worker.return_value = {"message_id": "om_1", "sent_at": "now", "identity": "user"}
-    for event in (chatui, main_session, existing):
+    assert (await plugin.feishu_send_message(existing, "hi", user_id="ou_x")).startswith("error:")
+    worker.assert_not_awaited()
+    for event in (chatui, main_session):
         assert json.loads(
             await plugin.feishu_send_message(event, "hi", user_id="ou_x")
         ) == {"message_id": "om_1", "sent_at": "now", "identity": "user"}
@@ -1561,6 +1563,213 @@ def employee_chat(adapter, context, prompt="请回复这个群", **payload):
     )
     event.message_obj.message_str = event.message_str = prompt
     return event
+
+
+async def model_input(event, context, plugin):
+    """Run the shared input preparation and the employee request hook."""
+    from astrbot.core.agent_input import prepare_input_content
+    from astrbot.core.provider.entities import ProviderRequest
+
+    req = ProviderRequest(prompt=event.message_str)
+    config = SimpleNamespace(
+        provider_settings={"group_name_display": True},
+        file_extract_enabled=False,
+        timezone=None,
+    )
+    await prepare_input_content(
+        event, context, config, SimpleNamespace(provider_config={}), req,
+        collected_request=False, quote_image_ref=None, quoted_image_refs=set(),
+    )
+    await plugin.employee_reply_context(event, req)
+    return req.system_prompt + "\n".join(part.text for part in req.extra_user_content_parts)
+
+
+@pytest.mark.asyncio
+async def test_owner_model_knows_only_the_open_employee_session(adapter, reply_context):
+    plugin = Main(reply_context)
+    plugin.connection = adapter.connection
+    adapter.config.update(
+        group_targets=[{"id": "oc_chat", "name": "Alpha"}, {"id": "oc_beta", "name": "Beta"}],
+        private_targets=[{"id": "ou_peer", "name": "Camille"}],
+    )
+    adapter.route = connection_module.bot_route(adapter.config)
+    for chat_id, name in (("oc_chat", "Alpha"), ("oc_beta", "Beta")):
+        source = adapter.create_inbound_event(inbound(chat_id=chat_id))
+        event = employee_chat(adapter, reply_context, _bot_umo=source.unified_msg_origin)
+        text = await model_input(event, reply_context, plugin)
+        assert "Employee bot" in text and "飞书数字员工" in text
+        assert "群聊" in text and name in text
+        assert ("Beta" if name == "Alpha" else "Alpha") not in text
+        assert "Camille" not in text and chat_id not in text
+        assert "tenant/self" not in text and "本人" in text
+    adapter.worker.request.assert_not_awaited()
+
+    main = employee_chat(
+        adapter, reply_context, _bot_umo="employee:FriendMessage:employee!owner!local",
+        _employee_chat=False,
+    )
+    text = await model_input(main, reply_context, plugin)
+    assert "Employee bot" in text and "用户聊天" in text
+    assert all(name not in text for name in ("Alpha", "Beta", "Camille"))
+    adapter.worker.request.assert_not_awaited()
+
+    adapter.worker.request.return_value = {"peer_id": "ou_peer"}
+    private = employee_chat(
+        adapter, reply_context, _bot_umo="employee:FriendMessage:tenant/self/oc_private/",
+    )
+    text = await model_input(private, reply_context, plugin)
+    assert "私聊" in text and "Camille" in text and "ou_peer" not in text
+    assert "Alpha" not in text and "Beta" not in text
+    assert adapter.worker.request.await_args.args[0] == "session.target"
+    reply_context.llm_generate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_employee_tools_use_bound_chat_without_guessing(adapter, reply_context):
+    plugin = Main(reply_context)
+    plugin.connection = conn = adapter.connection
+    conn.targets = AsyncMock(return_value={"items": [{"id": "oc_wrong", "name": "Other"}]})
+    conn.tool = AsyncMock(return_value={"items": []})
+    adapter.config["group_targets"].append({"id": "oc_wrong", "name": "Other"})
+    adapter.route = connection_module.bot_route(adapter.config)
+    event = employee_chat(adapter, reply_context, "看看 Other 群的消息")
+    targets = json.loads(await plugin.feishu_search_targets(event, "group"))
+    assert targets["items"] == [adapter.config["group_targets"][0]]
+    assert not json.loads(await plugin.feishu_search_targets(event, "group", "Other"))["items"]
+    assert (await plugin.feishu_search_targets(event, "group", "Other", scope="account")).startswith("error:")
+    conn.targets.assert_not_awaited()
+    assert (await plugin.feishu_read_messages(event, chat_id="oc_wrong")).startswith("error:")
+    assert (await plugin.feishu_reply_rule(event, "list", target="Other")).startswith("error:")
+    for args in (["im", "+chat-messages-list", "--chat-id", "oc_wrong"],
+                 ["api", "POST", "/open-apis/search/v2/message"],
+                 ["api", "POST", "search/v2/message"],
+                 ["api", "GET", "im/v1/messages"],
+                 ["event", "consume", "im.message.receive_v1"],
+                 ["api", "GET", "/open-apis/im/v1/messages"]):
+        assert (await plugin.feishu_cli(event, args)).startswith("error:")
+    conn.tool.assert_not_awaited()
+    adapter.worker.request.assert_not_awaited()
+    assert json.loads(await plugin.feishu_read_messages(event, limit=3)) == {"items": []}
+    method, params = conn.tool.await_args.args
+    assert method == "messages" and params["chat_id"] == "oc_chat" and params["limit"] == 3
+    assert params["thread_id"] == "thread" and params["bot_id"] == "employee"
+    reply_context.llm_generate.assert_not_awaited()
+
+    main = employee_chat(
+        adapter, reply_context, _bot_umo="employee:FriendMessage:employee!owner!local",
+        _employee_chat=False,
+    )
+    assert json.loads(await plugin.feishu_search_targets(main, "group"))["items"] == adapter.config["group_targets"]
+    assert "Other" in await plugin.feishu_search_targets(main, "group", "Other", scope="account")
+    conn.targets.assert_awaited_once_with("group", "Other", "")
+    await plugin.feishu_read_messages(main, chat_id="oc_wrong")
+    assert conn.tool.await_args.args[1]["chat_id"] == "oc_wrong"
+
+
+@pytest.mark.asyncio
+async def test_plain_and_private_reads_use_only_the_current_target(adapter, reply_context):
+    plugin = Main(reply_context)
+    plugin.connection = conn = adapter.connection
+    conn.tool = AsyncMock(return_value={"items": []})
+    group = employee_chat(adapter, reply_context, _bot_umo="employee:GroupMessage:tenant/self/oc_chat/")
+    await plugin.feishu_read_messages(group)
+    conn.tool.assert_awaited_once_with("messages", {"chat_id": "oc_chat", "limit": 20, "page_token": ""})
+    adapter.worker.request.assert_not_awaited()
+
+    adapter.config["private_targets"] = [{"id": "ou_peer", "name": "Camille"}]
+    adapter.route = connection_module.bot_route(adapter.config)
+    private = employee_chat(adapter, reply_context, _bot_umo="employee:FriendMessage:tenant/self/oc_private/")
+    adapter.worker.request.return_value = {"peer_id": "ou_peer"}
+    targets = json.loads(await plugin.feishu_search_targets(private, "user"))
+    assert targets["items"] == adapter.config["private_targets"]
+    assert not json.loads(await plugin.feishu_search_targets(private, "group"))["items"]
+    assert (await plugin.feishu_read_messages(private, user_id="ou_wrong")).startswith("error:")
+    await plugin.feishu_read_messages(private)
+    assert conn.tool.await_count == 2
+    conn.tool.assert_awaited_with("messages", {"user_id": "ou_peer", "limit": 20, "page_token": ""})
+    adapter.worker.request.return_value = {"exit_code": 0}
+    assert json.loads(await plugin.feishu_cli(private, ["docs", "+fetch", "--doc", "demo"]))["exit_code"] == 0
+
+
+@pytest.mark.asyncio
+async def test_workbench_keeps_chat_scope_only_for_delegated_runs(adapter, reply_context):
+    from astrbot.builtin_stars.haulbot_workbench.runner import AppToolEvent
+    from astrbot.builtin_stars.haulbot_workbench.store import AppError
+    from astrbot.core.attention import ActionScope
+
+    plugin = Main(reply_context)
+    plugin.connection = conn = adapter.connection
+    conn.tool, conn.targets = AsyncMock(return_value={"items": []}), AsyncMock(return_value={})
+    login = reply_context.attention.login
+    event = AppToolEvent("app", "run", login)
+    event.set_extra("action_scope", ActionScope("owner", event.unified_msg_origin, "", login))
+    await plugin.feishu_read_messages(event, chat_id="oc_other")
+    assert conn.tool.await_args.args[1]["chat_id"] == "oc_other"
+    conn.tool.reset_mock()
+    group = employee_chat(adapter, reply_context).unified_msg_origin
+    event.set_extra("action_scope", ActionScope("owner", group, "", login))
+    with pytest.raises(AppError, match="当前会话"):
+        await plugin.feishu_read_messages(event, chat_id="oc_other")
+    with pytest.raises(AppError, match="当前会话"):
+        await plugin.feishu_cli(event, ["im", "+chat-list"])
+    conn.tool.assert_not_awaited()
+    assert json.loads(await plugin.feishu_search_targets(event, "group"))["items"] == adapter.config["group_targets"]
+    conn.targets.assert_not_awaited()
+    await plugin.feishu_read_messages(event)
+    assert conn.tool.await_args.args[1]["thread_id"] == "thread"
+
+
+@pytest.mark.asyncio
+async def test_invalid_bindings_do_not_read_or_expand_to_the_account(adapter, reply_context):
+    plugin = Main(reply_context)
+    plugin.connection = conn = adapter.connection
+    conn.tool, conn.targets = AsyncMock(return_value={}), AsyncMock(return_value={})
+    adapter.config["private_targets"] = [{"id": "ou_peer", "name": "Camille"}]
+    adapter.route = connection_module.bot_route(adapter.config)
+    event = employee_chat(adapter, reply_context)
+    conn.cli_identity.return_value = {"open_id": "other", "tenant_key": "tenant"}
+    await plugin.feishu_read_messages(event)
+    conn.cli_identity.return_value = adapter.employee_status["account"]
+    wrong_type = employee_chat(adapter, reply_context, _bot_umo="employee:FriendMessage:tenant/self/oc_chat/")
+    await plugin.feishu_read_messages(wrong_type)
+    conn.tool.assert_not_awaited()
+    private = employee_chat(adapter, reply_context, _bot_umo="employee:FriendMessage:tenant/self/oc_private/")
+
+    async def detach(*args):
+        conn.adapters.clear()
+        return {"peer_id": "ou_peer"}
+
+    adapter.worker.request.side_effect = detach
+    assert await plugin.feishu_search_targets(private, "user") == TOOL_ERRORS["CHAT_NOT_ALLOWED"]
+    conn.targets.assert_not_awaited()
+    conn.adapters["employee"] = adapter
+    conn.worker = None
+    assert "名称未知" in await model_input(private, reply_context, plugin)
+    await plugin.feishu_read_messages(private)
+    conn.tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_employee_denial_preserves_known_recipient(adapter, reply_context):
+    from astrbot.core.provider.entities import LLMResponse
+
+    plugin = Main(reply_context)
+    plugin.connection = adapter.connection
+    reply_context.llm_generate.return_value = model_result(send=False, identifiers=0)
+    for target, reason in (("oc_wrong", "当前会话"), ("", "授权")):
+        event = employee_chat(adapter, reply_context, "当前群是什么？")
+        result = await plugin.feishu_send_message(event, "demo", chat_id=target)
+        assert result.startswith("error:")
+        reply = LLMResponse(role="assistant", completion_text="sent")
+        await plugin.employee_receipt(event, reply)
+        assert "Group" in reply.completion_text and reason in reply.completion_text
+        assert "发给谁" not in reply.completion_text
+    reply_context.llm_generate.assert_awaited_once()
+    reply_context.llm_generate.side_effect = TimeoutError()
+    event = employee_chat(adapter, reply_context)
+    error = await plugin.feishu_send_message(event, "demo")
+    assert "Group" in error and "授权校验未能完成" in error
+    adapter.worker.request.assert_not_awaited()
 
 
 @pytest.fixture
@@ -2045,20 +2254,20 @@ async def queue_owner_input(adapter, reply_context, employee_inbox, owner):
 async def test_inbox_runs_private_chat_with_lookup_then_reply(
     adapter, reply_context, employee_inbox
 ):
-    from astrbot.core.provider.entities import ProviderRequest
-
     owner = "先查一下群里最后一次讨论的时间，再回复他"
     source, event = await queue_owner_input(
         adapter, reply_context, employee_inbox, owner
     )
     plugin = Main(reply_context)
     plugin.connection = adapter.connection
-    req = ProviderRequest(prompt=owner, system_prompt="")
-    await plugin.employee_reply_context(event, req)
-    assert "喝拿铁" in str(req.extra_user_content_parts)
+    prompt = await model_input(event, reply_context, plugin)
+    assert "喝拿铁" in prompt and "Group" in prompt and "Employee bot" in prompt
     adapter.connection.tool = AsyncMock(return_value={"text": "明天九点"})
-    result = await plugin.feishu_read_messages(event, chat_id="oc_chat")
+    assert (await plugin.feishu_read_messages(event, chat_id="oc_other")).startswith("error:")
+    adapter.connection.tool.assert_not_awaited()
+    result = await plugin.feishu_read_messages(event)
     assert "明天九点" in result
+    assert adapter.connection.tool.await_args.args[1]["thread_id"] == "thread"
     assert not any(
         c.args[0] == "reply.decide" for c in adapter.worker.request.await_args_list
     )

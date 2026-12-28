@@ -4152,6 +4152,8 @@ test("chat tools read any visible chat and send once per idempotency key", async
         };
       else if (args.includes("/open-apis/authen/v1/user_info"))
         result = ok({ open_id: "ou_owner", tenant_key: "tenant", name: "Me" });
+      else if (args.includes("+threads-messages-list"))
+        result = ok({ messages: [{ message_id: "om_thread", content: "only this topic" }] });
       else if (args.includes("+chat-messages-list"))
         result = ok({
           messages: [
@@ -4219,6 +4221,23 @@ test("chat tools read any visible chat and send once per idempotency key", async
     worker.dispatch("tool.messages", { chat_id: "oc_a", limit: 51 }),
     { code: "INVALID_REQUEST" },
   );
+
+  worker.configureRoutes({ routes: defaultRoutes });
+  const topic = { bot_id: "bot_test", chat_id: "oc_allowed", thread_id: "omt_topic" };
+  worker.state.add({
+    ...topic, chat_type: "group", message_id: "om_source",
+    activation_at: worker.routeActivations.oc_allowed.activated_at,
+  }, "completed");
+  const messages = await worker.dispatch("tool.messages", { ...topic, limit: 4 });
+  assert.equal(messages.items[0].text, "only this topic");
+  assert.deepEqual(calls.at(-1).args.slice(1, 11), [
+    "im", "+threads-messages-list", "--as", "user", "--thread", "omt_topic",
+    "--order", "desc", "--page-size", "4",
+  ]);
+  for (const changed of [{ thread_id: "omt_other" }, { chat_id: "oc_other" }, { bot_id: "other" }])
+    await assert.rejects(worker.dispatch("tool.messages", { ...topic, ...changed }),
+      { code: "CHAT_NOT_ALLOWED" });
+  assert.equal(calls.filter(({ args }) => args.includes("+threads-messages-list")).length, 1);
 
   const send = { chat_id: "oc_any", text: "hello", idempotency_key: "k1" };
   const sent = await worker.dispatch("tool.send", send);

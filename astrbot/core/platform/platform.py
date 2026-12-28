@@ -6,15 +6,18 @@ from collections.abc import Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.utils.metrics import Metric
 
 from .astr_message_event import AstrMessageEvent
 from .astrbot_message import AstrBotMessage
-from .message_session import MessageSesion
+from .message_session import MessageSesion, MessageSession
 from .platform_metadata import PlatformMetadata
+
+if TYPE_CHECKING:
+    from astrbot.core.db import BaseDatabase
 
 
 class PlatformStatus(Enum):
@@ -135,6 +138,13 @@ class Platform(abc.ABC):
     def meta(self) -> PlatformMetadata:
         """得到一个平台的元数据。"""
         raise NotImplementedError
+
+    async def get_session_display_name(
+        self, session: MessageSession, db: "BaseDatabase"
+    ) -> str:
+        """Name a recorded chat opened locally. Never use a label for routing."""
+        alias = await db.get_umo_alias(str(session))
+        return (alias.auto_name or alias.user_alias or "") if alias else ""
 
     async def send_by_session(
         self,

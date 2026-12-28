@@ -90,7 +90,12 @@ async def runtime(monkeypatch):
 
     context = SimpleNamespace(
         get_event_queue=lambda: queue,
-        get_platform_inst=lambda _: SimpleNamespace(meta=lambda: metadata),
+        get_platform_inst=lambda _: SimpleNamespace(
+            meta=lambda: metadata,
+            config={"name": "Test bot"},
+            get_session_display_name=AsyncMock(return_value="Original group"),
+        ),
+        get_db=lambda: context.conversation_manager.db,
         get_config=lambda **_: config,
         get_locale=AsyncMock(return_value=config["platform_settings"].get("locale", "zh-CN")),
         astrbot_config_mgr=SimpleNamespace(
@@ -682,6 +687,7 @@ async def test_private_follow_up_runs_in_original_session_without_public_history
     assert event.get_extra("provider_request").prompt == (caption or "<attachment>")
     assert runtime.requests[0][0] == history[0]
     assert doc.name in str(runtime.requests[0][-1])
+    assert "Original group" in str(runtime.requests[0][-1])
     assert event.get_extra("final_reply") == "Reply 1"
     assert json.loads(runtime.conversation.history) == history
     runtime.context.conversation_manager.update_conversation.assert_not_awaited()

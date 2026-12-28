@@ -25,8 +25,10 @@ from astrbot.core.astr_agent_runtime.tools.computer_tools.util import (
     workspace_root_for_context,
 )
 from astrbot.core.astr_agent_runtime.tools.output import prepare_tool_output
+from astrbot.core.attention import ActionDenied
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.operation_approval import unconfirmed_delivery
+from astrbot.core.platform.astr_message_event import is_local_chat_event, is_user_chat
 from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.utils.astrbot_path import (
@@ -71,6 +73,34 @@ def _can_send_local_file(
     if _is_path_within(local_path, allowed_roots):
         return True
     return is_local_runtime(context) and not _is_restricted_local_env(context)
+
+
+def resolve_message_target(
+    context: ContextWrapper[AstrAgentContext], session: str | None
+) -> MessageSession:
+    """Resolve and authorize the actual recipient before approval or media access."""
+    event = context.context.event
+    current = event.unified_msg_origin
+    try:
+        if not session:
+            return MessageSession.from_str(current)
+        if isinstance(session, str) and ":" not in session:
+            # A proactive job may supply only the current platform's session ID.
+            origin = MessageSession.from_str(current)
+            target = MessageSession(origin.platform_id, origin.message_type, session)
+        else:
+            target = MessageSession.from_str(str(session))
+    except ValueError as exc:
+        raise ActionDenied("Invalid message session.") from exc
+    if str(target) != current and not (
+        is_local_chat_event(event)
+        and is_user_chat(event)
+        and get_agent_permissions(context).is_admin
+    ):
+        raise ActionDenied(
+            "Permission denied. Only an administrator in a local user chat can address another session."
+        )
+    return target
 
 
 @dataclass
@@ -123,7 +153,7 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
                     "type": "string",
                     "description": (
                         "Optional. Leave empty for the current session. "
-                        "Use 'platform_id:message_type:session_id' to target another session."
+                        "Only a local user chat may target another session by 'platform_id:message_type:session_id'."
                     ),
                 },
             },
@@ -218,44 +248,10 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
         if event.get_extra("defer_reply") is True:
             return "error: return one reply in your final answer. The host handles delivery."
         current_session = event.unified_msg_origin
-        session = kwargs.get("session") or current_session
         try:
-            target_session = (
-                MessageSession.from_str(session)
-                if isinstance(session, str)
-                else session
-            )
-        except Exception:
-            # In proactive contexts (e.g. cron), the LLM may pass a bare session_id
-            # without platform/type prefix; expand it only when ':' is absent.
-            # See https://github.com/AstrBotDevs/AstrBot/issues/7907
-            if isinstance(session, str) and current_session and ":" not in session:
-                try:
-                    cur = MessageSession.from_str(current_session)
-                    target_session = MessageSession(
-                        platform_name=cur.platform_id,
-                        message_type=cur.message_type,
-                        session_id=session,
-                    )
-                except Exception:
-                    return f"error: invalid session: {session}"
-            else:
-                return f"error: invalid session: {session}"
-
-        # Security: only AstrBot admins can send messages to other sessions.
-        # Non-admin users are always restricted to their own session.
-        # See https://github.com/AstrBotDevs/AstrBot/issues/7822
-        if (
-            str(target_session) != current_session
-            and not get_agent_permissions(context).is_admin
-        ):
-            return (
-                "error: Permission denied. Send message to another session is only allowed for admin users. "
-                "Tell user to add their user ID under `HaulBot WebUI -> Config -> "
-                "Access Control -> Administrators -> Administrator IDs` in the "
-                "profile used by this bot if they need this feature. "
-                f"User's ID is: {context.context.event.get_sender_id()}. User's ID can be found by using /sid command."
-            )
+            target_session = resolve_message_target(context, kwargs.get("session"))
+        except ActionDenied as exc:
+            return f"error: {exc}"
 
         components: list[Comp.BaseMessageComponent] = []
         for idx, msg in enumerate(messages):
@@ -354,8 +350,6 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
             )
         try:
             if event.get_extra("employee_chat"):
-                if str(target_session) != current_session:
-                    return "error: send only to the current employee conversation."
                 host = context.context.context
                 adapter = host.get_platform_inst(target_session.platform_id)
                 if not adapter or adapter.meta().name != "feishu_employee":
@@ -475,7 +469,7 @@ class GetGroupMessageHistoryTool(FunctionTool[AstrAgentContext]):
             max_messages = 700
 
         history = await context.context.context.message_history_manager.get(
-            platform_id=event.get_platform_id(),
+            platform_id=event.session.platform_id,
             user_id=event.unified_msg_origin,
             page_size=max_messages,
         )

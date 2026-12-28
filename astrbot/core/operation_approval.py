@@ -202,6 +202,7 @@ async def tool_level(context: ContextWrapper, tool: FunctionTool, args: dict) ->
     from astrbot.core.astr_agent_runtime.tools.message_tools import (
         GetGroupMessageHistoryTool,
         SendMessageToUserTool,
+        resolve_message_target,
     )
     from astrbot.core.provider.func_tool_manager import _PermissionGuardedTool
 
@@ -275,13 +276,7 @@ async def tool_level(context: ContextWrapper, tool: FunctionTool, args: dict) ->
     ):
         return "auto"
     if type(tool) is SendMessageToUserTool:
-        target = context.context.event.unified_msg_origin
-        if (args.get("session") or target) != target and not get_agent_permissions(
-            context
-        ).is_admin:
-            raise ActionDenied(
-                "Sending to another session requires administrator access."
-            )
+        resolve_message_target(context, args.get("session"))
     return plugin_level(tool)
 
 

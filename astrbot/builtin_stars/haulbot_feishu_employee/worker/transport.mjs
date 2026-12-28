@@ -784,6 +784,13 @@ export class FeishuWorker {
       throw fail("AUTH_REQUIRED", "Authorize the employee before using chats");
   }
 
+  sessionSource({ bot_id, chat_id, thread_id = "" }) {
+    const source = this.state.inbound(this.state.threadSource(bot_id, chat_id, thread_id));
+    if (!source || !this.owns(source) || source.bot_id !== bot_id)
+      throw fail("CHAT_NOT_ALLOWED", "Missing conversation binding");
+    return source;
+  }
+
   async readMessages(params) {
     const target = toolTarget(params);
     const limit = params.limit ?? 20;
@@ -798,7 +805,13 @@ export class FeishuWorker {
     )
       throw fail("INVALID_REQUEST", "Choose 1 to 50 messages and a valid page");
     await this.toolAccount();
-    const args = ["im", "+chat-messages-list", "--as", "user", ...target];
+    let args;
+    if (params.thread_id) {
+      const source = this.sessionSource(params);
+      args = ["im", "+threads-messages-list", "--as", "user", "--thread", source.thread_id, "--order", "desc"];
+    } else {
+      args = ["im", "+chat-messages-list", "--as", "user", ...target];
+    }
     args.push("--page-size", String(limit), "--no-reactions");
     args.push("--format", "json");
     if (token) args.push("--page-token", token);
@@ -1945,12 +1958,8 @@ export class FeishuWorker {
         this.drain();
         return { message_id: params.message_id, outcome: params.outcome };
       }
-      case "session.target": {
-        const source = this.state.inbound(this.state.threadSource(params.bot_id, params.chat_id, params.thread_id || ""));
-        if (!source || !this.owns(source) || source.bot_id !== params.bot_id)
-          throw fail("CHAT_NOT_ALLOWED", "Missing conversation binding");
-        return { peer_id: source.peer_id || "" };
-      }
+      case "session.target":
+        return { peer_id: this.sessionSource(params).peer_id || "" };
       case "reply.states": {
         if (!Array.isArray(params.ids) || params.ids.length > 500)
           throw fail("INVALID_REQUEST", "Invalid review IDs");

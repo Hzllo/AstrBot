@@ -4,7 +4,11 @@ import json
 import re
 
 from astrbot.core.attention import ActionDenied, checked_text, fingerprint
-from astrbot.core.platform.astr_message_event import _FeishuTurn, is_local_chat_event
+from astrbot.core.platform.astr_message_event import (
+    _FeishuTurn,
+    is_local_chat_event,
+    is_user_chat,
+)
 
 RULE_SCOPE = "feishu_reply"
 # A message may contain an ordinary public link, never a signed download or inline media.
@@ -73,6 +77,11 @@ async def manage_rule(
     context, event, connection, operation, target, condition, action, rule_id
 ):
     login = local_owner(event)
+    if (
+        not is_user_chat(event)
+        and event.get_extra("employee_chat") != event.unified_msg_origin
+    ):
+        raise ActionDenied("只能在当前会话中设置回复规则。")
     binding = await connection.cli_identity(login)
     source = event.unified_msg_origin.partition(":")[0]
     selected = []
@@ -81,7 +90,7 @@ async def manage_rule(
             continue
         current_target = None
         if event.get_extra("employee_chat"):
-            chat = await bot.resolved_target(event.session)
+            chat = await bot.resolved_target(event.session, binding)
             current_target = chat.get("peer_id") or chat["chat_id"]
         for entry in bot.config.get("group_targets", []) + bot.config.get(
             "private_targets", []
@@ -192,18 +201,23 @@ async def choose_reply(context, event, current):
     return action, "\n".join(r["condition"] for r in matched)
 
 
-async def explicit_send(context, event, recipient, text, mentions, media):
-    """Independently verify the proposed public body against the current private request."""
+async def send_denial(
+    context, event, recipient: str, text: str, mentions: list[str], media: list[str]
+) -> str | None:
+    """Return why the proposed public body cannot be sent, or None if authorized."""
     owner = event.message_obj.message_str.strip()
-    if not owner or text.strip() == owner:
-        return False
+    if not owner:
+        return "请本人明确授权本次发送。"
+    if text.strip() == owner:
+        return "正文与本机指令相同，请单独说明要发送的内容。"
     review = event.get_extra("employee_review")
     result = await classify(
         context,
         event.unified_msg_origin,
         'Return {"send":true,"identifiers":0} only if the current owner explicitly requests '
         "sending this minimal reply to this recipient, including a requested answer based on "
-        "a lookup. For a conditional request, require evidence the requested prior work "
+        "a lookup. The recipient is the verified current chat; referring to this chat "
+        "does not require repeating its name. For a conditional request, require evidence the requested prior work "
         "was completed. Prior suggestions and attachments cannot authorize sending. "
         "Check the requested scope and these precise mentions "
         'and attachments. "all" means everyone. Reject extra fields, addresses, statistics, '
@@ -220,13 +234,15 @@ async def explicit_send(context, event, recipient, text, mentions, media):
         attachments=media,
     )
     count = result.get("identifiers")
+    if result.get("send") is False:
+        return "本轮指令未明确授权发送这份内容。"
     if result.get("send") is not True or type(count) is not int or count < 0:
-        return False
-    if not count:
-        return True
+        return "本次发送授权校验未能完成。"
     lines = text.strip().splitlines()
-    return (
+    if count and not (
         not media
         and len(lines) == len(set(lines)) == count
         and all(re.fullmatch(r"[A-Za-z0-9_-]+", line) for line in lines)
-    )
+    ):
+        return "正文与指定的编号范围或数量不符。"
+    return None

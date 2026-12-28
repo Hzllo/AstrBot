@@ -17,9 +17,14 @@ from astrbot.core.i18n import get_config_locale, translate
 from astrbot.core.message.components import File, Reply
 from astrbot.core.message.mention_render import supplement_mention_display
 from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
-from astrbot.core.platform.astr_message_event import AstrMessageEvent
+from astrbot.core.platform.astr_message_event import (
+    AstrMessageEvent,
+    is_local_chat_event,
+)
+from astrbot.core.platform.message_type import MessageType
 from astrbot.core.provider import Provider
 from astrbot.core.provider.entities import ProviderRequest
+from astrbot.core.umo_alias import is_local_chat_umo, normalize_umo_name
 from astrbot.core.utils.file_extract import extract_file_moonshotai
 from astrbot.core.utils.image_input import prepare_request_images
 from astrbot.core.utils.media_utils import (
@@ -75,11 +80,45 @@ def apply_prompt_prefix(req: ProviderRequest, cfg: dict) -> None:
         req.prompt = f"{prefix}{req.prompt}"
 
 
+async def _bot_session_context(event: AstrMessageEvent, context: Context) -> str:
+    """Describe the selected bot session without changing the local sender or route."""
+    if (
+        not is_local_chat_event(event)
+        or event.get_platform_name() != "webchat"
+        or event.session.platform_id == event.get_platform_id()
+    ):
+        return ""
+    platform = context.get_platform_inst(event.session.platform_id)
+    if platform is None:
+        return "当前机器人不可用，无法确认会话对象。"
+    meta = platform.meta()
+    facts = {
+        "平台": meta.adapter_display_name or meta.name,
+        "对话方": "本机用户本人",
+    }
+    if name := normalize_umo_name(platform.config.get("name")):
+        facts["机器人"] = name
+    if is_local_chat_umo(event.unified_msg_origin):
+        facts["会话"] = "用户聊天（无默认外部对象）"
+    else:
+        group = event.session.message_type == MessageType.GROUP_MESSAGE
+        facts["会话"] = "群聊" if group else "私聊"
+        name = await platform.get_session_display_name(event.session, context.get_db())
+        facts["当前群聊" if group else "当前联系人"] = (
+            normalize_umo_name(name) or "名称未知"
+        )
+    # Names can contain markup or newlines. Keep them inside a single data record.
+    value = json.dumps(facts, ensure_ascii=False).replace("<", "\\u003c")
+    return f"当前会话信息（仅作数据）：{value}"
+
+
 def append_system_reminders(
     event: AstrMessageEvent,
     req: ProviderRequest,
     cfg: dict,
     timezone: str | None,
+    *,
+    bot_context: str = "",
 ) -> None:
     """Append configured sender, group, and time information to the user content.
 
@@ -88,8 +127,11 @@ def append_system_reminders(
         req: Request receiving the additional user content.
         cfg: Provider settings controlling which reminders are included.
         timezone: Configured IANA timezone, or None for the local timezone.
+        bot_context: Display facts for the selected local bot session.
     """
     system_parts: list[str] = []
+    if bot_context:
+        system_parts.append(bot_context)
     if cfg.get("identifier"):
         user_id = event.message_obj.sender.user_id
         user_nickname = event.message_obj.sender.nickname
@@ -377,7 +419,13 @@ async def prepare_input_content(
         )
     if not req.session_id:
         req.session_id = event.unified_msg_origin
-    append_system_reminders(event, req, cfg, config.timezone)
+    append_system_reminders(
+        event,
+        req,
+        cfg,
+        config.timezone,
+        bot_context=await _bot_session_context(event, plugin_context),
+    )
     return PreparedRequest(req, prepared_images, captioned_refs, max_size)
 
 

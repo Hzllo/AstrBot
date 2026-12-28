@@ -10,6 +10,7 @@ from astrbot.core.astr_agent_runtime.tools.message_tools import (
 from astrbot.core.db.sqlite import SQLiteDatabase
 from astrbot.core.message.components import File, Image, Plain, Record, Video
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.platform.message_session import MessageSession
 from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform_message_history_mgr import PlatformMessageHistoryManager
 
@@ -84,8 +85,10 @@ async def test_group_message_history_retains_latest_rows_and_safe_parts(tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("entry_platform", ["test", "webchat"])
 async def test_get_group_message_history_searches_and_paginates_current_group(
     tmp_path,
+    entry_platform,
 ):
     """Search history while excluding the current triggering group message."""
     db = SQLiteDatabase(str(tmp_path / "history-tool.db"))
@@ -130,9 +133,10 @@ async def test_get_group_message_history_searches_and_paginates_current_group(
 
         extras = {"_current_platform_message_history_id": current.id}
         event = SimpleNamespace(
+            session=MessageSession.from_str(umo),
             unified_msg_origin=umo,
             get_message_type=lambda: MessageType.GROUP_MESSAGE,
-            get_platform_id=lambda: "test",
+            get_platform_id=lambda: entry_platform,
             get_extra=lambda key, default=None: extras.get(key, default),
         )
         context = SimpleNamespace(
@@ -236,6 +240,7 @@ async def test_get_group_message_history_marks_duplicate_names_in_csv(tmp_path):
         )
 
         event = SimpleNamespace(
+            session=MessageSession.from_str(umo),
             unified_msg_origin=umo,
             get_message_type=lambda: MessageType.GROUP_MESSAGE,
             get_platform_id=lambda: "test",
