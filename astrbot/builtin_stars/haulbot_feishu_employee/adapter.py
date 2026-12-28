@@ -31,6 +31,7 @@ from astrbot.core.db.attention import ItemConflict
 from astrbot.core.db.po import InboxItem
 from astrbot.core.memory.agent import TURN_PERMISSION_EXTRA
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.operation_approval import guarded_operation
 from astrbot.core.platform.astr_message_event import (
     RETRIEVAL_QUERY_EXTRA,
     current_message_event,
@@ -40,16 +41,20 @@ from astrbot.core.platform.register import platform_cls_map, register_platform_a
 from astrbot.core.platform.sources.webchat.message_parts_helper import (
     strip_message_parts_path_fields,
 )
+from astrbot.core.umo_alias import is_local_chat_umo
 
 from .connection import REPLY_MODES, EmployeeConnection, bot_route, normalize_bot_config
 from .media import prepare_attachment
 from .reply_policy import (
     PRIVATE_CONTENT,
+    ReplyContext,
+    chat_owner,
     choose_reply,
+    classify,
+    inbound_reply_tool,
     rule_scope,
     rules,
     send_denial,
-    send_owner,
 )
 from .worker_client import WorkerError, confirmed_delivery
 
@@ -139,6 +144,13 @@ def matches_recipient(target: dict, chat_id: str, user_id: str) -> bool:
     return not chat_id or chat_id == target["chat_id"]
 
 
+def employee_session_id(account: dict, chat: str, thread: str = "") -> str:
+    return "/".join(
+        quote(value, safe="")
+        for value in (account["tenant_key"], account["open_id"], chat, thread)
+    )
+
+
 @dataclass
 class Review:
     """A single claimed question, bound to the original message until settlement."""
@@ -160,13 +172,25 @@ class EmployeeMessageEvent(AstrMessageEvent):
             self.unified_msg_origin, target["inbound_id"]
         )
         raw = message.raw_message
-        # A caption or quote alone cannot establish that the whole message matches a rule.
+        self.login = None
+        self.discussion = ReplyContext(self)
+        self.quote_text = next(
+            (p.message_str for p in message.message if isinstance(p, Reply)), ""
+        )
+        if PRIVATE_CONTENT.search(self.quote_text) or len(self.quote_text) > 2000:
+            self.quote_text = ""
+        # Missing quotes and attachments still require the owner's decision.
         self.plain_question = (
             message.message_str.strip()
             if raw.get("message_type") == "text"
             and not raw.get("attachments")
-            and not raw.get("reply")
-            and not raw.get("parent_id")
+            and (
+                not raw.get("parent_id")
+                or (
+                    self.quote_text
+                    and raw.get("reply", {}).get("message_type") == "text"
+                )
+            )
             and all(
                 not isinstance(p, At) or p.qq == message.self_id
                 for p in message.message
@@ -174,7 +198,13 @@ class EmployeeMessageEvent(AstrMessageEvent):
             else ""
         )
         self.set_extra("defer_reply", True)
+        self.set_extra("read_only_reply", True)
         self.policy = None
+
+    def allows_reply_tool(self, tool) -> bool:
+        return inbound_reply_tool(
+            tool, allow_recall=self.get_extra("reply_recall") is True
+        )
 
     async def send(self, message: MessageChain) -> None:
         # Errors, progress, commands and tool output never constitute an employee reply.
@@ -186,13 +216,14 @@ class EmployeeMessageEvent(AstrMessageEvent):
             row["message"]
             for row in entries
             if row["id"].startswith("employee:") and row["id"] != self.incoming_event_id
-        ]
+        ][-8:]
 
     async def prepare_reply(self, context):
         adapter = self.adapter
         mode = adapter.route["reply_mode"]
         attention = context.attention
         login = attention.current_login()
+        self.login = login
         origin = self.unified_msg_origin
         account = adapter.employee_status.get("account") or {}
         target_id = self.target["peer_id"] or self.target["chat_id"]
@@ -222,7 +253,8 @@ class EmployeeMessageEvent(AstrMessageEvent):
         if not login.current():
             return False
         self.policy = (attention, login, origin, decision, reason, current)
-        if decision == "ask":
+        self.set_extra("reply_recall", mode == "auto")
+        if mode == "smart":
             self.set_extra("inbox_question", {})
         if decision == "auto" and reason:
             self.set_extra("reply_instruction", reason)
@@ -239,27 +271,47 @@ class EmployeeMessageEvent(AstrMessageEvent):
             and await rules(attention.store.db, self.rule_scope) != current
         ):
             decision, reason = "ask", "回复规则已变更，请你确认。"
+        if adapter.route["reply_mode"] == "smart" and (
+            self.get_extra("inbox_question") or self.discussion.failed
+        ):
+            decision, reason = "ask", "需要你确认关联信息或处理方式。"
         draft = (self.get_extra("final_reply") or "").strip()
         if not draft or PRIVATE_CONTENT.search(draft):
             draft = ""
-            if decision == "auto":
+            if adapter.route["reply_mode"] != "smart":
                 return "failed"
+            decision = "ask"
             reason = "暂无可发送的建议，请告诉我接下来怎么做。"
         if not login.current() or adapter._closed:
             return "cancelled"
         if decision == "auto":
-            receipt = await adapter.send_chain(
-                MessageChain([Plain(draft)]), self.target, self
-            )
-            await adapter.record_reply(
-                self.context,
-                self.cid,
-                origin,
-                draft,
-                receipt,
-                self.get_extra(TURN_PERMISSION_EXTRA) if login.current() else None,
-            )
-            return "completed"
+            try:
+                receipt = await adapter.send_chain(
+                    MessageChain([Plain(draft)]), self.target, self
+                )
+            except WorkerError as exc:
+                if exc.code == "HUMAN_TAKEOVER":
+                    return "cancelled"
+                if (
+                    exc.code != "REPLY_CHANGED"
+                    or adapter.route["reply_mode"] != "smart"
+                ):
+                    raise
+                decision, reason, draft = (
+                    "ask",
+                    "群聊有新补充或无法核实最新消息，请重新确认。",
+                    "",
+                )
+            else:
+                await adapter.record_reply(
+                    self.context,
+                    self.cid,
+                    origin,
+                    draft,
+                    receipt,
+                    self.get_extra(TURN_PERMISSION_EXTRA) if login.current() else None,
+                )
+                return "completed"
         if decision != "ask":
             return "cancelled"
         options = self.get_extra("inbox_question", {})
@@ -413,6 +465,10 @@ class FeishuEmployeeAdapter(Platform):
         ):
             raise ValueError("Invalid Feishu inbound identity or message.")
         text = message_text(data.get("content", ""), data.get("message_type", "text"))
+        if data.get("preceding"):
+            text = "\n".join(
+                [*(message_text(part, "text") for part in data["preceding"]), text]
+            )
         mentions = data.get("mentions") or []
         components = [
             At(qq=str(item["id"]), name=str(item.get("name", "")))
@@ -490,15 +546,7 @@ class FeishuEmployeeAdapter(Platform):
             data,
         )
         thread = str(data.get("thread_id") or "")
-        message.session_id = "/".join(
-            quote(str(value), safe="")
-            for value in (
-                account["tenant_key"],
-                account["open_id"],
-                data["chat_id"],
-                thread,
-            )
-        )
+        message.session_id = employee_session_id(account, data["chat_id"], thread)
         if data.get("create_time"):
             message.timestamp = int(float(data["create_time"]) / 1000)
         target = {
@@ -552,17 +600,29 @@ class FeishuEmployeeAdapter(Platform):
 
     async def handle_inbound(self, data):
         outcome, error = "completed", ""
+        decision, pages = "filtered", 0
         try:
             event = self.create_inbound_event(data)
             receipt = event.request_processing_receipt()
             self.commit_event(event)
             await receipt
             if event.policy:
+                decision = event.policy[3]
+                pages = event.discussion.pages
                 outcome = await event.finish_reply()
         except asyncio.CancelledError:
             outcome = "cancelled"
-        except Exception:
+        except Exception as exc:
             outcome, error = "failed", "Host could not process this Feishu message."
+            logger.warning(
+                "Feishu inbound processing failed error_type=%s", type(exc).__name__
+            )
+        logger.info(
+            "Feishu reply decision=%s outcome=%s extra_pages=%d",
+            decision,
+            outcome,
+            pages,
+        )
         if self.worker is not None:
             try:
                 params = {
@@ -637,7 +697,7 @@ class FeishuEmployeeAdapter(Platform):
                 raise ValueError("没有可发送的内容。")
             for index, part in enumerate(parts):
                 if owner_event:
-                    if not send_owner(owner_event).current() or self._closed:
+                    if not chat_owner(owner_event).current() or self._closed:
                         raise ActionDenied("当前登录或机器人已失效。")
                     key = fingerprint(
                         target, owner_event.message_obj.message_id, index
@@ -719,7 +779,7 @@ class FeishuEmployeeAdapter(Platform):
         return target
 
     async def send_from_chat(self, context, event, chain, chat_id="", user_id=""):
-        login = send_owner(event)
+        login = chat_owner(event)
         if event.get_extra("employee_chat") != event.unified_msg_origin:
             raise ActionDenied("当前会话已变更，请重新指定收件人。")
         if event.get_extra("employee_receipt"):
@@ -756,7 +816,9 @@ class FeishuEmployeeAdapter(Platform):
             media,
         ):
             raise denied(reason)
-        binding = await self.connection.cli_identity(login)
+        binding = await self.connection.cli_identity(
+            login, scheduled_event=event if event.get_extra("cron_execution") else None
+        )
         current = self.session_target(event.session, binding)
         if any(target.get(key) != value for key, value in current.items()):
             raise denied("当前会话已变更。")
@@ -825,6 +887,164 @@ class FeishuEmployeeAdapter(Platform):
             "chat_id": values[2],
             "thread_id": values[3],
         }
+
+    async def prepare_scheduled_task(
+        self, context, scope, instruction, note, schedule, expected_delivery
+    ) -> tuple[MessageSession, dict]:
+        """Resolve the owner's instruction once. Neither the model tool nor the UI selects a route."""
+        session = MessageSession.from_str(scope.umo)
+        local = is_local_chat_umo(scope.umo)
+        if self._closed or session.platform_id != self.meta().id:
+            raise ActionDenied("当前机器人已失效。")
+        groups = self.config.get("group_targets", []) if local else []
+        try:
+            if not local:
+                target = await self.resolved_target(session)
+            decision = await classify(
+                context,
+                scope.umo,
+                'Return {"kind":"task"} for an active task or {"kind":"mentions"} ONLY for '
+                "checking a group for new @me messages under existing reply rules. A scheduled "
+                "announcement, business query, summary, or message to others is a task. "
+                'For required sends include "delivery":"message" or "delivery":"mention_all" '
+                "when everyone must be mentioned. Omit delivery for checks. "
+                "The owner must explicitly authorize the task and destination. For a chat request "
+                "verify the requested time or recurrence matches the schedule. An owner filling "
+                "the form (from_form=true) enters timing separately. "
+                "A bound chat may be called this chat. Never change it. In a local chat, include "
+                '"group" with the exact assigned group name or ID explicitly named by the owner. '
+                'Use {"kind":"local"} for work needing no external chat. Return {} for an '
+                "ambiguous target, quotations, examples or inconsistencies. The note is not authorization.",
+                owner=instruction,
+                note=note,
+                schedule=schedule,
+                bound_chat=None if local else self.target_name(target),
+                groups=groups,
+            )
+            kind = decision.get("kind")
+            if local and decision == {"kind": "local"} and not expected_delivery:
+                return session, {}
+            delivery = decision.get("delivery")
+            if (
+                kind not in ("mentions", "task")
+                or delivery not in (None, "message", "mention_all")
+                or (kind == "mentions" and (expected_delivery or delivery))
+                or (expected_delivery and delivery and expected_delivery != delivery)
+            ):
+                raise ActionDenied("请本人明确说明执行时间、目标和要做的事。")
+            if self.connection.adapters.get(session.platform_id) is not self:
+                raise ActionDenied("请先连接当前飞书机器人。")
+            binding = await self.connection.cli_identity(scope.login)
+            if local:
+                group = decision.get("group")
+                matches = [
+                    row
+                    for row in groups
+                    if group in (row["name"], row["id"])
+                    and group
+                    and group in instruction
+                ]
+                if len(matches) != 1:
+                    raise ActionDenied(
+                        "请在指令中明确写出本机器人负责的唯一群名或群 ID。"
+                    )
+                session = MessageSession(
+                    self.meta().id,
+                    MessageType.GROUP_MESSAGE,
+                    employee_session_id(binding, matches[0]["id"]),
+                )
+            elif "group" in decision:
+                raise ActionDenied("已绑定的任务只能使用当前会话。")
+            target = self.session_target(session, binding)
+            if kind == "mentions" and (
+                session.message_type != MessageType.GROUP_MESSAGE or target["thread_id"]
+            ):
+                raise ActionDenied("请在群主会话或机器人用户聊天中设置群巡查。")
+            return session, {"check_inbox": kind == "mentions", "delivery": delivery}
+        except (WorkerError, OSError, ValueError) as exc:
+            raise ActionDenied("无法核验飞书员工授权或会话绑定。") from exc
+
+    async def prepare_scheduled_wakeup(self, event, scope, execution) -> None:
+        """Check today's identity and permissions even for schedules saved by earlier releases."""
+        run = execution.run
+        data = (execution.platform or {}).get("data", {})
+        if not scope or not scope.login or not execution.instruction:
+            run.status, run.reason = "failed", "instruction"
+            return
+        if is_local_chat_umo(scope.umo):
+            if not execution.platform or data:
+                run.status, run.reason = "failed", "target"
+            return
+        if not self.worker or self.connection.adapters.get(self.meta().id) is not self:
+            run.status, run.reason = "failed", "target"
+            return
+        try:
+            binding = await self.connection.cli_identity(
+                scope.login, scheduled_event=event
+            )
+            target = await self.resolved_target(event.session, binding)
+            scope.check()
+            if not data.get("check_inbox"):
+                execution.require_message_id = True
+                execution.send_tools.add("feishu_send_message")
+                execution.expected_delivery = (
+                    execution.expected_delivery or data.get("delivery") or ""
+                )
+                event.set_extra("employee_chat", scope.umo)
+                event.set_extra("inbox_steps", [])
+                return
+            if (
+                event.session.message_type != MessageType.GROUP_MESSAGE
+                or target["thread_id"]
+                or execution.expected_delivery
+            ):
+                run.status, run.reason = "failed", "target"
+                return
+            async with guarded_operation(
+                event.context_obj.attention,
+                scope,
+                name="feishu_read_messages",
+                preview=execution.instruction,
+                target=scope.umo,
+                key=fingerprint(run.job_id, run.id),
+                safe="auto",
+            ):
+                result = await self.worker.request(
+                    "group.reconcile",
+                    {
+                        **target,
+                        "tenant_key": binding["tenant_key"],
+                        "self_id": binding["open_id"],
+                    },
+                )
+                if (
+                    not isinstance(result, dict)
+                    or type(result.get("queued")) is not int
+                ):
+                    raise WorkerError("Invalid history result.")
+            run.status = "completed"
+            if result.get("catching_up"):
+                run.reason = "catching_up"
+            elif result.get("reused"):
+                run.reason = "checked_recently"
+            else:
+                run.reason = "queued" if result["queued"] else "checked"
+        except ValueError:
+            run.status, run.reason = "failed", "target"
+        except (WorkerError, OSError) as exc:
+            code = getattr(exc, "code", "")
+            run.status = "failed"
+            if code in {
+                "AUTH_REQUIRED",
+                "MISSING_SCOPE",
+                "IDENTITY_MISMATCH",
+                "ACCOUNT_CHANGED",
+            }:
+                run.reason = "authorization"
+            elif code in {"CHAT_NOT_ALLOWED", "NOT_RUNNING"}:
+                run.reason = "target"
+            else:
+                run.reason = "read_failed"
 
     def target_name(self, target):
         target_id = target.get("peer_id") or target["chat_id"]
@@ -1040,7 +1260,7 @@ class FeishuEmployeeAdapter(Platform):
             code = getattr(exc, "code", None)
             if code in ("HUMAN_TAKEOVER", "INBOUND_NOT_READY"):
                 review.status = "needs_you"
-            elif code in ("INBOUND_NOT_ACTIVE", "DELIVERY_CANCELLED"):
+            elif code in ("INBOUND_NOT_ACTIVE", "DELIVERY_CANCELLED", "REPLY_CHANGED"):
                 review.status = "expired"
             elif code in ("INVALID_SEND", "CHAT_NOT_ALLOWED", "NOT_RUNNING"):
                 review.status = "failed"

@@ -68,6 +68,8 @@ class AstrBotConfig(dict):
             self.update(copy.deepcopy(default_config))
             if default_config is DEFAULT_CONFIG:
                 self["dashboard"]["onboarding_pending"] = True
+                # Only new installations opt in. Missing keys on upgrades stay disabled.
+                self["provider_settings"]["computer_use_runtime"] = "local"
             self.save_config(indent=4)
             object.__setattr__(self, "first_deploy", True)  # 标记第一次部署
 

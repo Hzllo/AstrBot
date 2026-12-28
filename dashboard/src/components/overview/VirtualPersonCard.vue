@@ -147,7 +147,6 @@
           <li v-for="(issue, index) in state.task.issues" :key="index">{{ sourceName(issue.source) }} · {{ issueText(issue.code) }} · {{ formatCount(issue.count) }}</li>
         </ul>
         <p v-else class="text-body-2 mt-3">{{ t('noIssues') }}</p>
-        <v-checkbox v-if="state.task.can_use_collected" v-model="state.applyToEmployee" :label="t('applyToEmployee')" :hint="t('applyToEmployeeHint')" persistent-hint :disabled="Boolean(state.busy)" density="compact" class="mt-2" />
         <p class="text-body-2 text-medium-emphasis mt-3">{{ t('cancelHint') }} {{ t('exitHint') }}</p>
         <p v-if="hasOutputs" class="text-caption text-medium-emphasis mt-2">{{ t('parallelSaveHint') }}</p>
         <p v-if="state.task.employee_profiles?.length" class="text-caption text-medium-emphasis mt-2">{{ t('employeeApplied', { names: state.task.employee_profiles.join('、') }) }}</p>
@@ -174,8 +173,6 @@
           <v-textarea ref="personaInput" v-model="state.personaPrompt" :label="t('personaPrompt')" name="persona_prompt" variant="outlined" :rows="canSkipPersona && !state.personaPrompt ? 4 : 9" auto-grow
             :readonly="!canApply || Boolean(state.busy)" :rules="promptRules" :required="!canSkipPersona" :aria-describedby="canSkipPersona ? 'virtual-person-optional-prompt' : undefined" />
           <p class="text-caption text-medium-emphasis mb-2">{{ t('personaLength', { count: formatCount(virtualPersonCharacters(state.personaPrompt)) }) }}</p>
-          <v-checkbox v-model="state.applyToEmployee" :label="t('applyToEmployee')" :hint="t('applyToEmployeeHint')" persistent-hint name="apply_to_employee"
-            :disabled="!canApply || Boolean(state.busy)" density="compact" class="mb-2" />
           <VirtualPersonCuration :draft="state.task.draft" />
           <div class="virtual-person-summary">
             <section v-for="kind in summaryKinds" :key="kind">

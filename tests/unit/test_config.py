@@ -54,6 +54,28 @@ def minimal_default_config():
 class TestAstrBotConfigLoad:
     """Tests for AstrBotConfig loading and initialization."""
 
+    @pytest.mark.parametrize("saved_runtime", ["none", "sandbox", None])
+    def test_fresh_local_runtime_does_not_enable_existing_installs(
+        self, temp_config_path, saved_runtime
+    ):
+        config = AstrBotConfig(temp_config_path)
+        settings = config["provider_settings"]
+        assert settings["computer_use_runtime"] == "local"
+        assert (
+            settings["computer_use_local_permissions"]
+            == get_local_permission_defaults()
+        )
+        assert AstrBotConfig(temp_config_path)["provider_settings"] == settings
+        if saved_runtime is None:
+            del settings["computer_use_runtime"]
+        else:
+            settings["computer_use_runtime"] = saved_runtime
+        config.save_config()
+        loaded = AstrBotConfig(temp_config_path)
+        assert loaded["provider_settings"]["computer_use_runtime"] == (
+            saved_runtime or "none"
+        )
+
     def test_init_creates_file_if_not_exists(
         self, temp_config_path, minimal_default_config
     ):

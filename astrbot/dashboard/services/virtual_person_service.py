@@ -21,6 +21,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from astrbot.core import logger
 from astrbot.core.db.po import Persona
 from astrbot.core.i18n import get_config_locale, translate
+from astrbot.core.knowledge_base.official import OFFICIAL_KB_NAME
 from astrbot.core.memory.capture import redact, source_session_id
 from astrbot.core.platform.register import platform_cls_map
 from astrbot.core.provider.sources.local_embedding_source import (
@@ -1698,6 +1699,14 @@ class VirtualPersonService:
         record.update(status="applying", stage="applying")
         await self._save(record)
 
+        # Retrying memory alone must not overwrite later profile edits.
+        bind_profile = record["_application"].get("apply_to_employee") and (
+            "employee_profiles" not in record
+            or any(
+                record["outputs"][key]["status"] not in DONE_OUTPUTS
+                for key in ("persona", "knowledge_base")
+            )
+        )
         operations = [
             asyncio.create_task(
                 self._write_output(
@@ -1729,13 +1738,12 @@ class VirtualPersonService:
                     operation.cancel()
             await finish_owned(asyncio.gather(*operations, return_exceptions=True))
         await self._identity(record)
-        if record["_application"].get("apply_to_employee"):
+        if bind_profile:
             self._set_stage_issue(record, "EMPLOYEE_BINDING_FAILED", 0)
             try:
                 record["employee_profiles"] = await self._bind_employee(record, owner)
             except Exception as exc:
                 _report(record, "employee_binding", exc)
-                # Nothing was applied: the rollback restored the previous profiles.
                 record.pop("employee_profiles", None)
                 self._issue(record, "task", "EMPLOYEE_BINDING_FAILED")
         record["status"] = (
@@ -1752,11 +1760,7 @@ class VirtualPersonService:
         await self._save(record)
 
     async def _bind_employee(self, record: dict, owner: dict) -> list[str]:
-        """Select the saved persona and knowledge base for every Feishu employee Bot.
-
-        Update the default profile in place so the generated resources are available
-        to the existing application without changing its other settings.
-        """
+        """Persist only the generated selections in the existing default profile."""
         outputs = record["outputs"]
         persona = (
             owner["persona_id"] if outputs["persona"]["status"] == "completed" else None
@@ -1768,76 +1772,59 @@ class VirtualPersonService:
             kb_name = kb.kb.kb_name if kb is not None else None
         if persona is None and kb_name is None:
             return []
-        manager = self.core.astrbot_config_mgr
-        router = manager.ucr
-        stale = set()
-        for row in await self.db.get_preferences(scope="virtual_person", key="owner"):
-            # Results of a previously bound Feishu account stop being selected.
-            name = (row.value or {}).get("kb_name")
-            if name and name != owner["kb_name"]:
-                stale.add(name)
-        stale.discard(kb_name)
-        routes = dict(router.umop_to_conf_id)
-        snapshots: dict[str, dict] = {}
-        created: list[str] = []
-        profiles: dict[str, str] = {"default": "default"}
+        official = await self.core.kb_manager.get_kb_by_name(OFFICIAL_KB_NAME)
+        stale = {
+            row.value.get("kb_name")
+            for row in await self.db.get_preferences(
+                scope="virtual_person", key="owner"
+            )
+            if row.value and row.value.get("kb_name") != owner["kb_name"]
+        }
+        await self._identity(record)
+        config = self.core.astrbot_config_mgr.default_conf
+        agent = config["agent"]
+        settings = agent["config"]
+        if agent["runtime"] == "astrbot":
+            settings = settings["persona"]
+        previous = settings.get("persona_id")
+        original = config["kb_names"]
+        names = [name for name in original if name not in stale]
+        if kb_name:
+            names.append(kb_name)
+        # The bundled importer runs independently. A conflicting manual library
+        # must never be auto-selected in place of the official one.
+        if (
+            official is None
+            or official.kb.embedding_provider_id == DEFAULT_LOCAL_EMBEDDING_PROVIDER_ID
+        ):
+            names.append(OFFICIAL_KB_NAME)
+        selected = list(dict.fromkeys(names))
+        if persona is not None:
+            settings["persona_id"] = persona
+        config["kb_names"] = selected
         try:
-            for conf_id in profiles:
-                config = manager.confs[conf_id]
-                if conf_id not in created:
-                    snapshots[conf_id] = copy.deepcopy(dict(config))
-                if persona is not None:
-                    agent = config.setdefault("agent", {})
-                    settings = agent.setdefault("config", {})
-                    if agent.get("runtime") == "astrbot":
-                        settings.setdefault("persona", {})["persona_id"] = persona
-                    else:
-                        settings["persona_id"] = persona
-                names = [
-                    name for name in config.get("kb_names", []) if name not in stale
-                ]
-                if kb_name is not None and kb_name not in names:
-                    names.append(kb_name)
-                config["kb_names"] = names
-                await config.save_config_async()
-                await self.core.reload_pipeline_scheduler(conf_id)
+            saved = await config.save_config_async()
+            if saved is False and (
+                config["kb_names"] != selected
+                or (persona is not None and settings.get("persona_id") != persona)
+            ):
+                raise RuntimeError("The default profile changed during initialization.")
+            await self.core.reload_pipeline_scheduler("default")
         except BaseException:
-            await self._restore_profiles(snapshots, routes, created)
-            raise
-        return sorted(profiles.values())
-
-    async def _restore_profiles(
-        self, snapshots: dict[str, dict], routes: dict[str, str], created: list[str]
-    ) -> None:
-        """Put back profiles and routes changed by a failed employee binding."""
-        manager = self.core.astrbot_config_mgr
-        steps: list[Callable[[], Awaitable[object]]] = []
-        for conf_id, snapshot in snapshots.items():
-
-            async def restore(conf_id: str = conf_id, snapshot: dict = snapshot):
-                config = manager.confs[conf_id]
-                config.clear()
-                config.update(snapshot)
-                await config.save_config_async()
-                await self.core.reload_pipeline_scheduler(conf_id)
-
-            steps.append(restore)
-        steps.append(lambda: manager.ucr.update_routing_data(routes))
-        for conf_id in created:
-
-            async def remove(conf_id: str = conf_id):
-                await manager.delete_conf(conf_id)
-                self.core.pipeline_scheduler_mapping.pop(conf_id, None)
-
-            steps.append(remove)
-        for step in steps:
+            if persona is not None and settings.get("persona_id") == persona:
+                if previous is None:
+                    settings.pop("persona_id", None)
+                else:
+                    settings["persona_id"] = previous
+            if config["kb_names"] == selected:
+                config["kb_names"] = original
             try:
-                await step()
+                await config.save_config_async()
+                await self.core.reload_pipeline_scheduler("default")
             except Exception as exc:
-                logger.warning(
-                    "Virtual-person employee rollback step failed error_type=%s",
-                    type(exc).__name__,
-                )
+                _report(record, "employee_binding_rollback", exc)
+            raise
+        return ["default"]
 
     async def start(
         self, provider_id: str, collection_range: str = DEFAULT_COLLECTION_RANGE

@@ -6,6 +6,10 @@ export class SerialKeyQueue {
     return this.#queues.size;
   }
 
+  has(key) {
+    return this.#queues.has(key);
+  }
+
   run(key, task) {
     const prior = this.#queues.get(key) || Promise.resolve();
     const current = prior.catch(() => {}).then(task);

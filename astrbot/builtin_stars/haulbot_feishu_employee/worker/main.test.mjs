@@ -87,6 +87,20 @@ async function pollingSession(t) {
           tenant_key: "tenant_test",
           name: "Employee",
         });
+      } else if (args.includes("+chat-messages-list") || args.includes("+threads-messages-list")) {
+        const chat = args.includes("--chat-id") ? value("--chat-id") : "";
+        const thread = args.includes("--thread") ? value("--thread") : "";
+        const start = args.includes("--start") ? Date.parse(value("--start")) : 0;
+        const end = args.includes("--end") ? Date.parse(value("--end")) : Infinity;
+        const page = args.includes("--page-token") ? value("--page-token") : "";
+        const messages = state.messages.filter((m) => (thread ? m.thread_id === thread : m.chat_id === chat) &&
+          Number(m.create_time) >= start && Number(m.create_time) < end)
+          .sort((a, b) => (a.create_time - b.create_time) * (value("--order") === "asc" ? 1 : -1))
+          .map(m => ({ ...m, content: JSON.parse(m.body.content).text }));
+        result = ok(await state.onHistory?.({ chat, thread, start, end, page, messages }) ??
+          { messages, has_more: false });
+      } else if (args.includes("+messages-reply")) {
+        result = ok({ message_id: "om_reply" });
       } else if (args.includes("+messages-search")) {
         const start = Date.parse(value("--start"));
         const end = Date.parse(value("--end"));
@@ -172,6 +186,185 @@ function pollingMessage(messageId, createdAt, peerId = "ou_friend") {
     sender: { id: peerId, sender_type: "user" },
     body: { content: JSON.stringify({ text: messageId }) },
   };
+}
+
+function groupMessage(id, time, chat = "oc_group", sender = "ou_friend") {
+  return { ...pollingMessage(id, time, sender), chat_id: chat, chat_type: "group",
+    mentions: [{ id: "ou_owner", name: "Employee" }] };
+}
+
+async function groupSession(t, ...groups) {
+  const s = await pollingSession(t);
+  s.worker.configureRoutes({ routes: [
+    { bot_id: "bot_group", group_chat_ids: groups, private_user_ids: [] },
+  ] });
+  await s.worker.start();
+  return s;
+}
+
+test("group history repairs a delayed real mention without relying on search or replaying a review", async t => {
+  const s = await groupSession(t, "oc_group");
+  // It appears 185s late, just after the last incremental window that includes it.
+  const delayed = groupMessage("om_delayed", s.now + 29000);
+  delete delayed.chat_type;
+  s.messages = [delayed, { ...groupMessage("om_chatter", s.now + 2000), mentions: [] }];
+  s.onHistory = ({ messages }) => ({ messages: Date.now() >= s.now + 214_000 ? messages : [] });
+  for (let i = 0; i < 9; i++) await s.tick(30_000);
+  assert.equal(s.worker.state.inboundStatus("om_delayed"), undefined);
+  await s.tick(30_000);
+  const inbound = () => s.events.filter(e => e.event === "inbound").map(e => e.data.message_id);
+  assert.deepEqual(inbound(), ["om_delayed"]);
+  assert.equal(s.searches.length, 0);
+  assert.equal(s.worker.state.inboundStatus("om_chatter"), "completed");
+  const stats = s.events.filter(e => e.event === "intake").map(e => e.data);
+  assert.deepEqual(stats, [{
+    source: "backfill", scanned: 2, queued: 1, window_ms: 900000,
+    duplicate: 0, unmentioned: 1, manual: 0, merged: 0,
+  }]);
+  await s.worker.dispatch("complete", { bot_id: "bot_group", message_id: "om_delayed", outcome: "pending_reply" });
+  await s.tick(60_000);
+  const check = { bot_id: "bot_group", chat_id: "oc_group", tenant_key: "tenant_test", self_id: "ou_owner" };
+  const result = await s.worker.dispatch("group.reconcile", check);
+  assert.equal(result.queued, 0);
+  assert.equal(s.worker.state.inboundStatus("om_delayed"), "pending_reply");
+  assert.deepEqual(inbound(), ["om_delayed"]);
+  for (const changed of [{ bot_id: "other" }, { chat_id: "oc_other" }, { self_id: "ou_other" }, { tenant_key: "other" }])
+    await assert.rejects(s.worker.dispatch("group.reconcile", { ...check, ...changed }), { code: "CHAT_NOT_ALLOWED" });
+});
+
+test("a missing history page retains only that group's cursor and a retry consumes both pages once", async t => {
+  const s = await groupSession(t, "oc_group", "oc_other");
+  s.messages = [groupMessage("om_first", s.now + 1), groupMessage("om_second", s.now + 25000),
+    groupMessage("om_other", s.now + 2000, "oc_other")];
+  s.onHistory = ({ chat, page, messages }) => chat === "oc_group" ?
+    (page ? { messages: messages.slice(1) } :
+      { messages: messages.slice(0, 1), has_more: true, page_token: "" }) : undefined;
+  await s.tick(30_000);
+  assert.equal(s.worker.state.inboundStatus("om_first"), undefined);
+  assert.equal(s.worker.state.inboundStatus("om_other"), "dispatched");
+  assert.equal(s.worker.state.get("group:oc_group").cursor, s.now);
+  assert.equal(s.worker.state.get("group:oc_other").cursor, s.now + 30000);
+  s.onHistory = ({ chat, page, messages }) => chat === "oc_group" ?
+    (page ? { messages: messages.slice(1) } :
+      { messages: messages.slice(0, 1), has_more: true, page_token: "next" }) : undefined;
+  await s.tick(30_000);
+  assert.equal(s.worker.state.inboundStatus("om_first"), "dispatched");
+  assert.equal(s.worker.state.inboundStatus("om_second"), "pending");
+  assert.equal(s.worker.state.get("group:oc_group").cursor, Date.now());
+});
+
+test("a failed first scan keeps the original cutoff while another group starts normally", async t => {
+  const s = await pollingSession(t);
+  s.worker.state.set("initialized", false);
+  s.worker.configureRoutes({ routes: [
+    { bot_id: "bot_group", group_chat_ids: ["oc_group", "oc_other"], private_user_ids: [] },
+  ] });
+  t.mock.timers.tick(60000);
+  const started = Date.now();
+  s.messages = [groupMessage("om_old", started - 1000)];
+  s.onHistory = ({ chat }) => chat === "oc_group" ? { messages: [], has_more: true } : undefined;
+  await s.worker.start();
+  assert.equal(s.worker.state.get("group:oc_group").since, started);
+  assert.equal(s.worker.state.get("group:oc_group").cursor, undefined);
+  s.onHistory = null;
+  s.messages.push(groupMessage("om_new", started + 1000));
+  await s.tick(30000);
+  assert.equal(s.worker.state.inboundStatus("om_old"), "completed");
+  assert.equal(s.worker.state.inboundStatus("om_new"), "dispatched");
+  assert.deepEqual(s.events.filter(e => e.event === "inbound").map(e => e.data.message_id), ["om_new"]);
+});
+
+test("a scheduled check and polling serialize, merge short consecutive mentions and skip unmentioned chatter", async t => {
+  const s = await groupSession(t, "oc_group");
+  s.messages = [
+    groupMessage("om_part1", s.now + 100),
+    groupMessage("om_part2", s.now + 2000),
+    { ...groupMessage("om_chatter", s.now + 2100), mentions: [] },
+    groupMessage("om_part3", s.now + 2300),
+  ];
+  const check = { bot_id: "bot_group", chat_id: "oc_group", tenant_key: "tenant_test", self_id: "ou_owner" };
+  t.mock.timers.tick(30000);
+  const results = await Promise.all([s.worker.dispatch("group.reconcile", check), s.worker.dispatch("group.reconcile", check)]);
+  await s.tick();
+  assert.equal(results[1].reused, true);
+  const incoming = () => s.events.filter(e => e.event === "inbound").map(e => e.data);
+  assert.deepEqual(incoming().map(m => m.message_id), ["om_part2"]);
+  assert.deepEqual(incoming()[0].preceding, [s.messages[0].body.content]);
+  assert.equal(s.worker.state.inboundStatus("om_part1"), "completed");
+  await s.worker.dispatch("complete", { bot_id: "bot_group", message_id: "om_part2", outcome: "completed" });
+  assert.deepEqual(incoming().map(m => m.message_id), ["om_part2", "om_part3"]);
+  assert.equal(incoming()[1].preceding, undefined);
+  assert.equal(s.worker.state.inboundStatus("om_chatter"), "completed");
+});
+
+test("only a dispatched inbound can read its own topic and route changes discard late results", async t => {
+  const s = await groupSession(t, "oc_group", "oc_other");
+  const topic = (id, time, options = {}) => ({
+    ...groupMessage(id, s.now + time), thread_id: "omt_topic", ...options,
+  });
+  s.messages = [
+    topic("om_history", 100, { mentions: [] }),
+    topic("om_other_chat", 200, { chat_id: "oc_other", mentions: [] }),
+    topic("om_other_thread", 300, { thread_id: "omt_other", mentions: [] }),
+    topic("om_deleted", 400, { deleted: true }),
+    topic("om_in", 500),
+  ];
+  await s.tick(30000);
+  const source = s.events.find(e => e.event === "inbound").data;
+  assert.deepEqual(source.recent.map(m => m.message_id), ["om_history"]);
+  const input = { bot_id: "bot_group", message_id: "om_in", limit: 13 };
+  const read = params => s.worker.dispatch("reply.context", { ...input, ...params });
+  const result = await read({ chat_id: "oc_other", thread_id: "omt_other" });
+  assert.deepEqual(result.items.map(m => m.message_id), ["om_in", "om_history"]);
+  assert.ok(result.items.every(m => m.same_sender && !m.mine));
+  assert.ok(s.calls.at(-1).includes("omt_topic") && s.calls.at(-1).includes("13"));
+  for (const params of [{ bot_id: "other" }, { message_id: "om_history" }])
+    await assert.rejects(read(params), { code: "INBOUND_NOT_ACTIVE" });
+  s.onHistory = () => { s.worker.configureRoutes({ routes: [] }); };
+  await assert.rejects(read(), { code: "INBOUND_NOT_ACTIVE" });
+});
+
+test("an owner's quoted answer suppresses even a later visible original mention", async t => {
+  const s = await groupSession(t, "oc_group", "oc_other");
+  const answer = { ...groupMessage("om_answer", s.now + 3000, "oc_group", "ou_owner"),
+    mentions: [], parent_id: "om_original" };
+  s.messages = [answer];
+  await s.tick(30000);
+  s.messages.unshift(groupMessage("om_original", s.now + 1000));
+  await s.tick(30000);
+  assert.equal(s.worker.state.inboundStatus("om_original"), "answered");
+  assert.equal(s.events.filter(e => e.event === "inbound").length, 0);
+});
+
+for (const change of ["correction", "removed", "owner", "review", "unrelated"]) {
+  test("delivery rechecks the live discussion before sending: " + change, async t => {
+    const s = await groupSession(t, "oc_group");
+    s.messages = [groupMessage("om_in", s.now + 1000)];
+    await s.tick(30000);
+    const params = { bot_id: "bot_group", chat_id: "oc_group", thread_id: "", text: "answer" };
+    const response = { ...groupMessage("om_update", Date.now() + 1000), mentions: [] };
+    if (change === "owner") {
+      response.sender.id = "ou_owner";
+      response.parent_id = "om_in";
+    } else if (change === "unrelated") response.sender.id = "ou_else";
+    if (change === "removed") s.messages = [];
+    else s.messages.push(response);
+    const send = () => s.worker.dispatch("send", {
+      ...params, kind: "text", reply_to: "om_in", inbound_id: "om_in", idempotency_key: "test",
+    });
+    if (change === "review") {
+      await s.worker.dispatch("complete", { bot_id: "bot_group", message_id: "om_in", outcome: "pending_reply" });
+      await assert.rejects(s.worker.dispatch("reply.decide", { ...params, message_id: "om_in", action: "send" }),
+        { code: "REPLY_CHANGED" });
+      assert.equal(s.worker.state.inboundStatus("om_in"), "cancelled");
+    } else if (change === "unrelated") {
+      assert.equal((await send()).message_id, "om_reply");
+    } else {
+      await assert.rejects(send(), { code: change === "owner" ? "HUMAN_TAKEOVER" : "REPLY_CHANGED" });
+      assert.equal(s.worker.state.inboundStatus("om_in"), change === "owner" ? "answered" : "dispatched");
+    }
+    assert.equal(s.calls.filter(args => args.includes("+messages-reply")).length, change === "unrelated" ? 1 : 0);
+  });
 }
 
 for (const cursorAgeMs of [0, 3 * 60 * 60_000]) {
@@ -416,7 +609,8 @@ else if (state.read_responses && (['drive','docs','minutes','vc','note','wiki'].
 }
 else if (args.includes('+chat-list')||args.includes('+chat-search')) ok(state.group_pages?.[args.includes('--page-token')?value('--page-token'):'']||{chats:state.groups||[],has_more:false});
 else if (args.includes('+search-user')) ok({users:state.users||[],has_more:!!state.users_more});
-else if (args.includes('+messages-search')) ok(state.pages?.[args.includes('--page-token')?value('--page-token'):'']||{messages:state.messages,has_more:!!state.has_more,notice:state.notice||''});
+else if (args.includes('+chat-messages-list') || args.includes('+threads-messages-list')) ok({messages:state.messages.filter(m=>args.includes('--thread')?m.thread_id===value('--thread'):m.chat_id===value('--chat-id')&&['group','topic'].includes(m.chat_type)).sort((a,b)=>(Date.parse(a.create_time)-Date.parse(b.create_time))*(value('--order')==='asc'?1:-1)),has_more:!!state.has_more,notice:state.notice||''});
+else if (args.includes('+messages-search')) ok(state.pages?.[args.includes('--page-token')?value('--page-token'):'']||{messages:state.messages.filter(m=>!args.includes('--chat-type')||!m.chat_type||m.chat_type===value('--chat-type')),has_more:!!state.has_more,notice:state.notice||''});
 else if (args.includes('+messages-resources-download')) {const path=require('node:path');const output=value('--output')+(!path.extname(value('--output'))?(state.download_extension||''):'');fs.writeFileSync(output,Buffer.from('fake-media'));ok({saved_path:state.saved_path||path.resolve(output),size_bytes:10});}
 else if (args.some(v=>v.startsWith('/open-apis/im/v1/messages/'))) {
  const id = args.find(v=>v.startsWith('/open-apis/im/v1/messages/')).split('/').pop();
@@ -568,8 +762,9 @@ test("one poll loop routes A and B groups and only C's selected private peer exa
     .map(JSON.parse);
   assert.equal(
     initialCalls.filter((args) => args.includes("+messages-search")).length,
-    2,
+    1,
   );
+  assert.equal(initialCalls.filter((args) => args.includes("+chat-messages-list")).length, 2);
   const message = (message_id, chat_id, chat_type, sender = "ou_person") => ({
     message_id,
     chat_id,

@@ -449,6 +449,20 @@ class EmployeeConnection:
             self.employee_status = safe_status(data)
         elif event == "warning":
             logger.warning(str(data.get("message", "")))
+        elif event == "intake":
+            log = logger.info if data.get("queued") else logger.debug
+            log(
+                "Feishu intake source=%s scanned=%s queued=%s window_ms=%s "
+                "duplicate=%s unmentioned=%s manual=%s merged=%s",
+                data.get("source"),
+                data.get("scanned"),
+                data.get("queued"),
+                data.get("window_ms"),
+                data.get("duplicate"),
+                data.get("unmentioned"),
+                data.get("manual"),
+                data.get("merged"),
+            )
         elif event == "inbound":
             adapter = self.adapters.get(data.get("bot_id"))
             if adapter is not None:
@@ -663,7 +677,7 @@ class EmployeeConnection:
         await self.ensure_started()
         return await self.worker.request(f"tool.{method}", params)
 
-    async def cli_identity(self, turn) -> dict:
+    async def cli_identity(self, turn, *, scheduled_event=None) -> dict:
         """Check the owner session and freeze this turn's actual employee binding."""
         if self._closed or not turn.current():
             raise WorkerError("Owner session expired.", code="AUTH_REQUIRED")
@@ -686,10 +700,12 @@ class EmployeeConnection:
         identity = {
             key: binding[key] for key in ("open_id", "tenant_key", "app_id", "version")
         }
+        # Recurring runs share a login, but each run must pin its own live worker.
+        holder = scheduled_event if scheduled_event is not None else turn
         snapshot = (self.worker, identity)
-        if getattr(turn, "_employee_binding", None) is None:
-            turn._employee_binding = snapshot
-        if turn._employee_binding != snapshot:
+        if getattr(holder, "_employee_binding", None) is None:
+            holder._employee_binding = snapshot
+        if holder._employee_binding != snapshot:
             raise WorkerError("Employee binding changed.", code="ACCOUNT_CHANGED")
         return identity
 

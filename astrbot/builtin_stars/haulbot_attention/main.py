@@ -96,6 +96,8 @@ class Main(star.Star):
                     recommendation=reason,
                 )
                 return "The question will appear on the current item. Do not post it again."
+            if event.get_extra("read_only_reply") is True:
+                return "error: An incoming message can only request a decision for its current reply."
             if (
                 not scope.session_id
                 and event.get_platform_name() == "haulbot_workbench"

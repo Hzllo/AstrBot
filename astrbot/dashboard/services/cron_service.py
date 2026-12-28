@@ -5,8 +5,9 @@ import traceback
 from datetime import UTC, datetime
 
 from astrbot.core import logger
-from astrbot.core.attention import ActionScope
+from astrbot.core.attention import ActionDenied, ActionScope
 from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
+from astrbot.core.cron.manager import CronJobSchedulingError
 
 
 class CronServiceError(Exception):
@@ -36,6 +37,8 @@ class CronService:
 
         payload = dict(data["payload"]) if isinstance(data.get("payload"), dict) else {}
         payload.pop("_action_scope", None)
+        payload.pop("_source_scope", None)
+        payload.pop("_platform", None)
         payload.pop("_owner_instruction", None)
         data["payload"] = payload
         data["note"] = payload.get("note") or data.get("description") or ""
@@ -93,7 +96,10 @@ class CronService:
 
             name = payload.get("name") or "active_agent_task"
             cron_expression = payload.get("cron_expression")
-            note = payload.get("note") or payload.get("description") or name
+            instruction = str(
+                payload.get("note") or payload.get("description") or ""
+            ).strip()
+            note = instruction or name
             session = str(payload.get("session") or "").strip()
             persona_id = payload.get("persona_id")
             provider_id = payload.get("provider_id")
@@ -144,8 +150,11 @@ class CronService:
                 enabled=enabled,
                 run_once=run_once,
                 run_at=run_at_dt,
+                owner_instruction=instruction,
             )
             return self.serialize_job(job)
+        except (CronJobSchedulingError, ActionDenied) as exc:
+            raise CronServiceError(str(exc)) from exc
         except CronServiceError:
             raise
         except Exception as exc:
@@ -185,10 +194,12 @@ class CronService:
             else:
                 self._merge_generic_updates(payload, updates)
 
-            updated_job = await cron_mgr.update_job(job_id, **updates)
+            updated_job = await cron_mgr.update_job(job_id, from_form=True, **updates)
             if not updated_job:
                 raise CronServiceError("Job not found")
             return self.serialize_job(updated_job)
+        except (CronJobSchedulingError, ActionDenied) as exc:
+            raise CronServiceError(str(exc)) from exc
         except CronServiceError:
             raise
         except Exception as exc:
@@ -216,6 +227,8 @@ class CronService:
                 raise CronServiceError("Job not found")
             if job.retired:
                 raise CronServiceError("A retired schedule cannot run.")
+            if job.status == "needs_confirmation":
+                raise CronServiceError("请本人先确认任务指令。")
             task = asyncio.create_task(cron_mgr.run_job_now(job_id))
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
@@ -271,12 +284,26 @@ class CronService:
         if not target:
             raise CronServiceError("An agent task needs a target session.")
         binding = merged_payload.get("_action_scope")
-        if merged_payload.get("origin") != "api":
+        if job.status == "needs_confirmation":
+            if (
+                not binding
+                or target != binding.get("umo")
+                or target != job.payload.get("session")
+            ):
+                raise CronServiceError("无法确认原任务的归属，请重新创建。")
+            if not payload.get("note"):
+                raise CronServiceError("请本人重新填写任务指令。")
+            merged_payload["_owner_instruction"] = merged_payload["note"]
+            merged_payload.pop("expected_delivery", None)
+            updates.update(enabled=True, status="scheduled", last_error=None)
+        elif merged_payload.get("origin") != "api":
             if target != (job.payload or {}).get("session") or (
                 binding and target != binding.get("umo")
             ):
                 raise CronServiceError("A chat task cannot change its source session.")
         elif binding and target != binding["umo"]:
+            merged_payload.pop("_platform", None)
+            merged_payload.pop("_source_scope", None)
             merged_payload[
                 "_action_scope"
             ] = await self.core_lifecycle.star_context.attention.snapshot(
@@ -304,7 +331,9 @@ class CronService:
         run_at_iso = self._normalize_run_at_iso(run_at_raw)
 
         if next_run_once:
-            if not run_at_iso:
+            if not run_at_iso or (
+                job.status == "needs_confirmation" and not payload.get("run_at")
+            ):
                 raise CronServiceError("run_at is required when run_once=true")
             next_cron_expression = None
             merged_payload["run_at"] = run_at_iso

@@ -194,6 +194,8 @@ export class FeishuWorker {
     this.generation = 0;
     this.timer = null;
     this.inflight = new Map();
+    this.readQueue = new SerialKeyQueue();
+    this.pollDelays = new Map();
     this.sendQueue = new SerialKeyQueue();
     this.sending = new Set();
   }
@@ -411,7 +413,10 @@ export class FeishuWorker {
     this.bindingVersion = randomUUID();
     this.state?.close();
     this.state = new TransportState(join(params.data_dir, "transport.sqlite"));
+    // On upgrade, take the last shared position before private polling can advance it.
+    this.initialCursor = this.state.get("cursor", 0);
     this.config = configuration;
+    this.pollDelays.clear();
     this.configureRoutes({ routes });
     await this.loadApplication();
     this.currentStatus = "unauthorized";
@@ -439,6 +444,9 @@ export class FeishuWorker {
     this.state.configureRoutes(activations, (message) =>
       this.owns(message, activations),
     );
+    for (const key of this.pollDelays.keys())
+      if (key && activations[key]?.activated_at !== this.routeActivations?.[key]?.activated_at)
+        this.pollDelays.delete(key);
     this.config.routes = routes;
     this.routeActivations = activations;
     for (const [key, id] of this.inflight)
@@ -791,7 +799,7 @@ export class FeishuWorker {
     return source;
   }
 
-  async readMessages(params) {
+  async readMessages(params, source = null) {
     const target = toolTarget(params);
     const limit = params.limit ?? 20;
     const token = params.page_token ?? "";
@@ -804,22 +812,33 @@ export class FeishuWorker {
       /[\r\n\0]/.test(token)
     )
       throw fail("INVALID_REQUEST", "Choose 1 to 50 messages and a valid page");
-    await this.toolAccount();
+    if (!source) await this.toolAccount();
     let args;
     if (params.thread_id) {
-      const source = this.sessionSource(params);
-      args = ["im", "+threads-messages-list", "--as", "user", "--thread", source.thread_id, "--order", "desc"];
+      const thread = source || this.sessionSource(params);
+      args = ["im", "+threads-messages-list", "--as", "user", "--thread", thread.thread_id, "--order", "desc"];
     } else {
       args = ["im", "+chat-messages-list", "--as", "user", ...target];
+      if (source) args.push("--order", "desc");
+      if (source && params.day) {
+        const start = Date.parse(params.day + "T00:00:00+08:00");
+        if (!/^\d{4}-\d\d-\d\d$/.test(params.day) || !Number.isFinite(start))
+          throw fail("INVALID_REQUEST", "Invalid history date");
+        args.push("--start", toLarkSearchIso(new Date(start)), "--end", toLarkSearchIso(new Date(start + 86400000)));
+      }
     }
     args.push("--page-size", String(limit), "--no-reactions");
     args.push("--format", "json");
     if (token) args.push("--page-token", token);
-    const { data } = await this.cli(args, { user: true, tool: true });
-    if (!Array.isArray(data?.messages))
+    const { data } = await this.cli(args, { user: true, tool: true, timeoutMs: source ? 8000 : 45000 });
+    if (!Array.isArray(data?.messages) || data.notice || (source && data.has_more && !data.page_token))
       throw fail("CLI_INVALID_RESPONSE", "Feishu did not return chat messages");
     const items = data.messages
       .filter((message) => message && !message.deleted)
+      .filter(row => !source || (
+        (!row.chat_id || row.chat_id === source.chat_id) &&
+        (!row.thread_id || row.thread_id === source.thread_id) &&
+        (source.chat_type !== "p2p" || [source.peer_id, source.self_id].includes(row.sender?.id))))
       .map((message) => {
         const attachments = [];
         let text = String(message.content ?? "")
@@ -845,6 +864,12 @@ export class FeishuWorker {
         }
         const time = messageTime(message);
         return {
+          ...(source && {
+            day: time ? toLarkSearchIso(new Date(time)).slice(0, 10) : "",
+            mine: message.sender?.id === source.self_id,
+            same_sender: message.sender?.id === source.sender_id,
+            parent: message.parent_id || "",
+          }),
           message_id: String(message.message_id || ""),
           sender: String(message.sender?.name || message.sender?.id || ""),
           time: time ? new Date(time).toISOString() : "",
@@ -857,6 +882,22 @@ export class FeishuWorker {
         ? data.page_token
         : "";
     return { items, has_more: Boolean(next), page_token: next };
+  }
+
+  async replyContext({ bot_id, message_id, limit, page_token, day }) {
+    const source = this.state.inbound(message_id);
+    const active = () => this.running && source && this.owns(source) &&
+      source.bot_id === bot_id && source.self_id === this.account?.open_id &&
+      source.tenant_key === this.account?.tenant_key &&
+      this.state.inboundStatus(message_id) === "dispatched";
+    if (!active()) throw fail("INBOUND_NOT_ACTIVE", "Message unavailable");
+    await this.checkAccount();
+    if (!active()) throw fail("INBOUND_NOT_ACTIVE", "Conversation changed");
+    const result = await this.readMessages({
+      chat_id: source.chat_id, thread_id: source.thread_id, limit, page_token, day,
+    }, source);
+    if (!active()) throw fail("INBOUND_NOT_ACTIVE", "Conversation changed during read");
+    return result;
   }
 
   async toolSend(params) {
@@ -1032,102 +1073,166 @@ export class FeishuWorker {
     };
   }
 
-  async fetchMessages(startMs, endMs) {
-    const messages = [];
-    const groups = this.config.routes.flatMap((route) => route.group_chat_ids);
-    const people = this.config.routes.flatMap(
-      (route) => route.private_user_ids,
-    );
-    const queries = [];
-    if (groups.length)
-      queries.push(["--chat-id", groups.join(","), "--chat-type", "group"]);
-    if (people.length)
-      queries.push([
-        "--sender",
-        [...people, this.account.open_id].join(","),
-        "--chat-type",
-        "p2p",
-      ]);
-    for (const query of queries) {
-      let token = "";
-      const seen = new Set();
-      do {
-        const args = [
-          "im",
-          "+messages-search",
-          "--as",
-          "user",
-          "--query",
-          "",
-          "--sender-type",
-          "user",
-          "--start",
-          toLarkSearchIso(new Date(startMs)),
-          "--end",
-          toLarkSearchIso(new Date(endMs)),
-          "--page-size",
-          "30",
-          "--no-reactions",
-          "--format",
-          "json",
-        ];
-        args.push(...query);
-        if (token) args.push("--page-token", token);
-        const result = await this.cli(args, { user: true });
-        const data = result.data;
-        if (!Array.isArray(data?.messages) || data.notice)
-          throw fail(
-            "INCOMPLETE_SEARCH",
-            "Message search is incomplete; polling cursor was retained",
-          );
-        messages.push(...data.messages);
-        if (!data.has_more) break;
-        if (!data.page_token || seen.has(data.page_token))
-          throw fail(
-            "INCOMPLETE_SEARCH",
-            "Message pagination did not complete",
-          );
-        token = data.page_token;
-        seen.add(token);
-        if (seen.size > 100)
-          throw fail(
-            "INCOMPLETE_SEARCH",
-            "Message window exceeded the pagination limit",
-          );
-      } while (true);
-    }
-    return [
-      ...new Map(
-        messages.map((message) => [message.message_id, message]),
-      ).values(),
-    ].sort(comparePollingItems);
+  async fetchMessages(startMs, endMs, chat, generation) {
+    const messages = new Map();
+    const target = chat
+      ? ["+chat-messages-list", "--chat-id", chat, "--order", "asc"]
+      : ["+messages-search", "--query", "", "--sender-type", "user",
+         "--sender", [...this.config.routes.flatMap(r => r.private_user_ids), this.account.open_id].join(","),
+         "--chat-type", "p2p"];
+    let token = "";
+    const seen = new Set();
+    do {
+      if (!this.running || generation !== this.generation)
+        throw fail("NOT_RUNNING", "Employee stopped during the read");
+      const args = [
+        "im", ...target, "--as", "user",
+        "--start", toLarkSearchIso(new Date(startMs)),
+        "--end", toLarkSearchIso(new Date(endMs)),
+        "--page-size", chat ? "50" : "30", "--no-reactions", "--format", "json",
+      ];
+      if (token) args.push("--page-token", token);
+      const { data } = await this.cli(args, { user: true, keepStatus: Boolean(chat) });
+      if (!Array.isArray(data?.messages) || data.notice)
+        throw fail("INCOMPLETE_SEARCH", "Incomplete message history; cursor retained");
+      for (const row of data.messages) {
+        if (!row?.message_id || (chat && ((row.chat_id && row.chat_id !== chat) ||
+            row.is_p2p_chat === true || row.chat_type === "p2p")) ||
+            (!chat && (row.chat_type === "group" || row.chat_type === "topic")))
+          throw fail("INCOMPLETE_MESSAGE_METADATA", "Message metadata does not match this conversation");
+        messages.set(row.message_id, chat ? { ...row, chat_id: chat, chat_type: "group" } : row);
+      }
+      if (!data.has_more) break;
+      token = data.page_token;
+      if (typeof token !== "string" || !token || seen.has(token) || seen.size >= 100)
+        throw fail("INCOMPLETE_SEARCH", "Message pagination did not complete");
+      seen.add(token);
+    } while (true);
+    return [...messages.values()].sort(comparePollingItems);
   }
 
   async poll(generation, baseline = false) {
     await this.checkAccount();
     if (!this.running || generation !== this.generation) return;
     const now = Date.now();
-    const cursor = this.state.get("cursor", now);
-    if (!baseline && !(cursor >= now - 86400000)) {
-      // Older or unreadable cursors restart from the first-start baseline instead of stopping the employee.
-      const cancelled = this.state.cancelPending(
-        "Polling gap exceeded 24 hours; backlog was not replied to",
-      );
-      this.notify("warning", {
-        message: `Feishu polling gap exceeded 24 hours; skipped messages from ${
-          Number.isFinite(cursor) ? new Date(cursor).toISOString() : "unknown"
-        } to ${new Date(now).toISOString()} and cancelled ${cancelled} pending messages`,
-      });
-      baseline = true;
+    const targets = this.config.routes.flatMap(r => r.group_chat_ids);
+    if (this.config.routes.some(r => r.private_user_ids.length)) targets.unshift("");
+    const due = targets.filter(chat => !(this.pollDelays.get(chat)?.until > now));
+    let failure, completed = 0, catchingUp = false;
+    // Hold at most three CLI reads concurrently even with hundreds of targets.
+    const consume = async () => {
+      while (due.length && this.running && generation === this.generation) {
+        const chat = due.shift();
+        try {
+          const result = await this.scan(chat, generation, baseline);
+          if (result.catching_up) catchingUp = true;
+          this.pollDelays.delete(chat);
+          completed++;
+        } catch (error) {
+          if (!this.running || generation !== this.generation) return;
+          failure = error;
+          const count = (this.pollDelays.get(chat)?.count || 0) + 1;
+          const delay = pollFailureDelayMs(error, count, { baseIntervalMs: this.config.poll_interval_ms });
+          this.pollDelays.set(chat, { count, until: Date.now() + delay });
+          if (count === 1 || count % 10 === 0)
+            this.notify("warning", { message: "Feishu " + (chat ? "group history" : "private search") +
+              " incomplete; cursor retained reason=" + (error.safe ? error.code : "READ_FAILED") +
+              " failures=" + count + " retry_ms=" + delay });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, due.length) }, consume));
+    if (!this.running || generation !== this.generation) return;
+    if (failure && !completed) throw failure;
+    if (failure) {
+      this.lastError = errorMessage(failure);
+      this.notify("status", this.status());
     }
-    const window = baseline
-      ? { startMs: now - 900000, endMs: now }
-      : planPollWindow(cursor, now, {
-          overlapMs: 180000,
-          maxCatchupMs: 86400000,
-          maxWindowMs: 900000,
+    this.state.set("initialized", true);
+    this.drain();
+    await this.retryDeliveries();
+    return catchingUp;
+  }
+
+  async reconcile(params) {
+    const { chat_id: chat, bot_id, tenant_key, self_id } = params;
+    if (!this.running) throw fail("NOT_RUNNING", "Start the employee before checking history");
+    const generation = this.generation;
+    await this.checkAccount();
+    if (!this.account) throw fail("AUTH_REQUIRED", "Employee account unavailable");
+    if (!/^oc_[\w-]+$/.test(chat) || params.thread_id || !bot_id || this.routeActivations[chat]?.bot_id !== bot_id ||
+        this.account.tenant_key !== tenant_key || this.account.open_id !== self_id)
+      throw fail("CHAT_NOT_ALLOWED", "Group is not assigned to this employee bot");
+    if (this.pollDelays.get(chat)?.until > Date.now())
+      throw fail("RETRY_LATER", "Group history is backing off after an incomplete read");
+    return this.scan(chat, generation, false, true);
+  }
+
+  scan(chat, generation, baseline, requested = false) {
+    const route = this.routeActivations[chat];
+    return this.readQueue.run(chat, async () => {
+      const active = () => this.running && this.generation === generation &&
+        (!chat || (route && this.routeActivations[chat]?.activated_at === route.activated_at &&
+          this.routeActivations[chat]?.bot_id === route.bot_id));
+      if (!active()) throw fail("CHAT_NOT_ALLOWED", "Employee route changed");
+      const now = Date.now();
+      const key = chat ? "group:" + chat : "private";
+      const prior = this.state.get(key, {});
+      const same = !chat || prior.activation === route.activated_at;
+      const cursor = chat
+        ? (same ? prior.cursor || prior.since : Math.max(this.initialCursor, route.activated_at))
+        : Math.max(prior.since || 0, this.state.get("cursor", prior.since || now));
+      let since = same ? prior.since || 0 : route.activated_at;
+      if (baseline && same && prior.since) baseline = false;
+      if (!baseline && !(cursor >= now - 86400000)) {
+        const cancelled = this.state.cancelPending(
+          "Polling gap exceeded 24 hours; backlog was not replied to", chat);
+        this.notify("warning", {
+          message: `Feishu polling gap exceeded 24 hours; skipped messages from ${
+            Number.isFinite(cursor) ? new Date(cursor).toISOString() : "unknown"
+          } to ${new Date(now).toISOString()} and cancelled ${cancelled} pending messages`,
         });
-    const rows = await this.fetchMessages(window.startMs, window.endMs);
+        baseline = true;
+      }
+      // Persist the cutoff, not a successful cursor, even when a sibling group succeeds first.
+      if (baseline) {
+        since = now;
+        this.state.set(key, { since, activation: route?.activated_at });
+      }
+      const checked = same ? prior.checked || 0 : 0;
+      if (requested && checked && now - checked < this.config.poll_interval_ms)
+        return { queued: 0, scanned: 0, catching_up: false, reused: true };
+      const window = planPollWindow(cursor, now, {
+        overlapMs: 180000, maxCatchupMs: 86400000, maxWindowMs: 900000,
+      });
+      const audit = chat && window.endMs === now && (requested || now - checked >= 300000);
+      if (baseline || audit) {
+        window.startMs = now - 900000;
+        window.endMs = now;
+      }
+      const rows = await this.fetchMessages(window.startMs, window.endMs, chat, generation);
+      if (!active()) throw fail("CHAT_NOT_ALLOWED", "Employee route changed during read");
+      const counts = { duplicate: 0, unmentioned: 0, manual: 0, merged: 0 };
+      const queued = await this.ingest(rows, generation, baseline, since, counts);
+      if (!active()) throw fail("CHAT_NOT_ALLOWED", "Employee route changed during intake");
+      if (chat)
+        this.state.set(key, { cursor: window.endMs, since, activation: route.activated_at,
+          checked: audit || baseline ? now : checked });
+      else {
+        this.state.set("cursor", window.endMs);
+        if (baseline) this.state.set(key, { since });
+      }
+      if (!baseline && counts.duplicate < rows.length) this.notify("intake", {
+        source: chat ? (audit ? "backfill" : "history") : "search",
+        scanned: rows.length, queued, window_ms: window.endMs - window.startMs, ...counts,
+      });
+      return { queued, scanned: rows.length, catching_up: window.endMs < now };
+    }).finally(() => this.drain());
+  }
+
+  async ingest(rows, generation, baseline, since, counts) {
+    const queued = [];
+    let previous;
     for (const row of rows) {
       if (!this.running || generation !== this.generation) return;
       if (!row.message_id || !row.chat_id)
@@ -1135,7 +1240,10 @@ export class FeishuWorker {
           "INCOMPLETE_MESSAGE_METADATA",
           "Message metadata is incomplete; polling cursor was retained",
         );
-      if (this.state.has(row.message_id)) continue;
+      if (this.state.has(row.message_id)) {
+        counts.duplicate++;
+        continue;
+      }
       const chatType =
         row.chat_type === "topic"
           ? "group"
@@ -1168,7 +1276,9 @@ export class FeishuWorker {
       };
       const route = this.routeFor(source);
       if (!route) continue;
-      if (baseline) {
+      const earlier = previous;
+      previous = null;
+      if (baseline || row.deleted) {
         this.state.add(
           {
             ...source,
@@ -1192,11 +1302,15 @@ export class FeishuWorker {
           "--format",
           "json",
         ],
-        { user: true },
+        { user: true, keepStatus: chatType === "group" },
       );
       const detail = response.data?.items?.find(
         (item) => item.message_id === row.message_id,
       );
+      if (detail?.deleted && detail.chat_id === row.chat_id) {
+        this.state.add({ ...source, message_id: row.message_id }, "completed");
+        continue;
+      }
       if (
         !detail ||
         detail.chat_id !== row.chat_id ||
@@ -1210,7 +1324,6 @@ export class FeishuWorker {
         message_id: detail.message_id,
         chat_id: detail.chat_id,
         chat_type: chatType,
-        // Search rows carry the group name; replies show it without a global switch.
         chat_name: chatType === "group" ? String(row.chat_name || "") : "",
         peer_id: peerId,
         message_type: detail.msg_type,
@@ -1226,6 +1339,7 @@ export class FeishuWorker {
         mentions: (detail.mentions || []).map((mention) => ({
           id: mention.id,
           name: mention.name || "",
+          key: mention.key || "",
         })),
         attachments: [],
       };
@@ -1245,17 +1359,17 @@ export class FeishuWorker {
           "INCOMPLETE_MESSAGE_METADATA",
           "Message creation time is unavailable; polling cursor was retained",
         );
-      if (created < route.activated_at) {
-        this.state.add(message, "completed");
+      message.create_time = String(created);
+      if (created < Math.max(since, route.activated_at)) {
+        this.state.add({ ...source, message_id: row.message_id }, "completed");
         continue;
       }
       if (
         !["p2p", "group"].includes(message.chat_type) ||
         !["text", "post", "image", "file"].includes(message.message_type) ||
-        detail.deleted ||
         detail.sender.sender_type !== "user"
       ) {
-        this.state.add(message, "completed");
+        this.state.add({ ...source, message_id: row.message_id }, "completed");
         continue;
       }
       if (message.sender_id === this.account.open_id) {
@@ -1271,7 +1385,10 @@ export class FeishuWorker {
             authenticatedOwner: true,
             sourceMessageId: message.message_id,
           });
-          if (!control.handled) this.state.manualReply(message);
+          if (!control.handled) {
+            message.manual_reply = true;
+            this.state.manualReply(message);
+          }
           this.state.set(
             `takeover:${message.chat_id}`,
             control.handled
@@ -1285,14 +1402,16 @@ export class FeishuWorker {
         continue;
       }
       const takeover = this.state.get(`takeover:${message.chat_id}`);
-      if (
-        (humanTakeoverStatus(takeover).active &&
-          !takeoverReplaysHeldMessages(takeover)) ||
-        (message.chat_type === "group" &&
-          !message.mentions.some(
-            (mention) => mention.id === this.account.open_id,
-          ))
-      ) {
+      if (this.state.answeredByOwner(message)) {
+        counts.manual++;
+        this.state.add(message, "answered");
+        continue;
+      }
+      const unmentioned = message.chat_type === "group" &&
+        !message.mentions.some(mention => mention.id === this.account.open_id);
+      if (unmentioned || (humanTakeoverStatus(takeover).active && !takeoverReplaysHeldMessages(takeover))) {
+        if (unmentioned) counts.unmentioned++;
+        else counts.manual++;
         this.state.add(message, "completed");
         continue;
       }
@@ -1313,12 +1432,13 @@ export class FeishuWorker {
               "--format",
               "json",
             ],
-            { user: true },
+            { user: true, keepStatus: true },
           );
           const parent = response.data?.items?.find(
             (item) =>
               item.message_id === message.parent_id &&
               item.chat_id === message.chat_id &&
+              (!item.thread_id || item.thread_id === message.thread_id) &&
               !item.deleted,
           );
           if (!parent?.sender?.id || typeof parent.body?.content !== "string")
@@ -1331,7 +1451,7 @@ export class FeishuWorker {
             message_type: parent.msg_type,
           };
         } catch {
-          this.lastError = `Quoted message is unavailable: ${message.parent_id}`;
+          this.lastError = "Quoted message is unavailable";
           this.notify("status", this.status());
         }
       }
@@ -1347,19 +1467,31 @@ export class FeishuWorker {
         );
         continue;
       }
-      this.state.add(message);
+      const short = chatType === "group" && message.message_type === "text" &&
+        !message.parent_id && !humanTakeoverStatus(takeover).active &&
+        message.content.length <= 500 && message.mentions.every(m => m.id === message.self_id);
+      if (short && earlier && earlier.chat_id === message.chat_id &&
+          earlier.thread_id === message.thread_id && earlier.sender_id === message.sender_id &&
+          created >= messageTime(earlier) && created - messageTime(earlier) <= 3000 &&
+          (earlier.preceding?.length || 0) < 2 && this.state.inboundStatus(earlier.message_id) === "pending") {
+        message.preceding = [...(earlier.preceding || []), earlier.content];
+      }
+      if (!this.state.add(message)) continue;
+      if (message.preceding) {
+        counts.merged++;
+        this.state.mark(earlier.message_id, "completed", "Merged with the next mention");
+      }
+      previous = short ? message : null;
+      queued.push(message.message_id);
     }
-    if (!this.running || generation !== this.generation) return;
-    this.state.set("cursor", window.endMs);
-    this.state.set("initialized", true);
-    this.drain();
-    await this.retryDeliveries();
-    return window.endMs < now;
+    return queued.filter(id => this.state.inboundStatus(id) === "pending").length;
   }
 
   drain() {
     if (!this.running) return;
     for (const message of this.state.pending()) {
+      // Another group's completed scan may drain while this group is still seeing manual replies.
+      if (this.readQueue.has(message.chat_type === "group" ? message.chat_id : "")) continue;
       const takeover = this.state.get(`takeover:${message.chat_id}`);
       const paused = humanTakeoverStatus(takeover).active;
       // Held in the durable inbox until the owner's automatic pause ends.
@@ -1376,9 +1508,8 @@ export class FeishuWorker {
         this.state.hasPendingDelivery(message.chat_id, message.thread_id)
       )
         continue;
-      this.state.mark(message.message_id, "dispatched");
       this.inflight.set(key, message.message_id);
-      this.notify("inbound", message);
+      this.notify("inbound", this.state.dispatch(message));
     }
   }
 
@@ -1440,6 +1571,7 @@ export class FeishuWorker {
     )
       throw fail("AUTH_REQUIRED", "Authorize the employee first");
     this.running = true;
+    this.pollDelays.clear();
     const generation = ++this.generation;
     let catchingUp;
     try {
@@ -1536,15 +1668,15 @@ export class FeishuWorker {
       chat_id: params.chat_id,
     });
     const target =
-      groupRoute?.bot_id === params.bot_id
+      source?.chat_type === "p2p"
+        ? source
+        : groupRoute?.bot_id === params.bot_id
         ? {
             chat_type: "group",
             peer_id: "",
             bot_id: params.bot_id,
             activation_at: groupRoute.activated_at,
           }
-        : source?.chat_type === "p2p"
-        ? source
         : null;
     if (
       !target ||
@@ -1662,6 +1794,22 @@ export class FeishuWorker {
     }
   }
 
+  async checkReply(source) {
+    const { items } = await this.readMessages({
+      chat_id: source.chat_id, thread_id: source.thread_id, limit: 50,
+    }, source);
+    const index = items.findIndex(m => m.message_id === source.message_id);
+    if (index < 0) throw fail("REPLY_CHANGED", "The original message is no longer visible");
+    const newer = items.slice(0, index).filter(m =>
+      !source.seen?.includes(m.message_id) && !this.state.isConfirmedOutbound(m.message_id));
+    if (newer.some(m => m.mine && m.parent === source.message_id)) {
+      this.state.mark(source.message_id, "answered");
+      throw fail("HUMAN_TAKEOVER", "The employee has responded");
+    }
+    if (newer.some(m => m.mine || m.same_sender || m.parent === source.message_id))
+      throw fail("REPLY_CHANGED", "New messages require a fresh decision");
+  }
+
   async deliver(key) {
     const row = this.state.outbound(key);
     if (row.status === "confirmed")
@@ -1686,6 +1834,18 @@ export class FeishuWorker {
         try {
           this.assertDeliveryActive(key, payload);
           await this.checkAccount();
+          this.assertDeliveryActive(key, payload);
+          if (payload.inbound_id && payload.chat_type === "group") {
+            const source = this.state.inbound(payload.inbound_id);
+            try {
+              await this.checkReply(source);
+            } catch (error) {
+              if (error.code === "HUMAN_TAKEOVER") throw error;
+              if (payload.reviewed && this.state.inboundStatus(payload.inbound_id) === "awaiting_delivery")
+                this.state.mark(payload.inbound_id, "cancelled");
+              throw fail("REPLY_CHANGED", "Could not confirm the current discussion");
+            }
+          }
           const args = [
             "im",
             payload.reply_to ? "+messages-reply" : "+messages-send",
@@ -1958,6 +2118,8 @@ export class FeishuWorker {
         this.drain();
         return { message_id: params.message_id, outcome: params.outcome };
       }
+      case "group.reconcile":
+        return this.reconcile(params);
       case "session.target":
         return { peer_id: this.sessionSource(params).peer_id || "" };
       case "reply.states": {
@@ -1969,6 +2131,8 @@ export class FeishuWorker {
             ? this.state.inboundStatus(id) : "cancelled"];
         }));
       }
+      case "reply.context":
+        return this.replyContext(params);
       case "reply.decide":
         return this.review(params);
       case "send":

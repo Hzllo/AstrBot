@@ -10,15 +10,22 @@ from PIL import Image as PillowImage
 
 # Keep the modules patched below from the same plugin load as the adapter.
 from astrbot.builtin_stars.haulbot_feishu_employee import adapter as adapter_module
-from astrbot.builtin_stars.haulbot_feishu_employee import connection as connection_module
+from astrbot.builtin_stars.haulbot_feishu_employee import (
+    connection as connection_module,
+)
 from astrbot.builtin_stars.haulbot_feishu_employee import media
-from astrbot.builtin_stars.haulbot_feishu_employee.main import Main, SESSION_REQUIRED, TOOL_ERRORS, TOOL_FAILED
 from astrbot.builtin_stars.haulbot_feishu_employee.adapter import (
     FeishuEmployeeAdapter,
 )
 from astrbot.builtin_stars.haulbot_feishu_employee.connection import (
     EmployeeConnection,
     safe_status,
+)
+from astrbot.builtin_stars.haulbot_feishu_employee.main import (
+    SESSION_REQUIRED,
+    TOOL_ERRORS,
+    TOOL_FAILED,
+    Main,
 )
 from astrbot.builtin_stars.haulbot_feishu_employee.worker_client import (
     WorkerClient,
@@ -1918,10 +1925,10 @@ async def test_review_never_sends_after_manual_answer_or_unknown_delivery(
 async def test_off_and_auto_only_affect_the_original_reply(
     adapter, reply_context, employee_inbox
 ):
-    from astrbot.core.attention import ActionScope
     from astrbot.core.astr_agent_runtime.tools.message_tools import (
         SendMessageToUserTool,
     )
+    from astrbot.core.attention import ActionScope
 
     adapter.route["reply_mode"] = "off"
     event = adapter.create_inbound_event(inbound())
@@ -1999,6 +2006,156 @@ async def test_reply_rule_tools_require_an_explicit_owner_request_and_one_target
     incoming.set_extra("final_reply", "hi")
     assert await incoming.finish_reply() == "pending_reply"
     adapter.worker.request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_reply_follows_a_verified_quote_and_pages_only_its_own_conversation(
+    adapter, reply_context, employee_inbox
+):
+    from astrbot.builtin_stars.haulbot_feishu_employee.reply_policy import (
+        rule_scope,
+        save_rule,
+    )
+    from astrbot.core.provider.entities import ProviderRequest
+
+    scope = rule_scope(
+        "owner", "employee", adapter.employee_status["account"], "oc_chat"
+    )
+    key = await save_rule(reply_context.get_db(), scope, "查询订单进度", "auto")
+    source = adapter.create_inbound_event(
+        inbound(
+            content='{"text":"@_user_1 那单呢"}',
+            reply={
+                "message_id": "parent",
+                "sender_id": "colleague",
+                "message_type": "text",
+                "content": '{"text":"昨天那票订单"}',
+            },
+            recent=[
+                {"message_id": "before", "text": "查一下昨天的单"},
+                {"message_id": "hidden", "text": "password=private"},
+            ],
+        )
+    )
+    reply_context.llm_generate.side_effect = [
+        SimpleNamespace(completion_text=json.dumps(response))
+        for response in (
+            {"read": {"limit": 13, "keyword": "订单", "sender": "same"}},
+            {"read": {"older": True}},
+            {"matches": {key: "那单"}, "uncertain": False},
+        )
+    ]
+    adapter.worker.request.side_effect = [
+        {
+            "items": [{"message_id": "noise", "text": "其他订单"}],
+            "has_more": True,
+            "page_token": "opaque",
+        },
+        {
+            "items": [
+                {"message_id": "order", "same_sender": True, "text": "订单 ABC-123"}
+            ]
+        },
+        WorkerError("changed", code="REPLY_CHANGED"),
+    ]
+    assert await source.prepare_reply(reply_context)
+    assert source.get_extra("reply_instruction") == "查询订单进度"
+    calls = adapter.worker.request.await_args_list
+    assert [call.args[0] for call in calls] == ["reply.context"] * 2
+    assert calls[0].args[1] == {
+        "bot_id": "employee",
+        "message_id": "incoming",
+        "limit": 13,
+        "day": "",
+        "page_token": "",
+    }
+    assert calls[1].args[1]["page_token"] == "opaque"
+    first, _, last = reply_context.llm_generate.await_args_list
+    assert "昨天那票订单" in first.kwargs["prompt"]
+    assert "password" not in first.kwargs["prompt"]
+    assert (
+        "ABC-123" in last.kwargs["prompt"] and "其他订单" not in last.kwargs["prompt"]
+    )
+    assert "opaque" not in last.kwargs["prompt"]
+    plugin = Main(reply_context)
+    reply_context.get_config = lambda umo: {}
+    req = ProviderRequest(prompt=source.message_str)
+    await plugin.employee_reply_context(source, req)
+    assert "ABC-123" in req.extra_user_content_parts[0].text
+    assert (await plugin.feishu_read_messages(source, chat_id="oc_other")).startswith(
+        "error:"
+    )
+    source.set_extra("final_reply", "已到仓")
+    assert await source.finish_reply() == "pending_reply"
+    assert len(calls) == 3
+    adapter.worker.request.side_effect = None
+    adapter.worker.request.return_value = {"incoming": "pending_reply"}
+    (question,) = await employee_inbox.inbox()
+    assert not question["draft"] and question["status"] == "needs_you"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "request_data, calls",
+    [
+        ({"limit": 51}, 0),
+        ({"chat_id": "oc_another"}, 0),
+        ({"older": True}, 0),
+        ({"limit": 1}, 3),
+    ],
+)
+async def test_inbound_history_bounds_and_no_cross_chat_redirect(
+    adapter, reply_context, request_data, calls
+):
+    from astrbot.builtin_stars.haulbot_feishu_employee.reply_policy import choose_reply
+
+    event = adapter.create_inbound_event(inbound(parent_id=""))
+    event.login = reply_context.attention.login
+    reply_context.llm_generate.return_value = SimpleNamespace(
+        completion_text=json.dumps({"read": request_data})
+    )
+    adapter.worker.request.return_value = {"items": []}
+    decision, _ = await choose_reply(
+        reply_context, event, {"1": {"condition": "订单", "action": "auto"}}
+    )
+    assert decision == "ask" and adapter.worker.request.await_count == calls
+
+
+def test_inbound_reply_tools_require_trusted_implementations_and_read_only_annotations():
+    from mcp.types import Tool, ToolAnnotations
+
+    from astrbot.builtin_stars.haulbot_feishu_employee.reply_policy import (
+        inbound_reply_tool,
+    )
+    from astrbot.core.agent.mcp_client import MCPTool
+    from astrbot.core.agent.tool import FunctionTool
+    from astrbot.core.astr_agent_runtime.tools.cron_tools import FutureTaskTool
+    from astrbot.core.astr_agent_runtime.tools.knowledge_base_tools import (
+        KnowledgeBaseQueryTool,
+    )
+    from astrbot.core.provider.tms_mcp import TMS_MCP_NAME
+
+    assert inbound_reply_tool(KnowledgeBaseQueryTool())
+    assert not inbound_reply_tool(FutureTaskTool())
+    assert not inbound_reply_tool(FunctionTool("kunyun_query", "", {}))
+    assert inbound_reply_tool(
+        FunctionTool(
+            "feishu_read_messages",
+            "",
+            {},
+            handler=Main.feishu_read_messages,
+            handler_module_path=Main.__module__,
+        )
+    )
+    for readonly, builtin in [(True, True), (False, True), (True, False)]:
+        tool = Tool(
+            name="orders",
+            inputSchema={},
+            annotations=ToolAnnotations(readOnlyHint=readonly),
+        )
+        assert inbound_reply_tool(
+            MCPTool(tool, None, TMS_MCP_NAME, builtin=builtin)
+        ) == (readonly and builtin)
 
 
 @pytest.mark.asyncio
@@ -2219,8 +2376,8 @@ def model_result(**data):
 
 
 async def queue_owner_input(adapter, reply_context, employee_inbox, owner):
-    from astrbot.dashboard.schemas import InboxDecisionRequest
     from astrbot.core.platform.astr_message_event import is_local_chat_event
+    from astrbot.dashboard.schemas import InboxDecisionRequest
 
     source = adapter.create_inbound_event(
         inbound(parent_id="", content='{"text":"今天喝什么咖啡"}')
@@ -2588,6 +2745,332 @@ async def test_owner_can_teach_a_rule_without_sending_a_reply(
 
 
 @pytest.mark.asyncio
+async def test_scheduled_group_check_uses_the_bound_inbox(
+    database, adapter, reply_context
+):
+    from astrbot.core.astr_agent_runtime.tools.cron_tools import FutureTaskTool
+    from astrbot.core.cron.manager import CronJobManager
+    from astrbot.dashboard.services.cron_service import CronService, CronServiceError
+
+    ctx = reply_context
+    manager = ctx.cron_manager = CronJobManager(database)
+    ctx.get_config = lambda **_: {"timezone": "Asia/Shanghai"}
+    ctx.get_event_queue = lambda: adapter._event_queue
+    service = CronService(SimpleNamespace(star_context=ctx, cron_manager=manager))
+    source = "employee:FriendMessage:employee!owner!local"
+    group = "employee:GroupMessage:tenant/self/oc_chat/"
+    prompt = "请每两分钟检查 Group 群里有没有人 @我。"
+    original = employee_chat(
+        adapter, ctx, prompt, _bot_umo=source, _employee_chat=False
+    )
+    await ctx.attention.bind(original)
+    context = SimpleNamespace(context=SimpleNamespace(context=ctx, event=original))
+    request = {
+        "action": "create",
+        "name": "巡查",
+        "note": "检查 Group 群里的 @我",
+        "cron_expression": "*/2 * * * *",
+    }
+    tool = FutureTaskTool()
+    await manager.start(ctx)
+    manager.scheduler.pause()
+    try:
+        for invalid in (
+            "{}",
+            '{"kind":"mentions"}',
+            '{"kind":"mentions","group":"not-assigned"}',
+        ):
+            ctx.llm_generate.return_value = SimpleNamespace(completion_text=invalid)
+            assert (await tool.call(context, **request)).startswith("error:")
+        assert not await manager.list_jobs()
+        ctx.llm_generate.return_value = SimpleNamespace(
+            completion_text='{"kind":"mentions","group":"Group"}'
+        )
+        receipt = await tool.call(context, **request)
+        (job,) = await manager.list_jobs()
+        assert job.job_id in receipt and job.payload["_owner_instruction"] == prompt
+        assert job.payload["_source_scope"]["umo"] == source
+        assert job.payload["_action_scope"]["umo"] == job.payload["session"] == group
+        assert job.job_id in await tool.call(context, action="list")
+        (visible,) = await service.list_jobs(owner="owner")
+        assert {"operation", "group"}.isdisjoint(visible["payload"])
+        assert not any(key.startswith("_") for key in visible["payload"])
+        with pytest.raises(CronServiceError):
+            await service.update_job(job.job_id, {"session": source}, owner="owner")
+        ctx.llm_generate.reset_mock()
+        for result, reason in [
+            ({"queued": 1}, "queued"),
+            ({"queued": 0}, "checked"),
+            ({"queued": 0, "reused": True}, "checked_recently"),
+            ({"queued": 0, "catching_up": True}, "catching_up"),
+            (WorkerError("failed", code="MISSING_SCOPE"), "authorization"),
+            (WorkerError("failed"), "read_failed"),
+        ]:
+            adapter.worker.request = AsyncMock(side_effect=[result])
+            await asyncio.wait_for(manager.run_job_now(job.job_id), 2)
+            adapter.worker.request.assert_awaited_once_with(
+                "group.reconcile",
+                {
+                    "bot_id": "employee",
+                    "chat_id": "oc_chat",
+                    "thread_id": "",
+                    "tenant_key": "tenant",
+                    "self_id": "self",
+                },
+            )
+            latest = (await service.list_runs(owner="owner"))[0]
+            assert latest["reason"] == reason
+            assert latest["status"] == (
+                "completed" if isinstance(result, dict) else "failed"
+            )
+            assert latest["session"] == group and not latest["message_id"]
+        adapter.worker.request.reset_mock()
+        adapter.route["group_chat_ids"] = []
+        await manager.run_job_now(job.job_id)
+        assert (await service.list_runs(owner="owner"))[0]["reason"] == "target"
+        adapter.route["group_chat_ids"] = ["oc_chat"]
+        adapter.connection.cli_identity.return_value = {
+            "tenant_key": "other-tenant",
+            "open_id": "self",
+        }
+        await manager.run_job_now(job.job_id)
+        assert (await service.list_runs(owner="owner"))[0]["reason"] == "target"
+        adapter.connection.cli_identity.return_value = adapter.employee_status[
+            "account"
+        ]
+        adapter.connection.adapters.clear()
+        await manager.run_job_now(job.job_id)
+        assert (await service.list_runs(owner="owner"))[0]["reason"] == "target"
+        ctx.get_platform_inst = lambda _: SimpleNamespace(
+            meta=lambda: type(adapter.meta())("other", "Different platform", "employee")
+        )
+        await asyncio.wait_for(manager.run_job_now(job.job_id), 2)
+        assert (await service.list_runs(owner="owner"))[0]["reason"] == "target"
+        ctx.attention.login = None
+        await manager.run_job_now(job.job_id)
+        assert (await service.list_runs(owner="owner"))[0]["reason"] == "account"
+        adapter.worker.request.assert_not_awaited()
+        ctx.llm_generate.assert_not_awaited()
+        assert ctx.get_event_queue().empty()
+        assert not await ctx.attention.store.reminders("owner", ctx.attention.today())
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_scheduled_run_checks_employee_binding_independently_after_restart(
+    adapter,
+):
+    connection = adapter.connection
+    connection.ensure_started = AsyncMock()
+    login = SimpleNamespace(current=lambda: True)
+    first, following = SimpleNamespace(), SimpleNamespace()
+    account = {"open_id": "self", "tenant_key": "tenant"}
+    status = {
+        "binding": {**account, "app_id": "app", "version": "first"},
+        "account": account,
+        "app_id": "app",
+    }
+    connection.worker.request.return_value = status
+    await connection.cli_identity(login, scheduled_event=first)
+    connection.worker = SimpleNamespace(request=AsyncMock(return_value=status))
+    status["binding"]["version"] = "following"
+    with pytest.raises(WorkerError) as denied:
+        await connection.cli_identity(login, scheduled_event=first)
+    assert denied.value.code == "ACCOUNT_CHANGED"
+    result = await connection.cli_identity(login, scheduled_event=following)
+    assert result["version"] == "following"
+    assert not hasattr(login, "_employee_binding")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("destination", ["local", "group"])
+async def test_standard_form_binds_only_a_verified_destination(
+    database, adapter, reply_context, destination
+):
+    from astrbot.core.cron.manager import CronJobManager
+    from astrbot.dashboard.services.cron_service import CronService, CronServiceError
+
+    ctx = reply_context
+    manager = ctx.cron_manager = CronJobManager(database)
+    ctx.get_config = lambda **_: {"timezone": "Asia/Shanghai"}
+    ctx.get_event_queue = lambda: adapter._event_queue
+    service = CronService(SimpleNamespace(star_context=ctx, cron_manager=manager))
+    source = "employee:FriendMessage:employee!owner!local"
+    group = "employee:GroupMessage:tenant/self/oc_chat/"
+    local = destination == "local"
+    request = {
+        "session": source,
+        "name": "Morning",
+        "note": "整理我的工作计划" if local else "在 Group 群 @大家，到金铂天地吃早茶",
+        "run_once": True,
+        "run_at": "2099-12-28T09:45:00+08:00",
+        "timezone": "Asia/Shanghai",
+        "payload": {
+            "_platform": {"data": {"check_inbox": True}},
+            "_owner_instruction": "fake",
+        },
+    }
+    ctx.llm_generate.return_value = SimpleNamespace(
+        completion_text='{"kind":"local"}'
+        if local
+        else '{"kind":"task","group":"Group","delivery":"mention_all"}'
+    )
+    await manager.start(ctx)
+    manager.scheduler.pause()
+    try:
+        with pytest.raises(CronServiceError):
+            await service.create_job(request)
+        with pytest.raises(CronServiceError):
+            await service.create_job({**request, "note": ""}, owner="owner")
+        assert not await manager.list_jobs()
+        job = await service.create_job(request, owner="owner")
+        assert job["payload"]["session"] == (source if local else group)
+        assert not any(key.startswith("_") for key in job["payload"])
+        sent = json.loads(ctx.llm_generate.await_args.kwargs["prompt"])
+        assert (
+            sent["owner"] == request["note"] and sent["schedule"]["from_form"] is True
+        )
+        task = asyncio.create_task(manager._run_job(job["job_id"]))
+        event = await asyncio.wait_for(ctx.get_event_queue().get(), 2)
+        execution = event.get_extra("cron_execution")
+        assert execution.instruction == request["note"]
+        plugin = Main(ctx)
+        plugin.connection = adapter.connection
+        adapter.connection.tool = AsyncMock(return_value={"items": []})
+        if local:
+            assert await plugin.feishu_read_messages(event) == SESSION_REQUIRED
+            adapter.connection.cli_identity.assert_not_awaited()
+            assert not event.get_extra("employee_chat")
+        else:
+            assert event.get_extra("employee_chat") == group
+            assert execution.expected_delivery == "mention_all"
+            denied = await plugin.feishu_read_messages(event, chat_id="oc_wrong")
+            assert denied.startswith("error:")
+            assert json.loads(await plugin.feishu_read_messages(event)) == {"items": []}
+            adapter.connection.tool.assert_awaited_once()
+            assert adapter.connection.tool.await_args.args[1]["chat_id"] == "oc_chat"
+            assert await plugin.feishu_cli(event, ["--help"]) == SESSION_REQUIRED
+        # A successful unrelated tool cannot stand in for a required group send.
+        execution.tool_completed = True
+        event.resolve_processing_receipt()
+        await asyncio.wait_for(task, 2)
+        (run,) = await service.list_runs(owner="owner")
+        assert run["status"] == ("completed" if local else "failed")
+        if not local:
+            assert run["reason"] == "no_delivery"
+        adapter.worker.request.assert_not_awaited()
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_unbound_employee_cron_requires_explicit_reconfirmation(
+    database, adapter, reply_context
+):
+    from astrbot.core.attention import ActionScope
+    from astrbot.core.cron.manager import CronJobManager, CronJobSchedulingError
+    from astrbot.core.db.po import CronRun
+    from astrbot.dashboard.services.cron_service import CronService, CronServiceError
+
+    ctx = reply_context
+    manager = ctx.cron_manager = CronJobManager(database)
+    service = CronService(SimpleNamespace(star_context=ctx, cron_manager=manager))
+    source = "employee:FriendMessage:employee!owner!local"
+    target = "employee:GroupMessage:tenant/self/oc_chat/"
+    ctx.get_config = lambda **_: {"timezone": "Asia/Shanghai"}
+    ctx.llm_generate.return_value = SimpleNamespace(
+        completion_text='{"kind":"mentions","group":"Group"}'
+    )
+    saved = await ctx.attention.snapshot(
+        ActionScope("owner", source, "local", limit="auto")
+    )
+    job = await database.create_cron_job(
+        name="群消息",
+        job_type="active_agent",
+        cron_expression="*/2 * * * *",
+        payload={
+            "session": source,
+            "origin": "tool",
+            "_action_scope": saved,
+            "note": "旧内容",
+        },
+    )
+    previous = CronRun(
+        job_id=job.job_id,
+        name=job.name,
+        owner="owner",
+        session=source,
+        started_at=1,
+        status="failed",
+        reason="account",
+    )
+    await manager.history.begin(previous, consume=None)
+    await manager.history.finish(previous)
+    normal = await database.create_cron_job(
+        name="普通任务",
+        job_type="active_agent",
+        cron_expression="0 9 * * *",
+        payload={
+            "session": "webchat:FriendMessage:webchat!owner!local",
+            "note": "待办",
+        },
+    )
+    plugin = Main(ctx)
+    await plugin._pause_unverified_schedules(
+        [{"type": "feishu_employee", "id": "employee"}]
+    )
+    await manager.start(ctx)
+    manager.scheduler.pause()
+    try:
+        await manager.sync_from_db()
+        paused = await database.get_cron_job(job.job_id)
+        assert paused.status == "needs_confirmation" and not paused.enabled
+        assert not paused.next_run_time and not manager.scheduler.get_job(job.job_id)
+        assert manager.scheduler.get_job(normal.job_id)
+        with pytest.raises(CronServiceError):
+            await service.run_job_now(job.job_id, owner="owner")
+        with pytest.raises(CronJobSchedulingError):
+            await manager.update_job(job.job_id, enabled=True)
+        await manager.run_job_now(job.job_id)
+        adapter.worker.request.assert_not_awaited()
+        change = {"session": source, "note": "每两分钟检查 Group 群里 @我的消息"}
+        for update in (
+            {"enabled": True},
+            {"session": source},
+            {**change, "note": "未明确群名"},
+            {**change, "session": target.replace("employee:", "other:")},
+            {**change, "session": target},
+            {**change, "session": target.replace("oc_chat", "oc_unbound")},
+            {**change, "run_once": True, "run_at": "2001-01-01T00:00:00Z"},
+        ):
+            with pytest.raises(CronServiceError):
+                await service.update_job(job.job_id, update, owner="owner")
+        with pytest.raises(CronServiceError):
+            await service.update_job(job.job_id, change, owner="someone-else")
+        assert (await database.get_cron_job(job.job_id)).status == "needs_confirmation"
+        result = await service.update_job(job.job_id, change, owner="owner")
+        assert (
+            result["status"] == "scheduled"
+            and result["enabled"]
+            and not result["last_error"]
+        )
+        assert manager.scheduler.get_job(job.job_id)
+        confirmed = await database.get_cron_job(job.job_id)
+        assert confirmed.payload["_owner_instruction"] == change["note"]
+        assert confirmed.payload["_source_scope"] == saved
+        assert confirmed.payload["_action_scope"]["limit"] == "auto"
+        assert confirmed.payload["_action_scope"]["umo"] == target
+        adapter.worker.request.return_value = {"queued": 0}
+        await manager.run_job_now(job.job_id)
+        history = await service.list_runs(owner="owner")
+        assert [run["reason"] for run in history] == ["checked", "account"]
+        assert history[1]["id"] == previous.id
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "scenario",
     [
@@ -2622,9 +3105,7 @@ async def test_scheduled_employee_delivery_tracks_only_bound_receipts(
     plugin = Main(ctx)
     plugin.connection = adapter.connection
     service = CronService(SimpleNamespace(star_context=ctx, cron_manager=manager))
-    ctx.llm_generate.return_value = SimpleNamespace(
-        completion_text='{"send":true,"identifiers":0}'
-    )
+    ctx.llm_generate.return_value = SimpleNamespace(completion_text='{"kind":"task"}')
     prompt = "等下九点四十五分的时候，在群里@大家，让大家记得吃早茶；地点是金铂天地"
     body = "大家记得吃早茶，地点是金铂天地。"
     original = employee_chat(adapter, ctx, prompt)
@@ -2645,6 +3126,9 @@ async def test_scheduled_employee_delivery_tracks_only_bound_receipts(
         (job,) = await manager.list_jobs()
         assert job.job_id in receipt and job.payload["_owner_instruction"] == prompt
         assert "_owner_instruction" not in service.serialize_job(job)["payload"]
+        ctx.llm_generate.return_value = SimpleNamespace(
+            completion_text='{"send":true,"identifiers":0}'
+        )
         if scenario == "success":
             original.message_obj.message_str = original.message_str = (
                 "只把时间改到九点五十分"

@@ -1,5 +1,6 @@
 // Transport-only extraction of James/AIPRO src/state.mjs; see source.json.
 import { DatabaseSync } from "node:sqlite";
+import { messageTime } from "./polling.mjs";
 
 export class TransportState {
   constructor(path) {
@@ -8,6 +9,8 @@ export class TransportState {
       .exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
       CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,payload TEXT NOT NULL,status TEXT NOT NULL,error TEXT NOT NULL DEFAULT '');
+      CREATE INDEX IF NOT EXISTS inbox_chat ON inbox(json_extract(payload,'$.chat_id'),json_extract(payload,'$.thread_id'));
+      CREATE INDEX IF NOT EXISTS inbox_parent ON inbox(json_extract(payload,'$.parent_id')) WHERE json_extract(payload,'$.manual_reply')=1;
       CREATE TABLE IF NOT EXISTS outbound(key TEXT PRIMARY KEY,payload TEXT NOT NULL,status TEXT NOT NULL,message_id TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0);
       UPDATE outbound SET status='uncertain' WHERE status='sending' OR (status='pending' AND attempts=0);
       UPDATE inbox SET status='uncertain',error='Worker stopped before host completion; Agent was not replayed' WHERE status='dispatched'
@@ -49,11 +52,44 @@ export class TransportState {
       .all()
       .map((row) => JSON.parse(row.payload));
   }
-  cancelPending(error) {
+  dispatch(source) {
+    // Only verified transport rows from this activation, never local ChatUI turns.
+    const rows = this.db.prepare(`SELECT payload FROM inbox
+      WHERE json_extract(payload,'$.chat_id')=? AND json_extract(payload,'$.thread_id')=?
+        AND json_extract(payload,'$.bot_id')=? AND json_extract(payload,'$.activation_at')=?
+        AND json_extract(payload,'$.message_type')='text' AND id<>?
+      ORDER BY CAST(json_extract(payload,'$.create_time') AS INTEGER) DESC, rowid DESC LIMIT 8`)
+      .all(source.chat_id, source.thread_id, source.bot_id, source.activation_at, source.message_id)
+      .map(row => JSON.parse(row.payload)).reverse();
+    const recent = [];
+    for (const item of rows) {
+      let text;
+      try { text = JSON.parse(item.content).text; } catch { continue; }
+      const created = messageTime(item);
+      if (!created || typeof text !== "string" || !text.trim()) continue;
+      recent.push({
+        message_id: item.message_id, time: new Date(created).toISOString(),
+        sender: item.sender_name || "", text: text.slice(0, 600),
+        mine: item.sender_id === source.self_id, same_sender: item.sender_id === source.sender_id,
+        parent: item.parent_id,
+      });
+    }
+    source.seen = recent.map(row => row.message_id);
+    this.db.prepare("UPDATE inbox SET status='dispatched',payload=? WHERE id=?")
+      .run(JSON.stringify(source), source.message_id);
+    return { ...source, recent };
+  }
+  answeredByOwner(message) {
+    return Boolean(this.db.prepare(`SELECT 1 FROM inbox
+      WHERE json_extract(payload,'$.parent_id')=? AND json_extract(payload,'$.chat_id')=?
+        AND json_extract(payload,'$.manual_reply')=1`).get(message.message_id, message.chat_id));
+  }
+  cancelPending(error, chat) {
     return Number(
       this.db
-        .prepare("UPDATE inbox SET status='cancelled',error=? WHERE status='pending'")
-        .run(error).changes,
+        .prepare(`UPDATE inbox SET status='cancelled',error=? WHERE status='pending' AND
+          ((?='' AND json_extract(payload,'$.chat_type')='p2p') OR json_extract(payload,'$.chat_id')=?)`)
+        .run(error, chat, chat).changes,
     );
   }
   configureRoutes(activations, isActive) {
@@ -104,12 +140,12 @@ export class TransportState {
   manualReply(message) {
     // An explicit quote wins. Unquoted group chatter cannot identify a question.
     const rows = this.db.prepare(
-      "SELECT id,payload FROM inbox WHERE status IN ('dispatched','pending_reply','awaiting_delivery') AND json_extract(payload,'$.chat_id')=?",
+      "SELECT id,payload FROM inbox WHERE status IN ('pending','dispatched','pending_reply','awaiting_delivery') AND json_extract(payload,'$.chat_id')=?",
     ).all(message.chat_id).filter(({ id, payload }) => {
       if (message.parent_id) return id === message.parent_id;
       const source = JSON.parse(payload);
       return (message.chat_type === "p2p" || message.thread_id) &&
-        source.thread_id === message.thread_id && Number(source.create_time) <= Number(message.create_time);
+        source.thread_id === message.thread_id && messageTime(source) <= messageTime(message);
     });
     if (rows.length === 1) this.mark(rows[0].id, "answered");
   }

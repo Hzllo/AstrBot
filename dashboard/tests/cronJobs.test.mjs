@@ -30,10 +30,34 @@ test("agent schedules need a session while workbench scripts keep their own targ
   assert.equal(payload.session, p.newJob.value.session);
   assert.equal(payload.run_once, true);
   assert.equal("reminder_title" in payload, false);
+  assert.equal("operation" in payload, false);
+  assert.equal("group" in payload, false);
   p.jobs.value = [{ job_id: "script", job_type: "basic", name: "Script", description: "Run", cron_expression: "0 8 * * *" }];
   p.openEdit(p.jobs.value[0]);
   assert.equal(p.validateJobForm(), true);
   assert.equal("session" in p.buildPayload(), false);
+});
+
+test("paused tasks require new instructions in the normal editor and keep their session", () => {
+  const p = page();
+  const job = {
+    job_id: "paused", job_type: "active_agent", status: "needs_confirmation", enabled: false,
+    name: "Review", note: "Old summary", payload: { origin: "tool", session: "bot:FriendMessage:owner" },
+    cron_expression: "*/2 * * * *",
+  };
+  p.jobs.value = [job];
+  p.openEdit(job);
+  assert.equal(p.dialogSubmitText.value, "actions.confirm");
+  assert.equal(p.newJob.value.note, "");
+  assert.equal(p.validateJobForm(), false);
+  p.newJob.value.note = "Review the latest items every two minutes";
+  assert.equal(p.validateJobForm(), true);
+  const payload = p.buildPayload();
+  assert.equal(payload.enabled, true);
+  assert.equal(payload.session, job.payload.session);
+  assert.equal(payload.cron_expression, job.cron_expression);
+  assert.equal("operation" in payload, false);
+  assert.equal("group" in payload, false);
 });
 
 test("run history paginates by run ID and cannot restore results after sign-out", async () => {

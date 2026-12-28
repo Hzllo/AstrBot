@@ -163,6 +163,9 @@
                 <div v-if="item.status === 'retired'" class="mt-1 text-caption text-medium-emphasis">
                   {{ tm("card.retired") }}
                 </div>
+                <div v-else-if="item.status === 'needs_confirmation'" class="mt-1 text-caption text-high-emphasis">
+                  {{ tm("history.reason.instruction") }}
+                </div>
                 <div v-else class="task-meta text-caption text-medium-emphasis">
                   <span class="task-meta-item">
                     <v-icon size="small" class="me-1">mdi-send-outline</v-icon>
@@ -204,7 +207,7 @@
                       </v-list-item-title>
                     </v-list-item>
                     <v-list-item
-                      v-if="item.status !== 'retired'"
+                      v-if="item.status !== 'retired' && item.status !== 'needs_confirmation'"
                       class="styled-menu-item"
                       prepend-icon="mdi-play-circle-outline"
                       :disabled="runningJobIds.has(item.job_id)"
@@ -228,7 +231,7 @@
 
                 <template #control>
                   <v-switch
-                    v-if="item.status !== 'retired'"
+                    v-if="item.status !== 'retired' && item.status !== 'needs_confirmation'"
                     v-model="item.enabled"
                     inset
                     density="compact"
@@ -258,10 +261,8 @@
                   :key="platform.id"
                   class="platform-list-item"
                 >
-                  <div class="platform-name">
-                    {{ platform.type === 'feishu_employee' ? platformLabel(platform, platformTm('identity.employeeDefaultName')) : platform.display_name || platform.name }}
-                  </div>
-                  <div class="platform-id">{{ platform.type === 'feishu_employee' ? platform.display_name || platform.type : platform.id }}</div>
+                  <div class="platform-name">{{ platform.title }}</div>
+                  <div class="platform-id">{{ platform.subtitle }}</div>
                 </div>
               </div>
               <div v-else class="dashboard-empty platform-dialog-empty">
@@ -284,13 +285,17 @@
           {{ snackbar.message }}
         </v-snackbar>
 
-        <v-dialog v-model="createDialog" max-width="620">
+        <v-dialog v-model="createDialog" max-width="620" scrollable>
           <v-card class="dashboard-dialog-card">
             <v-card-title class="text-h3 pa-4 pb-0 pl-6">{{
               dialogTitle
             }}</v-card-title>
             <v-card-text class="px-5 pb-2">
               <div class="dashboard-form-grid dashboard-form-grid--single">
+                <div v-if="confirming" class="text-body-2 text-high-emphasis text-break">
+                  {{ tm("form.confirmHint") }}
+                  <div class="mt-1">{{ editingJob?.note || editingJob?.description }}</div>
+                </div>
                 <v-text-field
                   v-model="newJob.name"
                   :label="tm('form.name')"
@@ -423,7 +428,7 @@
                 </div>
 
                 <UmoSelector v-if="needsSession" v-model="newJob.session" :label="tm('form.session')"
-                  :disabled="editingJob?.payload?.origin === 'tool'" />
+                  :disabled="confirming || editingJob?.payload?.origin === 'tool'" />
               </div>
             </v-card-text>
             <v-card-actions class="justify-end px-5 pb-5">
@@ -455,12 +460,11 @@ import { useI18n, useModuleI18n } from "@/i18n/composables";
 import OutlinedActionListItem from "@/components/shared/OutlinedActionListItem.vue";
 import StyledMenu from "@/components/shared/StyledMenu.vue";
 import UmoSelector from "@/components/shared/UmoSelector.vue";
-import { platformLabel } from "@/utils/platformTemplates.mjs";
+import { platformSummary } from "@/utils/platformTemplates.mjs";
 import { umoLabel } from "@/utils/umoLabel.mjs";
 
 const { tm, getRaw } = useModuleI18n("features/cron");
 const { locale } = useI18n();
-const { tm: platformTm } = useModuleI18n("features/platform");
 const theme = useTheme();
 
 const isDark = computed(() => theme.global.current.value.dark);
@@ -479,9 +483,7 @@ const loading = ref(false);
 const jobs = ref<any[]>([]);
 const taskSearch = ref("");
 const selectedUmoFilter = ref<string | null>(null);
-const proactivePlatforms = ref<
-  { id: string; name?: string; type: string; display_name?: string }[]
->([]);
+const proactivePlatforms = ref<ReturnType<typeof platformSummary>[]>([]);
 const platformDialog = ref(false);
 const createDialog = ref(false);
 const creating = ref(false);
@@ -561,12 +563,13 @@ const sortedJobs = computed(() =>
 
 const isEditing = computed(() => !!editingJobId.value);
 const editingJob = computed(() => jobs.value.find(job => job.job_id === editingJobId.value));
+const confirming = computed(() => editingJob.value?.status === "needs_confirmation");
 const needsSession = computed(() => editingJob.value?.job_type !== "basic");
 const dialogTitle = computed(() =>
   tm(isEditing.value ? "form.editTitle" : "form.title"),
 );
 const dialogSubmitText = computed(() =>
-  tm(isEditing.value ? "actions.save" : "actions.submit"),
+  tm(confirming.value ? "actions.confirm" : isEditing.value ? "actions.save" : "actions.submit"),
 );
 const scheduleModeOptions = computed(() => [
   { label: tm("form.scheduleModes.once"), value: "once" },
@@ -836,14 +839,7 @@ async function loadPlatforms() {
     if (res.data.status === "ok" && Array.isArray(res.data.data?.platforms)) {
       proactivePlatforms.value = res.data.data.platforms
         .filter((p: any) => p?.meta?.support_proactive_message)
-        .map((p: any) => ({
-          id: p?.id || p?.meta?.id || "unknown",
-          name: (p?.meta?.name || p?.type) === "feishu_employee"
-            ? p?.name
-            : p?.meta?.name || p?.type || "",
-          type: p?.meta?.name || p?.type || "",
-          display_name: p?.meta?.display_name || p?.display_name,
-        }));
+        .map(platformSummary);
     }
   } catch {
     // Ignore platform fetch failures and keep the fallback state.
@@ -947,9 +943,9 @@ function openEdit(job: any) {
   newJob.value = {
     schedule_mode: schedule.schedule_mode,
     name: job.name || "",
-    note: job.note || job.description || "",
+    note: confirming.value ? "" : job.note || job.description || "",
     cron_expression: schedule.cron_expression,
-    run_at: toDatetimeLocalValue(job.run_at),
+    run_at: confirming.value ? "" : toDatetimeLocalValue(job.run_at),
     interval_value: schedule.interval_value,
     interval_unit: schedule.interval_unit,
     daily_time: schedule.daily_time,
@@ -959,7 +955,7 @@ function openEdit(job: any) {
     monthly_time: schedule.monthly_time,
     session: job.session || job?.payload?.session || "",
     timezone: job.timezone || "",
-    enabled: job.enabled !== false,
+    enabled: confirming.value || job.enabled !== false,
   };
   createDialog.value = true;
 }

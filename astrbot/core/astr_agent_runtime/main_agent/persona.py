@@ -142,14 +142,15 @@ async def apply_persona(
     ):
         req.system_prompt += CHATUI_SPECIAL_DEFAULT_PERSONA_PROMPT
 
-    await apply_skills(
-        req,
-        cfg,
-        plugin_context,
-        event,
-        allowed_skills=persona.get("skills") if persona else None,
-        plugin_skills=plugin_skills,
-    )
+    if event.get_extra("read_only_reply") is not True:
+        await apply_skills(
+            req,
+            cfg,
+            plugin_context,
+            event,
+            allowed_skills=persona.get("skills") if persona else None,
+            plugin_skills=plugin_skills,
+        )
 
     tmgr = plugin_context.get_llm_tool_manager()
 

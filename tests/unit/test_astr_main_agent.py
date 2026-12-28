@@ -1466,6 +1466,11 @@ class TestEnsurePersonaAndSkills:
             lambda: str(plugins_dir),
         )
 
+        # Other suites may have registered built-in plugins with their own skills.
+        monkeypatch.setattr(
+            "astrbot.core.skills.skill_manager.get_astrbot_builtin_plugin_path",
+            lambda: str(tmp_path / "builtin_plugins"),
+        )
         req = ProviderRequest()
         req.conversation = MagicMock(persona_id=None)
 

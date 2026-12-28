@@ -289,6 +289,8 @@ async def authorize_tool(
     arguments: dict,
 ) -> tuple[FunctionTool, InboxItem | None, str]:
     event = context.context.event
+    if event.get_extra("read_only_reply") is True and not event.allows_reply_tool(tool):
+        raise ActionDenied("An incoming message cannot authorize this operation.")
     if event.unified_msg_origin != scope.umo:
         raise ActionDenied("Conversation changed.")
     if not await attention.restricted(scope):

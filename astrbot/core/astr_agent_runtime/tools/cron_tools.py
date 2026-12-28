@@ -12,7 +12,6 @@ from astrbot.core.agent.tool import FunctionTool, ToolExecResult
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.attention import ActionScope
 from astrbot.core.cron.manager import CronJobSchedulingError
-from astrbot.core.platform.astr_message_event import _FeishuTurn
 from astrbot.core.platform.message_type import MessageType
 
 
@@ -32,7 +31,7 @@ def _extract_job_session(job: Any) -> str | None:
     payload = getattr(job, "payload", None)
     if not isinstance(payload, dict):
         return None
-    session = payload.get("session")
+    session = (payload.get("_source_scope") or {}).get("umo") or payload.get("session")
     return str(session) if session is not None else None
 
 
@@ -65,7 +64,7 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
     description: str = (
         "Manage your future tasks. "
         "Use action='create' to schedule a recurring cron task or one-time run_at task. "
-        "Every scheduled task wakes the agent to perform the action in this session. "
+        "Describe exactly what to do at the scheduled time. "
         "Distinguish reminding the owner from sending a reminder to other people. "
         "Preserve the recipient, text and requested mentions. Only schedule what the user requested. "
         "Use action='edit' to update an existing task. "
@@ -139,11 +138,9 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
         owner_instruction = ""
         if (
             isinstance(scope, ActionScope)
-            and isinstance(scope.login, _FeishuTurn)
-            and scope.login.owns_chat_input(event)
-            and event.get_extra("employee_chat")
-            == scope.umo
-            == event.unified_msg_origin
+            and callable(getattr(scope.login, "owns_chat_input", None))
+            and scope.login.owns_chat_input(event) is True
+            and scope.umo == event.unified_msg_origin
         ):
             owner_instruction = event.message_obj.message_str.strip()
         if action == "create":
@@ -178,8 +175,6 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
                 payload[
                     "_action_scope"
                 ] = await context.context.context.attention.snapshot(scope)
-            if owner_instruction:
-                payload["_owner_instruction"] = owner_instruction
             if delivery:
                 payload["expected_delivery"] = delivery
 
@@ -208,9 +203,10 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
                     timezone=tz_name or None,
                     run_once=run_once,
                     run_at=run_at_dt,
+                    owner_instruction=owner_instruction,
                 )
-            except CronJobSchedulingError:
-                return "error: failed to schedule task due to invalid configuration."
+            except CronJobSchedulingError as exc:
+                return f"error: failed to schedule task due to invalid configuration. {exc}"
             next_run = cron_mgr.get_next_run_time(job.job_id) or job.next_run_time
             if next_run is not None:
                 # Scheduler/DB values are always UTC, even when naive (SQLite
@@ -237,7 +233,7 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
             )
             return (
                 f"Scheduled future task {job.job_id} ({job.name}) {suffix}. "
-                "The agent will execute in this conversation. "
+                "Manage it from this conversation. "
                 "Only scheduled. Execution and delivery have not yet occurred."
             )
 
@@ -354,8 +350,10 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
 
             try:
                 job = await cron_mgr.update_job(str(job_id), **updates)
-            except CronJobSchedulingError:
-                return "error: failed to update task due to invalid configuration."
+            except CronJobSchedulingError as exc:
+                return (
+                    f"error: failed to update task due to invalid configuration. {exc}"
+                )
             if not job:
                 return f"error: cron job {job_id} not found."
             return f"Updated future task {job.job_id} ({job.name})."

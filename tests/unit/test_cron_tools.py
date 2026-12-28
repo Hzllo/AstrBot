@@ -80,6 +80,8 @@ def test_future_task_schema_has_no_job_type_and_delete_job_id():
     tool = FutureTaskTool()
 
     assert "job_type" not in tool.parameters["properties"]
+    assert {"operation", "group"}.isdisjoint(tool.parameters["properties"])
+    assert "feishu" not in tool.description.lower()
     action_description = tool.parameters["properties"]["action"]["description"]
     job_id_description = tool.parameters["properties"]["job_id"]["description"]
 

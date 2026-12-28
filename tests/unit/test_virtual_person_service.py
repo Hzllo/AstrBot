@@ -548,7 +548,10 @@ async def test_generated_resources_keep_all_bot_and_session_configuration(host):
         host.acm.default_conf["agent"]["config"]["persona"]["persona_id"]
         == result["outputs"]["persona"]["id"]
     )
-    assert host.acm.default_conf["kb_names"] == ["handbook", "我的知识库"]
+    assert host.acm.default_conf["kb_names"] == ["handbook", "我的知识库", "官方知识库"]
+    saved = json.loads((host.root / "profile.json").read_text(encoding="utf-8-sig"))
+    assert saved["kb_names"] == host.acm.default_conf["kb_names"]
+    assert saved["agent"]["config"]["persona"]["persona_id"] == "我的人格"
     assert await host.db.get_preferences(scope="umo", key="config_binding") == bindings
     assert "binding" not in result["stage"]
 
@@ -586,7 +589,7 @@ async def test_saving_can_apply_results_to_the_employee_bot_only(
     persona_id = result["outputs"]["persona"]["id"]
     kb = await host.knowledge.get_kb(result["outputs"]["knowledge_base"]["id"])
     assert profile["agent"]["config"]["persona"]["persona_id"] == persona_id
-    assert profile["kb_names"] == ["handbook", kb.kb.kb_name]
+    assert profile["kb_names"] == ["handbook", kb.kb.kb_name, "官方知识库"]
     assert profile["agent"]["config"]["model"] == baseline["agent"]["config"]["model"]
     # A second save updates the same default profile without creating a route.
     repeated = await host.service.start("fixture")
@@ -594,7 +597,34 @@ async def test_saving_can_apply_results_to_the_employee_bot_only(
     await host.service.apply(repeated["id"], memory_fact_ids=[])
     await settled(host.service, repeated["id"], ("completed", "partial", "failed"))
     assert host.acm.ucr.get_conf_id_for_umop("employee-bot:GroupMessage:x") is None
-    assert host.acm.default_conf["kb_names"] == ["handbook", kb.kb.kb_name]
+    assert host.acm.default_conf["kb_names"] == [
+        "handbook",
+        kb.kb.kb_name,
+        "官方知识库",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_binding_merges_existing_libraries_without_duplicates(host):
+    await host.knowledge.create_kb(
+        "官方知识库", embedding_provider_id="haulbot_local_embedding"
+    )
+    profile = host.acm.default_conf
+    profile["kb_names"] = ["官方知识库", "handbook", "handbook"]
+    result = await applied(host)
+    assert result["employee_profiles"] == ["default"]
+    assert profile["kb_names"] == ["官方知识库", "handbook", "我的知识库"]
+    assert host.reloads == [("default", {})]
+
+
+@pytest.mark.asyncio
+async def test_binding_skips_unrelated_library_with_the_official_name(host):
+    manual = await host.knowledge.create_kb(
+        "官方知识库", embedding_provider_id="haulbot_local_embedding"
+    )
+    manual.kb.embedding_provider_id = "other"
+    await applied(host)
+    assert host.acm.default_conf["kb_names"] == ["handbook", "我的知识库"]
 
 
 @pytest.mark.asyncio
@@ -2820,9 +2850,11 @@ async def test_memory_cannot_complete_from_an_ack_without_an_archive_receipt(hos
     assert result["outputs"]["memory"]["completed"] == 0
     remote.call_tool_with_reconnect = call
     remote.finish.set()
+    host.acm.default_conf["kb_names"] = ["handbook"]
     await host.service.retry(task["id"])
     result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
     assert result["outputs"]["memory"]["status"] == "completed", result
+    assert host.acm.default_conf["kb_names"] == ["handbook"]
 
 
 @pytest.mark.asyncio

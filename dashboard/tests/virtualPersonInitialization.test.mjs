@@ -375,10 +375,10 @@ test("the API facade starts with provider_id only and passes the employee choice
   }).outputText, facade);
   const signal = new AbortController().signal;
   await facade.exports.virtualPersonApi.start('model-2', '3m', signal);
-  await facade.exports.virtualPersonApi.useCollected('initialization-1', 'model-1', false, signal);
+  await facade.exports.virtualPersonApi.useCollected('initialization-1', 'model-1', signal);
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
     ['start', { body: { provider_id: 'model-2', collection_range: '3m' }, signal: {} }],
-    ['useCollected', { path: { task_id: 'initialization-1' }, body: { provider_id: 'model-1', apply_to_employee: false }, signal: {} }],
+    ['useCollected', { path: { task_id: 'initialization-1' }, body: { provider_id: 'model-1' }, signal: {} }],
   ]);
   assert.equal(calls[0][1].signal, signal);
   assert.equal(calls[1][1].signal, signal);
@@ -409,8 +409,7 @@ test("applying sends the reviewed prompt, explicit facts and revision while reta
   model.state.reviewOpen = true;
   model.state.personaPrompt = "My approved persona wording.";
   model.state.memoryFactIds = ["fact-2"];
-  assert.equal(model.state.applyToEmployee, true, "Applying to the employee is checked by default");
-  model.state.applyToEmployee = false;
+  assert.equal("applyToEmployee" in model.state, false);
 
   await model.apply();
 
@@ -418,7 +417,6 @@ test("applying sends the reviewed prompt, explicit facts and revision while reta
     persona_prompt: "My approved persona wording.",
     memory_fact_ids: ["fact-2"],
     expected_revision: "a".repeat(64),
-    apply_to_employee: false,
   } }]);
   assert.equal(model.state.task.status, "partial");
   assert.equal(model.state.task.outputs.persona.id, "my-persona");
@@ -574,9 +572,8 @@ test("using collected data follows server eligibility and sends one request with
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], current.id);
   assert.equal(calls[0][1], "model-2");
-  assert.equal(calls[0].length, 4);
-  assert.equal(calls[0][2], true, "Applying to the employee is checked by default");
-  assert.ok(calls[0][3] instanceof AbortSignal);
+  assert.equal(calls[0].length, 3);
+  assert.ok(calls[0][2] instanceof AbortSignal);
   requested.resolve(ok({ ...current, provider_id: "model-2", stage: "finishing_collection", can_use_collected: false, use_collected: true }));
   await Promise.all([first, repeated]);
   assert.equal(model.state.reviewOpen, false);
@@ -589,7 +586,7 @@ test("using collected data follows server eligibility and sends one request with
   assert.equal(calls.length, 1);
 });
 
-test("an approved extraction offers to stop with the task's saved employee choice", async (t) => {
+test("stopping an approved extraction leaves the saved choice with the service", async (t) => {
   const calls = [];
   const current = task({ status: "analyzing", stage: "analyzing", draft: null, can_apply: false, can_use_collected: true, use_collected: true, apply_to_employee: false });
   const model = createVirtualPersonState({
@@ -601,11 +598,10 @@ test("an approved extraction offers to stop with the task's saved employee choic
   });
   t.after(() => model.dispose());
   await model.load();
-  assert.equal(model.state.applyToEmployee, false, "The approved choice is shown, not the default");
   await model.stop();
   assert.equal(calls.length, 1);
   assert.equal(calls[0][1], "model-1");
-  assert.equal(calls[0][2], false);
+  assert.ok(calls[0][2] instanceof AbortSignal);
 });
 
 test("saved materials without a selected model require an explicit configured model before continuing", async (t) => {
@@ -1031,7 +1027,7 @@ test("the single stop action preserves collected-data eligibility and prevents d
     const model = createVirtualPersonState({
       status: async () => ok(status(current)),
       cancel: async id => { calls.push(['cancel', id]); return response.promise; },
-      useCollected: async (id, providerId, applyToEmployee) => { calls.push(['useCollected', id, providerId, applyToEmployee]); return response.promise; },
+      useCollected: async (id, providerId) => { calls.push(['useCollected', id, providerId]); return response.promise; },
     });
     t.after(() => model.dispose());
     await model.load();
@@ -1250,7 +1246,7 @@ test("an offline ready draft saves the same reviewed content once without select
     assert.equal(calls[0][1], current.id);
     assert.deepEqual(calls[0][2], {
       persona_prompt: 'Reviewed before the model went offline', memory_fact_ids: ['fact-2'],
-      expected_revision: current.draft.revision, apply_to_employee: true,
+      expected_revision: current.draft.revision,
     });
     assert.ok(calls[0][3] instanceof AbortSignal);
     response.resolve(ok({ ...current, status: 'completed', can_apply: false, review: {

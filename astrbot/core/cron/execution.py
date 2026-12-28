@@ -5,8 +5,6 @@ from dataclasses import dataclass, field
 from astrbot.core.agent.events import ToolFinished, ToolRejected, TurnStatus
 from astrbot.core.db.po import CronRun
 
-_SEND_TOOLS = {"feishu_send_message", "send_message_to_user"}
-
 
 @dataclass
 class CronExecution:
@@ -15,11 +13,14 @@ class CronExecution:
     expected_delivery: str = ""
     tool_completed: bool = False
     failed_tools: set[str] = field(default_factory=set)
+    platform: dict | None = field(default=None, repr=False)
+    send_tools: set[str] = field(default_factory=lambda: {"send_message_to_user"})
+    require_message_id: bool = False
 
     def observe_tool(
         self, name: str, result: ToolFinished | ToolRejected, text: str
     ) -> None:
-        if name in _SEND_TOOLS and not self.expected_delivery:
+        if name in self.send_tools and not self.expected_delivery:
             self.expected_delivery = "message"
         detail = result.structured_result if isinstance(result, ToolFinished) else None
         if isinstance(detail, dict) and detail.get("delivery") == "unknown":
@@ -40,16 +41,15 @@ class CronExecution:
         run = self.run
         if run.status != "running":
             return
-        employee = event.get_extra("employee_chat")
-        delivered = run.message_id if employee else event._has_send_oper
-        required = self.expected_delivery or event.get_extra("employee_send_requested")
+        delivered = run.message_id if self.require_message_id else event._has_send_oper
+        required = self.expected_delivery
         if event.get_extra("agent_failed") or event.get_extra(
             "_third_party_runner_error"
         ):
             run.status, run.reason = "failed", "agent"
-        elif (self.failed_tools & _SEND_TOOLS) and not delivered:
+        elif (self.failed_tools & self.send_tools) and not delivered:
             run.status, run.reason = "failed", "delivery"
-        elif self.failed_tools - _SEND_TOOLS:
+        elif self.failed_tools - self.send_tools:
             run.status, run.reason = "failed", "tool"
         elif run.item_id:
             run.status = "waiting"

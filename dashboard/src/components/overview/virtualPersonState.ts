@@ -63,7 +63,6 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     task: null as VirtualPersonTask | null,
     selectedProviderId: '',
     selectedCollectionRange: DEFAULT_VIRTUAL_PERSON_RANGE,
-    applyToEmployee: true,
     personaPrompt: '',
     memoryFactIds: [] as string[],
     draftRevision: '',
@@ -96,14 +95,11 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
       state.draftRevision = revision;
       state.personaPrompt = task.review.persona_prompt;
       state.memoryFactIds = [...task.review.memory_fact_ids];
-      state.applyToEmployee = task.review.apply_to_employee;
     } else if (task?.id !== state.task?.id || revision !== state.draftRevision) {
       state.draftRevision = revision;
       state.personaPrompt = task?.draft?.persona_prompt || '';
       state.memoryFactIds = task?.draft?.facts.filter(fact => fact.supported).map(fact => fact.id) || [];
     }
-    // Show a task's saved employee choice once; later polls keep the owner's edits.
-    if (task && !task.review && task.id !== state.task?.id && typeof task.apply_to_employee === 'boolean') state.applyToEmployee = task.apply_to_employee;
     state.task = task;
     if (state.data) state.data.task = task;
   }
@@ -209,7 +205,6 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
       persona_prompt: state.personaPrompt,
       memory_fact_ids: [...state.memoryFactIds],
       expected_revision: state.draftRevision,
-      apply_to_employee: state.applyToEmployee,
     };
     await perform('apply', signal => api.apply(taskId, body, signal));
   }
@@ -235,7 +230,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     const providerId = state.selectedProviderId;
     if (!state.task?.can_use_collected || !state.data?.providers.some(provider => provider.id === providerId)) return;
     const taskId = state.task.id;
-    await perform('useCollected', signal => api.useCollected(taskId, providerId, state.applyToEmployee, signal));
+    await perform('useCollected', signal => api.useCollected(taskId, providerId, signal));
   }
 
   async function stop() {

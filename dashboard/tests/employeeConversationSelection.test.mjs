@@ -6,7 +6,7 @@ import ts from "typescript";
 import { computed, createSSRApp, h, reactive, ref, watch } from "vue";
 import { parse } from "vue/compiler-sfc";
 import { renderToString } from "vue/server-renderer";
-import { platformLabel } from "../src/utils/platformTemplates.mjs";
+import { platformLabel, platformSummary } from "../src/utils/platformTemplates.mjs";
 
 const common = JSON.parse(readFileSync(new URL("../src/i18n/locales/zh-CN/core/common.json", import.meta.url), "utf8"));
 const translate = (key, params = {}) => {
@@ -72,7 +72,7 @@ test("shared status and proactive platform labels change only for employee bots"
   assert.ok(status.includes("Feishu · lark-bot"));
   assert.ok(!status.includes(employeeId));
   const cronTemplate = source("../views/CronJobPage").template.match(/<div v-if="proactivePlatforms.length"[\s\S]*?(?=<div v-else)/)[0];
-  const cron = await render(cronTemplate, { ...bindings, proactivePlatforms: [employee, ordinary] });
+  const cron = await render(cronTemplate, { ...bindings, proactivePlatforms: [employee, ordinary].map(platformSummary) });
   assert.ok(cron.includes("运输助手"));
   assert.ok(cron.includes("飞书数字员工"));
   assert.ok(!cron.includes(employeeId));
@@ -82,13 +82,13 @@ test("shared status and proactive platform labels change only for employee bots"
 test("proactive platform loading retains ordinary adapter names when no display name is provided", async () => {
   const proactivePlatforms = ref([]);
   const load = source("../views/CronJobPage").script.match(/async function loadPlatforms\(\)[\s\S]*?\n}/)[0];
-  const context = vm.createContext({ proactivePlatforms, getAuthSession: () => "owner", botApi: { stats: async () => response({ platforms: [
+  const context = vm.createContext({ proactivePlatforms, platformSummary, getAuthSession: () => "owner", botApi: { stats: async () => response({ platforms: [
     { id: employeeId, name: "运输助手", meta: { name: "feishu_employee", support_proactive_message: true } },
     { id: "lark-bot", name: "Ignored", meta: { name: "lark", support_proactive_message: true } },
     { id: "custom-bot", type: "custom", meta: { support_proactive_message: true } },
   ] }) } });
   await vm.runInContext(`${load}\nloadPlatforms()`, context);
-  assert.deepEqual(plain(proactivePlatforms.value.map((platform) => platform.name)), ["运输助手", "lark", "custom"]);
+  assert.deepEqual(plain(proactivePlatforms.value.map((platform) => platform.title)), ["运输助手", "lark", "custom"]);
 });
 
 async function selector(extra = {}) {

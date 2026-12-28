@@ -61,19 +61,39 @@ async def host(database):
 
 
 async def schedule(host, **changes):
-    args = dict(
-        action="create",
-        name="群内早茶",
-        note="在当前群里 @所有人，提醒大家吃早茶。",
-        run_once=True,
-        run_at="2099-12-28T09:45:00+08:00",
-    )
+    args = {
+        "action": "create",
+        "name": "群内早茶",
+        "note": "在当前群里 @所有人，提醒大家吃早茶。",
+        "run_once": True,
+        "run_at": "2099-12-28T09:45:00+08:00",
+    }
     args.update(changes)
     result = await FutureTaskTool().call(host.tool, **args)
     assert result.startswith("Scheduled future task")
     assert "this conversation" in result and host.scope.umo not in result
     (job,) = await host.manager.list_jobs()
     return job
+
+
+async def test_standard_platform_keeps_original_session_and_does_not_save_chat_input(
+    host,
+):
+    from pydantic import ValidationError
+
+    from astrbot.dashboard.schemas import CronJobRequest
+
+    host.scope.login.owns_chat_input = lambda _: True
+    host.tool.context.event.message_obj = SimpleNamespace(
+        message_str="Private chat input"
+    )
+    for field in ("operation", "group"):
+        with pytest.raises(ValidationError):
+            CronJobRequest.model_validate({field: "unused"})
+    job = await schedule(host)
+    assert job.payload["session"] == host.scope.umo
+    assert not {"_owner_instruction", "_source_scope", "_platform"} & job.payload.keys()
+    assert "Private chat input" not in str(job.payload)
 
 
 async def test_scheduled_send_waits_for_real_result_and_survives_job_deletion(host):
@@ -217,14 +237,20 @@ async def test_decision_is_separate_from_send_evidence(host):
 
 
 @pytest.mark.parametrize("expected", [None, "message"])
-async def test_employee_send_requires_adapter_evidence_even_if_another_tool_succeeds(
+async def test_adapter_can_require_delivery_evidence_even_if_another_tool_succeeds(
     host, expected
 ):
     job = await schedule(host, expected_delivery=expected)
     task = asyncio.create_task(host.manager._run_job(job.job_id))
     event = await asyncio.wait_for(host.queue.get(), 2)
-    event.set_extra("employee_chat", host.scope.umo)
-    event.set_extra("employee_send_requested", True)
+    execution = event.get_extra("cron_execution")
+    execution.require_message_id = True
+    execution.send_tools.add("adapter_send")
+    execution.observe_tool(
+        "adapter_send",
+        ToolFinished(execution_id="1", call_id="2", status=TurnStatus.COMPLETED),
+        "ok",
+    )
     event._has_send_oper = True
     event.get_extra("cron_execution").observe_tool(
         "add_today_reminder",

@@ -2,6 +2,7 @@ import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
@@ -12,7 +13,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 
 from astrbot import logger
-from astrbot.core.attention import ActionDenied
+from astrbot.core.attention import ActionDenied, stricter
 from astrbot.core.cron.execution import CronExecution
 from astrbot.core.db import BaseDatabase
 from astrbot.core.db.cron import CronRunStore
@@ -42,7 +43,7 @@ PROACTIVE_AGENT_CRON_WOKE_USER_PROMPT = (
     "Proceed according to your system instructions. "
     "Output using same language as previous conversation. "
     "You can use `send_message_to_user` to send images, files, and other generated artifacts. "
-    "For a bound employee chat use the platform's verified send tool. "
+    "Use the target platform's verified send tool for delivery. "
     "Keep execution details, private instructions and receipts out of external messages. "
     "Never repeat an unconfirmed send or switch channels. "
     'When finished, respond only with "Task complete".'
@@ -178,6 +179,64 @@ class CronJobManager:
                 "Failed to record a missed cron execution: %s", type(error).__name__
             )
 
+    async def _prepare_task(
+        self,
+        payload: dict,
+        instruction: str,
+        schedule: str | None,
+        *,
+        timezone: str | None,
+        from_form: bool,
+    ) -> dict:
+        """Only the session's own adapter may bind an action to another of its sessions."""
+        lookup = getattr(getattr(self, "ctx", None), "get_platform_inst", None)
+        umo = str(payload.get("session") or "")
+        platform_id = umo.partition(":")[0]
+        platform = lookup(platform_id) if lookup and platform_id else None
+        if not callable(getattr(type(platform), "prepare_scheduled_task", None)):
+            if payload.get("_platform") or payload.get("_owner_instruction"):
+                raise CronJobSchedulingError("The original platform is unavailable.")
+            return payload
+        if (
+            payload.get("_platform")
+            and payload["_platform"]["name"] != platform.meta().name
+        ):
+            raise CronJobSchedulingError("The original platform has changed.")
+        try:
+            binding = payload.get("_action_scope")
+            if not binding or binding.get("umo") != umo or not instruction:
+                raise ActionDenied("请本人登录并填写完整的任务指令。")
+            attention = self.ctx.attention
+            scope = attention.restore(binding)
+            target, data = await platform.prepare_scheduled_task(
+                self.ctx,
+                scope,
+                instruction,
+                payload["note"],
+                {"value": schedule, "timezone": timezone, "from_form": from_form},
+                payload.get("expected_delivery"),
+            )
+            scope.check()
+            if target.platform_id != platform_id:
+                raise ActionDenied("A schedule cannot switch platforms.")
+            payload = {
+                **payload,
+                "_platform": {"name": platform.meta().name, "data": data},
+            }
+            if payload.get("origin") != "api":
+                payload["_owner_instruction"] = instruction
+            if str(target) != umo:
+                if payload.get("_source_scope"):
+                    raise ActionDenied("A bound schedule cannot switch targets.")
+                payload["_source_scope"] = binding
+                payload["session"] = str(target)
+                payload["_action_scope"] = await attention.snapshot(
+                    replace(scope, umo=str(target), session_id="", parent_umo="")
+                )
+            return payload
+        except ActionDenied as exc:
+            raise CronJobSchedulingError(str(exc)) from exc
+
     async def sync_from_db(self) -> None:
         jobs = await self.db.list_cron_jobs()
         for job in jobs:
@@ -264,12 +323,20 @@ class CronJobManager:
         persistent: bool = True,
         run_once: bool = False,
         run_at: datetime | None = None,
+        owner_instruction: str = "",
     ) -> CronJob:
         if "reminder_title" in payload:
             raise CronJobSchedulingError("Private reminder schedules are retired.")
         # If run_once with run_at, store run_at in payload for later reference.
         if run_once and run_at:
             payload = {**payload, "run_at": run_at.isoformat()}
+        payload = await self._prepare_task(
+            payload,
+            owner_instruction,
+            payload.get("run_at") if run_once else cron_expression,
+            timezone=timezone,
+            from_form=payload.get("origin") == "api",
+        )
         job = await self.db.create_cron_job(
             name=name,
             job_type="active_agent",
@@ -285,7 +352,9 @@ class CronJobManager:
             await self._schedule_job(job)
         return job
 
-    async def update_job(self, job_id: str, **kwargs) -> CronJob | None:
+    async def update_job(
+        self, job_id: str, *, from_form: bool = False, **kwargs
+    ) -> CronJob | None:
         current_job = await self.db.get_cron_job(job_id)
         if not current_job:
             return None
@@ -294,10 +363,41 @@ class CronJobManager:
             raise CronJobSchedulingError(
                 "Recreate this retired schedule with a target."
             )
+        confirming = current_job.status == "needs_confirmation"
+        if confirming and (
+            not from_form or candidate.status != "scheduled" or not candidate.enabled
+        ):
+            raise CronJobSchedulingError("请本人先在未来任务中确认原任务。")
         if candidate.enabled:
             # Invalid edits must not overwrite the durable job or remove its
             # working schedule. Disabled legacy jobs can still be corrected.
-            self._build_trigger(candidate)
+            trigger = self._build_trigger(candidate)
+            if (
+                confirming
+                and isinstance(trigger, DateTrigger)
+                and trigger.run_date <= datetime.now(UTC)
+            ):
+                raise CronJobSchedulingError("请为一次性任务指定未来的执行时间。")
+        if candidate.job_type == "active_agent" and (
+            confirming
+            or any(
+                candidate.payload.get(key) != current_job.payload.get(key)
+                for key in ("note", "session", "_owner_instruction")
+            )
+        ):
+            payload = candidate.payload
+            kwargs["payload"] = await self._prepare_task(
+                payload,
+                payload.get(
+                    "note" if payload.get("origin") == "api" else "_owner_instruction",
+                    "",
+                ),
+                payload.get("run_at")
+                if candidate.run_once
+                else candidate.cron_expression,
+                timezone=candidate.timezone,
+                from_form=from_form,
+            )
         job = await self.db.update_cron_job(job_id, **kwargs)
         if not job:
             return None
@@ -458,7 +558,12 @@ class CronJobManager:
         self._running_tasks.setdefault(job_id, set()).add(task)
         try:
             job = await self.db.get_cron_job(job_id)
-            if not job or job.retired or (not job.enabled and not ignore_enabled):
+            if (
+                not job
+                or job.retired
+                or job.status == "needs_confirmation"
+                or (not job.enabled and not ignore_enabled)
+            ):
                 return
             # An old callback may have been queued before the owner rescheduled it.
             if scheduled_for and (job.run_once or not missed):
@@ -503,7 +608,7 @@ class CronJobManager:
                 run.status, run.reason = "unknown", "interrupted"
                 raise
             except ActionDenied:
-                run.status, run.reason = "failed", "account"
+                run.status, run.reason = "failed", "permission"
             except Exception as exc:
                 if run.status != "unknown":
                     run.status = "failed"
@@ -571,9 +676,25 @@ class CronJobManager:
 
         scope = None
         if binding := payload.get("_action_scope"):
-            scope = self.ctx.attention.restore(binding)
+            try:
+                scope = self.ctx.attention.restore(binding)
+                if source := payload.get("_source_scope"):
+                    original = self.ctx.attention.restore(source)
+                    if (
+                        original.owner != scope.owner
+                        or original.umo.partition(":")[0] != umo.partition(":")[0]
+                    ):
+                        raise ActionDenied("The source account changed.")
+                    current = await self.ctx.attention.snapshot(original)
+                    scope = replace(
+                        scope, limit=stricter(scope.limit, current["limit"])
+                    )
+            except (ActionDenied, KeyError, ValueError):
+                run.status, run.reason = "failed", "account"
+                return
             if scope.umo != umo:
-                raise ValueError("The scheduled session changed.")
+                run.status, run.reason = "failed", "target"
+                return
         cfg = self.ctx.get_config(umo=umo)
         role = (
             "admin"
@@ -598,6 +719,7 @@ class CronJobManager:
                 if payload.get("origin") == "api" and scope
                 else payload.get("_owner_instruction", ""),
                 expected_delivery=payload.get("expected_delivery", ""),
+                platform=payload.get("_platform"),
             ),
             user_prompt=PROACTIVE_AGENT_CRON_WOKE_USER_PROMPT.format(
                 cron_job=json.dumps(cron_job, ensure_ascii=False)

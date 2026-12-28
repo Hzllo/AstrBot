@@ -14,6 +14,7 @@
     }
   },
   "actions": {
+    "confirm": "确认并启用",
     "create": "新建",
     "edit": "编辑",
     "refresh": "刷新",
@@ -107,6 +108,7 @@
     "notAvailable": "—"
   },
   "form": {
+    "confirmHint": "请重新填写任务需求，核对执行时间后再启用。原需求仅供参考。",
     "title": "新建任务",
     "editTitle": "编辑任务",
     "chatHint": "你可以直接通过聊天的方式来让 HaulBot 创建未来任务，而不必在此添加。",
@@ -179,8 +181,8 @@
     "more": "加载更多",
     "started": "开始于 {time}",
     "finished": "结束于 {time}",
-    "sent": "飞书已确认发送，消息 ID {id}",
-    "mentioned": "飞书已确认发送并 @所有人，消息 ID {id}",
+    "sent": "已确认发送，消息 ID {id}",
+    "mentioned": "已确认发送并 @所有人，消息 ID {id}",
     "status": {
       "running": "执行中",
       "waiting": "等待确认",
@@ -189,13 +191,22 @@
       "unknown": "结果待核实"
     },
     "reason": {
+      "instruction": "任务已暂停。请编辑任务，重新确认要执行的内容。",
+      "target": "目标会话不可用，请检查会话绑定。",
+      "permission": "当前权限不允许执行此任务。",
+      "authorization": "平台授权已失效或权限不足，请检查账号授权。",
+      "read_failed": "读取会话消息失败。",
+      "checked": "已检查，没有新消息。",
+      "queued": "新消息已进入收件流程。",
+      "catching_up": "正在补收较早的消息。",
+      "checked_recently": "刚刚已检查，未重复读取。",
       "no_delivery": "未取得要求的发送回执。",
       "mention": "未确认已提及所有人。",
       "agent": "助手未能完成任务，请检查会话和模型。",
       "no_action": "助手未执行实际操作。",
       "tool": "工具调用失败或未获批准。",
       "delivery": "发送未通过校验或被拒绝。",
-      "unconfirmed": "飞书未确认发送结果，请先在原会话核实，避免重复发送。",
+      "unconfirmed": "发送结果未确认，请先在原会话核实，避免重复发送。",
       "interrupted": "执行中断，请先核实结果，避免重复操作。",
       "missed": "已错过执行时间，未补发。",
       "account": "原账号未登录或会话授权已失效。",

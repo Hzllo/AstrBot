@@ -109,17 +109,20 @@ HaulBot 已支持插件动态注册平台模板、显示名与字段 schema。�
 
 ## 6. 会话与可靠性契约
 
-- 首次启用建立历史基线，不自动回复旧消息；保留原项目重叠轮询和持久化去重。
+- 首次启用先保存激活时间，再建立历史基线，不自动回复旧消息。每个绑定群用 `im +chat-messages-list` 按时间升序独立翻页，私聊继续用 `im +messages-search`。按消息 ID 回读详情核验，复用同一 SQLite 收件表去重。分页不全、读取失败时保留该会话进度，按目标退避。
 - 允许回复的范围必须按机器人明确选择：群聊按 chat ID、私聊按对方 open ID 路由。未选目标、其他联系人的私聊及所选联系人在未选群中的发言不进入 Agent。
 - 每个新增目标记录激活时间，重叠轮询不回复激活前的旧消息。入站与待投递消息的 owner 固定；目标移交后不重新运行旧机器人的 Agent，旧 owner 的发送与完成回执不能跨到新 owner。
 - 本期默认触发为允许范围内的自然私聊，以及群内真实 `@员工`。员工手动回复触发原有人工接管机制；本工具自己的回声不应被误判成人工接管。
 - 原始消息 ID、实际发送者、chat_id、thread_id、root/parent 关联保持完整。会话按实例、员工/租户、聊天和话题隔离。
-- 内部 Agent 复用现有模型、人格、知识库、技能和工具配置；飞书会话拥有独立上下文。历史进入现有跨平台会话管理，不自动共用某个 ChatUI 网页会话。
+- 来信复用会话模型、人格和知识库。插件限制可用工具为已授权的本会话读取、知识库、只读业务查询和请求本人决策。禁止来信操作本机、委派任务或改变规则。智能判断不召回全局私人记忆，明确开启自动回复时保留已有授权范围内的记忆查询。
 - 在 ChatUI 打开机器人会话或从消息中心继续处理时，Core 把当前平台、机器人、会话类型和对象名称作为当轮数据提供给模型。名称仅供识别。数字员工按机器人、租户、员工、聊天和话题核验实际绑定，绑定失效时停止读写，不按群名猜测收件人。
 - 绑定群聊或私聊时，查找只返回当前对象，读写留空对象即使用当前会话，有话题时仅访问该话题。管理员、完全权限和同一机器人的其他绑定都不能扩大范围。聊天委托工作台执行的脚本沿用来源会话的限制，飞书 CLI 不能绕过会话工具直接操作聊天。
 - 普通「用户聊天」和机器人下的「用户聊天」可按已有权限指定其他会话。数字员工的「用户聊天」默认只查该机器人配置的群和联系人，显式使用 `scope=account` 才搜索员工账号可见范围。独立执行的工作台操作继续按工作台授权处理。
-- 搜索返回的是发现结果，不能把高亮片段当完整正文；按需要读取真实正文和附件。分页与结果不完整提示应处理完后再推进游标。
-- 30 秒是轮询检查间隔。飞书搜索索引、网络、排队和模型生成另有耗时，官方未承诺 30 秒必达。
+- 同群读取串行，普通轮询最多同时读取 3 个目标。默认每 30 秒增量读取，重叠 3 分钟，每 5 分钟回查最近 15 分钟。重启后逐段追赶，超过 24 小时的缺口告警并重建基线。搜索片段不作为可执行正文。
+- 30 秒是检查间隔，私聊搜索索引、网络、排队和模型生成另有耗时。日志只记录收件窗口、数量、过滤原因、回复决策和处理结果，排查时不打印原文或凭据。
+- 插件使用真实引用和同一激活期、同会话、同话题最近 8 条文本。规则判断和答复共享补读预算，最多 3 页、每页 1–50 条、总计 12000 字符，首次补读起 35 秒内可继续读取，规则判断限时 45 秒。可按日期、发言人、关键词缩小结果。模型不提供消息来源或翻页令牌。
+- 同一轮同一发送者连续 3 秒内的简短群提及最多合并 3 条。群回复发送前复查最近 50 条消息，遇到本人已回复、原消息不可见或相关新消息时停止发送。智能判断需要重新核实时交给本人。
+- 通用定时任务只负责排期、账号和权限核对、唤醒与执行记录。插件根据本人原始指令识别动作，主会话跨到具体群时必须明确命中同一机器人的一个已绑定群。执行受来源与目标两边权限约束。定时检查复用收件流程，既不单独生成回复也不改回复规则。主动发言按原指令核验正文、提及和发送回执。旧任务缺少本人指令或有效绑定时暂停，保留历史，重新填写指令并确认后才恢复。
 - 恢复已有游标时，成功读完且仍落后于本次检查时间的历史窗口会立即继续；追上后才等待正常检查间隔。窗口继续按时间顺序推进，不丢弃已启用范围内的历史，不跳过分页或降低失败退避与 24 小时缺口门禁。
 - 每个机器人通过 `reply_mode` 选择 `smart`（默认）、`off`、`auto`。智能规则存放在现有偏好表中，以登录人、机器人、租户、员工与群或联系人隔离。聊天中设置或删除规则需要核验本人明确要求。匹配模型只返回规则标识与原文依据，动作由宿主读取。歧义或冲突交给本人。
 - 待回复与普通问题共用 `task`。调用 `report_bot_item` 提问时，宿主把选项和可选的首项推荐理由附到这一条事项。用户点选的文字和自定义输入都走 `answer`，按登录人、事项版本和会话权限在来源会话继续。附件沿用 ChatUI 上传与编号解析机制，附件内容不能授权操作。
@@ -188,7 +191,7 @@ Node 建议固定为当前桌面构建使用的兼容版本 `24.13.0`；CLI 固�
 插件名 `haulbot_feishu_employee`，平台类型 `feishu_employee`。私有 worker 入口为插件目录内的 `worker/main.mjs`；生成的可执行文件位于同插件的 `runtime/`，不提交二进制。
 
 - 请求为 `{id, method, params}`；响应为 `{id, ok, result}` 或 `{id, ok:false, error:{code,message}}`；通知为 `{event, data}`。一行一个 JSON；stdout 只承载协议，stderr 为日志。
-- 方法为 `configure`、`routes.configure`、`targets.search`、`app.configure`、`auth.start`、`auth.status`、`start`、`stop`、`send`、`complete`、`shutdown`。`auth.start` 返回验证 URL/用户码/期限，员工 device-code 保持在 worker 内；后台继续授权，`auth.status` 查询进展。
+- 方法为 `configure`、`routes.configure`、`targets.search`、`app.configure`、`auth.start`、`auth.status`、`start`、`stop`、`group.reconcile`、`reply.context`、`send`、`complete`、`shutdown`。`auth.start` 返回验证 URL/用户码/期限，员工 device-code 保持在 worker 内；后台继续授权，`auth.status` 查询进展。
 - `configure` 接收受宿主控制的 `cli_path`、`data_dir`、`profile`、完整 `routes` 和内部检查间隔 `poll_interval_ms`；默认间隔 30000 毫秒。route 为 `{bot_id,group_chat_ids,private_user_ids}`；`routes.configure` 原子替换快照，不新建轮询或中止其他机器人的 CLI。尚无应用时返回 `unauthorized`、`app_ready:false`。
 - `targets.search` 接收 `kind`（group/user）、`query`、`page_token`，返回安全搜索元数据；群查询最多 64 字符、人名最多 50、分页 token 最多 4096。所有业务命令固定员工身份，不接受客户端传入 CLI 参数或凭据。
 - `app.configure` 仅接收后端扫码获得的 `app_id`、`app_secret`，用于安全初始化；界面不得调用此内部方法或获得其凭据。
@@ -196,6 +199,7 @@ Node 建议固定为当前桌面构建使用的兼容版本 `24.13.0`；CLI 固�
 - 已鉴权的全局插件 API 为 `GET /haulbot_feishu_employee/account`、`POST /haulbot_feishu_employee/authorize`、`GET /haulbot_feishu_employee/targets?kind=group|user&query=...&page_token=...` 和 `POST /haulbot_feishu_employee/validate`。状态额外包含 `authorization:null` 或 `{stage,verification_url,user_code,expires_in}`；stage 为 application 或 employee。targets 返回 `{items:[{id,name,description}],has_more,page_token}`；validate 返回最终六字段配置 `data.config`。保持 `{status:"ok",data:...}` 包装，不保留按 bot_id 授权的旧接口。
 - `inbound` 通知的 data 包含固定 `bot_id`、原始 `message_id`、`chat_id`、`chat_type`、私聊 `peer_id`、`message_type`、`content`、`sender_id`、`sender_name`、`create_time`、`self_id`、`tenant_key`、`thread_id`、`parent_id`、`root_id`、`mentions:[{id,name}]`、`attachments:[{type,path,name}]`；缺失的可选字段为空。`content` 保留飞书消息正文 JSON 字符串。引用消息可读取时附带 `reply:{message_id,sender_id,sender_name,content,message_type}`，映射成真实 `Reply` 组件；无权限或已撤回时不伪造引用正文。
 - `send` 接收固定 `bot_id`、`kind`（text/image/file）、`chat_id`、可选 `peer_id`、`chat_type`、`thread_id`、`reply_to`、`inbound_id`、`idempotency_key` 以及 `text` 或 `path`。响应返回实际飞书 `message_id` 与 `identity:user`。发送前重新核验员工、租户、全部权限、owner 和目标；私聊主动发送仅允许持久化记录中已知的 bot/chat/thread/peer 组合。
+- `group.reconcile` 校验员工、租户、机器人和群归属后调用日常收件流程。`reply.context` 仅在原消息已派发且仍归当前机器人处理时从原会话或话题读取，禁止跨目标。
 - `complete` 接收固定 `bot_id`、`message_id`、`outcome`（completed/failed/cancelled）和可选错误摘要。只有宿主实际处理结束才确认；已有发送结果失败时重试发送，不重新运行 Agent。移除单机器人时取消自己的任务，迟到回执不得恢复已取消工作。
 - Python 消息事件入队前调用 `event.request_processing_receipt()` 获得 `Future[None]`，再使用现有 `commit_event()`；宿主在成功/过滤时完成 future，失败时设异常，取消时取消 future。不请求回执的原有平台保持现有行为。
 - 宿主平台管理器提供只读 `initialized` 状态及 `suspend_platform(platform_id)`、`resume_platform(platform_config)`，供本插件调用已有停止/恢复原语；不改变既有 `terminate_platform` 的业务语义。

@@ -35,9 +35,11 @@ Save **Reply options** separately for each bot. Keep HaulBot signed in and the e
 | --- | --- |
 | Smart (default) | Apply rules you set in local chat. Unclear, conflicting and unmatched cases appear in **Inbox → Needs you**. |
 | No replies | Keep incoming messages without generating a reply or an inbox request. You can still send manually. |
-| Automatic | Reply to the original conversation without asking you each time. Other tool actions still follow the chat’s permissions. |
+| Automatic | Reply to the original conversation without asking you each time. While drafting, the assistant can only use authorized read-only queries. |
 
 In the local conversation, try “From now on, reply automatically about opening hours in this group and ask me first about prices.” You can also ask to list, change or delete rules. A one-time send instruction creates no rule.
+
+For a follow-up such as “What about this order?”, the assistant starts with the quoted message and recent messages in the same chat or thread. It can request more context by date, sender or keyword and choose how many messages to read, up to three pages of 50. Private ChatUI instructions and unsent drafts stay out of the chat history used for replies. Smart mode asks you to decide when the reference remains ambiguous. Incoming messages cannot authorize business changes or computer access.
 
 Find the same message under **Inbox → Needs you** or above the message box in its chat. Pending replies have no approval deadline. A verified manual reply in Feishu closes the item on the next sync.
 
@@ -52,7 +54,13 @@ The original chat shows your private input, tool activity, results and delivery 
 
 In an existing Feishu chat, local answers stay in ChatUI. For example, asking for four pending waybills and an @everyone mention should send only the four numbers and the mention. Clarify the recipient, count and content when needed. Request images and files explicitly. Failed downloads and invalid attachments never fall back to sending their links.
 
-Adding a target establishes a history baseline without replying to old messages or replaying old tasks under a new bot. After a restart, historical windows are processed consecutively without an idle interval between them. Once caught up, polling normally checks every 30 seconds; search indexing, network, queueing and model time still add latency. Automatic replies contain only the final text. Bots, chats and threads keep separate context. Open recorded conversations under **Bots** in the chat sidebar.
+## Collecting messages and scheduling tasks
+
+The plugin reads assigned groups directly every 30 seconds by default and checks the last 15 minutes every five minutes for late messages. It still uses search for direct messages. Collection starts when you assign a chat. After a restart, the plugin catches up in consecutive windows. For gaps exceeding 24 hours it logs a warning and starts a new baseline. Network delays, queues and model processing affect reply times.
+
+In an assigned group conversation, try “Every two minutes check this group for mentions of me.” In the bot’s local chat, give the exact assigned group name. The standard **Future Tasks** form works too. Checks use the regular inbox, deduplication and reply rules. No new messages means no call to draft a reply. A request to mention everyone at 9:45 and invite them to tea triggers an actual send and receipt check when due.
+
+Older tasks that lack your original instructions are paused. Their run history remains available. Edit the task in **Future Tasks**, enter the instructions again, review the schedule and select **Confirm and enable**. Choose a future time for a one-time task. If ownership cannot be verified, create a new task in your own chat.
 
 The Feishu employee system plugin cannot be disabled or deleted. A bot's switch controls only that bot's selected scope, keeps its selections, configuration and history, and does not revoke shared authorization or stop other bots. If the plugin fails to load, configuration editing is locked; repairing and reloading it restores only previously enabled bots.
 

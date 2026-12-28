@@ -7,10 +7,10 @@ This flow creates a work knowledge base, a persona that speaks like the owner an
 - Collect the chat, document and meeting text available under the current employee authorization from the three months before the task was created by default. The build can select another supported window. Individual missing scopes or unreadable resources do not block other sources.
 - Initialization is independent of live messaging: no historical inbound events, generated replies, takeover changes or live polling cursor updates.
 - Select a chat provider directly from configured providers. There is no initialization Bot or extra configuration profile. Once the Feishu account and provider are ready, initialization starts and applies automatically in the background.
-- The generated resources use the fixed names **我的人格** and **我的知识库** in the Chinese locale, and are bound to the `default` configuration profile. Existing profile settings are updated in place. Tools, skills and model settings are never changed.
+- The generated resources use the fixed names **我的人格** and **我的知识库** in the Chinese locale, and are bound to the `default` configuration profile. The default profile automatically selects the generated persona and merges the personal and official knowledge bases with existing selections. Other profiles and session overrides stay unchanged. Tools, skills and model settings are never changed.
 - Keep original normalized materials in the task archive. The work knowledge base receives synthesized topic documents, not one document per chat message.
 - In the ordinary flow, review the resulting persona, knowledge and memory candidates before saving. No output is written before approval.
-- **Generate and save collected data** approves extraction and saving from the existing snapshot without another review, with the same apply choice. Stop after in-flight collection pages are checkpointed; do not extend collection while new live messages arrive.
+- **Generate and save collected data** approves extraction and saving from the existing snapshot without another review and updates the same default profile. Stop after in-flight collection pages are checkpointed; do not extend collection while new live messages arrive.
 - A few exhausted extraction or synthesis units produce a visible partial result. Keep the remaining successful work; never invent citations or silently replace a failed extraction with raw-message indexing.
 
 ## Owning modules and flow
@@ -115,7 +115,7 @@ Earlier data is not carried forward. A stored data version runs one cleanup per 
 
 ## Verification
 
-Use temporary databases, fake accounts and deterministic model/MCP fixtures for automated checks. Verify window bounds, transcript headers and number mapping, owner/peer/automation separation, relation thresholds, global clustering and topic coverage, classification limits, persona structure and length handling, clean memory bodies and relation memories. Exercise public start/approve/retry/cancel/restart boundaries, including one failed window among valid windows, all-failed extraction, interrupted outputs, partial source coverage cleanup, manual edits, source-to-output receipts and the employee profile selection that leaves other Bots unchanged. Verify retrieval uses the request prompt when no extension is set.
+Use temporary databases, fake accounts and deterministic model/MCP fixtures for automated checks. Verify window bounds, transcript headers and number mapping, owner/peer/automation separation, relation thresholds, global clustering and topic coverage, classification limits, persona structure and length handling, clean memory bodies and relation memories. Exercise public start/approve/retry/cancel/restart boundaries, including one failed window among valid windows, all-failed extraction, interrupted outputs, partial source coverage cleanup, manual edits, source-to-output receipts and the default profile selection that preserves other profiles and session overrides. Verify retrieval uses the request prompt when no extension is set.
 
 Acceptance with the owner's account:
 

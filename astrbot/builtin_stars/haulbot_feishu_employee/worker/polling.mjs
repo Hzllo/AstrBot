@@ -41,7 +41,7 @@ export function pollFailureDelayMs(
   ]
     .join(" ")
     .toLowerCase();
-  const rateLimited = /too many request|rate.?limit|http\s*429|\b429\b/.test(
+  const rateLimited = /too many request|rate.?limit|http\s*429|\b429\b|\b99991400\b/.test(
     detail,
   );
   const baseDelay = rateLimited

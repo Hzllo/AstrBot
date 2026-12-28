@@ -63,6 +63,9 @@ async def wake_main_agent(
     session = MessageSession.from_str(umo)
     platform = ctx.get_platform_inst(session.platform_id)
     if platform is None:
+        if cron_execution is not None:
+            cron_execution.run.status, cron_execution.run.reason = "failed", "target"
+            return
         raise ValueError(
             f"Platform adapter {session.platform_id!r} not found for wakeup UMO {umo!r}."
         )
@@ -86,15 +89,16 @@ async def wake_main_agent(
             if action_scope.owner != run.owner or action_scope.umo != umo:
                 raise ActionDenied("Scheduled turn does not match its owner.")
             action_scope = replace(action_scope, cron_run_id=run.id)
-        if event.get_platform_name() == "feishu_employee":
-            if (
-                not action_scope
-                or not action_scope.login
-                or not cron_execution.instruction
-            ):
-                raise ActionDenied("This schedule lacks an owner instruction.")
-            event.set_extra("employee_chat", umo)
-            event.set_extra("inbox_steps", [])
+        prepare = getattr(type(platform), "prepare_scheduled_wakeup", None)
+        if cron_execution.platform and (
+            not prepare or cron_execution.platform["name"] != event.get_platform_name()
+        ):
+            run.status, run.reason = "failed", "target"
+            return
+        if prepare:
+            await platform.prepare_scheduled_wakeup(event, action_scope, cron_execution)
+            if run.status != "running":
+                return
         event.set_extra("cron_execution", cron_execution)
         receipt = event.request_processing_receipt()
     if action_scope:

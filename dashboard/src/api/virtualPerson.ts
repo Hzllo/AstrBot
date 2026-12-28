@@ -102,6 +102,6 @@ export interface VirtualPersonApi {
   task(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   cancel(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   retry(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
-  useCollected(taskId: string, providerId: string, applyToEmployee: boolean, signal?: AbortSignal): Response<VirtualPersonTask>;
+  useCollected(taskId: string, providerId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   apply(taskId: string, body: VirtualPersonApply, signal?: AbortSignal): Response<VirtualPersonTask>;
 }

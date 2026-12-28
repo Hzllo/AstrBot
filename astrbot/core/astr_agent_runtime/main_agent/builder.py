@@ -135,6 +135,7 @@ async def build_main_agent(
     if prepared is None:
         return None
     req = prepared.request
+    inbound = event.get_extra("read_only_reply") is True
 
     # Seed caller capabilities before persona selection.
     if config.enable_message_delivery:
@@ -151,7 +152,8 @@ async def build_main_agent(
     )
 
     # Add session context before capability instructions.
-    await workspace.apply_workspace_instructions(event, req, plugin_context)
+    if not inbound:
+        await workspace.apply_workspace_instructions(event, req, plugin_context)
     await knowledge_base.apply_knowledge_base(event, req, plugin_context, config)
 
     # Session plugin filtering precedes builtins, which have their own settings.
@@ -169,7 +171,10 @@ async def build_main_agent(
         plugin_skills=plugin_skills,
         _runtime=runtime,
     )
-    await computer_use.apply_computer_use(req, plugin_context, config, agent_context)
+    if not inbound:
+        await computer_use.apply_computer_use(
+            req, plugin_context, config, agent_context
+        )
 
     runtime_tool_types = []
     if config.add_cron_tools:
@@ -187,7 +192,9 @@ async def build_main_agent(
         for tool_type in runtime_tool_types:
             req.func_tool.add_tool(tool_type())
 
-    if not await subagent.apply_subagents(req, plugin_context, event, runtime=runtime):
+    if not inbound and not await subagent.apply_subagents(
+        req, plugin_context, event, runtime=runtime
+    ):
         return None
 
     # Final instructions describe the assembled capabilities and output mode.
@@ -260,7 +267,12 @@ async def build_main_agent(
     from astrbot.core.astr_agent_runtime.execution import create_native_runner
 
     await admit_memory(event, req, plugin_context, writer)
-    await apply_memory(event, req, plugin_context)
+    if inbound and req.func_tool is not None:
+        req.func_tool = ToolSet(
+            tools=[t for t in req.func_tool.tools if event.allows_reply_tool(t)]
+        )
+    if not inbound or event.get_extra("reply_recall") is True:
+        await apply_memory(event, req, plugin_context)
     agent_runner = await create_native_runner(
         plugin_context,
         provider,

@@ -82,6 +82,16 @@ export function platformLabel(platform, employeeLabel = "Feishu employee") {
   return platform?.type === "feishu_employee" ? employeeLabel : platform?.id || "";
 }
 
+export function platformSummary(platform) {
+  const id = platform.id || platform.meta?.id || "unknown";
+  const type = platform.meta?.name || platform.type || "";
+  const display = platform.meta?.display_name || platform.display_name || type;
+  if (type === "feishu_employee") {
+    return { id, title: platformLabel({ ...platform, type }, display), subtitle: display };
+  }
+  return { id, title: display, subtitle: id };
+}
+
 export function createPlatformConfig(template, name = "") {
   const config = JSON.parse(JSON.stringify(template));
   if (config.type === "feishu_employee") {
