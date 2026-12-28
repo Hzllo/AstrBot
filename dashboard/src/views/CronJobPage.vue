@@ -261,7 +261,7 @@
                   :key="platform.id"
                   class="platform-list-item"
                 >
-                  <div class="platform-name">{{ platform.title }}</div>
+                  <div class="platform-name">{{ platform.titleKey ? platformTm(platform.titleKey) : platform.title }}</div>
                   <div class="platform-id">{{ platform.subtitle }}</div>
                 </div>
               </div>
@@ -282,7 +282,7 @@
           :color="snackbar.color"
           timeout="2600"
         >
-          {{ snackbar.message }}
+          {{ snackbarMessage }}
         </v-snackbar>
 
         <v-dialog v-model="createDialog" max-width="620" scrollable>
@@ -464,6 +464,7 @@ import { platformSummary } from "@/utils/platformTemplates.mjs";
 import { umoLabel } from "@/utils/umoLabel.mjs";
 
 const { tm, getRaw } = useModuleI18n("features/cron");
+const { tm: platformTm } = useModuleI18n("features/platform");
 const { locale } = useI18n();
 const theme = useTheme();
 
@@ -517,6 +518,12 @@ const newJob = ref({
 });
 
 const snackbar = ref({ show: false, message: "", color: "success" });
+const snackbarMessage = computed(() => {
+  const { message } = snackbar.value;
+  return /^CRON_[A-Z_]+$/.test(message)
+    ? getRaw(`errors.${message}`) || tm("messages.operationFailed")
+    : message;
+});
 
 const jobUmos = computed(() => [...new Set(jobs.value.map(getJobSession).filter(Boolean))]);
 

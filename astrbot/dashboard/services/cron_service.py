@@ -228,7 +228,7 @@ class CronService:
             if job.retired:
                 raise CronServiceError("A retired schedule cannot run.")
             if job.status == "needs_confirmation":
-                raise CronServiceError("请本人先确认任务指令。")
+                raise CronServiceError("CRON_CONFIRMATION_REQUIRED")
             task = asyncio.create_task(cron_mgr.run_job_now(job_id))
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
@@ -290,12 +290,19 @@ class CronService:
                 or target != binding.get("umo")
                 or target != job.payload.get("session")
             ):
-                raise CronServiceError("无法确认原任务的归属，请重新创建。")
-            if not payload.get("note"):
-                raise CronServiceError("请本人重新填写任务指令。")
+                raise CronServiceError("CRON_OWNER_UNVERIFIED")
+            if (
+                payload.get("enabled") is not True
+                or "run_once" not in payload
+                or not payload.get("note")
+                or not payload.get(
+                    "run_at" if payload["run_once"] else "cron_expression"
+                )
+            ):
+                raise CronServiceError("CRON_CONFIRMATION_REQUIRED")
             merged_payload["_owner_instruction"] = merged_payload["note"]
             merged_payload.pop("expected_delivery", None)
-            updates.update(enabled=True, status="scheduled", last_error=None)
+            updates.update(status="scheduled", last_error=None)
         elif merged_payload.get("origin") != "api":
             if target != (job.payload or {}).get("session") or (
                 binding and target != binding.get("umo")
@@ -331,9 +338,7 @@ class CronService:
         run_at_iso = self._normalize_run_at_iso(run_at_raw)
 
         if next_run_once:
-            if not run_at_iso or (
-                job.status == "needs_confirmation" and not payload.get("run_at")
-            ):
+            if not run_at_iso:
                 raise CronServiceError("run_at is required when run_once=true")
             next_cron_expression = None
             merged_payload["run_at"] = run_at_iso

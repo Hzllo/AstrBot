@@ -413,8 +413,6 @@ export class FeishuWorker {
     this.bindingVersion = randomUUID();
     this.state?.close();
     this.state = new TransportState(join(params.data_dir, "transport.sqlite"));
-    // On upgrade, take the last shared position before private polling can advance it.
-    this.initialCursor = this.state.get("cursor", 0);
     this.config = configuration;
     this.pollDelays.clear();
     this.configureRoutes({ routes });
@@ -961,7 +959,7 @@ export class FeishuWorker {
               "DELIVERY_UNCERTAIN",
               "Feishu did not confirm a sent message ID",
             );
-          this.state.sent(key, id);
+          this.state.finishSend(key, "confirmed", id);
           return {
             message_id: id,
             sent_at: new Date().toISOString(),
@@ -971,7 +969,7 @@ export class FeishuWorker {
       );
     } catch (error) {
       if (this.state.outbound(key)?.status === "pending")
-        this.state.uncertainSend(key);
+        this.state.finishSend(key, "uncertain");
       throw error;
     } finally {
       this.sending.delete(key);
@@ -1126,18 +1124,10 @@ export class FeishuWorker {
         try {
           const result = await this.scan(chat, generation, baseline);
           if (result.catching_up) catchingUp = true;
-          this.pollDelays.delete(chat);
           completed++;
         } catch (error) {
           if (!this.running || generation !== this.generation) return;
           failure = error;
-          const count = (this.pollDelays.get(chat)?.count || 0) + 1;
-          const delay = pollFailureDelayMs(error, count, { baseIntervalMs: this.config.poll_interval_ms });
-          this.pollDelays.set(chat, { count, until: Date.now() + delay });
-          if (count === 1 || count % 10 === 0)
-            this.notify("warning", { message: "Feishu " + (chat ? "group history" : "private search") +
-              " incomplete; cursor retained reason=" + (error.safe ? error.code : "READ_FAILED") +
-              " failures=" + count + " retry_ms=" + delay });
         }
       }
     };
@@ -1163,8 +1153,6 @@ export class FeishuWorker {
     if (!/^oc_[\w-]+$/.test(chat) || params.thread_id || !bot_id || this.routeActivations[chat]?.bot_id !== bot_id ||
         this.account.tenant_key !== tenant_key || this.account.open_id !== self_id)
       throw fail("CHAT_NOT_ALLOWED", "Group is not assigned to this employee bot");
-    if (this.pollDelays.get(chat)?.until > Date.now())
-      throw fail("RETRY_LATER", "Group history is backing off after an incomplete read");
     return this.scan(chat, generation, false, true);
   }
 
@@ -1176,11 +1164,13 @@ export class FeishuWorker {
           this.routeActivations[chat]?.bot_id === route.bot_id));
       if (!active()) throw fail("CHAT_NOT_ALLOWED", "Employee route changed");
       const now = Date.now();
+      if (this.pollDelays.get(chat)?.until > now)
+        throw fail("RETRY_LATER", "Message history is backing off after an incomplete read");
       const key = chat ? "group:" + chat : "private";
       const prior = this.state.get(key, {});
       const same = !chat || prior.activation === route.activated_at;
       const cursor = chat
-        ? (same ? prior.cursor || prior.since : Math.max(this.initialCursor, route.activated_at))
+        ? (same ? prior.cursor || prior.since : route.activated_at)
         : Math.max(prior.since || 0, this.state.get("cursor", prior.since || now));
       let since = same ? prior.since || 0 : route.activated_at;
       if (baseline && same && prior.since) baseline = false;
@@ -1210,11 +1200,25 @@ export class FeishuWorker {
         window.startMs = now - 900000;
         window.endMs = now;
       }
-      const rows = await this.fetchMessages(window.startMs, window.endMs, chat, generation);
-      if (!active()) throw fail("CHAT_NOT_ALLOWED", "Employee route changed during read");
       const counts = { duplicate: 0, unmentioned: 0, manual: 0, merged: 0 };
-      const queued = await this.ingest(rows, generation, baseline, since, counts);
+      let rows, queued;
+      try {
+        rows = await this.fetchMessages(window.startMs, window.endMs, chat, generation);
+        if (!active()) throw fail("CHAT_NOT_ALLOWED", "Employee route changed during read");
+        queued = await this.ingest(rows, generation, baseline, since, counts);
+      } catch (error) {
+        if (!active()) throw error;
+        const count = (this.pollDelays.get(chat)?.count || 0) + 1;
+        const delay = pollFailureDelayMs(error, count, { baseIntervalMs: this.config.poll_interval_ms });
+        this.pollDelays.set(chat, { count, until: Date.now() + delay });
+        if (count === 1 || count % 10 === 0)
+          this.notify("warning", { message: "Feishu " + (chat ? "group history" : "private search") +
+            " incomplete; cursor retained reason=" + (error.safe ? error.code : "READ_FAILED") +
+            " failures=" + count + " retry_ms=" + delay });
+        throw error;
+      }
       if (!active()) throw fail("CHAT_NOT_ALLOWED", "Employee route changed during intake");
+      this.pollDelays.delete(chat);
       if (chat)
         this.state.set(key, { cursor: window.endMs, since, activation: route.activated_at,
           checked: audit || baseline ? now : checked });
@@ -1228,6 +1232,14 @@ export class FeishuWorker {
       });
       return { queued, scanned: rows.length, catching_up: window.endMs < now };
     }).finally(() => this.drain());
+  }
+
+  async messageDetail(id, keepStatus = true, timeoutMs = 45000) {
+    const { data } = await this.cli([
+      "api", "GET", `/open-apis/im/v1/messages/${encodeURIComponent(id)}`,
+      "--params", '{"user_id_type":"open_id"}', "--as", "user", "--format", "json",
+    ], { user: true, keepStatus, timeoutMs });
+    return data?.items?.find(item => item.message_id === id);
   }
 
   async ingest(rows, generation, baseline, since, counts) {
@@ -1290,23 +1302,7 @@ export class FeishuWorker {
         );
         continue;
       }
-      const response = await this.cli(
-        [
-          "api",
-          "GET",
-          `/open-apis/im/v1/messages/${encodeURIComponent(row.message_id)}`,
-          "--params",
-          '{"user_id_type":"open_id"}',
-          "--as",
-          "user",
-          "--format",
-          "json",
-        ],
-        { user: true, keepStatus: chatType === "group" },
-      );
-      const detail = response.data?.items?.find(
-        (item) => item.message_id === row.message_id,
-      );
+      const detail = await this.messageDetail(row.message_id, chatType === "group");
       if (detail?.deleted && detail.chat_id === row.chat_id) {
         this.state.add({ ...source, message_id: row.message_id }, "completed");
         continue;
@@ -1418,30 +1414,10 @@ export class FeishuWorker {
       message.attachments = await this.downloadAttachments(message);
       if (message.parent_id) {
         try {
-          const response = await this.cli(
-            [
-              "api",
-              "GET",
-              `/open-apis/im/v1/messages/${encodeURIComponent(
-                message.parent_id,
-              )}`,
-              "--params",
-              '{"user_id_type":"open_id"}',
-              "--as",
-              "user",
-              "--format",
-              "json",
-            ],
-            { user: true, keepStatus: true },
-          );
-          const parent = response.data?.items?.find(
-            (item) =>
-              item.message_id === message.parent_id &&
-              item.chat_id === message.chat_id &&
-              (!item.thread_id || item.thread_id === message.thread_id) &&
-              !item.deleted,
-          );
-          if (!parent?.sender?.id || typeof parent.body?.content !== "string")
+          const parent = await this.messageDetail(message.parent_id);
+          if (!parent?.sender?.id || parent.deleted || parent.chat_id !== message.chat_id ||
+              (parent.thread_id && parent.thread_id !== message.thread_id) ||
+              typeof parent.body?.content !== "string")
             throw fail("QUOTE_UNAVAILABLE", "Quoted message is unavailable");
           message.reply = {
             message_id: parent.message_id,
@@ -1608,6 +1584,8 @@ export class FeishuWorker {
       this.state.mark(source.message_id, "cancelled");
       return {};
     }
+    if (source.review && source.review.revision !== params.revision)
+      throw fail("REPLY_CHANGED", "Review the latest changes before answering");
     if (params.action !== "send" || typeof params.text !== "string" || !params.text.trim() ||
         humanTakeoverStatus(this.state.get(`takeover:${source.chat_id}`)).active)
       throw fail("HUMAN_TAKEOVER", "Manual reply is active or the decision is invalid");
@@ -1616,7 +1594,8 @@ export class FeishuWorker {
       bot_id: source.bot_id, chat_id: source.chat_id, thread_id: source.thread_id,
       peer_id: source.peer_id, inbound_id: source.message_id, reply_to: source.message_id,
       text: params.text, kind: "text",
-      idempotency_key: createHash("sha256").update("review:" + source.message_id).digest("hex").slice(0, 50),
+      idempotency_key: createHash("sha256").update("review:" + source.message_id +
+        (source.review?.revision || "")).digest("hex").slice(0, 50),
     }, true);
   }
 
@@ -1769,7 +1748,7 @@ export class FeishuWorker {
         this.state.inboundStatus(payload.inbound_id),
       )
     ) {
-      this.state.cancelSend(key);
+      this.state.finishSend(key, "cancelled");
       throw fail(
         "DELIVERY_CANCELLED",
         "The original message is no longer active",
@@ -1777,7 +1756,7 @@ export class FeishuWorker {
     }
     if (!this.running) throw fail("NOT_RUNNING", "Employee instance stopped");
     if (!this.owns(payload)) {
-      this.state.cancelSend(key);
+      this.state.finishSend(key, "cancelled");
       throw fail(
         "DELIVERY_CANCELLED",
         "This employee bot no longer owns the delivery target",
@@ -1786,7 +1765,7 @@ export class FeishuWorker {
     if (
       humanTakeoverStatus(this.state.get(`takeover:${payload.chat_id}`)).active
     ) {
-      this.state.cancelSend(key);
+      this.state.finishSend(key, "cancelled");
       throw fail(
         "HUMAN_TAKEOVER",
         "The employee is replying manually; automated delivery was cancelled",
@@ -1806,30 +1785,55 @@ export class FeishuWorker {
       this.state.mark(source.message_id, "answered");
       throw fail("HUMAN_TAKEOVER", "The employee has responded");
     }
-    if (newer.some(m => m.mine || m.same_sender || m.parent === source.message_id))
+    const changes = newer.filter(m => m.mine || m.same_sender || m.parent === source.message_id);
+    if (changes.length) {
+      source.seen = items.slice(0, index).map(m => m.message_id);
+      source.review = {
+        revision: randomUUID(),
+        changes: changes.slice(0, 3).map(m => m.text.slice(0, 500)),
+      };
       throw fail("REPLY_CHANGED", "New messages require a fresh decision");
+    }
+  }
+
+  async deliveryReceipt(payload, id) {
+    const receipt = { message_id: id, identity: "user" };
+    if (payload.chat_type !== "group" || !payload.text.includes('<at user_id="all">'))
+      return receipt;
+    // A confirmed send is final even when the optional mention readback fails.
+    receipt.mention_all = false;
+    if (!this.running || !this.owns(payload) || !this.account?.open_id) return receipt;
+    try {
+      const message = await this.messageDetail(id, true, 5000);
+      receipt.mention_all = Boolean(message && !message.deleted &&
+        message.chat_id === payload.chat_id && message.sender?.id === this.account.open_id &&
+        message.mentions?.some(m => m.id === "all" || m.key === "@_all"));
+    } catch {
+      this.notify("warning", { message: "Feishu sent the message but the group mention could not be verified" });
+    }
+    return receipt;
   }
 
   async deliver(key) {
     const row = this.state.outbound(key);
+    const payload = JSON.parse(row.payload);
     if (row.status === "confirmed")
-      return { message_id: row.message_id, identity: "user" };
+      return this.deliveryReceipt(payload, row.message_id);
     if (row.status === "cancelled")
       throw fail("DELIVERY_CANCELLED", "Automated delivery was cancelled");
     if (row.status === "uncertain" || Date.now() - row.created >= 3500000) {
-      this.state.uncertainSend(key);
+      this.state.finishSend(key, "uncertain");
       throw fail(
         "DELIVERY_UNCERTAIN",
         "Delivery exceeded the safe idempotency window; manual review is required",
       );
     }
-    const payload = JSON.parse(row.payload);
     return this.sendQueue.run(
       `${payload.chat_id}:${payload.thread_id}`,
       async () => {
         const current = this.state.outbound(key);
         if (current.status === "confirmed")
-          return { message_id: current.message_id, identity: "user" };
+          return this.deliveryReceipt(payload, current.message_id);
         this.sending.add(key);
         try {
           this.assertDeliveryActive(key, payload);
@@ -1837,12 +1841,18 @@ export class FeishuWorker {
           this.assertDeliveryActive(key, payload);
           if (payload.inbound_id && payload.chat_type === "group") {
             const source = this.state.inbound(payload.inbound_id);
+            const revision = source.review?.revision;
             try {
               await this.checkReply(source);
             } catch (error) {
               if (error.code === "HUMAN_TAKEOVER") throw error;
-              if (payload.reviewed && this.state.inboundStatus(payload.inbound_id) === "awaiting_delivery")
-                this.state.mark(payload.inbound_id, "cancelled");
+              this.assertDeliveryActive(key, payload);
+              if (this.routeFor(source)?.reply_mode === "smart") {
+                if (source.review?.revision === revision)
+                  source.review = { revision: randomUUID(), changes: [] };
+                this.state.holdReply(key, source, payload.reviewed);
+                this.drain();
+              }
               throw fail("REPLY_CHANGED", "Could not confirm the current discussion");
             }
           }
@@ -1875,8 +1885,8 @@ export class FeishuWorker {
               "DELIVERY_UNCERTAIN",
               "Feishu did not confirm a sent message ID",
             );
-          this.state.sent(key, id);
-          const confirmation = { message_id: id, identity: "user" };
+          this.state.finishSend(key, "confirmed", id);
+          const confirmation = await this.deliveryReceipt(payload, id);
           this.notify("delivery", {
             ...confirmation,
             bot_id: payload.bot_id,
@@ -1889,10 +1899,9 @@ export class FeishuWorker {
           if (error.code === "RATE_LIMITED" && payload.inbound_id && !payload.reviewed && payload.kind === "text") {
             this.state.sendFailed(key);
           } else if (this.state.outbound(key).status === "sending") {
-            this.state.uncertainSend(key);
-            if (payload.inbound_id) this.state.mark(payload.inbound_id, "uncertain");
+            this.state.finishSend(key, "uncertain");
           } else if (this.state.outbound(key).status === "pending") {
-            this.state.cancelSend(key);
+            this.state.finishSend(key, "cancelled");
           }
           if (
             [
@@ -1919,6 +1928,8 @@ export class FeishuWorker {
   async retryDeliveries() {
     for (const row of this.state.dueSends()) {
       if (!this.running || this.sending.has(row.key)) continue;
+      const { inbound_id } = JSON.parse(row.payload);
+      if (inbound_id && this.state.inboundStatus(inbound_id) === "dispatched") continue;
       try {
         await this.deliver(row.key);
       } catch (error) {
@@ -2127,8 +2138,10 @@ export class FeishuWorker {
           throw fail("INVALID_REQUEST", "Invalid review IDs");
         return Object.fromEntries(params.ids.map((id) => {
           const source = this.state.inbound(id);
-          return [id, source && source.bot_id === params.bot_id && this.owns(source)
-            ? this.state.inboundStatus(id) : "cancelled"];
+          if (!source || source.bot_id !== params.bot_id || !this.owns(source))
+            return [id, "cancelled"];
+          const status = this.state.inboundStatus(id);
+          return [id, status === "pending_reply" && source.review ? source.review : status];
         }));
       }
       case "reply.context":

@@ -8,6 +8,7 @@ import pytest
 
 from astrbot.core.provider.entities import LLMResponse
 from astrbot.core.provider.sources import request_retry
+from astrbot.dashboard.schemas import VirtualPersonUseCollectedRequest
 from astrbot.dashboard.services import virtual_person_analysis as analysis_module
 from astrbot.dashboard.services import virtual_person_service as module
 from astrbot.dashboard.services.virtual_person_service import VirtualPersonService
@@ -42,7 +43,7 @@ def batch_of(kwargs):
     return "messages:batch-" + fresh_lines(kwargs)[0]["text"][0]
 
 
-async def approved_during_collection(host):
+async def approved_during_collection(host, apply_to_employee=True):
     """Reach the owner's state: use_collected approved before extraction began."""
     gate = asyncio.Event()
     read = host.employee.collect_initialization_page
@@ -58,7 +59,7 @@ async def approved_during_collection(host):
     task = await host.service.start("fixture")
     record = host.service._tasks[task["id"]]
     await wait_for(lambda: len(record["_materials"]) == len(items))
-    await host.service.use_collected(task["id"], "fixture", True)
+    await host.service.use_collected(task["id"], "fixture", apply_to_employee)
     gate.set()
     return task
 
@@ -163,8 +164,9 @@ async def test_a_batch_whose_every_item_is_dropped_fails_after_one_correction(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("apply_to_employee", [True, False])
 async def test_stopping_extraction_saves_completed_batches_then_retry_finishes(
-    host, monkeypatch
+    host, monkeypatch, apply_to_employee
 ):
     three_batches(host, monkeypatch)
     entered, release = asyncio.Event(), asyncio.Event()
@@ -180,7 +182,7 @@ async def test_stopping_extraction_saves_completed_batches_then_retry_finishes(
         return bounded_analysis_response(kwargs)
 
     host.model.text_chat = summarize
-    task = await approved_during_collection(host)
+    task = await approved_during_collection(host, apply_to_employee)
     record = host.service._tasks[task["id"]]
     await asyncio.wait_for(entered.wait(), 5)
     await wait_for(
@@ -188,11 +190,13 @@ async def test_stopping_extraction_saves_completed_batches_then_retry_finishes(
     )
     current = await host.service.task(task["id"])
     assert current["use_collected"] and current["can_use_collected"]
-    assert current["apply_to_employee"] is True
+    assert current["apply_to_employee"] is apply_to_employee
     completed = copy.deepcopy(record["_analysis"][1:])
     collection_calls = copy.deepcopy(host.employee.calls)
 
-    stopped = await host.service.use_collected(task["id"], "fixture", True)
+    request = VirtualPersonUseCollectedRequest(provider_id="fixture")
+    stopped = await host.service.use_collected(task["id"], **request.model_dump())
+    assert stopped["apply_to_employee"] is apply_to_employee
     assert not stopped["can_use_collected"]
     result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
     assert result["status"] == "partial", result
@@ -201,7 +205,8 @@ async def test_stopping_extraction_saves_completed_batches_then_retry_finishes(
     assert {"source": "task", "code": "ANALYSIS_STOPPED", "count": 1} in result[
         "issues"
     ]
-    assert result["draft"]["knowledge"] and result["review"]["apply_to_employee"]
+    assert result["draft"]["knowledge"]
+    assert result["review"]["apply_to_employee"] is apply_to_employee
     assert result["outputs"]["knowledge_base"]["status"] == "completed"
     assert result["progress"]["analysis"] == {"completed": 2, "total": 3, "failed": 1}
     assert calls.count("messages:batch-0") == 1
@@ -219,7 +224,7 @@ async def test_stopping_extraction_saves_completed_batches_then_retry_finishes(
     assert calls[len(before) :] == ["messages:batch-0"]
     assert record["_analysis"][1:] == completed
     assert host.employee.calls == collection_calls
-    assert finished["review"]["apply_to_employee"]
+    assert finished["review"]["apply_to_employee"] is apply_to_employee
 
 
 async def restart(host) -> VirtualPersonService:

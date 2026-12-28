@@ -294,6 +294,8 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
             payload = dict(job.payload) if isinstance(job.payload, dict) else {}
 
             updates: dict[str, Any] = {}
+            if owner_instruction:
+                updates["owner_instruction"] = owner_instruction
             if "name" in kwargs:
                 name = str(kwargs.get("name") or "").strip()
                 if not name:

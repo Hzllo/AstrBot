@@ -77,6 +77,12 @@ test("shared status and proactive platform labels change only for employee bots"
   assert.ok(cron.includes("飞书数字员工"));
   assert.ok(!cron.includes(employeeId));
   assert.ok(cron.indexOf("Feishu") < cron.indexOf("lark-bot"));
+  const unnamed = platformSummary({ ...employee, name: "" });
+  assert.equal(unnamed.titleKey, "identity.employeeDefaultName");
+  const localized = await render(cronTemplate, {
+    ...bindings, platformTm: () => "Feishu employee", proactivePlatforms: [unnamed],
+  });
+  assert.ok(localized.includes("Feishu employee") && !localized.includes(employeeId));
 });
 
 test("proactive platform loading retains ordinary adapter names when no display name is provided", async () => {

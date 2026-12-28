@@ -3,18 +3,32 @@
 import asyncio
 import json
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import date
 from time import monotonic
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
+from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.attention import ActionDenied, ActionScope, checked_text, fingerprint
 from astrbot.core.cron.execution import CronExecution
+from astrbot.core.operation_approval import guarded_operation, plugin_level, preview
 from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
 from astrbot.core.platform.astr_message_event import (
+    AstrMessageEvent,
     _FeishuTurn,
     is_user_chat,
 )
+from astrbot.core.resource_settings import resolve_tools, tool_ref
+from astrbot.core.star.agent_capabilities import filter_tools
 
 from .worker_client import WorkerError
+
+if TYPE_CHECKING:
+    from astrbot.core.star.context import Context
+
+    from .adapter import EmployeeMessageEvent
 
 RULE_SCOPE = "feishu_reply"
 # A message may contain an ordinary public link, never a signed download or inline media.
@@ -26,7 +40,7 @@ PRIVATE_CONTENT = re.compile(
 )
 
 
-def inbound_reply_tool(tool, *, allow_recall: bool = False) -> bool:
+def inbound_reply_tool(tool: FunctionTool, *, allow_recall: bool = False) -> bool:
     """External messages may retrieve evidence and ask the owner, never grant write access."""
     from astrbot.core.agent.mcp_client import MCPTool
     from astrbot.core.astr_agent_runtime.tools.knowledge_base_tools import (
@@ -62,7 +76,7 @@ def local_owner(event):
     return turn
 
 
-def chat_owner(event):
+def chat_owner(event: AstrMessageEvent) -> _FeishuTurn:
     """A bound schedule may read and send only in its original session, never manage rules."""
     if not isinstance(event, AgentWakeupEvent):
         return local_owner(event)
@@ -210,7 +224,7 @@ async def manage_rule(
 class ReplyContext:
     """Bounded reads from the verified inbound. The model never supplies a destination or cursor."""
 
-    def __init__(self, event) -> None:
+    def __init__(self, event: "EmployeeMessageEvent") -> None:
         self.event = event
         self.items: dict[str, dict] = {}
         self.remaining = 12000
@@ -324,7 +338,59 @@ class ReplyContext:
         }
 
 
-async def _match_rules(context, event, conditions: dict) -> dict:
+@asynccontextmanager
+async def guarded_history(
+    context: "Context",
+    event: AstrMessageEvent,
+    scope: ActionScope,
+    *,
+    summary: str,
+    key: str,
+) -> AsyncIterator[None]:
+    """Apply the session's read-tool permissions outside the normal tool loop."""
+    name = "feishu_read_messages"
+    manager = context.get_llm_tool_manager()
+    tool = manager.get_func(name)
+    if not tool or not inbound_reply_tool(tool):
+        raise ActionDenied("History tool unavailable.")
+
+    async def check_access() -> None:
+        _, persona, _ = await context.persona_manager.resolve_selected_persona(
+            umo=scope.umo, platform_name=event.get_platform_name()
+        )
+        available = filter_tools(event, ToolSet(tools=[tool]))
+        if (
+            manager.get_func(name) is not tool
+            or not resolve_tools(
+                persona.get("tools") if persona else None, available.tools
+            )
+            or await manager._check_tool_permission(
+                name,
+                SimpleNamespace(context=SimpleNamespace(event=event)),
+                tool_ref(tool).key,
+            )
+            is not None
+        ):
+            raise ActionDenied("History access is disabled for this session.")
+        scope.check()
+
+    await check_access()
+    async with guarded_operation(
+        context.attention,
+        scope,
+        name=name,
+        preview=summary,
+        target=scope.umo,
+        key=key,
+        safe=plugin_level(tool),
+    ):
+        await check_access()
+        yield
+
+
+async def _match_rules(
+    context: "Context", event: "EmployeeMessageEvent", conditions: dict[str, str]
+) -> dict:
     discussion = event.discussion
     initial = len(discussion.items)
     async with asyncio.timeout(45):
@@ -352,11 +418,23 @@ async def _match_rules(context, event, conditions: dict) -> dict:
                 if discussion.pages and len(discussion.items) == initial:
                     return {}
                 return result
-            await discussion.read(result["read"])
+            scope = await context.attention.bind(event)
+            if not scope or scope.login is not event.login:
+                raise ActionDenied("The employee account changed.")
+            async with guarded_history(
+                context,
+                event,
+                scope,
+                summary=preview(result["read"]),
+                key=fingerprint(event.incoming_event_id, "read", discussion.pages),
+            ):
+                await discussion.read(result["read"])
     return {}
 
 
-async def choose_reply(context, event, current):
+async def choose_reply(
+    context: "Context", event: "EmployeeMessageEvent", current: dict[str, dict]
+) -> tuple[str, str]:
     """Map unambiguous matches to stored actions. The model never chooses an action."""
     text = event.plain_question
     uncertain = ("ask", "没有明确适用的规则，请你决定。")

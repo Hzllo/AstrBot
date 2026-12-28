@@ -53,6 +53,11 @@ export class TransportState {
       .map((row) => JSON.parse(row.payload));
   }
   dispatch(source) {
+    if (source.review) {
+      // A rate-limited draft became stale. Only request a decision, never regenerate it.
+      this.mark(source.message_id, "dispatched");
+      return { ...source, attachments: [] };
+    }
     // Only verified transport rows from this activation, never local ChatUI turns.
     const rows = this.db.prepare(`SELECT payload FROM inbox
       WHERE json_extract(payload,'$.chat_id')=? AND json_extract(payload,'$.thread_id')=?
@@ -79,6 +84,20 @@ export class TransportState {
       .run(JSON.stringify(source), source.message_id);
     return { ...source, recent };
   }
+  holdReply(key, source, reviewed) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      this.db.prepare(`UPDATE inbox SET payload=?,
+        status=CASE WHEN status='dispatched' THEN status ELSE ? END
+        WHERE id=? AND status IN ('dispatched','awaiting_delivery')`)
+        .run(JSON.stringify(source), reviewed ? "pending_reply" : "pending", source.message_id);
+      this.finishSend(key, "cancelled");
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
   answeredByOwner(message) {
     return Boolean(this.db.prepare(`SELECT 1 FROM inbox
       WHERE json_extract(payload,'$.parent_id')=? AND json_extract(payload,'$.chat_id')=?
@@ -96,6 +115,14 @@ export class TransportState {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.set("route_activations", activations);
+      // Pin each existing group's starting point before private polling advances the shared cursor.
+      if (this.get("initialized")) {
+        const shared = this.get("cursor", 0);
+        for (const [id, { activated_at: activation }] of Object.entries(activations)) {
+          if (id.startsWith("oc_") && this.get("group:" + id)?.activation !== activation)
+            this.set("group:" + id, { activation, since: activation, cursor: Math.max(activation, shared) });
+        }
+      }
       for (const row of this.db
         .prepare(
           "SELECT id,payload FROM inbox WHERE status IN ('pending','dispatched','awaiting_delivery','pending_reply')",
@@ -106,7 +133,7 @@ export class TransportState {
       for (const row of this.db
         .prepare("SELECT key,payload FROM outbound WHERE status='pending'")
         .all()) {
-        if (!isActive(JSON.parse(row.payload))) this.cancelSend(row.key);
+        if (!isActive(JSON.parse(row.payload))) this.finishSend(row.key, "cancelled");
       }
       this.db.exec("COMMIT");
     } catch (error) {
@@ -186,26 +213,27 @@ export class TransportState {
   sending(key) {
     return this.db.prepare("UPDATE outbound SET status='sending' WHERE key=? AND status='pending'").run(key).changes === 1;
   }
-  sent(key, id) {
-    this.db
-      .prepare(
-        "UPDATE outbound SET status='confirmed',message_id=? WHERE key=?",
-      )
-      .run(id, key);
-    const inboundId = JSON.parse(this.outbound(key).payload).inbound_id;
-    if (
-      inboundId &&
-      !this.db
-        .prepare(
-          "SELECT 1 FROM outbound WHERE json_extract(payload,'$.inbound_id')=? AND status IN ('pending','sending')",
-        )
-        .get(inboundId)
-    )
-      this.db
-        .prepare(
-          "UPDATE inbox SET status='completed' WHERE id=? AND status='awaiting_delivery'",
-        )
-        .run(inboundId);
+  finishSend(key, status, id = "") {
+    // A route change or a reply correction may already own the outer transaction.
+    this.db.exec("SAVEPOINT delivery");
+    try {
+      const row = this.db.prepare(`UPDATE outbound SET status=?,message_id=?
+        WHERE key=? AND status IN ('pending','sending')
+        RETURNING json_extract(payload,'$.inbound_id') AS inbound`).get(status, id, key);
+      if (row?.inbound) {
+        const outcome = status === "confirmed" ? "completed" : status;
+        this.db.prepare(`UPDATE inbox SET status=? WHERE id=?
+          AND (status='awaiting_delivery' OR (status='dispatched' AND ?='uncertain'))
+          AND (?<>'completed' OR NOT EXISTS (
+            SELECT 1 FROM outbound WHERE json_extract(payload,'$.inbound_id')=inbox.id
+              AND status IN ('pending','sending')))`)
+          .run(outcome, row.inbound, outcome, outcome);
+      }
+      this.db.exec("RELEASE delivery");
+    } catch (error) {
+      this.db.exec("ROLLBACK TO delivery; RELEASE delivery");
+      throw error;
+    }
   }
   hasPendingDelivery(chatId, threadId) {
     return Boolean(
@@ -224,16 +252,6 @@ export class TransportState {
         Date.now() + Math.min(60000, 1000 * 2 ** Math.min(row.attempts, 6)),
         key,
       );
-  }
-  uncertainSend(key) {
-    this.db
-      .prepare("UPDATE outbound SET status='uncertain' WHERE key=?")
-      .run(key);
-  }
-  cancelSend(key) {
-    this.db
-      .prepare("UPDATE outbound SET status='cancelled' WHERE key=?")
-      .run(key);
   }
   isConfirmedOutbound(messageId) {
     return Boolean(

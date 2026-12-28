@@ -94,7 +94,11 @@ test("employee tools use the official command with partial scopes and keep ident
   assert.ok(status.missing_scopes.includes("contact:user:search"));
   s.execute = () => ({ stdout: JSON.stringify({ ok: true, identity: "user",
     data: { chats: [], users: [], messages: [], message_id: "om_fixture" } }) });
-  Object.assign(s.worker.state, { outbound() {}, queueSend() {}, sent() {} });
+  const deliveries = [];
+  Object.assign(s.worker.state, {
+    outbound() {}, queueSend() {},
+    finishSend(...args) { deliveries.push(args); },
+  });
   const calls = [
     ["targets.search", { kind: "group", query: "Team" }],
     ["targets.search", { kind: "user", query: "Alex" }],
@@ -104,6 +108,7 @@ test("employee tools use the official command with partial scopes and keep ident
   for (const [method, params] of calls) await s.worker.dispatch(method, params);
   assert.deepEqual(s.executions().map(({ argv }) => argv[2]),
     ["+chat-search", "+search-user", "+chat-messages-list", "+messages-send"]);
+  assert.deepEqual(deliveries, [["fixture", "confirmed", "om_fixture"]]);
   await assert.rejects(s.worker.checkAccount(), { code: "MISSING_SCOPE" });
   s.execute = () => ({ stdout: JSON.stringify({ ok: false, error: { message: "permission denied" } }) });
   await assert.rejects(s.worker.dispatch("tool.messages", { chat_id: "oc_fixture" }), { code: "RESOURCE_DENIED" });

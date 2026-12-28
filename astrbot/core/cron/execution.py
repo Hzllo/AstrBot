@@ -1,9 +1,27 @@
 """Collect observable results from one scheduled agent turn."""
 
 from dataclasses import dataclass, field
+from typing import NotRequired, TypedDict
 
 from astrbot.core.agent.events import ToolFinished, ToolRejected, TurnStatus
 from astrbot.core.db.po import CronRun
+
+
+class TaskSchedule(TypedDict):
+    """Timing and optional owner-requested changes passed to the session adapter."""
+
+    value: str | None
+    timezone: str | None
+    from_form: bool
+    previous: NotRequired[dict[str, str | None]]
+    change_request: NotRequired[str]
+
+
+class ScheduledPlatform(TypedDict):
+    """The adapter owns its private data and must match the saved platform name."""
+
+    name: str
+    data: dict[str, object]
 
 
 @dataclass
@@ -13,7 +31,7 @@ class CronExecution:
     expected_delivery: str = ""
     tool_completed: bool = False
     failed_tools: set[str] = field(default_factory=set)
-    platform: dict | None = field(default=None, repr=False)
+    platform: ScheduledPlatform | None = field(default=None, repr=False)
     send_tools: set[str] = field(default_factory=lambda: {"send_message_to_user"})
     require_message_id: bool = False
 

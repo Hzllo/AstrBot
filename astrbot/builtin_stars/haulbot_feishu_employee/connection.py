@@ -8,6 +8,7 @@ import re
 import time
 from datetime import datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import unquote, urlsplit
 
 from astrbot.api import logger
@@ -20,6 +21,10 @@ from astrbot.core.platform.sources.lark.app_registration import (
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 
 from .worker_client import WorkerClient, WorkerError
+
+if TYPE_CHECKING:
+    from astrbot.core.pipeline.waking_check.stage import _ExternalAdminTurn
+    from astrbot.core.platform.astr_message_event import AstrMessageEvent, _FeishuTurn
 
 REPLY_MODES = ("smart", "off", "auto")
 
@@ -677,7 +682,12 @@ class EmployeeConnection:
         await self.ensure_started()
         return await self.worker.request(f"tool.{method}", params)
 
-    async def cli_identity(self, turn, *, scheduled_event=None) -> dict:
+    async def cli_identity(
+        self,
+        turn: "_FeishuTurn | _ExternalAdminTurn",
+        *,
+        scheduled_event: "AstrMessageEvent | None" = None,
+    ) -> dict[str, str]:
         """Check the owner session and freeze this turn's actual employee binding."""
         if self._closed or not turn.current():
             raise WorkerError("Owner session expired.", code="AUTH_REQUIRED")

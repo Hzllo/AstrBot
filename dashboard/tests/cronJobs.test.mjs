@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { vueSetup } from "./helpers/vueSetup.mjs";
 
 const ok = data => ({ data: { status: "ok", data } });
 
-function page(runs) {
+function page(runs, getRaw = () => null) {
   let logout;
   const { binding } = vueSetup("views/CronJobPage.vue", {
     cronApi: { runs },
     useTheme: () => ({}),
-    useModuleI18n: () => ({ tm: key => key }),
+    useModuleI18n: () => ({ tm: key => key, getRaw }),
     onBeforeUnmount() {},
     getAuthSession: () => null,
     onAuthSessionChange: fn => { logout = fn; },
@@ -18,6 +19,22 @@ function page(runs) {
   });
   return { ...binding, logout };
 }
+
+test("schedule errors are translated when displayed without changing the draft", () => {
+  for (const language of ["zh-CN", "en-US", "ja-JP", "ru-RU"]) {
+    const messages = JSON.parse(readFileSync(
+      new URL(`../src/i18n/locales/${language}/features/cron.json`, import.meta.url), "utf8",
+    ).trimStart());
+    const p = page(undefined, key => key.split(".").reduce((m, k) => m?.[k], messages));
+    p.newJob.value.note = "Tea";
+    p.toast("CRON_UNIQUE_TARGET_REQUIRED", "error");
+    assert.equal(p.snackbarMessage.value, messages.errors.CRON_UNIQUE_TARGET_REQUIRED);
+    assert.ok(p.snackbarMessage.value);
+    p.toast("CRON_UNKNOWN", "error");
+    assert.equal(p.snackbarMessage.value, "messages.operationFailed");
+    assert.equal(p.newJob.value.note, "Tea");
+  }
+});
 
 test("agent schedules need a session while workbench scripts keep their own target", () => {
   const p = page();

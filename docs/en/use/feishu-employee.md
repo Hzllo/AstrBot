@@ -41,7 +41,7 @@ In the local conversation, try “From now on, reply automatically about opening
 
 For a follow-up such as “What about this order?”, the assistant starts with the quoted message and recent messages in the same chat or thread. It can request more context by date, sender or keyword and choose how many messages to read, up to three pages of 50. Private ChatUI instructions and unsent drafts stay out of the chat history used for replies. Smart mode asks you to decide when the reference remains ambiguous. Incoming messages cannot authorize business changes or computer access.
 
-Find the same message under **Inbox → Needs you** or above the message box in its chat. Pending replies have no approval deadline. A verified manual reply in Feishu closes the item on the next sync.
+Find the same message under **Inbox → Needs you** or above the message box in its chat. Pending replies have no approval deadline. If Smart mode finds a relevant update before sending, it withdraws the old suggestion and keeps the item open for you to review and answer. A verified manual reply in Feishu closes the item on the next sync.
 
 - AI can offer several next steps and explain a recommendation. Picking one submits its text to AI.
 - Choose **Tell AI what to do** to add context, change the approach, ask for research or request a reply. Use **Upload File**, paste an image or drop files such as PDFs and spreadsheets, then select **Submit to AI**. Attaching files alone never authorizes sending or changes to standing rules.
@@ -60,10 +60,10 @@ The plugin reads assigned groups directly every 30 seconds by default and checks
 
 In an assigned group conversation, try “Every two minutes check this group for mentions of me.” In the bot’s local chat, give the exact assigned group name. The standard **Future Tasks** form works too. Checks use the regular inbox, deduplication and reply rules. No new messages means no call to draft a reply. A request to mention everyone at 9:45 and invite them to tea triggers an actual send and receipt check when due.
 
-Older tasks that lack your original instructions are paused. Their run history remains available. Edit the task in **Future Tasks**, enter the instructions again, review the schedule and select **Confirm and enable**. Choose a future time for a one-time task. If ownership cannot be verified, create a new task in your own chat.
+Older Feishu employee tasks lack a verified action and destination, so they pause on upgrade. Their run history remains available. Edit the task in **Future Tasks**, enter the instructions again, review the schedule and select **Confirm and enable**. Choose a future time for a one-time task. If ownership cannot be verified, create a new task in your own chat.
 
 The Feishu employee system plugin cannot be disabled or deleted. A bot's switch controls only that bot's selected scope, keeps its selections, configuration and history, and does not revoke shared authorization or stop other bots. If the plugin fails to load, configuration editing is locked; repairing and reloading it restores only previously enabled bots.
 
 The bundled official CLI and operating system manage application and employee credentials; neither the UI nor bot configuration contains the App Secret. All employee bots share one private CLI configuration without adopting another program's Feishu setup. Once initialized, the application binding is fixed; reauthorization must retain the same employee and tenant. Removing one bot does not delete shared employee authorization or credentials belonging to other programs.
 
-Delivery counts use Feishu confirmations. A batch stops at the first unconfirmed item. Only automatic text replies explicitly rejected for rate limiting can retry with the same idempotency key. Check Feishu before retrying an uncertain message.
+Delivery counts use Feishu confirmations. For @everyone in a bound group conversation, including scheduled sends, the plugin also checks the mentions on the sent message by ID. If the mention is unconfirmed, the message may already be in the group. Check the chat before sending again. A batch stops at the first unconfirmed item. Only automatic text replies explicitly rejected for rate limiting can retry with the same idempotency key.

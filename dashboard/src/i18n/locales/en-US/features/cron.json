@@ -154,6 +154,7 @@
     "enabled": "Enabled"
   },
   "messages": {
+    "operationFailed": "The task could not be processed. Check its instructions and schedule.",
     "loadFailed": "Failed to load tasks",
     "updateSuccess": "Updated successfully",
     "updateFailed": "Failed to update",
@@ -172,6 +173,16 @@
     "createFailed": "Failed to create",
     "runStarted": "Run requested. Check Run history for the result.",
     "runFailed": "Failed to run"
+  },
+  "errors": {
+    "CRON_OWNER_INSTRUCTION_REQUIRED": "Sign in and specify the time, destination and action.",
+    "CRON_CONFIRMATION_REQUIRED": "Re-enter the instructions, check the schedule and select Confirm and enable.",
+    "CRON_FUTURE_TIME_REQUIRED": "Choose a future time for this one-time task.",
+    "CRON_OWNER_UNVERIFIED": "The original owner could not be verified. Create a new task in your own conversation.",
+    "CRON_TARGET_UNAVAILABLE": "Check the account and bot connection. Platform access or the conversation could not be verified.",
+    "CRON_UNIQUE_TARGET_REQUIRED": "Specify one assigned group by its exact name or ID in the instructions.",
+    "CRON_FIXED_TARGET": "Rescheduling a bound task cannot change its action or destination.",
+    "CRON_GROUP_REQUIRED": "Schedule group checks from the main group chat or your chat with the bot."
   },
   "history": {
     "pending": "Scheduled",

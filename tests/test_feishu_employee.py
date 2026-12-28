@@ -71,6 +71,7 @@ def adapter(tmp_path, monkeypatch):
 def reply_context(database, adapter):
     import time
 
+    from astrbot.core.agent.tool import FunctionTool
     from astrbot.core.attention import Attention
     from astrbot.core.platform.astr_message_event import _FeishuTurn
 
@@ -81,10 +82,22 @@ def reply_context(database, adapter):
     from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
 
     webchat = WebChatAdapter({"id": "webchat"}, {}, adapter._event_queue)
+    reader = FunctionTool(
+        "feishu_read_messages", "", {},
+        handler=Main.feishu_read_messages, handler_module_path=Main.__module__,
+    )
+    tools = SimpleNamespace(
+        get_func=lambda name: reader if name == reader.name else None,
+        _check_tool_permission=AsyncMock(return_value=None),
+    )
     adapter.connection.cli_identity = AsyncMock(return_value=adapter.employee_status["account"])
     return SimpleNamespace(
         get_db=lambda: database,
         attention=attention,
+        get_llm_tool_manager=lambda: tools,
+        persona_manager=SimpleNamespace(
+            resolve_selected_persona=AsyncMock(return_value=("default", None, False)),
+        ),
         get_platform_inst={"employee": adapter, "webchat": webchat}.get,
         conversations=SimpleNamespace(
             get_curr_conversation_id=AsyncMock(return_value=None),
@@ -1865,6 +1878,66 @@ async def test_smart_reply_is_one_ordinary_owner_decision_even_after_restart(
 
 
 @pytest.mark.asyncio
+async def test_review_after_a_group_correction_drops_the_draft_and_accepts_owner_answer(
+    adapter, reply_context, employee_inbox
+):
+    from astrbot.core.db.attention import ItemConflict
+    from astrbot.dashboard.schemas import InboxDecisionRequest
+
+    event = adapter.create_inbound_event(inbound(parent_id=""))
+    assert await event.prepare_reply(reply_context)
+    event.set_extra("final_reply", "旧地址")
+    assert await event.finish_reply() == "pending_reply"
+    (original,) = await employee_inbox.inbox()
+    adapter.worker.request.side_effect = WorkerError("changed", code="REPLY_CHANGED")
+    with pytest.raises(ItemConflict):
+        await employee_inbox.decide(
+            original["id"], InboxDecisionRequest(action="send", version=1)
+        )
+    adapter.worker.request.side_effect = None
+    adapter.worker.request.return_value = {
+        "incoming": {"revision": "r1", "changes": ["地点改到南门", "password=private"]}
+    }
+    (question,) = await employee_inbox.inbox()
+    assert question["status"] == "needs_you" and not question["draft"]
+    assert "地点改到南门" in question["content"] and "private" not in str(question)
+    assert (await employee_inbox.inbox())[0]["version"] == question["version"]
+    await employee_inbox.decide(
+        question["id"],
+        InboxDecisionRequest(action="answer", version=question["version"], answer="请回复南门见"),
+    )
+    turn = await asyncio.wait_for(adapter._event_queue.get(), 2)
+    plugin = Main(reply_context)
+    plugin.connection = adapter.connection
+    reply_context.llm_generate.return_value = model_result(send=True, identifiers=0)
+    adapter.worker.request.return_value = {"message_id": "sent", "identity": "user"}
+    assert not (await plugin.feishu_send_message(turn, "南门见")).startswith("error:")
+    method, params = adapter.worker.request.await_args.args
+    assert method == "reply.decide" and params["revision"] == "r1"
+    assert params["text"] == "南门见"
+    turn.resolve_processing_receipt()
+    await asyncio.gather(*adapter._inbound_tasks)
+    (done,) = await employee_inbox.inbox()
+    assert done["status"] == "done" and done["answer"] == "南门见"
+
+
+@pytest.mark.asyncio
+async def test_limited_reply_returns_only_for_review_without_replaying_the_agent(
+    adapter, reply_context, employee_inbox
+):
+    review = {"revision": "r1", "changes": ["地点更正"]}
+    event = adapter.create_inbound_event(inbound(parent_id="", review=review))
+    assert not await event.prepare_reply(reply_context)
+    assert await event.finish_reply() == "pending_reply"
+    reply_context.conversations.append_message.assert_not_awaited()
+    reply_context.llm_generate.assert_not_awaited()
+    adapter.worker.request.assert_not_awaited()
+    adapter.worker.request.return_value = {"incoming": review}
+    (question,) = await employee_inbox.inbox()
+    assert "地点更正" in question["content"] and not question["draft"]
+
+
+@pytest.mark.asyncio
 async def test_review_during_worker_handoff_keeps_the_question_open(
     adapter, reply_context, employee_inbox
 ):
@@ -2006,6 +2079,77 @@ async def test_reply_rule_tools_require_an_explicit_owner_request_and_one_target
     incoming.set_extra("final_reply", "hi")
     assert await incoming.finish_reply() == "pending_reply"
     adapter.worker.request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("access", ["disabled", "persona", "admin", "approve", "deny", "revoked"])
+async def test_smart_reply_extra_read_requires_session_and_tool_permission(
+    adapter, reply_context, access
+):
+    from astrbot.builtin_stars.haulbot_feishu_employee.reply_policy import choose_reply
+    from astrbot.core.attention import ActionScope
+    from tests.fixtures.helpers import pending_approval
+
+    context = reply_context
+    event = adapter.create_inbound_event(inbound(parent_id=""))
+    event.login = context.attention.login
+    tool = context.get_llm_tool_manager().get_func("feishu_read_messages")
+    if access == "disabled":
+        tool.active = False
+    elif access == "persona":
+        context.persona_manager.resolve_selected_persona.return_value = ("p", {"tools": []}, False)
+    elif access == "admin":
+        context.get_llm_tool_manager()._check_tool_permission.return_value = "denied"
+    else:
+        scope = ActionScope("owner", event.unified_msg_origin, "", event.login)
+        await context.attention.set_mode(scope, "ask", 0)
+    context.llm_generate.side_effect = [
+        model_result(read={"limit": 12}),
+        model_result(matches={"rule": "hello"}, uncertain=False),
+    ]
+    adapter.worker.request.return_value = {"items": [{"message_id": "earlier", "text": "hello"}]}
+    task = asyncio.create_task(choose_reply(
+        context, event, {"rule": {"condition": "hello", "action": "auto"}}
+    ))
+    if access in ("approve", "deny", "revoked"):
+        approval = await pending_approval(context.attention)
+        assert approval.umo == event.unified_msg_origin
+        adapter.worker.request.assert_not_awaited()
+        if access == "revoked":
+            tool.active = False
+        await context.attention.decide("owner", approval.id, 1, access != "deny")
+    decision, _ = await asyncio.wait_for(task, 2)
+    assert decision == ("auto" if access == "approve" else "ask")
+    assert adapter.worker.request.await_count == int(access == "approve")
+    assert not context.attention.pending
+
+
+@pytest.mark.asyncio
+async def test_drafting_filters_share_the_inbound_read_budget(adapter, reply_context):
+    event = adapter.create_inbound_event(inbound(parent_id="", thread_id=""))
+    assert await event.prepare_reply(reply_context)
+    plugin = Main(reply_context)
+    adapter.worker.request.return_value = {
+        "items": [
+            {"message_id": "other", "text": "订单", "same_sender": False},
+            {"message_id": "noise", "text": "无关", "same_sender": True},
+            {"message_id": "match", "text": "订单进度", "same_sender": True},
+        ],
+        "has_more": True, "page_token": "opaque",
+    }
+    result = json.loads(await plugin.feishu_read_messages(
+        event, day="2026-12-27", sender="same", keyword="订单", limit=14
+    ))
+    assert [row["id"] for row in result["items"]] == ["match"]
+    assert result["page_token"] == "next" and event.discussion.pages == 1
+    assert adapter.worker.request.await_args.args[1]["day"] == "2026-12-27"
+    assert "opaque" not in str(result)
+    invalid = await plugin.feishu_read_messages(event, page_token="next", keyword="变更")
+    assert invalid.startswith("error:")
+    adapter.worker.request.assert_awaited_once()
+    await plugin.feishu_read_messages(event, page_token="next")
+    args = adapter.worker.request.await_args.args[1]
+    assert args["page_token"] == "opaque" and args["day"] == "2026-12-27"
 
 
 @pytest.mark.asyncio
@@ -2253,6 +2397,7 @@ async def test_employee_chat_only_sends_requested_waybills_once_with_real_mentio
     adapter.worker.request.assert_not_awaited()
     adapter.connection.cli_identity.return_value = adapter.employee_status["account"]
     event = employee_chat(adapter, reply_context, prompt)
+    adapter.worker.request.return_value["mention_all"] = True
     responses = await asyncio.gather(
         *(plugin.feishu_send_message(event, text, mention_all=True) for _ in range(2))
     )
@@ -2746,9 +2891,10 @@ async def test_owner_can_teach_a_rule_without_sending_a_reply(
 
 @pytest.mark.asyncio
 async def test_scheduled_group_check_uses_the_bound_inbox(
-    database, adapter, reply_context
+    database, adapter, reply_context, monkeypatch
 ):
     from astrbot.core.astr_agent_runtime.tools.cron_tools import FutureTaskTool
+    from astrbot.core.attention import ActionDenied
     from astrbot.core.cron.manager import CronJobManager
     from astrbot.dashboard.services.cron_service import CronService, CronServiceError
 
@@ -2781,7 +2927,10 @@ async def test_scheduled_group_check_uses_the_bound_inbox(
             '{"kind":"mentions","group":"not-assigned"}',
         ):
             ctx.llm_generate.return_value = SimpleNamespace(completion_text=invalid)
-            assert (await tool.call(context, **request)).startswith("error:")
+            rejection = await tool.call(context, **request)
+            assert rejection.startswith("error:")
+            if invalid != "{}":
+                assert "CRON_UNIQUE_TARGET_REQUIRED" in rejection
         assert not await manager.list_jobs()
         ctx.llm_generate.return_value = SimpleNamespace(
             completion_text='{"kind":"mentions","group":"Group"}'
@@ -2825,6 +2974,13 @@ async def test_scheduled_group_check_uses_the_bound_inbox(
             )
             assert latest["session"] == group and not latest["message_id"]
         adapter.worker.request.reset_mock()
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                ctx.attention, "authorize", AsyncMock(side_effect=ActionDenied("denied"))
+            )
+            await manager.run_job_now(job.job_id)
+            assert (await service.list_runs(owner="owner"))[0]["reason"] == "permission"
+            adapter.worker.request.assert_not_awaited()
         adapter.route["group_chat_ids"] = []
         await manager.run_job_now(job.job_id)
         assert (await service.list_runs(owner="owner"))[0]["reason"] == "target"
@@ -3007,6 +3163,20 @@ async def test_unbound_employee_cron_requires_explicit_reconfirmation(
     )
     await manager.history.begin(previous, consume=None)
     await manager.history.finish(previous)
+    old_bound = []
+    for session in (target, target.replace("oc_chat", "oc_removed")):
+        old_bound.append(await database.create_cron_job(
+            name="旧群巡查",
+            job_type="active_agent",
+            cron_expression="*/2 * * * *",
+            payload={
+                "session": session,
+                "origin": "tool",
+                "_action_scope": {**saved, "umo": session},
+                "_owner_instruction": "每两分钟巡查当前群",
+                "note": "查看群消息",
+            },
+        ))
     normal = await database.create_cron_job(
         name="普通任务",
         job_type="active_agent",
@@ -3027,6 +3197,9 @@ async def test_unbound_employee_cron_requires_explicit_reconfirmation(
         paused = await database.get_cron_job(job.job_id)
         assert paused.status == "needs_confirmation" and not paused.enabled
         assert not paused.next_run_time and not manager.scheduler.get_job(job.job_id)
+        for legacy in old_bound:
+            assert (await database.get_cron_job(legacy.job_id)).status == "needs_confirmation"
+            assert not manager.scheduler.get_job(legacy.job_id)
         assert manager.scheduler.get_job(normal.job_id)
         with pytest.raises(CronServiceError):
             await service.run_job_now(job.job_id, owner="owner")
@@ -3034,8 +3207,15 @@ async def test_unbound_employee_cron_requires_explicit_reconfirmation(
             await manager.update_job(job.job_id, enabled=True)
         await manager.run_job_now(job.job_id)
         adapter.worker.request.assert_not_awaited()
-        change = {"session": source, "note": "每两分钟检查 Group 群里 @我的消息"}
+        change = {
+            "session": source, "note": "每两分钟检查 Group 群里 @我的消息",
+            "enabled": True, "run_once": False, "cron_expression": "*/2 * * * *",
+        }
         for update in (
+            {"note": change["note"]},
+            {**change, "enabled": False},
+            {k: v for k, v in change.items() if k != "cron_expression"},
+            {k: v for k, v in change.items() if k != "enabled"},
             {"enabled": True},
             {"session": source},
             {**change, "note": "未明确群名"},
@@ -3061,6 +3241,10 @@ async def test_unbound_employee_cron_requires_explicit_reconfirmation(
         assert confirmed.payload["_source_scope"] == saved
         assert confirmed.payload["_action_scope"]["limit"] == "auto"
         assert confirmed.payload["_action_scope"]["umo"] == target
+        await plugin._pause_unverified_schedules(
+            [{"type": "feishu_employee", "id": "employee"}]
+        )
+        assert (await database.get_cron_job(job.job_id)).enabled
         adapter.worker.request.return_value = {"queued": 0}
         await manager.run_job_now(job.job_id)
         history = await service.list_runs(owner="owner")
@@ -3082,6 +3266,7 @@ async def test_unbound_employee_cron_requires_explicit_reconfirmation(
         "wrong_chat",
         "wrong_login",
         "missing_mention",
+        "unverified_mention",
         "refused",
     ],
 )
@@ -3126,13 +3311,31 @@ async def test_scheduled_employee_delivery_tracks_only_bound_receipts(
         (job,) = await manager.list_jobs()
         assert job.job_id in receipt and job.payload["_owner_instruction"] == prompt
         assert "_owner_instruction" not in service.serialize_job(job)["payload"]
-        ctx.llm_generate.return_value = SimpleNamespace(
-            completion_text='{"send":true,"identifiers":0}'
-        )
         if scenario == "success":
             original.message_obj.message_str = original.message_str = (
                 "只把时间改到九点五十分"
             )
+            scheduled = manager.scheduler.get_job(job.job_id)
+            ctx.llm_generate.return_value = model_result()
+            for change in (
+                {"run_once": False, "cron_expression": "* * * * *"},
+                {"run_at": "2099-12-28T10:50:00+08:00"},
+            ):
+                rejected = await FutureTaskTool().call(
+                    context, action="edit", job_id=job.job_id, **change
+                )
+                assert rejected.startswith("error:")
+                sent = json.loads(ctx.llm_generate.await_args.kwargs["prompt"])
+                assert sent["owner"] == prompt
+                assert sent["schedule"]["change_request"] == original.message_str
+                assert sent["schedule"]["previous"]["value"] == job.payload["run_at"]
+                assert sent["schedule"]["value"] == next(
+                    change[k] for k in ("cron_expression", "run_at") if k in change
+                )
+                assert manager.scheduler.get_job(job.job_id) is scheduled
+                stored = await database.get_cron_job(job.job_id)
+                assert stored.run_once and stored.payload == job.payload
+            ctx.llm_generate.return_value = model_result(kind="task")
             updated = await FutureTaskTool().call(
                 context,
                 action="edit",
@@ -3142,6 +3345,7 @@ async def test_scheduled_employee_delivery_tracks_only_bound_receipts(
             )
             assert updated.startswith("Updated future task")
             (edited,) = await manager.list_jobs()
+            assert edited.payload["run_at"] == "2099-12-28T09:50:00+08:00"
             assert edited.payload["_owner_instruction"] == prompt
             assert edited.payload["expected_delivery"] == "mention_all"
             original.set_extra("_api_key_allow_admin_role", False)
@@ -3149,6 +3353,7 @@ async def test_scheduled_employee_delivery_tracks_only_bound_receipts(
             assert (
                 await FutureTaskTool().call(context, action="delete", job_id=job.job_id)
             ).startswith("error:")
+        ctx.llm_generate.return_value = model_result(send=True, identifiers=0)
         task = asyncio.create_task(manager._run_job(job.job_id))
         event = await asyncio.wait_for(adapter._event_queue.get(), 2)
         assert event.unified_msg_origin == original.unified_msg_origin
@@ -3159,7 +3364,9 @@ async def test_scheduled_employee_delivery_tracks_only_bound_receipts(
         assert "feishu_send_message" in req.system_prompt
         assert "不要调用发送工具" not in req.system_prompt
         assert await plugin.feishu_cli(event, ["--help"]) == SESSION_REQUIRED
-        if scenario == "uncertain":
+        if scenario in ("success", "implicit"):
+            adapter.worker.request.return_value["mention_all"] = True
+        elif scenario == "uncertain":
             adapter.worker.request.return_value = {"identity": "user"}
         elif scenario == "interrupted":
             adapter.worker.request.side_effect = asyncio.CancelledError
@@ -3188,6 +3395,7 @@ async def test_scheduled_employee_delivery_tracks_only_bound_receipts(
             "success",
             "implicit",
             "uncertain",
+            "unverified_mention",
             "interrupted",
             "worker_denied",
         ):
@@ -3219,7 +3427,10 @@ async def test_scheduled_employee_delivery_tracks_only_bound_receipts(
         if scenario == "worker_denied":
             assert run["reason"] == "delivery"
         confirmed = scenario in ("success", "implicit")
-        assert run["message_id"] == ("sent" if confirmed else "")
+        if scenario == "unverified_mention":
+            assert run["reason"] == "mention"
+            assert "未确认" in event.get_extra("employee_receipt")
+        assert run["message_id"] == ("sent" if confirmed or scenario == "unverified_mention" else "")
         assert run["mention_all"] is confirmed
         assert not await manager.list_jobs()
         assert not await ctx.attention.store.reminders("owner", ctx.attention.today())

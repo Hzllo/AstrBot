@@ -154,6 +154,7 @@
     "enabled": "启用"
   },
   "messages": {
+    "operationFailed": "任务操作失败，请检查需求和排期。",
     "loadFailed": "获取任务失败",
     "updateSuccess": "更新成功",
     "updateFailed": "更新失败",
@@ -172,6 +173,16 @@
     "createFailed": "创建失败",
     "runStarted": "已请求执行，请在「执行记录」查看结果。",
     "runFailed": "执行失败"
+  },
+  "errors": {
+    "CRON_OWNER_INSTRUCTION_REQUIRED": "请本人登录，明确说明执行时间、目标和要做的事。",
+    "CRON_CONFIRMATION_REQUIRED": "请重新填写任务需求，核对执行时间后选择“确认并启用”。",
+    "CRON_FUTURE_TIME_REQUIRED": "请为一次性任务指定未来的执行时间。",
+    "CRON_OWNER_UNVERIFIED": "无法核实原任务的归属，请在自己的会话中重新创建。",
+    "CRON_TARGET_UNAVAILABLE": "无法核验平台授权或会话绑定，请检查账号和机器人连接。",
+    "CRON_UNIQUE_TARGET_REQUIRED": "请在需求中写明该机器人负责的唯一群名或群 ID。",
+    "CRON_FIXED_TARGET": "已绑定的任务不能在改期时变更动作或目标会话。",
+    "CRON_GROUP_REQUIRED": "请在群主会话或机器人用户聊天中设置群消息检查。"
   },
   "history": {
     "pending": "待执行",

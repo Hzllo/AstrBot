@@ -87,9 +87,10 @@ export function platformSummary(platform) {
   const type = platform.meta?.name || platform.type || "";
   const display = platform.meta?.display_name || platform.display_name || type;
   if (type === "feishu_employee") {
-    return { id, title: platformLabel({ ...platform, type }, display), subtitle: display };
+    const title = platformLabel({ ...platform, type }, "");
+    return { id, title, titleKey: title ? "" : "identity.employeeDefaultName", subtitle: display };
   }
-  return { id, title: display, subtitle: id };
+  return { id, title: display, titleKey: "", subtitle: id };
 }
 
 export function createPlatformConfig(template, name = "") {

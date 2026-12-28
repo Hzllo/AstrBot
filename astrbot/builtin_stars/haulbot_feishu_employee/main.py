@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import re
+from collections.abc import Awaitable, Callable
 from urllib.parse import unquote
 
 from astrbot.api import star
@@ -102,8 +103,8 @@ class Main(star.Star):
                 if config.get("type") == TYPE and config.get("enable"):
                     await manager.resume_platform(config)
 
-    async def _pause_unverified_schedules(self, configs):
-        """A generated task description cannot replace the missing owner's instruction."""
+    async def _pause_unverified_schedules(self, configs: list[dict]) -> None:
+        """Older tasks lack the verified action and target required for a wakeup."""
         bots = {
             bot["id"] for bot in configs if bot.get("type") == TYPE and bot.get("id")
         }
@@ -118,18 +119,6 @@ class Main(star.Star):
                 or job.retired
                 or session.partition(":")[0] not in bots
                 or payload.get("_platform")
-            ):
-                continue
-            binding = payload.get("_action_scope") or {}
-            instruction = payload.get(
-                "note" if payload.get("origin") == "api" else "_owner_instruction"
-            )
-            if (
-                binding.get("owner")
-                and binding.get("umo") == session
-                and isinstance(instruction, str)
-                and instruction.strip()
-                and not is_local_chat_umo(session)
             ):
                 continue
             await cron.update_job(
@@ -344,12 +333,12 @@ class Main(star.Star):
     async def _employee_tool(
         self,
         event: AstrMessageEvent,
-        call,
+        call: Callable[[EmployeeConnection, dict | None], Awaitable[dict]],
         *,
-        send=False,
-        cli=False,
-        messaging=True,
-        read=False,
+        send: bool = False,
+        cli: bool = False,
+        messaging: bool = True,
+        read: bool = False,
     ) -> str:
         from astrbot.core.pipeline.waking_check.stage import _ExternalAdminTurn
         from astrbot.core.platform.astr_message_event import _FeishuTurn
@@ -368,7 +357,7 @@ class Main(star.Star):
             return failed(SESSION_REQUIRED)
         key = "feishu_turn"
 
-        def current_turn():
+        def current_turn() -> _FeishuTurn | _ExternalAdminTurn | None:
             return chat_owner(event) if scheduled else event.get_extra(key)
 
         try:
@@ -480,6 +469,9 @@ class Main(star.Star):
         user_id: str = "",
         limit: int = 20,
         page_token: str = "",
+        day: str = "",
+        sender: str = "",
+        keyword: str = "",
     ) -> str:
         """读取飞书最近消息。机器人群聊或私聊只读当前会话，直接留空对象；用户聊天中指定唯一群或联系人。
 
@@ -488,13 +480,21 @@ class Main(star.Star):
             user_id(string): 当前会话留空，用户聊天中可指定私聊联系人 ID。
             limit(number): 本页条数，1-50，默认 20。
             page_token(string): 填上一页返回的 page_token 继续读更早的消息。
+            day(string): 处理来信时可按日期筛选，格式为 YYYY-MM-DD。
+            sender(string): 处理来信时可指定发言人名称，same 表示与来信同一人。
+            keyword(string): 处理来信时可筛选包含关键词的消息。
         """
+        filters = {"day": day, "sender": sender, "keyword": keyword}
+        if any(filters.values()) and (
+            page_token or not isinstance(event, EmployeeMessageEvent)
+        ):
+            return "error: 仅在处理来信的首次查询中指定筛选条件，翻页时沿用原条件。"
         if isinstance(event, EmployeeMessageEvent):
             if not event.login or chat_id or user_id or page_token not in ("", "next"):
                 return "error: 只允许读取当前来信所在会话。"
             try:
                 result = await event.discussion.read(
-                    {"older": True} if page_token else {"limit": limit}
+                    {"older": True} if page_token else {"limit": limit, **filters}
                 )
             except (ValueError, WorkerError, OSError):
                 event.discussion.failed = True

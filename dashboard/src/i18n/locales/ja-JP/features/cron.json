@@ -154,6 +154,7 @@
     "enabled": "有効"
   },
   "messages": {
+    "operationFailed": "タスクを処理できませんでした。内容とスケジュールを確認してください。",
     "loadFailed": "タスクの読み込みに失敗しました",
     "updateSuccess": "更新しました",
     "updateFailed": "更新に失敗しました",
@@ -172,6 +173,16 @@
     "createFailed": "作成に失敗しました",
     "runStarted": "実行を要求しました。結果は「実行履歴」で確認してください。",
     "runFailed": "実行に失敗しました"
+  },
+  "errors": {
+    "CRON_OWNER_INSTRUCTION_REQUIRED": "本人としてログインし、実行時刻、対象、内容を指定してください。",
+    "CRON_CONFIRMATION_REQUIRED": "タスクの内容を再入力し、実行時刻を確認してから「確認して有効化」を選択してください。",
+    "CRON_FUTURE_TIME_REQUIRED": "一回限りのタスクには現在より後の実行時刻を指定してください。",
+    "CRON_OWNER_UNVERIFIED": "元のタスクの所有者を確認できません。自分の会話で新しく作成してください。",
+    "CRON_TARGET_UNAVAILABLE": "プラットフォームの認証または会話の紐付けを確認できません。アカウントとボットの接続を確認してください。",
+    "CRON_UNIQUE_TARGET_REQUIRED": "このボットが担当するグループを、正確な名前または ID で一つだけ指定してください。",
+    "CRON_FIXED_TARGET": "紐付け済みタスクの日時変更時に操作や対象の会話は変更できません。",
+    "CRON_GROUP_REQUIRED": "グループの確認は、グループのメイン会話またはボットとのユーザーチャットで設定してください。"
   },
   "history": {
     "pending": "実行予定",

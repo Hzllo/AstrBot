@@ -726,10 +726,11 @@ class VirtualPersonService:
             async def publish():
                 record["provider_id"] = provider_id
                 record["provider_name"] = _provider_name(model)
-                record["apply_to_employee"] = apply_to_employee
                 if stopping:
                     # Unfinished batches become retryable failures; see _analyze.
                     record["_analysis_stop"] = True
+                else:
+                    record["apply_to_employee"] = apply_to_employee
                 if changed_model:
                     record.update(
                         _analysis=[],

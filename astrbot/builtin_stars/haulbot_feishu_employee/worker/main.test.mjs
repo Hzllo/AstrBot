@@ -99,7 +99,7 @@ async function pollingSession(t) {
           .map(m => ({ ...m, content: JSON.parse(m.body.content).text }));
         result = ok(await state.onHistory?.({ chat, thread, start, end, page, messages }) ??
           { messages, has_more: false });
-      } else if (args.includes("+messages-reply")) {
+      } else if (args.includes("+messages-reply") || args.includes("+messages-send")) {
         result = ok({ message_id: "om_reply" });
       } else if (args.includes("+messages-search")) {
         const start = Date.parse(value("--start"));
@@ -274,6 +274,49 @@ test("a failed first scan keeps the original cutoff while another group starts n
   assert.deepEqual(s.events.filter(e => e.event === "inbound").map(e => e.data.message_id), ["om_new"]);
 });
 
+test("a failed group upgrade retains the shared starting point across private catchup and restart", async t => {
+  const s = await pollingSession(t);
+  const cursor = s.now - 3 * 3600000;
+  const config = { ...s.worker.config, routes: defaultRoutes };
+  const route = { bot_id: "bot_test", reply_mode: "smart", activated_at: cursor - 60000 };
+  s.worker.state.set("route_activations", { oc_allowed: route, ou_friend: route });
+  s.worker.state.set("cursor", cursor);
+  s.messages = [groupMessage("om_waiting", cursor + 1000, "oc_allowed")];
+  s.onHistory = () => ({ messages: [], has_more: true });
+  await s.worker.configure(config);
+  await s.worker.start();
+  await s.tick();
+  assert.equal(s.worker.state.get("cursor"), s.now);
+  assert.equal(s.worker.state.inboundStatus("om_waiting"), undefined);
+  await s.worker.dispatch("stop");
+  s.onHistory = null;
+  await s.worker.configure(config);
+  await s.worker.start();
+  await s.tick();
+  assert.equal(s.worker.state.inboundStatus("om_waiting"), "dispatched");
+  assert.equal(s.events.filter(e => e.event === "inbound").length, 1);
+});
+
+test("scheduled and periodic group reads share the same failure backoff", async t => {
+  const s = await groupSession(t, "oc_group");
+  const check = { bot_id: "bot_group", chat_id: "oc_group", tenant_key: "tenant_test", self_id: "ou_owner" };
+  const reconcile = () => s.worker.dispatch("group.reconcile", check);
+  const attempts = [];
+  s.onHistory = () => {
+    attempts.push(Date.now());
+    return { messages: [], has_more: true };
+  };
+  t.mock.timers.setTime(s.now + 31000);
+  await assert.rejects(reconcile(), { code: "INCOMPLETE_SEARCH" });
+  await assert.rejects(reconcile(), { code: "RETRY_LATER" });
+  await s.worker.poll(s.worker.generation);
+  assert.equal(attempts.length, 1);
+  s.onHistory = null;
+  t.mock.timers.setTime(Date.now() + 30000);
+  assert.equal((await reconcile()).scanned, 0);
+  assert.equal(s.worker.pollDelays.size, 0);
+});
+
 test("a scheduled check and polling serialize, merge short consecutive mentions and skip unmentioned chatter", async t => {
   const s = await groupSession(t, "oc_group");
   s.messages = [
@@ -336,6 +379,31 @@ test("an owner's quoted answer suppresses even a later visible original mention"
   assert.equal(s.events.filter(e => e.event === "inbound").length, 0);
 });
 
+test("a group-wide mention needs confirmation on the actual sent message", async t => {
+  const s = await groupSession(t, "oc_group");
+  const send = key => s.worker.dispatch("send", {
+    bot_id: "bot_group", chat_id: "oc_group", kind: "text", idempotency_key: key,
+    text: '<at user_id="all">所有人</at> breakfast',
+  });
+  const sent = groupMessage("om_reply", s.now, "oc_group", "ou_owner");
+  sent.mentions = [{ id: "all", key: "@_all" }];
+  for (const [key, row, expected] of [
+    ["absent", null, false],
+    ["plain", { ...sent, mentions: [] }, false],
+    ["other", { ...sent, chat_id: "oc_other" }, false],
+    ["sender", { ...sent, sender: { id: "ou_other" } }, false],
+    ["confirmed", sent, true],
+  ]) {
+    s.messages = row ? [row] : [];
+    const result = await send(key);
+    assert.equal(result.mention_all, expected);
+    assert.equal(result.message_id, "om_reply");
+    assert.equal(s.worker.state.outbound(key).status, "confirmed");
+  }
+  assert.equal((await send("confirmed")).mention_all, true);
+  assert.equal(s.calls.filter(args => args.includes("+messages-send")).length, 5);
+});
+
 for (const change of ["correction", "removed", "owner", "review", "unrelated"]) {
   test("delivery rechecks the live discussion before sending: " + change, async t => {
     const s = await groupSession(t, "oc_group");
@@ -356,7 +424,7 @@ for (const change of ["correction", "removed", "owner", "review", "unrelated"]) 
       await s.worker.dispatch("complete", { bot_id: "bot_group", message_id: "om_in", outcome: "pending_reply" });
       await assert.rejects(s.worker.dispatch("reply.decide", { ...params, message_id: "om_in", action: "send" }),
         { code: "REPLY_CHANGED" });
-      assert.equal(s.worker.state.inboundStatus("om_in"), "cancelled");
+      assert.equal(s.worker.state.inboundStatus("om_in"), "pending_reply");
     } else if (change === "unrelated") {
       assert.equal((await send()).message_id, "om_reply");
     } else {
@@ -364,6 +432,95 @@ for (const change of ["correction", "removed", "owner", "review", "unrelated"]) 
       assert.equal(s.worker.state.inboundStatus("om_in"), change === "owner" ? "answered" : "dispatched");
     }
     assert.equal(s.calls.filter(args => args.includes("+messages-reply")).length, change === "unrelated" ? 1 : 0);
+  });
+}
+
+async function rateLimitReply(s, initial, t) {
+  const cli = s.worker.cli.bind(s.worker);
+  s.worker.cli = async (args, options) => {
+    if (args.includes("+messages-reply")) throw Object.assign(new Error("rate"), { code: "RATE_LIMITED" });
+    return cli(args, options);
+  };
+  await assert.rejects(s.worker.dispatch("send", initial), { code: "RATE_LIMITED" });
+  s.worker.cli = cli;
+  t.mock.timers.tick(1500);
+  await s.worker.retryDeliveries();
+  assert.equal(s.worker.state.outbound(initial.idempotency_key).status, "pending");
+  assert.equal(s.worker.state.inboundStatus(initial.inbound_id), "dispatched");
+  await s.worker.dispatch("complete", { bot_id: initial.bot_id, message_id: initial.inbound_id, outcome: "failed" });
+  assert.equal(s.worker.state.inboundStatus(initial.inbound_id), "awaiting_delivery");
+}
+
+for (const [reason, status] of [
+  ["takeover", "cancelled"], ["authorization", "cancelled"], ["expired", "uncertain"],
+  ["answered", "answered"], ["success", "completed"],
+]) {
+  test("a rate-limited reply settles its incoming message on retry: " + reason, async t => {
+    const s = await groupSession(t, "oc_group");
+    s.messages = [groupMessage("om_in", s.now + 1000)];
+    await s.tick(30000);
+    await rateLimitReply(s, {
+      bot_id: "bot_group", chat_id: "oc_group", kind: "text", text: "reply",
+      reply_to: "om_in", inbound_id: "om_in", idempotency_key: "test",
+    }, t);
+    const { state } = s.worker;
+    if (reason === "takeover") state.set("takeover:oc_group", true);
+    if (reason === "authorization") s.worker.checkAccount = async () => {
+      throw Object.assign(new Error("expired"), { code: "AUTH_REQUIRED" });
+    };
+    if (reason === "answered") state.manualReply({ chat_id: "oc_group", parent_id: "om_in" });
+    t.mock.timers.tick(reason === "expired" ? 3500000 : 1500);
+    await s.worker.retryDeliveries();
+    assert.equal(state.inboundStatus("om_in"), status);
+    assert.equal(state.outbound("test").status,
+      reason === "success" ? "confirmed" : reason === "expired" ? "uncertain" : "cancelled");
+    assert.equal(state.dueSends().length, 0);
+    assert.equal(s.calls.filter(args => args.includes("+messages-reply")).length, reason === "success" ? 1 : 0);
+  });
+}
+
+for (const delayed of [false, true]) {
+  test("an owner can answer a corrected question once, even after rate limiting: " + delayed, async t => {
+    const s = await groupSession(t, "oc_group");
+    s.messages = [groupMessage("om_in", s.now + 1000)];
+    await s.tick(30000);
+    const params = { bot_id: "bot_group", chat_id: "oc_group", thread_id: "" };
+    const initial = { ...params, kind: "text", text: "draft", reply_to: "om_in",
+      inbound_id: "om_in", idempotency_key: "test" };
+    const correction = id => s.messages.push({ ...groupMessage(id, Date.now() + s.messages.length), mentions: [] });
+    if (delayed) {
+      await rateLimitReply(s, initial, t);
+      correction("om_first");
+      t.mock.timers.tick(1500);
+      await s.worker.retryDeliveries();
+      const returned = s.events.filter(e => e.event === "inbound");
+      assert.equal(returned.length, 2);
+      assert.ok(returned[1].data.review);
+    } else {
+      correction("om_first");
+      await assert.rejects(s.worker.dispatch("send", initial), { code: "REPLY_CHANGED" });
+    }
+    assert.equal(s.worker.state.inboundStatus("om_in"), "dispatched");
+    await s.worker.dispatch("complete", { ...params, message_id: "om_in", outcome: "pending_reply" });
+    const state = async () => (await s.worker.dispatch("reply.states", { ...params, ids: ["om_in"] })).om_in;
+    const send = (revision, text) => s.worker.dispatch("reply.decide", {
+      ...params, action: "send", message_id: "om_in", revision, text,
+    });
+    const first = await state();
+    assert.ok(first.revision);
+    assert.deepEqual(first.changes, ["om_first"]);
+    await assert.rejects(send(undefined, "stale"), { code: "REPLY_CHANGED" });
+    correction("om_second");
+    await assert.rejects(send(first.revision, "first answer"), { code: "REPLY_CHANGED" });
+    const second = await state();
+    assert.notEqual(second.revision, first.revision);
+    assert.deepEqual(second.changes, ["om_second"]);
+    await assert.rejects(send(first.revision, "stale answer"), { code: "REPLY_CHANGED" });
+    assert.equal((await send(second.revision, "revised answer")).message_id, "om_reply");
+    await assert.rejects(send(second.revision, "duplicate"), { code: "INBOUND_NOT_ACTIVE" });
+    assert.equal(await state(), "completed");
+    assert.equal(s.calls.filter(args => args.includes("+messages-reply")).length, 1);
+    assert.equal(s.worker.state.dueSends().length, 0);
   });
 }
 
