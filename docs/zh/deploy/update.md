@@ -2,6 +2,8 @@
 
 下面列出了各种安装方式的推荐升级流程。
 
+HaulBot 用户请按 [HaulBot 更新步骤](../use/haulbot.md#更新) 操作。下文介绍上游 AstrBot 的更新流程。
+
 ## 桌面客户端 {#desktop}
 
 有两种更新方式，一种是应用内手动更新，一种是直接在 GitHub Releases 页手动更新。

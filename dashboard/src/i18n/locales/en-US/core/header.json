@@ -15,11 +15,29 @@
       "system": "Follow System"
     }
   },
-  "manualUpdate": {
+  "updateDialog": {
     "title": "Update HaulBot",
-    "description": "Download a complete HaulBot installer from our release page. Quit HaulBot, replace the application, then open it again. Your data stays in ~/.haulbot.",
-    "internalBuild": "This is an internal preview. Use the complete HaulBot installer supplied by HAULGO LOGISTICS.",
-    "download": "Open HaulBot downloads"
+    "current": "Current version v{version}",
+    "latest": "Latest version v{version}",
+    "checking": "Checking for updates…",
+    "unpublished": "No stable HaulBot release has been published yet.",
+    "upToDate": "No update is available.",
+    "available": "A new version is available. HaulBot will verify its SHA-256 checksum before you install it manually.",
+    "browser": "Download the installer for your computer and install it manually.",
+    "noInstaller": "No installer is available for your computer.",
+    "notes": "Release notes",
+    "download": "Download installer",
+    "downloading": "Downloading and verifying",
+    "verified": "The installer passed SHA-256 verification.",
+    "install": "Back up your data and quit HaulBot completely. Then open the installer to update manually.",
+    "retry": "Check again",
+    "testBuild": "Test builds do not receive stable updates. Use the test installer from your team.",
+    "checkFailed": "Could not get release information. Check your connection and try again.",
+    "rateLimited": "Too many requests. Please try again later.",
+    "downloadFailed": "The download did not finish. Check your connection and check for updates again.",
+    "checksum": "The size or SHA-256 checksum did not match. The download was discarded.",
+    "exists": "A file with this name already exists in Downloads. Move it before trying again.",
+    "saveFailed": "Could not save the installer. Check the Downloads folder permissions and free disk space."
   },
   "accountDialog": {
     "title": "Modify Account",

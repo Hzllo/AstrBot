@@ -15,11 +15,29 @@
       "system": "跟随系统"
     }
   },
-  "manualUpdate": {
+  "updateDialog": {
     "title": "更新 HaulBot",
-    "description": "从我们的下载页获取完整 HaulBot 安装包。完全退出 HaulBot，覆盖安装后重新打开；用户数据保留在 ~/.haulbot。",
-    "internalBuild": "当前为内部试用版，请使用 HAULGO LOGISTICS 提供的完整 HaulBot 安装包。",
-    "download": "打开 HaulBot 下载页"
+    "current": "当前版本 v{version}",
+    "latest": "最新版本 v{version}",
+    "checking": "正在检查更新…",
+    "unpublished": "HaulBot 尚未发布正式版本。",
+    "upToDate": "当前没有可用更新。",
+    "available": "发现新版本。下载后将自动校验 SHA-256，请手动安装。",
+    "browser": "选择适合这台电脑的安装包，下载后手动安装。",
+    "noInstaller": "当前没有适用于本机的可用安装包。",
+    "notes": "更新说明",
+    "download": "下载安装包",
+    "downloading": "正在下载并校验",
+    "verified": "安装包已通过 SHA-256 校验。",
+    "install": "请先备份数据并完全退出 HaulBot，再打开安装包手动安装。",
+    "retry": "重新检查",
+    "testBuild": "测试版不接收正式版更新，请使用团队提供的测试安装包。",
+    "checkFailed": "无法获取版本信息。请检查网络连接后重试。",
+    "rateLimited": "请求过于频繁，请稍后重试。",
+    "downloadFailed": "下载未完成。请检查网络连接后重新检查更新。",
+    "checksum": "安装包大小或 SHA-256 校验不符，已丢弃本次下载。",
+    "exists": "下载目录已有同名文件。请先移走该文件再重试。",
+    "saveFailed": "无法保存安装包。请检查下载目录权限和磁盘空间。"
   },
   "accountDialog": {
     "title": "修改账户",

@@ -1,10 +1,10 @@
 # HaulBot 内部试用版
 
-HaulBot 由 HAULGO LOGISTICS 基于 AstrBot 与 AstrBot Desktop 维护。首次交付面向 Apple Silicon Mac，安装包包含 Python 内核和 WebUI；模型服务仍需在应用内配置。此版本为内部试用包，尚未公开发布，图标使用当前提供的位图素材。
+HaulBot 由 HAULGO LOGISTICS 基于 AstrBot 与 AstrBot Desktop 维护。安装包适用于 Apple Silicon Mac 和 Windows x64，包含 Python 内核和 WebUI。模型服务需在应用内配置。
 
 ## 安装和首次使用
 
-1. 打开团队提供的 HaulBot arm64 DMG，将 `HaulBot.app` 拖入 Applications。
+1. 在 Apple Silicon Mac 上打开 HaulBot DMG，将 `HaulBot.app` 拖入 Applications。在 Windows x64 上运行 HaulBot 安装程序。
 2. 启动 HaulBot，等待本机内核就绪。桌面端沿用本机可信会话；独立浏览器访问时按提示登录并设置账户。
 3. 新账户首次完成设置后会进入对话式首次引导，可逐步配置 AI 模型、测试模型、连接消息平台及确认本机能力。已使用过的账户不会因升级自动重跑；随时可从「系统设置 → 维护 → 重新进入首次引导」打开。也可以继续使用「总览」的快速引导入口。
 4. 切换到聊天模式，选择已配置的模型并发送消息。插件与知识库继续使用现有对应入口。
@@ -36,7 +36,11 @@ HaulBot 由 HAULGO LOGISTICS 基于 AstrBot 与 AstrBot Desktop 维护。首次�
 
 ## 更新
 
-右上角功能菜单的「更新 HaulBot」显示手动安装说明与[自有下载页](https://github.com/Hzllo/HaulBot-desktop/releases)。内部首包未公开时，请使用团队提供的完整 DMG。完全退出 HaulBot 后再覆盖 Applications 中的应用，然后重新启动。更新前可在「系统设置 → 备份与恢复」导出数据备份。
+1. 打开右上角 **选项 → 更新 HaulBot**。仅在打开窗口或选择 **重新检查** 时查询最新的 HaulBot 正式版。这里会显示当前版本、最新正式版和更新说明。若还没有正式版，窗口会明确提示。遇到网络错误或请求受限时，可稍后重试。
+2. 有新版本时，桌面端会匹配 macOS ARM64 的 DMG 或 Windows x64 的 EXE。选择 **下载安装包**，等待 SHA-256 校验通过。窗口显示文件在系统下载目录中的位置。校验失败会丢弃下载，同名文件会保留。浏览器版直接点击对应平台按钮下载。浏览器无法识别架构时，根据电脑选择 **macOS ARM64** 或 **Windows x64**，下载由浏览器管理。
+3. 先备份 `~/.haulbot`，完全退出 HaulBot 后再手动安装并重新启动。试用包的 Windows 安装程序未签名，macOS 应用采用临时签名且未经公证。校验和用于确认文件完整性，安装时仍需遵守系统安全提示。
+
+测试包只由团队分发。要离线查看随包提供的更新记录，请进入 **系统设置 → 关于 → 更新日志**。
 
 界面入口变化：
 
@@ -49,11 +53,9 @@ HaulBot 由 HAULGO LOGISTICS 基于 AstrBot 与 AstrBot Desktop 维护。首次�
 
 HaulBot 不下载官方 AstrBot 内核、WebUI 或桌面更新。若提示 WebUI/内核版本不匹配，请安装匹配的完整 HaulBot 包；源码运行时从同一提交构建 `dashboard/`。
 
-![HaulBot 手动更新说明](./images/haulbot-manual-update-zh.jpg)
-
 ## 来源和反馈
 
-「关于」显示 HaulBot 品牌、维护者、版本、Build 编号和更新日志。总览相关资源卡片，以及设置中的官方文档、FAQ、GitHub 和源码按钮均已移除。分发包仍附带对应源码、原始版权与许可证文件。技术命名空间和插件版本声明继续沿用现有契约。
+「关于」显示 HaulBot 品牌、维护者、产品版本和更新日志。总览相关资源卡片，以及设置中的官方文档、FAQ、GitHub 和源码按钮均已移除。分发包仍附带对应源码、原始版权与许可证文件。技术命名空间和插件版本声明继续沿用现有契约。
 
 品牌图标使用提供的方形 ICO，插件卡片和详情页按固定方形尺寸等比例完整显示，不裁切或拉伸标识。ICO 最大为 64×64，不能视为高清母版。
 

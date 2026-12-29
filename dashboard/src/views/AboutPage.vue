@@ -11,7 +11,7 @@ const commonStore = useCommonStore();
     <img src="/haulgo-logo.png" alt="HAULGO LOGISTICS" width="300" class="haulbot-company-logo mb-5" />
     <h1 class="font-weight-bold">HaulBot</h1>
     <p class="text-subtitle-1 mt-2">{{ tm('hero.subtitle') }}</p>
-    <p class="text-body-2 mt-2">{{ commonStore.astrbotVersion }} · Build 1</p>
+    <p v-if="commonStore.astrbotVersion" class="text-body-2 mt-2">v{{ commonStore.astrbotVersion }}</p>
   </div>
 </template>
 

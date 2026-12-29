@@ -12,6 +12,7 @@ import { router } from "@/router";
 import { useRoute } from "vue-router";
 import { useDisplay, useTheme } from "vuetify";
 import StyledMenu from "@/components/shared/StyledMenu.vue";
+import HaulBotUpdateDialog from "./HaulBotUpdateDialog.vue";
 import { Menu } from "@lucide/vue";
 import { Minus, Square, X } from "@lucide/vue";
 import { useLanguageSwitcher } from "@/i18n/composables";
@@ -54,8 +55,7 @@ let newPassword = ref("");
 let confirmPassword = ref("");
 let newUsername = ref("");
 let status = ref("");
-const manualUpdateDialog = ref(false);
-const botCurrVersion = ref("");
+const updateDialog = ref(false);
 const isDesktopReleaseMode = ref(
   typeof window !== "undefined" && !!window.astrbotDesktop?.isDesktop,
 );
@@ -140,10 +140,6 @@ const accountEditStatus = ref({
   message: "",
 });
 
-function handleUpdateClick() {
-  manualUpdateDialog.value = true;
-}
-
 // 账户修改
 function accountEdit() {
   accountEditStatus.value.loading = true;
@@ -202,7 +198,6 @@ function getVersion() {
       const { status, data } = res.data;
       if (status !== "ok" || !data) return;
 
-      botCurrVersion.value = "v" + (data.version || "");
       commonStore.setAstrBotVersion(
         data.version || "",
         data.dashboard_version || undefined,
@@ -551,7 +546,7 @@ onMounted(async () => {
 
       <!-- 更新按钮 -->
       <v-list-item
-        @click="handleUpdateClick"
+        @click="updateDialog = true"
         class="styled-menu-item"
         rounded="md"
       >
@@ -559,7 +554,7 @@ onMounted(async () => {
           <v-icon>mdi-arrow-up-circle</v-icon>
         </template>
         <v-list-item-title>{{
-          t("core.header.manualUpdate.title")
+          t("core.header.updateDialog.title")
         }}</v-list-item-title>
       </v-list-item>
 
@@ -633,29 +628,7 @@ onMounted(async () => {
       </div>
     </div>
 
-    <v-dialog v-model="manualUpdateDialog" max-width="540">
-      <v-card>
-        <v-card-title class="text-h3 pa-4 pb-0 pl-6">
-          {{ t("core.header.manualUpdate.title") }}
-        </v-card-title>
-        <v-card-text class="pt-5">
-          <p class="mb-3">HaulBot {{ botCurrVersion }} · Build 1</p>
-          <p>{{ t("core.header.manualUpdate.description") }}</p>
-          <v-alert type="info" variant="tonal" class="mt-4">
-            {{ t("core.header.manualUpdate.internalBuild") }}
-          </v-alert>
-        </v-card-text>
-        <v-card-actions class="px-6 pb-4">
-          <v-spacer />
-          <v-btn variant="text" @click="manualUpdateDialog = false">
-            {{ t("core.common.close") }}
-          </v-btn>
-          <v-btn color="primary" variant="tonal" href="https://github.com/Hzllo/HaulBot-desktop/releases" target="_blank" rel="noopener noreferrer">
-            {{ t("core.header.manualUpdate.download") }}
-          </v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
+    <HaulBotUpdateDialog v-model="updateDialog" :desktop="isDesktopReleaseMode" />
 
     <!-- 账户对话框 -->
     <v-dialog

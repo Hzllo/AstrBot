@@ -2,6 +2,8 @@
 
 Follow the recommended upgrade steps for your installation method.
 
+For HaulBot, follow the [HaulBot update instructions](../use/haulbot.md#updates). The steps below apply to upstream AstrBot.
+
 ## Desktop client {#desktop}
 
 You can update from the desktop client or download an installer from GitHub Releases.

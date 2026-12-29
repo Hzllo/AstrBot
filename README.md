@@ -1,6 +1,6 @@
 # HaulBot
 
-HAULGO LOGISTICS 的本地 AI 助手，基于 AstrBot 定制。**HaulBot Build 2 · macOS Apple Silicon / Windows x64 内部试用版**。
+HAULGO LOGISTICS 的本地 AI 助手，基于 AstrBot 定制，支持 macOS Apple Silicon 和 Windows x64。
 
 HaulBot 保留 AstrBot 的聊天、模型接入、插件、知识库、MCP 和消息平台能力，使用自己的产品品牌、应用数据目录和完整安装包发行流程。
 
@@ -14,17 +14,17 @@ HaulBot 保留 AstrBot 的聊天、模型接入、插件、知识库、MCP 和�
 - [使用说明（中文）](docs/zh/use/haulbot.md) · [User guide (English)](docs/en/use/haulbot.md)
 - [上游 AstrBot](https://github.com/AstrBotDevs/AstrBot) · [上游文档](https://docs.astrbot.app)
 
-## macOS 安装与升级
+## 桌面安装与升级
 
-一期安装包面向 Apple Silicon（arm64），包含桌面壳、Core、WebUI、CPython 和基础 Python 依赖。下载与你的架构匹配的 HaulBot DMG，将 `HaulBot.app` 拖入 Applications 后启动。模型服务账号及额外插件/MCP 所需的外部程序由用户按需配置。
+从 [HaulBot Releases](https://github.com/Hzllo/HaulBot-desktop/releases) 获取完整安装包。Apple Silicon Mac 打开 DMG 后将 `HaulBot.app` 拖入 Applications，Windows x64 运行安装程序。安装包包含桌面壳、Core、WebUI、CPython 和基础 Python 依赖。模型服务账号及额外插件/MCP 所需的外部程序由用户按需配置。
 
-Build 1 是内部试用构建，不代表经过 Apple 公证的正式发行。请以交付的校验和、构建记录和签名状态为准；不要通过关闭系统保护来安装。
+在右上角选择「选项 → 更新 HaulBot」检查正式版本。桌面端可下载匹配的安装包并校验 SHA-256。请先备份 `~/.haulbot`，完全退出应用，再手动安装。试用包的 Windows 安装程序未签名，macOS 应用采用临时签名且未经公证。请保留系统安全保护。
 
-HaulBot 使用完整安装包手动升级：先备份 `~/.haulbot`，完全退出应用，再用新的 HaulBot 安装包覆盖。应用不会下载官方 AstrBot Core、WebUI 或桌面安装包覆盖定制。数据默认存放在 `~/.haulbot`，独立于官方 `~/.astrbot`；首次安装不自动搬迁官方数据。首期尚未发布的安装包由项目维护者直接提供，不存在于 Releases 的文件不会自动生成。
+HaulBot 仅使用自有安装包。数据默认存放在 `~/.haulbot`，独立于官方 `~/.astrbot`，首次安装不自动搬迁官方数据。
 
 ## 本地源码开发
 
-技术模块名、插件 API 和 `astrbot` CLI 保留上游契约。Core 兼容版本以 `pyproject.toml` 和 `astrbot/__init__.py` 为准；HaulBot 构建编号独立记录，不将插件兼容版本改为 `0.1.0`。
+技术模块名、插件 API 和 `astrbot` CLI 保留上游契约。`pyproject.toml` 与 `astrbot/__init__.py` 声明同一产品版本，WebUI、桌面端、安装包和发布标签沿用该版本。
 
 ```bash
 uv sync --group dev

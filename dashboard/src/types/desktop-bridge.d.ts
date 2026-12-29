@@ -7,6 +7,9 @@ declare global {
     currentVersion?: string;
     latestVersion?: string | null;
     hasUpdate: boolean;
+    notes?: string | null;
+    installerName?: string | null;
+    manualDownloadRequired?: boolean;
   }
 
   interface AstrBotDesktopAppUpdateResult {
@@ -14,17 +17,13 @@ declare global {
     reason?: string | null;
   }
 
-  interface AstrBotDesktopAppUpdateProgress {
-    phase: "downloading" | "verifying" | "installing";
-    downloadedBytes: number;
-    totalBytes?: number | null;
-  }
-
   interface AstrBotAppUpdaterBridge {
     checkForAppUpdate: () => Promise<AstrBotDesktopAppUpdateCheckResult>;
-    installAppUpdate: (
-      onProgress?: (progress: AstrBotDesktopAppUpdateProgress) => void,
-    ) => Promise<AstrBotDesktopAppUpdateResult>;
+    downloadAppUpdate: (
+      version: string,
+      onProgress?: (percent: number) => void,
+    ) => Promise<AstrBotDesktopAppUpdateResult & { path?: string }>;
+    installAppUpdate: () => Promise<AstrBotDesktopAppUpdateResult>;
   }
 
   interface Window {

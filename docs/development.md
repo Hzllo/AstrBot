@@ -105,7 +105,9 @@ Prepare a release from a clean worktree with:
 uv run python scripts/prepare_release.py 4.30.5
 ```
 
-The script updates `pyproject.toml` and `astrbot/__init__.py`, creates `changelogs/haulbot/v4.30.5.md`, runs the required Python checks, and prints the remaining steps. Use these flags when needed:
+The script updates `pyproject.toml` and `astrbot/__init__.py`, creates `changelogs/haulbot/v4.30.5.md`, runs the required Python checks, and prints the remaining steps. Review the Markdown before merging. It supplies both the offline changelog and the matching [Desktop release](https://github.com/Hzllo/HaulBot-desktop/blob/master/docs/development.md#ci-与发行) notes. Sync the Desktop version to the same Core version before building. The Desktop workflow creates its own tag on the Desktop commit when publication is selected.
+
+Use these flags when needed:
 
 ```bash
 uv run python scripts/prepare_release.py 4.30.5 --generate-api-client

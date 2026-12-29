@@ -1,6 +1,6 @@
 # WebUI
 
-The HaulBot admin panel features plugin management, log viewing, visual configuration, statistics viewing, and more. See the [HaulBot guide](./haulbot.md) for preview installation, manual updates, and source access.
+The HaulBot admin panel features plugin management, log viewing, visual configuration, statistics viewing, and more. See the [HaulBot guide](./haulbot.md) for preview installation, update checks and source access.
 
 Overview no longer displays resource cards. **System Settings → About** retains the brand, version and changelog without official documentation, FAQ, GitHub or source links. Plugin logos fit their square containers without cropping.
 
@@ -12,7 +12,7 @@ The main sidebar’s **List** contains Overview, Chat, Cockpit, Inbox, Today’s
 
 | Previous entry point or name | Current entry point |
 | --- | --- |
-| Update AstrBot / update WebUI separately | Top-right menu → Update HaulBot → download the complete installer |
+| Update AstrBot / update WebUI separately | Options → Update HaulBot → Download installer |
 | Welcome / Welcome page | Overview (the `/welcome` URL remains available) |
 | Top bar → Chat | List → Chat |
 | Inbox → Edit reply | **Tell AI what to do** continues in chat. **Send suggestion** sends the displayed draft. |
@@ -379,15 +379,7 @@ You can enable/disable and rename each command.
 
 ## Updating the Admin Panel
 
-To upgrade the AstrBot backend, follow the steps for your installation method in [Update AstrBot](../deploy/update.md).
-
-When AstrBot starts, it automatically checks if the admin panel needs updating. If it does, the first log entry (in yellow) will prompt you.
-
-In the browser WebUI, open `⋮ → Update AstrBot` in the upper-right corner, expand `Advanced settings`, and click `Download and Update` under `Update Dashboard to Latest Version Only`. The page refreshes automatically after a successful update. In the desktop app, the update entry opens the desktop application updater.
-
-You can also use the `/dashboard_update` command to manually update the admin panel (admin command).
-
-Admin panel files are located in the data/dist directory. If you need to manually replace them, download `dist.zip` from https://github.com/AstrBotDevs/AstrBot/releases/ and extract it to the data directory.
+Choose **Options → Update HaulBot** in the top-right corner to check for stable releases and read the latest notes. In the desktop app, select **Download installer**. Once verification succeeds, quit HaulBot and install manually. In a browser, click the button for your platform to download the installer directly. The complete installer updates the WebUI and Core together. See [HaulBot updates](./haulbot.md#updates).
 
 ## Customizing WebUI Port
 

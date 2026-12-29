@@ -1,10 +1,10 @@
 # HaulBot internal preview
 
-HAULGO LOGISTICS maintains HaulBot based on AstrBot and AstrBot Desktop. The first installer targets Apple Silicon Macs and bundles the Python core and WebUI. Configure a model service inside the app before chatting. This internal build has not been publicly released and uses the supplied bitmap branding assets.
+HAULGO LOGISTICS maintains HaulBot based on AstrBot and AstrBot Desktop. Installers for Apple Silicon Macs and Windows x64 include the Python core and WebUI. Configure a model service inside the app before chatting.
 
 ## Installation and first use
 
-1. Open the HaulBot arm64 DMG supplied by your team and drag `HaulBot.app` into Applications.
+1. On an Apple Silicon Mac, open the HaulBot DMG and drag `HaulBot.app` into Applications. On Windows x64, run the HaulBot installer.
 2. Start HaulBot and wait for the local backend. Desktop uses its existing trusted local session. When accessing from a separate browser, follow the login and account setup prompts.
 3. A new account enters conversational setup after its first account setup. Configure and test a model, connect a messaging platform if needed, and review local capabilities. Upgrades do not automatically repeat this guide for existing accounts. Reopen it through **System Settings → Maintenance → Reopen setup**, or keep using the quick-start entries in Overview.
 4. Switch to Chat, select your model, and send a message. Plugins and the knowledge base retain their existing entry points.
@@ -36,7 +36,11 @@ The **HaulBot Version Requirement** on a plugin card is the range of supported c
 
 ## Updates
 
-The top-right menu's **Update HaulBot** action explains manual installation and links to [our downloads](https://github.com/Hzllo/HaulBot-desktop/releases). Until an installer is published, use the complete DMG supplied by your team. Fully quit HaulBot, replace the app in Applications, then reopen it. Back up data through **Settings → Backup & Restore** before upgrading.
+1. Choose **Options → Update HaulBot** in the top-right corner. HaulBot checks for updates only when you open the dialog or choose **Check again**. You can see the current version, the latest stable version and its release notes. The dialog tells you if there is no stable release yet. Retry later if a network error or a rate limit prevents the check.
+2. When an update is available, the desktop app selects a DMG for macOS ARM64 or an EXE for Windows x64. Select **Download installer** and wait for SHA-256 verification. The dialog shows the saved file in your Downloads folder. Failed downloads are discarded. Existing files are preserved. In a browser, click the platform button to download directly. If the browser cannot identify the architecture, choose **macOS ARM64** or **Windows x64**. Your browser manages the download.
+3. Back up `~/.haulbot`, quit HaulBot completely, install manually and reopen the app. Windows preview builds are unsigned. Mac previews are ad-hoc signed and have no Apple notarization. Checksums verify file integrity. Follow your operating system's security prompts.
+
+Your team distributes test installers separately. To read the bundled changelog offline, open **System Settings → About → Changelog**.
 
 | Previous entry | HaulBot entry |
 | --- | --- |
@@ -47,11 +51,9 @@ The top-right menu's **Update HaulBot** action explains manual installation and 
 
 HaulBot does not download official AstrBot core, WebUI, or desktop updates. Reinstall the matching complete HaulBot package if the core and WebUI versions differ. For source deployments, build `dashboard/` from the same core commit.
 
-![HaulBot manual update instructions](./images/haulbot-manual-update-en.jpg)
-
 ## Attribution and support
 
-About displays the HaulBot brand, maintainer, version, build and changelog. Overview resource cards and the documentation, FAQ, GitHub and source buttons have been removed. Distributed packages still include corresponding source, original copyright and license files. Technical namespaces and plugin version declarations keep their existing contracts.
+About displays the HaulBot brand, maintainer, product version and changelog. Overview resource cards and the documentation, FAQ, GitHub and source buttons have been removed. Distributed packages still include corresponding source, original copyright and license files. Technical namespaces and plugin version declarations keep their existing contracts.
 
 Brand icons use the supplied square ICO. Plugin cards and detail pages contain each image within fixed square dimensions without stretching or cropping it. The ICO has a maximum size of 64×64; it is not a high-resolution master.
 
