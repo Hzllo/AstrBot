@@ -478,14 +478,47 @@
       "routeTime": "路由时间"
     }
   },
-  "O11.detail": {
+  "order.detail": {
     "title": "订单基础资料",
     "method": "GET",
     "path": "/oms/oversea-order/get/{id}",
     "shape": "one",
     "filters": {"id":["id","海外订单 ID，取主表 id"]},
     "required": ["id"],
-    "fields": "O11"
+    "fields": "O11",
+    "extra_fields": {
+      "countryCode": "国家代码",
+      "deliveryTypeText": "派送方式",
+      "destPlatformId": "目的平台ID",
+      "destPlatformName": "目的平台",
+      "destPlatformCode": "仓库代码",
+      "productId": "产品渠道ID",
+      "deliveryProductId": "派送路线ID",
+      "deliveryProduct": "派送路线",
+      "customerName": "客户名称",
+      "companyName": "主体名",
+      "pol": "起运港",
+      "pod": "目的港",
+      "etd": "ETD",
+      "shippingCompanyId": "船司ID",
+      "containerSealNo": "封条号",
+      "cocType": "清关方式代码",
+      "cocTypeText": "清关方式",
+      "customsClearanceAgency": "清关行ID",
+      "customsClearanceAgencyName": "清关行",
+      "isHasBracket": "有无托架",
+      "isAutomatedUnloadingText": "是否自动化拆柜",
+      "dismantlingTypeText": "拆柜方式",
+      "equipmentExtraId": "机械号",
+      "podOutsideDwellTime": "海柜免租天数",
+      "trainStartTime": "铁运起始时间",
+      "trainEndTime": "铁运抵站时间",
+      "customsStatus": "海关状态代码",
+      "customsStatusText": "海关状态",
+      "carContainerYardId": "提柜供应商ID",
+      "productType": "业务类型",
+      "sumCbmValue": "货物总体积 (CBM)"
+    }
   },
   "O11.exceptions": {
     "title": "订单异常",
@@ -503,12 +536,12 @@
       "updateTime": "更新时间"
     }
   },
-  "O11.plans": {
+  "order.plans": {
     "title": "派送计划",
     "method": "GET",
     "path": "/oms/oversea-order-delivery-plan/get-list-by-order-id/{id}",
     "shape": "list",
-    "filters": {"id":["id","海外订单 ID，取主表 id"]},
+    "filters": "order.detail",
     "required": ["id"],
     "fields": {
       "refNo": "追踪编码",
@@ -521,6 +554,13 @@
       "countryCode": "国家/地区",
       "destPlatformCode": "仓库代码",
       "deliveryLfd": "派送LFD",
+      "dwStartTime": "亚马逊预计送达时段开始",
+      "dwEndTime": "亚马逊预计送达时段结束",
+      "customerDwStartTime": "客户后台 DW 开始时间",
+      "customerDwEndTime": "客户后台 DW 结束时间",
+      "remark": "备注（外部文字）",
+      "dismantlingRemark": "拆柜备注（外部文字）",
+      "deliveryRemark": "派送备注（外部文字）",
       "sku": "SKU",
       "trackingNumber": "追踪编号",
       "height": "高(cm)",
@@ -538,7 +578,7 @@
       "deliveryType": "派送方式",
       "addressType": "地址类型",
       "carrierCode": "快递商",
-      "allowEditDw": "客户DW授权状态",
+      "allowEditDw": "客户 DW 授权状态，1 已同意、2 未同意、3 部分货件同意、4 更新尾程信息失败",
       "width": "宽(cm)",
       "destPlatformName": "平台",
       "stateCode": "州/省",
@@ -550,7 +590,7 @@
       "orderSourceId": "来源订单 ID"
     }
   },
-  "O11.plan_routes": {
+  "order.plan_routes": {
     "title": "计划路由",
     "method": "POST",
     "path": "/route/node-info/order-route-first",
@@ -566,19 +606,19 @@
       "bindId": "派送计划路由归属 ID"
     }
   },
-  "O11.inbound": {
-    "title": "入库明细",
+  "order.inbound": {
+    "title": "入库数据",
     "method": "GET",
     "path": "/wms/sorting-record-new/get-oversea-order-inbound-detail/{id}",
     "shape": "list",
-    "filters": {"id":["id","海外订单 ID，取主表 id"]},
+    "filters": "order.detail",
     "required": ["id"],
     "fields": {
       "orderNumber": "系统SO号",
       "groupName": "派送分组",
       "boxQty": "原箱数",
       "cbmValue": "原体积（CBM）",
-      "kgValue": "原重量（KG）)",
+      "kgValue": "原重量（KG）",
       "measuredVolume": "测量体积（CBM）",
       "measuredWeight": "测量重量（KG）",
       "actBoxQty": "实收箱数",
@@ -588,27 +628,43 @@
       "abnormalQty": "异常分拣总数"
     }
   },
-  "O11.files": {
-    "title": "文件元数据",
+  "order.files": {
+    "title": "文件管理（仅元数据）",
     "method": "POST",
     "path": "/oms/oversea-order-file/page",
     "shape": "page",
     "filters": {"orderId":["id","海外订单 ID"]},
     "required": ["orderId"],
     "fields": {
+      "fileName": "文件名称",
       "fileTypeName": "文件分类",
       "fileSize": "文件大小",
-      "source": "文件来源",
+      "source": "文件来源，1 客户端、2 服务端、6 供应商端",
+      "creatorName": "创建人",
       "createTime": "创建时间",
+      "remark": "备注（外部文字）",
       "orderId": "订单ID"
     }
   },
-  "O11.fees": {
+  "order.logs": {
+    "title": "操作日志",
+    "method": "GET",
+    "path": "/oms/oversea-order/get/{id}",
+    "shape": "one",
+    "filters": "order.detail",
+    "required": ["id"],
+    "fields": {
+      "content": "内容（外部文字）",
+      "creatorName": "操作人",
+      "createTime": "操作时间"
+    }
+  },
+  "order.fees": {
     "title": "订单费用主记录",
     "method": "GET",
     "path": "/bill/order-fee/get/{id}/5",
     "shape": "one",
-    "filters": {"id":["id","海外订单 ID，取主表 id"]},
+    "filters": "order.detail",
     "required": ["id"],
     "fields": {
       "orderId": "订单或批次ID",
@@ -616,12 +672,12 @@
       "orderNumber": "业务单号"
     }
   },
-  "O11.receivables": {
-    "title": "订单内应收明细",
+  "order.receivables": {
+    "title": "费用明细（应收）",
     "method": "POST",
     "path": "/bill/order-receive-fee-item/bill-detail/page",
     "shape": "page",
-    "filters": {"id":["id","海外订单 ID，取主表 id"]},
+    "filters": "order.detail",
     "required": ["id"],
     "fields": {
       "itemStatus": "状态",
@@ -633,6 +689,8 @@
       "taxRates": "税率",
       "taxes": "税金",
       "billNumber": "账单号",
+      "creatorName": "操作人",
+      "remark": "备注（外部文字）",
       "createTime": "操作时间",
       "outgoingDate": "出账时间",
       "feeItemName": "费用名称",
@@ -642,23 +700,32 @@
       "originCurrencyAmount": "原币金额",
       "exchangeAmount": "折算金额",
       "feeId": "费用记录ID"
-    }
+    },
+    "extra_fields": {"inputPaymentDate":"收款时间"}
   },
-  "O11.payables": {
-    "title": "订单内应付明细",
+  "order.payables": {
+    "title": "费用明细（应付）",
     "method": "POST",
     "path": "/bill/order-pay-fee-item/bill-detail/page",
     "shape": "page",
-    "filters": {"id":["id","海外订单 ID，取主表 id"]},
+    "filters": "order.detail",
     "required": ["id"],
-    "fields": "O11.receivables"
+    "fields": "order.receivables",
+    "extra_fields": {
+      "paymentApplyNumber": "付款申请号",
+      "supplierName": "供应商",
+      "waybillNumber": "出库批次号"
+    }
   },
-  "O11.sorting": {
-    "title": "过机明细汇总",
+  "order.sorting": {
+    "title": "自动化过机数据 · 过机综合数据",
     "method": "POST",
     "path": "/wms/sorting-record-summary/page",
     "shape": "page",
-    "filters": {"containerNo":["key","柜号"]},
+    "filters": {
+      "containerNo": ["key","柜号"],
+      "deviceId": ["id","机械号，取订单详情 equipmentExtraId"]
+    },
     "required": ["containerNo"],
     "fields": {
       "orderNumber": "SO号",
@@ -671,6 +738,112 @@
       "measuredQty": "扫描箱数",
       "abnormalQty": "异常回流箱数",
       "totalQty": "实收总箱数"
+    }
+  },
+  "order.pallets": {
+    "title": "自动化过机数据 · 板数据",
+    "method": "POST",
+    "path": "/wms/oversea-carton/page",
+    "shape": "page",
+    "required": ["containerNo"],
+    "filters": {"containerNo":["key","柜号"]},
+    "fields": {
+      "id": "卡板ID",
+      "cartonNo": "托板号",
+      "containerNo": "柜号",
+      "machineCode": "设备系统编号",
+      "gridGroupNo": "格口分组编号",
+      "sortingGate": "分拣口",
+      "groupName": "派送分组",
+      "cbmValue": "打板体积（CBM）",
+      "kgValue": "打板重量（KG）",
+      "boxQty": "箱数",
+      "soQty": "SO数量",
+      "firstArrivalTime": "首箱滑落时间",
+      "lastArrivalTime": "尾箱滑落时间",
+      "cartonCreateTime": "板唛生成时间"
+    }
+  },
+  "order.pallet_orders": {
+    "title": "板数据 · 卡板 SO 数量",
+    "method": "GET",
+    "path": "/wms/oversea-carton/get-so-qty/{id}",
+    "shape": "list",
+    "filters": {"id":["id","卡板 ID，取板数据行 id"]},
+    "required": ["id"],
+    "fields": {"orderNumber":"系统 SO","boxQty":"箱数"}
+  },
+  "order.abnormal": {
+    "title": "自动化过机数据 · 异常分拣记录",
+    "method": "POST",
+    "path": "/wms/sorting-record-abnormal/page",
+    "shape": "page",
+    "required": ["containerNo"],
+    "filters": {
+      "containerNo": ["key","柜号"],
+      "orderNumber": ["key","系统 SO 号"],
+      "markNumber": ["text","唛头"],
+      "fbaNo": ["key","货件编码"],
+      "refNo": ["text","追踪编号"],
+      "trackingNumber": ["text","快递号"],
+      "unloadingSortingCode": ["text","分拣号"],
+      "packageNumber": ["text","箱唛号"],
+      "otherNumberOne": ["text","其他条码1"],
+      "otherNumberTwo": ["text","其他条码2"],
+      "sortingGate": ["text","计划分拣口"],
+      "actSortingGate": ["text","实际分拣口"],
+      "gridStatus": ["int","落格状态，0 成功分拣、1 无分拣格口、2 格口关闭、3 迷失件、4 未识别、5 多条码、6 分拣失败、7 前件丢失后件自动回流、8 间距过小、9 其他异常"],
+      "dismantleTime": ["period","扫描时间"],
+      "gridTime": ["period","落格时间"],
+      "cartonNo": ["key","板号"]
+    },
+    "fields": {
+      "containerNo": "柜号",
+      "orderNumber": "SO号",
+      "markNumber": "唛头号",
+      "errorGateScanNumber": "PDA扫码",
+      "packageNumber": "箱唛号",
+      "cartonNo": "卡板号",
+      "operationType": "作业动作类型，1 生成新卡板、2 卡板加货",
+      "originalActSortingGate": "原实际分拣口",
+      "actSortingGate": "实际分拣口",
+      "boxSummaryId": "汇总表ID",
+      "groupName": "分组名称",
+      "remarks": "备注（外部文字）",
+      "status": "箱状态，1 正常、0 异常",
+      "dismantleTime": "过机时间",
+      "equipmentId": "设备编号ID",
+      "measuredWeight": "测量重量",
+      "measuredLength": "测量长",
+      "measuredWidth": "测量宽",
+      "measuredHeight": "测量高",
+      "measuredVolume": "测量体积",
+      "uniqueId": "唯一标识",
+      "fbaNo": "FBA货件编码",
+      "refNo": "追踪编码",
+      "trackingNumber": "快递编码",
+      "unloadingSortingCode": "分拣码",
+      "gridGroupNo": "格口分组编号",
+      "gridStatus": "落格状态",
+      "boxQty": "数量",
+      "warehouseName": "仓库",
+      "scanNumber": "扫码信息"
+    }
+  },
+  "order.scans": {
+    "title": "自动化过机数据 · 过机详情",
+    "method": "POST",
+    "path": "/wms/sorting-record-new/page",
+    "shape": "page",
+    "required": ["containerNo"],
+    "filters": "order.abnormal",
+    "extra_filters": {
+      "equipmentId": ["text","设备名称"],
+      "scanStatus": ["int","条码扫描状态，0 正常、1 未识别、2 多条码"]
+    },
+    "fields": "W23",
+    "extra_fields": {
+      "scanStatus": "条码扫描状态，0 正常、1 未识别、2 多条码"
     }
   },
   "O12.daily": {
@@ -1075,6 +1248,13 @@
       "chuteFunctionalType": "格口功能类型（原值）",
       "firstSignTime": "首次签收时间",
       "kgValue": "重量(KG)",
+      "deliveryPlanList[].id": "派送计划 ID",
+      "deliveryPlanList[].groupName": "派送分组",
+      "deliveryPlanList[].orderNumber": "系统 SO",
+      "deliveryPlanList[].inboundPlanList[].id": "入库计划 ID",
+      "deliveryPlanList[].inboundPlanList[].locationId": "库位 ID",
+      "deliveryPlanList[].inboundPlanList[].locationCode": "库位编码",
+      "deliveryPlanList[].inboundPlanList[].sortNo": "库位排序",
       "preDetailList[].outboundBatchId": "预出库父批次",
       "preDetailList[].planNumber": "预出库 SO",
       "preDetailList[].outboundBatchNo": "预出库 PC",
@@ -1123,7 +1303,7 @@
     "shape": "page",
     "filters": {"containerNo":["key","柜号"]},
     "required": ["containerNo"],
-    "fields": "O11.sorting"
+    "fields": "order.sorting"
   },
   "W17.counts": {
     "title": "实际出库汇总",

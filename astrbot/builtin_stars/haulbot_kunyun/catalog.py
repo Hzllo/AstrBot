@@ -11,6 +11,8 @@ from typing import Any
 CST = timezone(timedelta(hours=8))
 ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 MAX_PAGE = 50
+REMARK_FIELDS = {"remark", "remarks", "dismantlingRemark", "deliveryRemark"}
+ORDER_PAGES = ("O07", "O11")
 ORDER_LABELS = {
     "overseaStatus": {
         "201": "客户DO",
@@ -29,6 +31,23 @@ ORDER_LABELS = {
     "supplierStatus": {"1": "未推单", "2": "待受理", "3": "已受理", "4": "已取消"},
     "cabinetPickUpType": {"1": "代理提柜", "2": "自理卡车"},
 }
+ORDER_DETAIL_LABELS = ORDER_LABELS | {
+    "deliveryType": {"1": "拆柜", "2": "直送"},
+    "cocType": {"1": "代理清关", "2": "自理清关"},
+    "dismantlingType": {"1": "人工拆柜", "2": "自动拆柜", "3": "自动化直拆直装"},
+    "isAutomatedUnloading": {"0": "否", "1": "是"},
+    "customsStatus": {"1": "已放行", "2": "未放行"},
+}
+ORDER_CODES = {"O11": ORDER_LABELS} | {
+    page + ".detail": ORDER_DETAIL_LABELS for page in ORDER_PAGES
+}
+ARRIVAL_FIELDS = {
+    "containerNo": "跟踪号",
+    "eta": "预计到仓时间",
+    "cabinetPickUpType": "到仓方式（原值）",
+    "cabinetPickUpTypeText": "到仓方式",
+}
+ARRIVAL_METHODS = {"1": "上门提货", "2": "自送货到仓"}
 ORDER_DATES = {
     "1": "ETA",
     "2": "卸船",
@@ -192,14 +211,26 @@ class Read:
 
 
 def _read_catalog() -> dict[str, Read]:
-    result: dict[str, Read] = {}
+    definitions = {}
     for name in ("pages.json", "details.json"):
-        data = json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))
-        for code, values in data.items():
-            for key in ("filters", "fields"):
-                if isinstance(ref := values[key], str):
-                    values[key] = getattr(result[ref], key)
-            result[code] = Read(**values)
+        definitions.update(
+            json.loads(Path(__file__).with_name(name).read_text(encoding="utf-8"))
+        )
+    result: dict[str, Read] = {}
+    for code, definition in definitions.items():
+        values = definition.copy()
+        for key in ("filters", "fields"):
+            # References share the base columns only, never another tab's extras.
+            if isinstance(ref := values[key], str):
+                values[key] = definitions[ref][key]
+            if extra := values.pop("extra_" + key, None):
+                values[key] = values[key] | extra
+        spec = Read(**values)
+        if code.startswith("order."):
+            for page in ORDER_PAGES:
+                result[page + code.removeprefix("order")] = spec
+        else:
+            result[code] = spec
     return result
 
 
@@ -236,7 +267,7 @@ def describe(action: str, visible: set[str]) -> dict:
         },
         "required": spec.required,
         **({"dateTypes": ORDER_DATES} if "dateType" in spec.filters else {}),
-        **({"codes": ORDER_LABELS} if action in {"O11", "O11.detail"} else {}),
+        **({"codes": ORDER_CODES[action]} if action in ORDER_CODES else {}),
         "fields": spec.fields,
         "details": {k: v.title for k, v in READS.items() if k.startswith(action + ".")},
     }
@@ -265,8 +296,8 @@ def safe_value(value: Any, key: str) -> Any:
             re.I,
         )
     ):
-        if key in (
-            "remark",
+        if key in REMARK_FIELDS or key in (
+            "fileName",
             "title",
             "processContent",
             "replyRecord",
@@ -283,8 +314,9 @@ def safe_value(value: Any, key: str) -> Any:
     return None
 
 
-def _project(row: dict, fields: dict[str, str]) -> dict:
-    result = {}
+def _project(row: dict, fields: dict[str, str], result: dict) -> bool:
+    """Merge selected leaves at their original positions and report any clipping."""
+    clipped = False
     for key, label in fields.items():
         root, sep, rest = key.partition(".")
         array = root.endswith("[]")
@@ -292,14 +324,16 @@ def _project(row: dict, fields: dict[str, str]) -> dict:
         if root not in row:
             continue
         raw = row[root]
+        if isinstance(raw, list) and len(raw) > MAX_PAGE:
+            clipped = True
         if sep:
             if array and isinstance(raw, list):
                 values = result.setdefault(root, [{} for _ in raw[:MAX_PAGE]])
                 for out, item in zip(values, raw, strict=False):
                     if isinstance(item, dict):
-                        out.update(_project(item, {rest: label}))
+                        clipped |= _project(item, {rest: label}, out)
             elif isinstance(raw, dict):
-                result.setdefault(root, {}).update(_project(raw, {rest: label}))
+                clipped |= _project(raw, {rest: label}, result.setdefault(root, {}))
         elif isinstance(raw, list):
             result[key] = [
                 safe_value(v, key)
@@ -308,7 +342,7 @@ def _project(row: dict, fields: dict[str, str]) -> dict:
             ]
         elif not isinstance(raw, dict):
             result[key] = safe_value(raw, key)
-    return result
+    return clipped
 
 
 def rows(data: object, shape: str, action: str = "") -> tuple[list[dict], int | None]:
@@ -376,18 +410,54 @@ def rows(data: object, shape: str, action: str = "") -> tuple[list[dict], int | 
     return items, total
 
 
-def project(action: str, item: dict, fields: dict[str, str]) -> dict:
-    if action in {"O11", "O11.detail"}:
+def is_arrival_detail(action: str, item: dict) -> bool:
+    return (
+        action in {"O07.detail", "O11.detail"} and str(item.get("productType")) == "5"
+    )
+
+
+def is_claimed(row: dict) -> bool:
+    """Match the warehouse claim button's assignee check without returning identities."""
+    operator = next(
+        (
+            row[key]
+            for key in ("operatorId", "operateUserId", "assignedUserId")
+            if row.get(key) is not None
+        ),
+        None,
+    )
+    if operator not in (None, "", 0, "0"):
+        return True
+    name = row.get("operatorName") or row.get("operateUserName")
+    return bool(name and str(name).strip() and name != "-")
+
+
+def project(action: str, item: dict, fields: dict[str, str]) -> tuple[dict, bool]:
+    if action == "W02":
+        item = {**item, "claimed": is_claimed(item)}
+    if action == "O15" and item.get("sellerAllowCarrierUpdateDw") != 1:
+        item = item.copy()
+        item.pop("deliveryWindowOptions", None)
+    if action in ORDER_CODES:
         item = item.copy()
         files = item.get("fileList")
         if isinstance(files, list):
             item["hasDOFile"] = any(
                 isinstance(f, dict) and f.get("fileTypeName") == "DO" for f in files
             )
-        for name, codes in ORDER_LABELS.items():
+        labels = ORDER_CODES[action]
+        if is_arrival_detail(action, item):
+            labels = labels | {"cabinetPickUpType": ARRIVAL_METHODS}
+        for name, codes in labels.items():
             if text := codes.get(str(item.get(name))):
                 item[name + "Text"] = text
         quantities = [str(item.get(k)) for k in ("actInboundQty", "boxQtySum")]
         if all(re.fullmatch(r"\d+(?:\.\d+)?", q) for q in quantities):
             item["unpackingProgress"] = " / ".join(quantities)
-    return _project(item, fields)
+    if action in {"O07.sorting", "O11.sorting"}:
+        measured, abnormal = item.get("measuredQty"), item.get("abnormalQty")
+        if type(measured) is int and type(abnormal) is int:
+            item = {**item, "totalQty": measured + abnormal}
+    result = {}
+    clipped = _project(item, fields, result)
+    return result, clipped

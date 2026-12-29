@@ -15,10 +15,22 @@ import jwt
 import pytest
 from test_fastapi_v1_dashboard import JWT_SECRET
 from test_plugin_manager import _clear_star_runtime_state
+from test_tool_loop_agent_runner import MockToolCallProvider, collect_events
 
+from astrbot.builtin_stars.haulbot_feishu_employee.reply_policy import (
+    inbound_reply_tool,
+)
+from astrbot.core.agent.hooks import BaseAgentRunHooks
+from astrbot.core.agent.run_context import ContextWrapper
+from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.astr_agent_runtime.tool_executor import FunctionToolExecutor
+from astrbot.core.attention import ActionScope, Attention
+from astrbot.core.db import BaseDatabase
+from astrbot.core.platform import AstrMessageEvent
 from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
 from astrbot.core.provider import func_tool_manager
+from astrbot.core.provider.entities import ProviderRequest
 from astrbot.core.provider.register import llm_tools
 from astrbot.core.resource_settings import (
     resolve_tools,
@@ -29,12 +41,90 @@ from astrbot.core.resource_settings import (
 from astrbot.core.skills import skill_manager
 from astrbot.core.star import star_manager
 from astrbot.dashboard import server
+from tests.fixtures.helpers import pending_approval
 
 pytest_plugins = ("test_plugin_manager", "test_fastapi_v1_dashboard")
 
 NAME = "haulbot_kunyun"
 MODULE = "astrbot.builtin_stars." + NAME
 CONFIG = "/api/v1/plugins/config"
+BATCH = "/admin-api/oms/oversea-order/update/batch"
+ORDER = "/admin-api/oms/oversea-order/get/11"
+
+
+def assert_registered_tools() -> None:
+    assert sorted(tool.name for tool in llm_tools.func_list) == [
+        "kunyun_query",
+        "kunyun_write",
+    ]
+    assert all(tool.active for tool in llm_tools.func_list)
+    props = llm_tools.get_func("kunyun_query").parameters["properties"]
+    assert set(props) == {"action", "filters", "page", "page_size", "fields"}
+    assert props["filters"]["type"] == "object"
+    assert props["fields"]["items"] == {"type": "string"}
+    props = llm_tools.get_func("kunyun_write").parameters["properties"]
+    assert {name: spec["type"] for name, spec in props.items()} == {
+        "action": "string",
+        "form": "object",
+    }
+
+
+async def assert_write_approvals(
+    event: AstrMessageEvent,
+    tool: FunctionTool,
+    database: BaseDatabase,
+    calls: list[str],
+) -> None:
+    guard = Attention(database, {})
+    scope = ActionScope("owner", event.unified_msg_origin, "session")
+    event.set_extra("action_scope", scope)
+    context = SimpleNamespace(context=SimpleNamespace(attention=guard), event=event)
+    scenarios = (
+        ("ask", False, None),
+        ("auto", True, "accepted"),
+        ("ask", True, "unknown"),
+        ("full", None, "accepted"),
+    )
+    for version, (mode, decision, expected) in enumerate(scenarios):
+        await guard.set_mode(scope, mode, version)
+        event.set_extra("turn_id", str(version))
+        args = {
+            "action": "O11.batch",
+            "form": {
+                "ids": ["11"],
+                "estPickUpTime": 3000 if expected == "unknown" else 2000,
+            },
+        }
+        runner = ToolLoopAgentRunner()
+        await runner.reset(
+            provider=MockToolCallProvider(tool.name, args),
+            request=ProviderRequest(prompt="Update pickup", func_tool=ToolSet([tool])),
+            run_context=ContextWrapper(context=context),
+            tool_executor=FunctionToolExecutor,
+            agent_hooks=BaseAgentRunHooks(),
+        )
+        before = len(calls)
+        async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+            task = tasks.create_task(collect_events(runner.step()))
+            if decision is not None:
+                item = await pending_approval(guard)
+                assert item.title == tool.name
+                assert json.loads(guard.pending[item.id].preview) == args
+                assert len(calls) == before
+                await guard.decide(scope.owner, item.id, item.version, decision)
+        events = task.result()
+        if decision is False:
+            assert any(e.type == "tool.rejected" for e in events)
+            assert len(calls) == before
+        else:
+            (finished,) = [e for e in events if e.type == "tool.finished"]
+            assert json.loads(finished.content[0].text)["state"] == expected
+            assert calls[before:] == [ORDER, BATCH]
+    assert sorted(item.status for item in await guard.store.inbox(scope.owner)) == [
+        "canceled",
+        "done",
+        "unknown",
+    ]
 
 
 @pytest.fixture
@@ -67,6 +157,7 @@ async def test_builtin_settings_and_chat(
     tmp_path,
     fake_core_lifecycle,
     fake_db,
+    database,
     monkeypatch,
 ):
     pm = plugin_manager_pm
@@ -95,12 +186,7 @@ async def test_builtin_settings_and_chat(
         with pytest.raises(Exception, match="保留插件"):
             await pm.install_plugin_from_file(str(plugin_zip))
         assert not (Path(pm.plugin_store_path) / NAME).exists()
-        tool = llm_tools.get_func("kunyun_query")
-        assert tool and tool.active and len(llm_tools.func_list) == 1
-        props = tool.parameters["properties"]
-        assert set(props) == {"action", "filters", "page", "page_size", "fields"}
-        assert props["filters"]["type"] == "object"
-        assert props["fields"]["items"] == {"type": "string"}
+        assert_registered_tools()
 
         fake_core_lifecycle.star_context = mock_context
         fake_core_lifecycle.plugin_manager = pm
@@ -183,16 +269,33 @@ async def test_builtin_settings_and_chat(
             elif path == upstream.MENU:
                 data = [{"id": "1", "path": "oversea/overseas-order-manage"}]
             elif path == upstream.WAREHOUSES:
-                data = []
+                data = [{"id": "8", "warehouseName": "North"}]
             else:
                 assert req.headers["Authorization"] == "Bearer mock"
+                assert req.headers["resource-id"] == "1"
                 assert req.url.host == "api.kunyun.link-trans.com"
-                assert path == "/admin-api/oms/oversea-order/page-list"
-                assert json.loads(req.content)["containerNos"] == "BOX"
-                data = {
-                    "list": [{"containerNo": "BOX", "orderNumber": "WORK"}],
-                    "total": 1,
-                }
+                if path == ORDER:
+                    assert req.method == "GET"
+                    data = {
+                        "id": "11",
+                        "warehouseId": "8",
+                        "orderStatus": 102,
+                        "isLock": False,
+                    }
+                elif path == BATCH:
+                    assert req.method == "PUT"
+                    body = json.loads(req.content)
+                    if body == {"ids": ["11"], "estPickUpTime": 3000}:
+                        raise httpx.ReadTimeout("Upstream did not confirm the write")
+                    assert body == {"ids": ["11"], "estPickUpTime": 2000}
+                    data = True
+                else:
+                    assert path == "/admin-api/oms/oversea-order/page-list"
+                    assert json.loads(req.content)["containerNos"] == "BOX"
+                    data = {
+                        "list": [{"containerNo": "BOX", "orderNumber": "WORK"}],
+                        "total": 1,
+                    }
             return httpx.Response(200, json={"code": 0, "data": data})
 
         def factory():
@@ -259,14 +362,18 @@ async def test_builtin_settings_and_chat(
         ) == [skill.resource_ref]
         assert list(selected_members([], "skill", [skill.resource_ref])) == []
 
-        async def run(event):
+        async def run(event, name="kunyun_query", arguments=args):
             run_context = SimpleNamespace(
                 context=SimpleNamespace(event=event), tool_call_timeout=5
             )
-            (chosen,) = resolve_tools(selected, llm_tools.get_registered_tools())
+            (chosen,) = resolve_tools(
+                [dict(selected[0], items=[name])], llm_tools.get_registered_tools()
+            )
             replies = [
                 r
-                async for r in FunctionToolExecutor.execute(chosen, run_context, **args)
+                async for r in FunctionToolExecutor.execute(
+                    chosen, run_context, **arguments
+                )
             ]
             assert len(replies) == 1
             return replies[0].content[0].text
@@ -281,18 +388,45 @@ async def test_builtin_settings_and_chat(
         assert len(calls) == 6
         assert await pm.reload(NAME) == (True, None)
         assert not mock_context.registered_web_apis
-        assert len(llm_tools.func_list) == 1 and llm_tools.get_func("kunyun_query")
+        assert_registered_tools()
         assert len(calls) == 6
         mock_services()
         assert json.loads(await run(other))["rows"] == [{"orderNumber": "WORK"}]
         assert len(calls) == 11
+        registered = llm_tools.get_registered_tools()
+        (read,) = resolve_tools(selected, registered)
+        (write,) = resolve_tools(
+            [dict(selected[0], items=["kunyun_write"])], registered
+        )
+        assert read.name == "kunyun_query" and inbound_reply_tool(read)
+        assert not inbound_reply_tool(write)
+        await update_setting(tool_ref(write), permission="admin")
+        assert "Permission denied" in await run(
+            other, write.name, {"action": "catalog"}
+        )
+        assert len(calls) == 11
+        assert "O11.batch" in json.loads(
+            await run(event, write.name, {"action": "catalog"})
+        )
+        await update_setting(tool_ref(write), permission="member")
+        incoming = await chat_event(_chatui_origin=False)
+        incoming.set_extra("read_only_reply", True)
+        denied = await run(
+            incoming,
+            write.name,
+            {"action": "O11.batch", "form": {"ids": ["11"], "estPickUpTime": 2000}},
+        )
+        assert json.loads(denied)["state"] == "denied" and len(calls) == 11
+        await assert_write_approvals(other, write, database, calls)
+        count = len(calls)
         refreshed = (await form())["config"]
         assert refreshed == current
         gone = await save({**refreshed, "kunyun_account": "", "kunyun_password": ""})
         assert gone.json()["status"] == "ok" and not vault
         assert (await form())["config"] == initial["config"]
         assert "插件配置" in json.loads(await run(other))["error"]
-        assert len(calls) == 11
+        assert "插件配置" in await run(other, write.name, {"action": "catalog"})
+        assert len(calls) == count
     finally:
         if meta := mock_context.get_registered_star(NAME):
             await meta.star_cls.terminate()
@@ -331,8 +465,9 @@ async def test_standard_archive_install_and_reload_without_builtin(
         assert not meta.reserved and meta.activated
         assert (root / NAME / ".astrbot-plugin/i18n/zh-CN.json").is_file()
         assert (root / NAME / "skills/kunyun/SKILL.md").is_file()
+        assert_registered_tools()
         assert await pm.reload(NAME) == (True, None)
-        assert len(llm_tools.func_list) == 1
+        assert_registered_tools()
         reloaded = mock_context.get_registered_star(NAME)
         assert not reloaded.views and not mock_context.registered_web_apis
         assert reloaded.display_name == "外部系统连接器"

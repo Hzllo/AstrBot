@@ -11,6 +11,7 @@ import httpx
 
 from .catalog import (
     CST,
+    ORDER_PAGES,
     PAGES,
     READS,
     QueryError,
@@ -27,11 +28,10 @@ HEADERS = {"tenant-id": "1", "source": "5"}
 MENU = "/pp-api/system/auth/list-menus/service"
 OBJECTS = "/pp-api/system/auth/list-objects/service"
 EXPENSE = {
-    "O11.fees": "oversea-overseas-order:expense",
-    "O11.receivables": "oversea-overseas-order:expense",
-    "O11.payables": "oversea-overseas-order:expense",
-    "W15.fees": "outgoing-batch:expense",
-}
+    f"{page}.{operation}": "oversea-overseas-order:expense"
+    for page in ORDER_PAGES
+    for operation in ("fees", "receivables", "payables")
+} | {"W15.fees": "outgoing-batch:expense"}
 WAREHOUSES = "/admin-api/system/warehouse/get-warehouses-list"
 MAX_BYTES = 4 * 1024 * 1024
 TRANSIENT = {408, 429, 500, 502, 503, 504}
@@ -59,6 +59,15 @@ def _expiry(value: object) -> float:
     if not math.isfinite(expiry) or expiry <= time.time():
         raise malformed()
     return expiry
+
+
+async def read_json(response: httpx.Response) -> object:
+    content = bytearray()
+    async for part in response.aiter_bytes(65536):
+        if len(content) + len(part) > MAX_BYTES:
+            raise QueryError("too_large", "返回内容过多，请缩小查询范围。")
+        content.extend(part)
+    return json.loads(content, parse_float=str)
 
 
 async def request_json(
@@ -94,14 +103,7 @@ async def request_json(
                 else:
                     if status != 200:
                         raise QueryError("unavailable", "服务请求失败，请稍后重试。")
-                    content = bytearray()
-                    async for part in response.aiter_bytes(65536):
-                        if len(content) + len(part) > MAX_BYTES:
-                            raise QueryError(
-                                "too_large", "返回内容过多，请缩小查询范围。"
-                            )
-                        content.extend(part)
-                    body = json.loads(content, parse_float=str)
+                    body = await read_json(response)
         except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
             continue
         except (httpx.HTTPError, ValueError, RecursionError):
@@ -171,6 +173,11 @@ class Session:
         self.resources.clear()
         self.warehouses.clear()
 
+    def expire(self, generation: int) -> None:
+        # A late rejection must not invalidate a newer login.
+        if self.generation == generation:
+            self.expires = 0
+
     async def login(
         self,
         http: httpx.AsyncClient,
@@ -216,7 +223,7 @@ class Session:
             await request_json(http, check, "GET", API + MENU, headers=headers)
         )
         if not resources:
-            raise QueryError("no_menu", "当前鲲运账号无一期菜单权限。")
+            raise QueryError("no_menu", "当前鲲运账号无对应菜单权限。")
         try:
             raw = await request_json(
                 http,
@@ -268,7 +275,8 @@ class Client:
         self.http = http
         self.credentials = credentials
         self.check = check
-        self.expense_grants: set[tuple[int, str]] = set()
+        self.write_started = False
+        self.grants: dict[tuple[int, str], set[str]] = {}
 
     async def authenticate(self, rejected: int | None = None) -> None:
         async with self.session.lock:
@@ -293,36 +301,45 @@ class Client:
                     session.blocked = exc.code
                 raise
 
-    async def _expense(self, action: str, headers: dict, generation: int) -> None:
-        permission = EXPENSE[action]
-        if (generation, permission) in self.expense_grants:
-            return
-        if "resource-id" not in headers:
-            raise QueryError("denied", "无法确认费用权限。")
-        data = await request_json(
-            self.http, self.check, "GET", API + OBJECTS, headers=headers
-        )
-        if not isinstance(data, list) or not any(
-            isinstance(item, dict)
-            and item.get("permission") == permission
-            and item.get("isVisable") in (1, "1")
-            for item in data
-        ):
-            raise QueryError("denied", "当前鲲运账号无此费用权限。")
-        self.expense_grants.add((generation, permission))
+    def headers(self, page: str) -> dict[str, str]:
+        self.check()
+        resource = self.session.resources.get(page)
+        if not resource or not self.session.token:
+            raise QueryError("denied", "当前鲲运账号无对应菜单权限。")
+        return {
+            **HEADERS,
+            "Authorization": "Bearer " + self.session.token,
+            "resource-id": resource,
+        }
+
+    async def permissions(self, headers: dict[str, str]) -> set[str]:
+        key = (self.session.generation, headers["resource-id"])
+        if key not in self.grants:
+            data = await request_json(
+                self.http, self.check, "GET", API + OBJECTS, headers=headers
+            )
+            if not isinstance(data, list):
+                raise malformed()
+            self.grants[key] = {
+                item["permission"]
+                for item in data
+                if isinstance(item, dict)
+                and isinstance(item.get("permission"), str)
+                and item.get("isVisable") in (1, "1")
+            }
+        return self.grants[key]
 
     async def fetch(self, action: str, params: dict | list) -> object:
         """Only the registered business method and template can reach the wire."""
         if action not in READS:
-            raise invalid("一期仅开放已登记的查询。")
+            raise invalid("查询工具仅开放已登记的查询。")
         spec = READS[action]
         parent = action.partition(".")[0]
         for attempt in range(2):
             self.check()
             if not self.session.token:
                 await self.authenticate()
-            if parent not in self.session.resources:
-                raise QueryError("denied", "当前鲲运账号无对应菜单权限。")
+            headers = self.headers(parent)
             path = spec.path
             payload = params.copy()
             if isinstance(payload, dict):
@@ -336,13 +353,11 @@ class Client:
                     if key in payload:
                         payload[key] = self.session.warehouse(payload[key])
             generation = self.session.generation
-            token = self.session.token
-            headers = {**HEADERS, "Authorization": "Bearer " + token}
-            if resource := self.session.resources[parent]:
-                headers["resource-id"] = resource
             try:
-                if action in EXPENSE:
-                    await self._expense(action, headers, generation)
+                if action in EXPENSE and EXPENSE[action] not in await self.permissions(
+                    headers
+                ):
+                    raise QueryError("denied", "当前鲲运账号无此费用权限。")
                 return await request_json(
                     self.http,
                     self.check,
@@ -352,7 +367,10 @@ class Client:
                     payload=payload,
                 )
             except QueryError as exc:
-                if exc.code != "expired" or attempt:
+                if exc.code != "expired":
+                    raise
+                self.session.expire(generation)
+                if attempt:
                     raise
                 await self.authenticate(generation)
         raise malformed()

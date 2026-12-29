@@ -1,7 +1,7 @@
 {
   "metadata": {
     "display_name": "外部系统连接器",
-    "desc": "只读查询鲲运的海外操作、车辆派送和尾程仓管数据。"
+    "desc": "查询和修改鲲运的海外操作、车辆派送和尾程仓管数据。"
   },
   "config": {
     "haulbot_kunyun": {
@@ -9,7 +9,7 @@
     },
     "kunyun_account": {
       "description": "鲲运账号",
-      "hint": "获准查询的会话共用此账号。清空两项并保存即可停止查询。"
+      "hint": "获授权的会话共用此账号。清空账号和密码并保存即可停用查询和写入。"
     },
     "kunyun_password": {
       "description": "鲲运密码",

@@ -1,7 +1,7 @@
 {
   "metadata": {
     "display_name": "External System Connector",
-    "desc": "Query Kunyun overseas operations, vehicle dispatch and warehouse data. Read only."
+    "desc": "View and update Kunyun data for overseas operations, vehicle dispatch and warehouse management."
   },
   "config": {
     "haulbot_kunyun": {
@@ -9,7 +9,7 @@
     },
     "kunyun_account": {
       "description": "Kunyun account",
-      "hint": "Authorized sessions share this account. Clear both fields and save to stop queries."
+      "hint": "Authorized sessions share this account. Clear both fields and save to disable queries and updates."
     },
     "kunyun_password": {
       "description": "Kunyun password",

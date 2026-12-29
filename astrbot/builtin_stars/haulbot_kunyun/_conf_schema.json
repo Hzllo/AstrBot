@@ -2,7 +2,7 @@
   "kunyun_account": {
     "type": "string",
     "description": "鲲运账号",
-    "hint": "获准查询的会话共用此账号。清空两项并保存即可停止查询。",
+    "hint": "获授权的会话共用此账号。清空账号和密码并保存即可停用查询和写入。",
     "default": ""
   },
   "kunyun_password": {

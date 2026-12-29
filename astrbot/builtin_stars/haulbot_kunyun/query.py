@@ -5,13 +5,17 @@ from collections import Counter
 from typing import Any
 
 from .catalog import (
+    ARRIVAL_FIELDS,
     MAX_PAGE,
     ORDER_DATES,
+    ORDER_PAGES,
     PAGES,
     READS,
+    REMARK_FIELDS,
     check_page,
     identifier,
     invalid,
+    is_arrival_detail,
     malformed,
     parse_value,
     project,
@@ -80,6 +84,8 @@ async def _read(
 ) -> tuple[list[dict], int | None]:
     spec = READS[action]
     params: dict[str, Any] = spec.parameters(filters, page, size)
+    parent, _, operation = action.partition(".")
+    order_tab = operation if parent in ORDER_PAGES else ""
     if action == "O11.routes":
         return await _order_routes(client, filters, page, size)
     if action == "O06":
@@ -116,8 +122,8 @@ async def _read(
         params["isClosed"] = int(params["statisticsStatus"] == 6)
         if params["isClosed"]:
             del params["statisticsStatus"]
-    if action in {"O11.receivables", "O11.payables"}:
-        fees, _ = await _read(client, "O11.fees", {"id": params.pop("id")}, 1, 1)
+    if order_tab in {"receivables", "payables"}:
+        fees, _ = await _read(client, parent + ".fees", {"id": params.pop("id")}, 1, 1)
         if not fees:
             return [], 0
         params["feeId"] = identifier(fees[0].get("id"))
@@ -163,21 +169,38 @@ async def _read(
     for row in batch:
         if action == "O08.group" and str(row.get("orderId")) != params["orderId"]:
             raise malformed()
-        if (
-            action in {"O11.fees", "W15.fees"}
-            and str(row.get("orderId")) != params["id"]
-        ):
+        if (order_tab in {"fees", "plans"} or action == "W15.fees") and str(
+            row.get("orderId")
+        ) != params["id"]:
             raise malformed()
         if (
-            action in {"V02.detail", "V05.detail", "O11.detail", "W15.detail"}
-            and str(row.get("id")) != params["id"]
+            action in {"V02.detail", "V05.detail", "W15.detail"}
+            or order_tab in {"detail", "logs"}
+        ) and str(row.get("id")) != params["id"]:
+            raise malformed()
+        if order_tab == "logs":
+            if str(row.get("orderStatus")) == "101":
+                raise invalid("该订单当前状态不提供操作日志。")
+            if "logList" not in row:
+                raise malformed()
+            logs = row["logList"]
+            return rows([] if logs is None else logs, "list")
+        if order_tab in {"sorting", "scans", "pallets", "abnormal"}:
+            if row.get("containerNo") != params["containerNo"]:
+                raise malformed()
+            if (
+                "orderNumber" in params
+                and row.get("orderNumber") != params["orderNumber"]
+            ):
+                raise malformed()
+        if (
+            order_tab == "files"
+            and row.get("orderId") is not None
+            and not matches(row, params["orderId"], "orderId")
         ):
             raise malformed()
-        if action == "O11.plans" and str(row.get("orderId")) != params["id"]:
-            raise malformed()
-        if action in {"O11.files", "V05.replies", "O11.exceptions", "O08.po"}:
+        if action in {"V05.replies", "O11.exceptions", "O08.po"}:
             key, field = {
-                "O11.files": ("orderId", "orderId"),
                 "V05.replies": ("workOrderId", "workOrderId"),
                 "O11.exceptions": ("overseaOrderId", "overseaOrderId"),
                 "O08.po": ("orderNumber", "soNumber"),
@@ -200,7 +223,7 @@ async def _read(
         ):
             raise malformed()
         if (
-            action in {"O11.receivables", "O11.payables"}
+            order_tab in {"receivables", "payables"}
             and "feeId" in row
             and str(row["feeId"]) != params["feeId"]
         ):
@@ -208,7 +231,7 @@ async def _read(
         if action.endswith("routes"):
             owner = (
                 "bindId"
-                if action in {"O06.routes", "O11.plan_routes", "W15.routes"}
+                if action in {"O06.routes", "W15.routes"} or order_tab == "plan_routes"
                 else "orderId"
             )
             if str(row.get(owner)) not in params["ids"] or (
@@ -242,18 +265,6 @@ def source(action: str) -> dict:
     }
 
 
-def _has_more(row: dict, fields: dict) -> bool:
-    for key in fields:
-        val = row
-        for part in key.split("."):
-            if not isinstance(val, dict):
-                break
-            val = val.get(part.removesuffix("[]"))
-            if isinstance(val, list) and len(val) > MAX_PAGE:
-                return True
-    return False
-
-
 async def view(
     client: Client, action: str, filters: dict, page: int, size: int, fields: list[str]
 ) -> dict:
@@ -263,17 +274,28 @@ async def view(
     spec = READS[action]
     if any(k not in spec.fields for k in fields):
         raise invalid("存在未开放字段，请用 describe 查看可选字段。")
-    selected = (
-        {k: spec.fields[k] for k in fields}
-        if fields
-        else {k: v for k, v in spec.fields.items() if k != "remark"}
-    )
     batch, total = await _read(client, action, filters, page, size)
     offset = (page - 1) * size
     start = 0 if spec.shape == "page" or spec.paged else offset
     window = batch[start : start + size]
-    result = [project(action, row, selected) for row in window]
-    partial = any(_has_more(row, selected) for row in window)
+    labels = spec.fields
+    if window and is_arrival_detail(action, window[0]):
+        labels = labels | ARRIVAL_FIELDS
+    selected = (
+        {k: labels[k] for k in fields}
+        if fields
+        else {
+            k: v
+            for k, v in labels.items()
+            if k not in REMARK_FIELDS and not k.startswith("deliveryPlanList[].")
+        }
+    )
+    result = []
+    partial = False
+    for row in window:
+        record, clipped = project(action, row, selected)
+        result.append(record)
+        partial |= clipped
     metadata = source(action)
     if total is None and action + ".counts" in READS:
         metadata["countAction"] = action + ".counts"

@@ -118,7 +118,7 @@ class ConnectorConfig(AstrBotConfig):
 
 
 class Accounts:
-    """One session per plugin load. The first read authenticates the saved account."""
+    """One session per plugin load. Authenticate on the first operation."""
 
     def __init__(self, config: ConnectorConfig) -> None:
         self.config = config
@@ -160,16 +160,22 @@ class Accounts:
                 "请在「外部系统连接器」的「插件配置」中重新填写鲲运账号和密码。",
             ) from None
 
-    async def run(self, query: Callable[[Client], Awaitable[dict]]) -> dict:
+    async def run(self, operation: Callable[[Client], Awaitable[dict]]) -> dict:
         self.check()
+        client = Client(self.session, http_client(), self.credentials, self.check)
 
         async def execute() -> dict:
-            async with http_client() as http:
-                client = Client(self.session, http, self.credentials, self.check)
+            async with client.http:
                 await client.authenticate()
-                return await query(client)
+                generation = self.session.generation
+                try:
+                    return await operation(client)
+                except QueryError as exc:
+                    if exc.code == "expired":
+                        self.session.expire(generation)
+                    raise
 
-        task = asyncio.create_task(execute(), name="kunyun:read")
+        task = asyncio.create_task(execute(), name="kunyun:request")
         self.jobs.add(task)
         try:
             result = await task
@@ -177,7 +183,13 @@ class Accounts:
             return result
         except asyncio.CancelledError:
             if self.closed:
+                if client.write_started:
+                    return {"state": "unknown"}
                 raise stale() from None
+            raise
+        except QueryError:
+            if client.write_started:
+                return {"state": "unknown"}
             raise
         finally:
             self.jobs.discard(task)
