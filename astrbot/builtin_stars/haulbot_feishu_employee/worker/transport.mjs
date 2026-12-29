@@ -870,6 +870,9 @@ export class FeishuWorker {
           }),
           message_id: String(message.message_id || ""),
           sender: String(message.sender?.name || message.sender?.id || ""),
+          ...(!source && params.chat_id && !params.peer_id &&
+            (!message.chat_id || message.chat_id === params.chat_id) &&
+            /^ou_[\w-]+$/.test(message.sender?.id) && { sender_id: message.sender.id }),
           time: time ? new Date(time).toISOString() : "",
           text: text.slice(0, 4000),
           attachments,
@@ -1681,6 +1684,7 @@ export class FeishuWorker {
         params.reply_to || (params.thread_id ? source?.message_id || "" : ""),
       inbound_id: params.inbound_id || "",
       ...(reviewed && { reviewed: true }),
+      ...(params.verify_mentions === true && { verify_mentions: true }),
       text: params.kind === "text" ? params.text : "",
       path: params.kind === "text" ? "" : params.path,
     };
@@ -1798,16 +1802,21 @@ export class FeishuWorker {
 
   async deliveryReceipt(payload, id) {
     const receipt = { message_id: id, identity: "user" };
-    if (payload.chat_type !== "group" || !payload.text.includes('<at user_id="all">'))
+    const all = payload.text.includes('<at user_id="all">');
+    if (payload.chat_type !== "group" || (!all && !payload.verify_mentions))
       return receipt;
     // A confirmed send is final even when the optional mention readback fails.
-    receipt.mention_all = false;
+    if (all) receipt.mention_all = false;
+    if (payload.verify_mentions) receipt.mention_ids = [];
     if (!this.running || !this.owns(payload) || !this.account?.open_id) return receipt;
     try {
       const message = await this.messageDetail(id, true, 5000);
-      receipt.mention_all = Boolean(message && !message.deleted &&
-        message.chat_id === payload.chat_id && message.sender?.id === this.account.open_id &&
-        message.mentions?.some(m => m.id === "all" || m.key === "@_all"));
+      if (!message || message.deleted || message.chat_id !== payload.chat_id ||
+          message.sender?.id !== this.account.open_id) return receipt;
+      const mentions = message.mentions || [];
+      if (all) receipt.mention_all = mentions.some(m => m.id === "all" || m.key === "@_all");
+      if (payload.verify_mentions)
+        receipt.mention_ids = mentions.map(m => m.key === "@_all" ? "all" : String(m.id || ""));
     } catch {
       this.notify("warning", { message: "Feishu sent the message but the group mention could not be verified" });
     }

@@ -32,6 +32,7 @@ from astrbot.core.db.attention import ItemConflict
 from astrbot.core.db.po import InboxItem
 from astrbot.core.memory.agent import TURN_PERMISSION_EXTRA
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
 from astrbot.core.platform.astr_message_event import (
     RETRIEVAL_QUERY_EXTRA,
     current_message_event,
@@ -63,7 +64,6 @@ if TYPE_CHECKING:
     from astrbot.core.agent.tool import FunctionTool
     from astrbot.core.cron.execution import CronExecution, TaskSchedule
     from astrbot.core.db import BaseDatabase
-    from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
     from astrbot.core.star.context import Context
 
 TYPE = "feishu_employee"
@@ -705,15 +705,21 @@ class FeishuEmployeeAdapter(Platform):
         mentions = []
         for part in chain.chain:
             if isinstance(part, At):
-                mentions.append(self._mention(target, str(part.qq)))
+                mentions.append(str(part.qq))
             elif not isinstance(part, (Plain, Image, File, Reply)):
                 raise ValueError(
                     "This Feishu employee channel supports text, images and files."
                 )
         if mentions:
-            text = " ".join([*mentions, text])
+            text = " ".join([*(self._mention(target, user) for user in mentions), text])
         if text.strip():
             parts.append({"kind": "text", "text": text})
+            if (
+                isinstance(owner_event, AgentWakeupEvent)
+                and owner_event.source == "inbox"
+                and any(user != "all" for user in mentions)
+            ):
+                parts[-1]["verify_mentions"] = True
         receipts = []
         with TemporaryDirectory(prefix="employee-") as directory:
             for part in chain.chain:
@@ -767,6 +773,13 @@ class FeishuEmployeeAdapter(Platform):
                         f"共 {len(parts)} 项，飞书已确认 {len(receipts)} 项。第 {index + 1} 项未确认，后续未发送。请先在飞书核对，不要直接重发。",
                         code="DELIVERY_UNCERTAIN",
                     ) from exc
+                if part.get("verify_mentions") and sorted(
+                    result.get("mention_ids", [])
+                ) != sorted(mentions):
+                    raise WorkerError(
+                        "消息已发出，但未确认正确提及指定成员。请在群里核对，不要重复发送。",
+                        code="DELIVERY_UNCERTAIN",
+                    )
                 receipts.append(
                     {"kind": part["kind"], "message_id": result["message_id"]}
                 )
@@ -845,7 +858,8 @@ class FeishuEmployeeAdapter(Platform):
         ):
             raise denied(reason)
         binding = await self.connection.cli_identity(
-            login, scheduled_event=event if event.get_extra("cron_execution") else None
+            login,
+            scheduled_event=event if isinstance(event, AgentWakeupEvent) else None,
         )
         current = self.session_target(event.session, binding)
         if any(target.get(key) != value for key, value in current.items()):
@@ -888,6 +902,8 @@ class FeishuEmployeeAdapter(Platform):
                 else "未确认 @所有人，请在群里核对，不要重复发送。"
             )
         event.set_extra("employee_receipt", summary)
+        if report := event.get_extra("report_tool_outcome"):
+            report("failed" if "all" in mentions and not mentioned else "delivered")
         return receipt
 
     def session_target(self, session: MessageSession, binding=None) -> dict:
@@ -1435,7 +1451,9 @@ class FeishuEmployeeAdapter(Platform):
     ):
         event = current_message_event.get()
         if event and (
-            event.get_extra("defer_reply") is True or event.get_extra("employee_chat")
+            event.get_extra("defer_reply") is True
+            or event.get_extra("employee_chat")
+            or (isinstance(event, AgentWakeupEvent) and event.source == "inbox")
         ):
             raise ActionDenied("请通过当前会话的发送工具处理飞书消息。")
         await self.send_chain(message_chain, self.session_target(session))

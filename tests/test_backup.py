@@ -1488,6 +1488,7 @@ class TestBackupIntegration:
                 content="哪个时段？",
                 status="needs_you",
                 suggestions=["上午", "下午"],
+                task_context={"instruction": "通知提货群", "requires_delivery": True},
             )
             reply = po.InboxItem(
                 owner=scope.owner,
@@ -1528,6 +1529,7 @@ class TestBackupIntegration:
             assert meal.title == "吃饭"
             saved = await restored.store.get("owner", question.id, question.version)
             assert saved.suggestions == ["上午", "下午"]
+            assert saved.task_context is None
             canceled = await restored.store.get("owner", reply.id, reply.version + 1)
             assert canceled.status == "expired" and canceled.delivery == reply.delivery
             approvals = [

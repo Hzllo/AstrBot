@@ -150,6 +150,8 @@ async def test_send_message_defaults_to_current_session(send_to_user):
     tool = SendMessageToUserTool()
     ctx = _make_context(current_session="feishu:GroupMessage:oc_xxx")
     ctx.context.send_to_user = send_to_user
+    receipts = []
+    ctx.context.event.set_extra("report_tool_outcome", receipts.append)
     ctx.context._output_turn = SimpleNamespace(done=False, emit=MagicMock())
     result = await tool.call(
         ctx,
@@ -158,6 +160,8 @@ async def test_send_message_defaults_to_current_session(send_to_user):
     output = ctx.context._output_turn.emit.call_args.args[0]
     assert output.target_umo == "feishu:GroupMessage:oc_xxx"
     assert output.content[0].text == "hello"
+    # The platform lookup alone is not a delivery acknowledgement.
+    assert not receipts
     if not send_to_user:
         assert "It has not been sent" in result
         ctx.context.context.send_message.assert_not_awaited()

@@ -133,7 +133,11 @@ class Main(star.Star):
                         {"item_id": item_id, "version": version, "pending": status}
                     )
             item = await self.context.attention.report(
-                scope, item_id=item_id or "", version=version, **fields
+                scope,
+                item_id=item_id or "",
+                version=version,
+                task_context=inbox.task_context if inbox else None,
+                **fields,
             )
             self.context.attention.track_work(event, item)
         except ItemConflict:

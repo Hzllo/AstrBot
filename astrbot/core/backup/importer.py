@@ -969,6 +969,9 @@ class AstrBotImporter:
                     for row in normalized_rows:
                         try:
                             row = dict(row)
+                            if table_name == "inbox_items":
+                                # An imported request is not a verified local instruction.
+                                row.pop("task_context", None)
                             if table_name == "inbox_items" and (
                                 row.get("kind") == "approval"
                                 or row.get("delivery")

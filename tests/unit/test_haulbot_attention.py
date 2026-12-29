@@ -603,10 +603,12 @@ async def test_upgrade_keeps_existing_inbox_questions_and_new_suggestions(databa
         await conn.execute(text("ALTER TABLE inbox_items DROP COLUMN recommendation"))
         await conn.execute(text("ALTER TABLE inbox_items DROP COLUMN suggestions"))
         await conn.execute(text("ALTER TABLE inbox_items DROP COLUMN delivery"))
+        await conn.execute(text("ALTER TABLE inbox_items DROP COLUMN task_context"))
     await database.initialize()
     restored = await attention.store.get("owner", question.id, question.version)
     assert restored.content == question.content and restored.suggestions == []
     assert restored.delivery is None and restored.recommendation is None
+    assert restored.task_context is None
     await attention.store.change(
         restored, suggestions=["上午", "下午"], recommendation="上午有空档"
     )

@@ -188,6 +188,10 @@ class SQLiteDatabase(BaseDatabase):
                 await conn.execute(
                     text("ALTER TABLE inbox_items ADD COLUMN delivery JSON")
                 )
+            if "task_context" not in inbox_fields:
+                await conn.execute(
+                    text("ALTER TABLE inbox_items ADD COLUMN task_context JSON")
+                )
             if "suggestions" not in inbox_fields:
                 await conn.execute(
                     text(

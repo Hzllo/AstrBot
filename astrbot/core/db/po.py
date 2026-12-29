@@ -845,6 +845,13 @@ class SessionPermission(SQLModel, table=True):
     version: int = 1
 
 
+class InboxTaskContext(TypedDict):
+    """The signed-in owner's original request, independent of model-written reports."""
+
+    instruction: str
+    requires_delivery: bool | None
+
+
 class InboxItem(SQLModel, table=True):
     """An owner's bot question, work update or single live approval."""
 
@@ -865,6 +872,9 @@ class InboxItem(SQLModel, table=True):
     suggestions: list[str] = Field(default_factory=list, sa_type=JSON)
     recommendation: str | None = None
     delivery: dict | None = Field(default=None, sa_type=JSON)
+    task_context: InboxTaskContext | None = Field(
+        default=None, sa_type=JSON, repr=False, exclude=True
+    )
     follow_up: float | None = None
     mode_limit: str = "full"
     policy_revision: int | None = None
