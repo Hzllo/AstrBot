@@ -340,6 +340,21 @@ test("a scheduled check and polling serialize, merge short consecutive mentions 
   assert.equal(s.worker.state.inboundStatus("om_chatter"), "completed");
 });
 
+test("an owner reading a group can distinguish same-name senders for a mention", async t => {
+  const s = await groupSession(t, "oc_group");
+  s.messages = [
+    { ...groupMessage("om_first", s.now), sender: { id: "ou_first", name: "Alex" } },
+    { ...groupMessage("om_second", s.now + 1), sender: { id: "ou_second", name: "Alex" } },
+    { ...groupMessage("om_app", s.now + 2), sender: { id: "cli_app", name: "App" } },
+  ];
+  const { items } = await s.worker.dispatch("tool.messages", { chat_id: "oc_group" });
+  assert.deepEqual(items.map(m => [m.message_id, m.sender, m.sender_id]), [
+    ["om_app", "App", undefined],
+    ["om_second", "Alex", "ou_second"],
+    ["om_first", "Alex", "ou_first"],
+  ]);
+});
+
 test("only a dispatched inbound can read its own topic and route changes discard late results", async t => {
   const s = await groupSession(t, "oc_group", "oc_other");
   const topic = (id, time, options = {}) => ({
@@ -360,6 +375,7 @@ test("only a dispatched inbound can read its own topic and route changes discard
   const result = await read({ chat_id: "oc_other", thread_id: "omt_other" });
   assert.deepEqual(result.items.map(m => m.message_id), ["om_in", "om_history"]);
   assert.ok(result.items.every(m => m.same_sender && !m.mine));
+  assert.ok(result.items.every(m => !("sender_id" in m)));
   assert.ok(s.calls.at(-1).includes("omt_topic") && s.calls.at(-1).includes("13"));
   for (const params of [{ bot_id: "other" }, { message_id: "om_history" }])
     await assert.rejects(read(params), { code: "INBOUND_NOT_ACTIVE" });
@@ -377,6 +393,34 @@ test("an owner's quoted answer suppresses even a later visible original mention"
   await s.tick(30000);
   assert.equal(s.worker.state.inboundStatus("om_original"), "answered");
   assert.equal(s.events.filter(e => e.event === "inbound").length, 0);
+});
+
+test("an inbox send reads back member IDs only on its own confirmed group message", async t => {
+  const s = await groupSession(t, "oc_group");
+  const send = (key, verify = true) => s.worker.dispatch("send", {
+    bot_id: "bot_group", chat_id: "oc_group", kind: "text", idempotency_key: key,
+    text: '<at user_id="ou_member"></at> hello', ...(verify && { verify_mentions: true }),
+  });
+  const sent = groupMessage("om_reply", s.now, "oc_group", "ou_owner");
+  sent.mentions = [{ id: "ou_member", id_type: "open_id", key: "@_user_1" }];
+  assert.deepEqual(await send("direct", false), { message_id: "om_reply", identity: "user" });
+  assert.ok(!s.calls.some(args => args.includes("/open-apis/im/v1/messages/om_reply")));
+  for (const [key, row, expected] of [
+    ["absent", null, []],
+    ["plain", { ...sent, mentions: [] }, []],
+    ["other", { ...sent, chat_id: "oc_other" }, []],
+    ["sender", { ...sent, sender: { id: "ou_other" } }, []],
+    ["wrong", { ...sent, mentions: [{ id: "ou_other" }] }, ["ou_other"]],
+    ["confirmed", sent, ["ou_member"]],
+  ]) {
+    s.messages = row ? [row] : [];
+    const result = await send(key);
+    assert.deepEqual(result.mention_ids, expected);
+    assert.equal(result.message_id, "om_reply");
+    assert.equal(s.worker.state.outbound(key).status, "confirmed");
+  }
+  await send("plain");
+  assert.equal(s.calls.filter(args => args.includes("+messages-send")).length, 7);
 });
 
 test("a group-wide mention needs confirmation on the actual sent message", async t => {

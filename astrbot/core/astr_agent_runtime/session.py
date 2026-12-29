@@ -150,7 +150,7 @@ class NativeAgentSession(AgentSession):
         status = None
         try:
             if self.is_main and req.conversation is not None:
-                prepare_inbox(event)
+                prepare_inbox(event, result)
             if writer is not None:
                 trigger = {"kind": "agent", "umo": self.umo}
                 if isinstance(event, AgentWakeupEvent):

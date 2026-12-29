@@ -150,7 +150,6 @@ async def wake_main_agent(
             strip_message_parts_path_fields,
         )
 
-        # The wakeup prompt contains internal instructions, never a display message.
         parts = strip_message_parts_path_fields(attachments or [])
         if working_item.answer:
             parts.insert(0, {"type": "plain", "text": working_item.answer})

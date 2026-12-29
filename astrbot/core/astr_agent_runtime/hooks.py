@@ -8,6 +8,7 @@ from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.tool import FunctionTool
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.astr_agent_runtime.history import ConversationHistoryObserver
+from astrbot.core.astr_agent_runtime.inbox import verify_inbox_reply
 from astrbot.core.pipeline.context_utils import call_event_hook
 from astrbot.core.star.star_handler import EventType
 
@@ -67,6 +68,7 @@ class MainAgentHooks(BaseAgentRunHooks[AstrAgentContext]):
         )
 
     async def on_llm_response(self, run_context, llm_response) -> None:
+        await verify_inbox_reply(run_context, llm_response)
         if llm_response.reasoning_content:
             # we will use this in result_decorate stage to inject reasoning content to chain
             run_context.context.event.set_extra(

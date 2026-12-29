@@ -1604,6 +1604,268 @@ async def model_input(event, context, plugin):
     return req.system_prompt + "\n".join(part.text for part in req.extra_user_content_parts)
 
 
+def employee_answer(
+    adapter, context, *, umo="employee:GroupMessage:tenant/self/oc_chat/"
+):
+    from astrbot.core.attention import ActionScope
+    from astrbot.core.db.po import InboxItem
+    from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
+    from astrbot.core.platform.message_session import MessageSession
+
+    item = InboxItem(
+        owner="owner",
+        umo=umo,
+        session_id="view",
+        kind="task",
+        title="联系群成员",
+        content="请补充全名",
+        status="working",
+        updated=1,
+        answer="林二",
+        task_context={
+            "instruction": "在这个群 @林，问他需要帮助吗",
+            "requires_delivery": True,
+        },
+    )
+    event = AgentWakeupEvent(
+        context=context,
+        session=MessageSession.from_str(umo),
+        platform_meta=adapter.meta(),
+        prompt=item.answer,
+        source="inbox",
+        source_id=item.id,
+    )
+    context.get_config = lambda **_: {}
+    event.set_extra("working_items", {item.id: item})
+    event.set_extra(
+        "action_scope", ActionScope("owner", umo, "view", context.attention.login)
+    )
+    plugin = Main(context)
+    plugin.connection = adapter.connection
+    return plugin, event
+
+
+@pytest.mark.asyncio
+async def test_owner_answer_reads_chat_then_mentions_the_verified_member(
+    adapter, reply_context
+):
+    plugin, event = employee_answer(adapter, reply_context)
+    prompt = await model_input(event, reply_context, plugin)
+    assert "你正在本机与员工本人对话" in prompt and "这是飞书对方的来信" not in prompt
+    assert "mention_user_id" in prompt
+    assert event.get_extra("employee_chat") == event.unified_msg_origin
+    outcomes = []
+    event.set_extra("report_tool_outcome", outcomes.append)
+    rows = [
+        {"sender": "林二", "sender_id": "ou_member"},
+        {"sender": "林三", "sender_id": "ou_other"},
+    ]
+    adapter.connection.tool = AsyncMock(return_value={"items": rows})
+    assert (await plugin.feishu_read_messages(event, chat_id="oc_other")).startswith(
+        "error:"
+    )
+    assert await plugin.feishu_cli(event, ["--help"]) == SESSION_REQUIRED
+    assert await plugin.feishu_search_targets(event, "user") == SESSION_REQUIRED
+    assert (await plugin.feishu_reply_rule(event, "list")).startswith("error:")
+    assert json.loads(await plugin.feishu_read_messages(event))["items"] == rows
+    adapter.connection.tool.assert_awaited_once_with(
+        "messages", {"chat_id": "oc_chat", "limit": 20, "page_token": ""}
+    )
+    reply_context.llm_generate.return_value = SimpleNamespace(
+        completion_text='{"send":true,"identifiers":0}'
+    )
+    chain = MessageChain().at("", "ou_member").message("需要帮助吗？")
+    adapter.worker.request.return_value["mention_ids"] = ["ou_member"]
+    await adapter.send_from_chat(reply_context, event, chain)
+    data = json.loads(reply_context.llm_generate.await_args.kwargs["prompt"])
+    assert data["owner"] == event.inbox_item.task_context["instruction"]
+    assert data["clarification"] == "林二"
+    assert data["mention_names"] == {"ou_member": "林二"}
+    method, params = adapter.worker.request.await_args.args
+    assert method == "send" and params["chat_id"] == "oc_chat"
+    assert params["verify_mentions"] is True
+    assert params["text"] == '<at user_id="ou_member"></at> 需要帮助吗？'
+    assert outcomes == ["delivered"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mention_ids", [[], ["ou_other"], ["ou_member", "ou_other"]])
+async def test_owner_answer_requires_exact_mention_readback_without_resending(
+    adapter, reply_context, mention_ids
+):
+    from astrbot.core.attention import ActionDenied
+
+    plugin, event = employee_answer(adapter, reply_context)
+    await model_input(event, reply_context, plugin)
+    adapter.connection.tool = AsyncMock(
+        return_value={"items": [{"sender": "林二", "sender_id": "ou_member"}]}
+    )
+    await plugin.feishu_read_messages(event)
+    adapter.worker.request.return_value["mention_ids"] = mention_ids
+    reply_context.llm_generate.return_value = SimpleNamespace(
+        completion_text='{"send":true,"identifiers":0}'
+    )
+    outcomes = []
+    event.set_extra("report_tool_outcome", outcomes.append)
+    chain = MessageChain().at("", "ou_member").message("需要帮助吗？")
+    with pytest.raises(WorkerError) as uncertain:
+        await adapter.send_from_chat(reply_context, event, chain)
+    assert uncertain.value.code == "DELIVERY_UNCERTAIN"
+    assert "未确认" in event.get_extra("employee_receipt")
+    assert "delivered" not in outcomes
+    with pytest.raises(ActionDenied, match="不要重复发送"):
+        await adapter.send_from_chat(reply_context, event, chain)
+    adapter.worker.request.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_owner_card_private_reply_is_limited_to_the_same_contact(
+    adapter, reply_context
+):
+    plugin, event = employee_answer(
+        adapter, reply_context, umo="employee:FriendMessage:tenant/self/oc_private/"
+    )
+    event.inbox_item.task_context["instruction"] = "回复当前联系人会议日期"
+    event.inbox_item.answer = event.message_obj.message_str = "周一"
+    adapter.config["private_targets"] = [{"id": "ou_peer", "name": "Camille"}]
+    adapter.route = connection_module.bot_route(adapter.config)
+    adapter.worker.request.return_value = {
+        "peer_id": "ou_peer",
+        "identity": "user",
+        "message_id": "sent",
+    }
+    adapter.connection.tool = AsyncMock(return_value={"items": []})
+    await model_input(event, reply_context, plugin)
+    assert json.loads(await plugin.feishu_read_messages(event))["items"] == []
+    adapter.connection.tool.assert_awaited_once_with(
+        "messages", {"user_id": "ou_peer", "limit": 20, "page_token": ""}
+    )
+    reply_context.llm_generate.return_value = SimpleNamespace(
+        completion_text='{"send":true,"identifiers":0}'
+    )
+    await plugin.feishu_send_message(event, "周一开会")
+    method, params = adapter.worker.request.await_args.args
+    assert method == "send" and params["peer_id"] == "ou_peer"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other", [None, "ou_duplicate"])
+async def test_owner_answer_requires_one_trusted_member_id(
+    adapter, reply_context, other
+):
+    from astrbot.core.attention import ActionDenied
+
+    plugin, event = employee_answer(adapter, reply_context)
+    await model_input(event, reply_context, plugin)
+    if other:
+        rows = [{"sender": "林二", "sender_id": uid} for uid in ("ou_member", other)]
+        adapter.connection.tool = AsyncMock(return_value={"items": rows})
+        await plugin.feishu_read_messages(event)
+    with pytest.raises(ActionDenied, match="群成员"):
+        await adapter.send_from_chat(
+            reply_context,
+            event,
+            MessageChain().at("", "ou_member").message("需要帮助吗？"),
+        )
+    adapter.worker.request.assert_not_awaited()
+    reply_context.llm_generate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"owner": "another"},
+        {"umo": "employee:GroupMessage:tenant/self/oc_other/"},
+        {"session_id": "other"},
+        {"kind": "approval"},
+        {"status": "done"},
+        {"delivery": {"draft": "external"}},
+        {"task_context": None},
+    ],
+)
+async def test_invalid_card_cannot_acquire_employee_authority(
+    adapter, reply_context, change
+):
+    from astrbot.core.attention import ActionDenied
+
+    plugin, event = employee_answer(adapter, reply_context)
+    for key, value in change.items():
+        setattr(event.inbox_item, key, value)
+    assert "你正在本机与员工本人对话" not in await model_input(
+        event, reply_context, plugin
+    )
+    assert await plugin.feishu_read_messages(event) == SESSION_REQUIRED
+    with pytest.raises(ActionDenied):
+        await adapter.send_from_chat(
+            reply_context, event, MessageChain().message("你好")
+        )
+    adapter.worker.request.assert_not_awaited()
+    reply_context.llm_generate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_owner_answer_cannot_authorize_a_new_send(adapter, reply_context):
+    plugin, event = employee_answer(adapter, reply_context)
+    event.inbox_item.task_context = {
+        "instruction": "整理群记录",
+        "requires_delivery": False,
+    }
+    event.inbox_item.answer = event.message_obj.message_str = "发到群里"
+    await model_input(event, reply_context, plugin)
+    reply_context.llm_generate.return_value = SimpleNamespace(
+        completion_text='{"send":true,"identifiers":0}'
+    )
+    assert (await plugin.feishu_send_message(event, "群记录")).startswith("error:")
+    adapter.worker.request.assert_not_awaited()
+    reply_context.llm_generate.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("include_id", [False, True])
+async def test_owner_answer_unconfirmed_group_send_cannot_complete(
+    adapter, reply_context, include_id
+):
+    plugin, event = employee_answer(adapter, reply_context)
+    event.inbox_item.task_context["instruction"] = "在群里 @所有人 通知开会"
+    await model_input(event, reply_context, plugin)
+    reply_context.llm_generate.return_value = SimpleNamespace(
+        completion_text='{"send":true,"identifiers":0}'
+    )
+    adapter.worker.request.return_value = {"identity": "user"}
+    if include_id:
+        adapter.worker.request.return_value["message_id"] = "sent"
+    outcomes = []
+    event.set_extra("report_tool_outcome", outcomes.append)
+    await plugin.feishu_send_message(event, "开会", mention_all=True)
+    adapter.worker.request.assert_awaited_once()
+    assert "未确认" in event.get_extra("employee_receipt")
+    assert "delivered" not in outcomes
+
+
+@pytest.mark.asyncio
+async def test_owner_card_uses_existing_authorization_and_rechecks_login(
+    adapter, reply_context
+):
+    from astrbot.core.attention import ActionDenied
+
+    plugin, event = employee_answer(adapter, reply_context)
+    event.inbox_item.task_context["requires_delivery"] = None
+    await model_input(event, reply_context, plugin)
+    reply_context.llm_generate.return_value = SimpleNamespace(
+        completion_text='{"send":false}'
+    )
+    assert (await plugin.feishu_send_message(event, "开会")).startswith("error:")
+    reply_context.llm_generate.assert_awaited_once()
+    event.get_extra("action_scope").login._service._identity_generation += 1
+    assert await plugin.feishu_read_messages(event) == SESSION_REQUIRED
+    with pytest.raises(ActionDenied, match="no longer active"):
+        await adapter.send_from_chat(
+            reply_context, event, MessageChain().message("开会")
+        )
+    adapter.worker.request.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_owner_model_knows_only_the_open_employee_session(adapter, reply_context):
     plugin = Main(reply_context)
@@ -1622,6 +1884,7 @@ async def test_owner_model_knows_only_the_open_employee_session(adapter, reply_c
         assert ("Beta" if name == "Alpha" else "Alpha") not in text
         assert "Camille" not in text and chat_id not in text
         assert "tenant/self" not in text and "本人" in text
+        assert "mention_user_id" not in text
     adapter.worker.request.assert_not_awaited()
 
     main = employee_chat(

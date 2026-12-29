@@ -160,11 +160,12 @@ async def chat(database, monkeypatch):
         event=None,
         failure=None,
         streaming=False,
+        run_session=session,
     ):
         event = event or source(text)
         await context.attention.bind(event)
         provider.text_chat = AsyncMock(side_effect=respond or responses)
-        turn = await session.run_turn(
+        turn = await run_session.run_turn(
             MainAgentInput(event, AgentPermissions(), streaming=streaming)
         )
         result = await asyncio.wait_for(turn.result(), 5)
@@ -197,6 +198,77 @@ async def chat(database, monkeypatch):
     await session.close()
 
 
+@pytest.mark.parametrize("delivery", [False, True])
+async def test_bot_chat_history_displays_only_the_card_answer_and_result(
+    chat, database, delivery
+):
+    from astrbot.core.platform_message_history_mgr import PlatformMessageHistoryManager
+    from astrbot.dashboard.services.chat_service import (
+        ChatService,
+        encode_bot_session_id,
+    )
+
+    context = chat.context
+    umo = "team:GroupMessage:group"
+    session_id = encode_bot_session_id(umo)
+    config = context.get_config()
+    config["platform"] = [{"type": "test", "id": "team"}]
+    context.get_platform_inst.return_value.meta.return_value = PlatformMetadata(
+        id="team", name="test", description="Group"
+    )
+    service = ChatService(
+        database,
+        SimpleNamespace(
+            star_context=context,
+            conversation_manager=context.conversation_manager,
+            platform_message_history_manager=PlatformMessageHistoryManager(database),
+            umop_config_router=None,
+            astrbot_config=config,
+        ),
+    )
+    chat.service.chat = service
+    cid = await context.conversation_manager.new_conversation(umo)
+    session = MainAgentSession(chat.session.runtime, cid, umo)
+    scope = await chat.service.session_scope(session_id)
+    item = await context.attention.report(
+        scope,
+        title="Audit",
+        content="Which month?",
+        status="needs_you",
+        task_context={
+            "instruction": "Send the report" if delivery else "Review the report",
+            "requires_delivery": delivery,
+        },
+    )
+    try:
+        answer = await chat.answer(item, "June")
+        claim = "Already sent!" if delivery else "Reviewed."
+        reported = {"status": "done", "title": "Audit", "content": claim}
+        result = await chat.send(
+            "",
+            report_call(**reported),
+            reply(claim),
+            reply(json.dumps({**reported, "requires_delivery": delivery})),
+            event=answer,
+            run_session=session,
+        )
+        (saved,) = await context.attention.store.inbox("owner")
+        assert saved.status == ("unknown" if delivery else "done")
+        if delivery:
+            assert result and claim not in result
+        else:
+            assert result == claim
+        page = await service.get_session("user", session_id)
+        assert [row["content"] for row in page["history"]] == [
+            {"type": "user", "message": [{"type": "plain", "text": "June"}]},
+            {"type": "bot", "message": [{"type": "plain", "text": result}]},
+        ]
+        assert item.id in str(chat.provider.text_chat.await_args_list[0].kwargs)
+        context.send_message.assert_not_awaited()
+    finally:
+        await session.close()
+
+
 async def test_plain_blocker_persists_without_holding_the_conversation(chat):
     question = "Which date should the audit use?"
     decision = {
@@ -217,6 +289,130 @@ async def test_plain_blocker_persists_without_holding_the_conversation(chat):
     await inbox.recover()
     assert (await inbox.get("owner", item.id, item.version)).status == "needs_you"
     assert await inbox.reminders("owner", chat.context.attention.today()) == []
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_owner_request_survives_a_restart_and_another_card_question(
+    chat, explicit
+):
+    instruction = "Ask the team member if they need help."
+    question = {"status": "needs_you", "title": "Contact", "content": "Which member?"}
+    if explicit:
+        await chat.send(
+            instruction, report_call(**question), reply(question["content"])
+        )
+    else:
+        await chat.send(
+            instruction,
+            reply(question["content"]),
+            reply(json.dumps({**question, "requires_delivery": True})),
+        )
+    store = chat.context.attention.store
+    await store.recover()
+    (item,) = await store.inbox("owner")
+    assert item.task_context["instruction"] == instruction
+    assert "task_context" not in (await chat.service.inbox())[0]
+    event = await chat.answer(item, "Lin")
+    assert event.inbox_item.id == item.id
+    await chat.send(
+        "",
+        report_call(title="Contact", content="Which Lin?", status="needs_you"),
+        reply("Which Lin?"),
+        event=event,
+    )
+    (updated,) = await store.inbox("owner")
+    assert updated.id == item.id and updated.status == "needs_you"
+    assert updated.task_context == item.task_context
+    assert event.inbox_item is None
+
+
+@pytest.mark.parametrize(
+    ("creation", "status", "assessed", "expected"),
+    [
+        ("automatic", "done", True, "unknown"),
+        ("automatic", "waiting", True, "unknown"),
+        ("automatic", "canceled", True, "canceled"),
+        ("explicit", "done", True, "unknown"),
+        ("explicit", "done", None, "unknown"),
+        ("explicit", "done", False, "done"),
+        ("automatic", "done", False, "done"),
+    ],
+)
+async def test_card_requires_evidence_for_an_outbound_task(
+    chat, creation, status, assessed, expected
+):
+    question = {"status": "needs_you", "title": "Report", "content": "Which month?"}
+    instruction = "Summarize the report." if assessed is False else "Send the report."
+    if creation == "automatic":
+        await chat.send(
+            instruction,
+            reply(question["content"]),
+            reply(json.dumps({**question, "requires_delivery": assessed})),
+        )
+    else:
+        await chat.send(
+            instruction, report_call(**question), reply(question["content"])
+        )
+    store = chat.context.attention.store
+    (item,) = await store.inbox("owner")
+    outcome = {"status": status, "title": "Report", "content": "June report ready."}
+    review = (
+        {**outcome, "requires_delivery": assessed} if assessed is not None else outcome
+    )
+    await chat.send(
+        "",
+        report_call(**outcome),
+        reply(outcome["content"]),
+        reply(json.dumps(review)),
+        event=await chat.answer(item, "June"),
+    )
+    (saved,) = await store.inbox("owner")
+    assert saved.id == item.id and saved.status == expected
+    if creation == "explicit":
+        review_input = json.loads(chat.provider.text_chat.await_args.kwargs["prompt"])
+        assert review_input["task"]["instruction"] == instruction
+    assert chat.provider.text_chat.await_count <= 3
+    chat.context.send_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize("review", [reply('{"status":"none"}'), TimeoutError()])
+async def test_unverified_card_reply_cannot_claim_success_without_a_tool(chat, review):
+    question = {"status": "needs_you", "title": "Report", "content": "Which month?"}
+    await chat.send(
+        "Send the report.", report_call(**question), reply(question["content"])
+    )
+    (item,) = await chat.context.attention.store.inbox("owner")
+    result = await chat.send(
+        "", reply("Already sent!"), review, event=await chat.answer(item, "June")
+    )
+    assert result and "Already sent!" not in result
+    assert chat.provider.text_chat.await_count == 2
+    (saved,) = await chat.context.attention.store.inbox("owner")
+    assert saved.status == "unknown"
+    chat.context.send_message.assert_not_awaited()
+
+
+async def test_local_failure_keeps_the_specific_reason_in_the_reply(chat):
+    question = {"status": "needs_you", "title": "Audit", "content": "Which month?"}
+    await chat.send(
+        "Review the report.", report_call(**question), reply(question["content"])
+    )
+    (item,) = await chat.context.attention.store.inbox("owner")
+    reason = "The June report is missing."
+    result = await chat.send(
+        "",
+        LLMResponse(
+            role="assistant",
+            tools_call_name=["read_report"],
+            tools_call_args=[{}],
+            tools_call_ids=["read"],
+        ),
+        reply(reason),
+        reply('{"status":"none","requires_delivery":false}'),
+        event=await chat.answer(item, "June"),
+    )
+    assert result == reason
+    assert chat.provider.text_chat.await_count == 3
 
 
 async def test_card_answer_keeps_the_task_id_and_attachment_only_answer_finishes_it(

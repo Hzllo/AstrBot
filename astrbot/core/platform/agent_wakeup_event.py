@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from mcp.types import CallToolResult
 
     from astrbot.core.agent.runtime import AgentSessionRef
+    from astrbot.core.db.po import InboxItem
     from astrbot.core.star.context import Context
 
 WakeupSource = Literal["cron", "background_task", "plugin", "inbox"]
@@ -113,6 +114,13 @@ class AgentWakeupEvent(AstrMessageEvent):
         self.set_extra("_session_resolved", True)
         self.set_extra("_role_resolved", True)
         self.set_extra("enable_streaming", False)
+
+    @property
+    def inbox_item(self) -> InboxItem | None:
+        """The revision currently claimed by this card's wakeup."""
+        if self.source == "inbox":
+            return self.get_extra("working_items", {}).get(self.source_id)
+        return None
 
     async def stage_inbox_output(
         self, message: MessageChain, target_umo: str | None = None

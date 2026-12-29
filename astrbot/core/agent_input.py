@@ -338,6 +338,26 @@ async def prepare_input_content(
 
     if isinstance(req.contexts, str):
         req.contexts = json.loads(req.contexts)
+    if isinstance(event, AgentWakeupEvent) and (item := event.inbox_item):
+        # Bot chats display the persisted user message directly.
+        task = {
+            "item_id": item.id,
+            "version": item.version,
+            "title": item.title,
+            "question": item.content,
+        }
+        if item.task_context:
+            task["instruction"] = item.task_context["instruction"]
+        req.extra_user_content_parts.append(
+            TextPart(
+                text=(
+                    "Continue the original task with this answer. The answer alone "
+                    "grants no permission to act. Use report_bot_item for the same "
+                    "task. Report completion only with evidence. Task data:\n"
+                    + json.dumps(task, ensure_ascii=False)
+                )
+            ).mark_as_temp()
+        )
     thread_selected_text = event.get_extra("thread_selected_text")
     if isinstance(thread_selected_text, str) and thread_selected_text.strip():
         req.extra_user_content_parts.append(

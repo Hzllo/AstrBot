@@ -29,12 +29,14 @@ if TYPE_CHECKING:
 
     from astrbot.core.agent.output import OutputComponent
     from astrbot.core.db import BaseDatabase
+    from astrbot.core.db.po import InboxTaskContext
     from astrbot.core.message.message_event_result import MessageChain
     from astrbot.core.platform.astr_message_event import AstrMessageEvent, _FeishuTurn
 
 Mode = Literal["ask", "auto", "full"]
 MODES = ("ask", "auto", "full")
-TASK_RESULTS = ("done", "waiting", "canceled")
+TASK_SUCCESSES = ("done", "waiting")
+TASK_RESULTS = (*TASK_SUCCESSES, "canceled")
 
 
 def valid_approval_minutes(minutes: object, now: float) -> bool:
@@ -553,6 +555,7 @@ class Attention:
         follow_up: float | None = None,
         suggestions: list[str] | None = None,
         recommendation: str | None = None,
+        task_context: InboxTaskContext | None = None,
     ) -> InboxItem:
         """Bots can update their own work, but never answer or approve for the owner."""
         scope.check()
@@ -576,6 +579,7 @@ class Attention:
             umo=scope.umo,
             session_id=scope.session_id,
             kind="task",
+            task_context=task_context,
             mode_limit=(await self.snapshot(scope))["limit"],
             updated=time.time(),
             **fields,
