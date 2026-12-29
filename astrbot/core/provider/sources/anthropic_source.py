@@ -30,7 +30,7 @@ from astrbot.core.utils.network_utils import (
 
 from ..headers import build_conversation_headers, build_provider_headers
 from ..register import register_provider_adapter
-from .chat_request import chat_request
+from .chat_request import chat_request, model_only_extra_body
 from .request_retry import retry_provider_request
 
 
@@ -578,6 +578,7 @@ class ProviderAnthropic(Provider):
         tools: ToolSet | None,
         *,
         request_max_retries: int | None = None,
+        single_text_request: bool = False,
         conversation_id: str | None = None,
     ) -> LLMResponse:
         if tools:
@@ -591,6 +592,8 @@ class ProviderAnthropic(Provider):
         if not isinstance(extra_body, dict):
             # An explicit null or malformed custom body carries nothing to merge.
             extra_body = {}
+        if single_text_request:
+            extra_body = model_only_extra_body(extra_body)
         # Server-side tools declared in the custom body (e.g. web search on
         # Anthropic-compatible endpoints) must coexist with the registered
         # function tools: extra_body replaces same-named top-level keys,
@@ -639,7 +642,6 @@ class ProviderAnthropic(Provider):
             raise
 
         assert isinstance(completion, Message)
-        logger.debug(f"completion: {completion}")
 
         if len(completion.content) == 0:
             raise EmptyModelOutputError(
@@ -901,6 +903,7 @@ class ProviderAnthropic(Provider):
         extra_user_content_parts=None,
         tool_choice: Literal["auto", "any", "tool", "none"] | dict[str, str] = "auto",
         request_max_retries: int | None = None,
+        single_text_request: bool = False,
         **kwargs,
     ) -> LLMResponse:
         conversation_id = kwargs.pop("conversation_id", None)
@@ -938,7 +941,12 @@ class ProviderAnthropic(Provider):
         model = model or self.get_model()
 
         payloads = {"messages": new_messages, "model": model}
-        if func_tool and not func_tool.empty():
+        query_kwargs = {}
+        if single_text_request:
+            func_tool = None
+            request_max_retries = 1
+            query_kwargs["single_text_request"] = True
+        elif func_tool and not func_tool.empty():
             payloads["tool_choice"] = tool_choice
 
         # Anthropic has a different way of handling system prompts
@@ -949,21 +957,14 @@ class ProviderAnthropic(Provider):
                 else system_prompt
             )
 
-        llm_response = None
-        try:
-            query_kwargs = {}
-            if conversation_id:
-                query_kwargs["conversation_id"] = conversation_id
-            llm_response = await self._query(
-                payloads,
-                func_tool,
-                request_max_retries=request_max_retries,
-                **query_kwargs,
-            )
-        except Exception as e:
-            raise e
-
-        return llm_response
+        if conversation_id:
+            query_kwargs["conversation_id"] = conversation_id
+        return await self._query(
+            payloads,
+            func_tool,
+            request_max_retries=request_max_retries,
+            **query_kwargs,
+        )
 
     async def text_chat_stream(
         self,

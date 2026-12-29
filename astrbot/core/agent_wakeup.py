@@ -4,10 +4,14 @@ import asyncio
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from astrbot.core.attention import ActionDenied
+from astrbot.core.attention import ActionDenied, InboxExchange
 from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent, WakeupSource
-from astrbot.core.platform.message_session import MessageSession
+from astrbot.core.platform.message_session import (
+    MessageSession,
+    build_webchat_unified_msg_origin,
+)
 from astrbot.core.star.context import Context
+from astrbot.core.umo_alias import is_local_chat_umo
 
 if TYPE_CHECKING:
     from mcp.types import CallToolResult
@@ -62,7 +66,35 @@ async def wake_main_agent(
         return
     session = MessageSession.from_str(umo)
     platform = ctx.get_platform_inst(session.platform_id)
-    if platform is None:
+    metadata = platform.meta() if platform else None
+    local_answer = (
+        source == "inbox"
+        and working_item is not None
+        and action_scope is not None
+        and is_local_chat_umo(umo)
+    )
+    if (
+        metadata is None
+        and local_answer
+        and any(
+            bot.get("id") == session.platform_id and bot.get("enable") is False
+            for bot in ctx.get_config().get("platform", [])
+            if isinstance(bot, dict)
+        )
+    ):
+        # A disabled connector's private ChatUI conversation still runs on WebChat.
+        chat = await ctx.get_db().get_platform_session_by_id(action_scope.session_id)
+        action_scope.check()
+        if (
+            chat
+            and action_scope.login
+            and build_webchat_unified_msg_origin(chat) == action_scope.umo == umo
+            and (webchat := ctx.get_platform_inst("webchat"))
+        ):
+            metadata = replace(
+                webchat.meta(), id=session.platform_id, support_proactive_message=False
+            )
+    if metadata is None:
         if cron_execution is not None:
             cron_execution.run.status, cron_execution.run.reason = "failed", "target"
             return
@@ -72,7 +104,7 @@ async def wake_main_agent(
     event = AgentWakeupEvent(
         context=ctx,
         session=session,
-        platform_meta=platform.meta(),
+        platform_meta=metadata,
         prompt=user_prompt,
         source=source,
         source_id=source_id,
@@ -113,6 +145,16 @@ async def wake_main_agent(
         event.message_obj.message.extend(
             webchat_message_parts_to_message_chain(attachments, strict=True).chain
         )
+    if local_answer:
+        from astrbot.core.platform.sources.webchat.message_parts_helper import (
+            strip_message_parts_path_fields,
+        )
+
+        # The wakeup prompt contains internal instructions, never a display message.
+        parts = strip_message_parts_path_fields(attachments or [])
+        if working_item.answer:
+            parts.insert(0, {"type": "plain", "text": working_item.answer})
+        event.set_extra("inbox_exchange", InboxExchange(parts))
     await ctx.get_event_queue().put(event)
     if working_item is not None:
         ctx.attention.track_work(event, working_item)

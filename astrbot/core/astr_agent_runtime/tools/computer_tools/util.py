@@ -1,7 +1,7 @@
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runtime import get_agent_permissions
@@ -11,6 +11,7 @@ from astrbot.core.astr_agent_runtime.computer.process_sandbox import (
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.config.default import get_local_permission_defaults
 from astrbot.core.db import BaseDatabase
+from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.utils.astrbot_path import get_astrbot_workspaces_path
 from astrbot.core.workspace import (
     normalize_umo_for_workspace,
@@ -23,6 +24,29 @@ LOCAL_NETWORK_POLICY_NOTICE = (
     "HTTP/HTTPS, or disabled certificate verification; these do not change the policy. "
     "Local offline operations are still allowed."
 )
+
+
+def report_execution(
+    event: AstrMessageEvent,
+    result: dict[str, Any],
+    *,
+    failed: bool = False,
+    pending: bool = False,
+    session_id: str | None = None,
+) -> None:
+    """Forward the machine outcome without exposing command output to the observer."""
+    if not (report := event.get_extra("report_tool_outcome")):
+        return
+    if (
+        failed
+        or result.get("success") is False
+        or result.get("exit_code") not in (0, None)
+    ):
+        report("failed")
+    elif pending:
+        report("pending", session_id)
+    else:
+        report("completed", session_id)
 
 
 @dataclass(frozen=True)

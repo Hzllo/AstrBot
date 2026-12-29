@@ -260,7 +260,8 @@ async def test_question_is_not_a_tool_approval_or_a_completed_task(database):
         follow_up=time.time() + 3600,
     )
     await attention.store.change(waiting, follow_up=time.time() - 1)
-    due = (await attention.store.inbox("owner"))[0]
+    assert not await attention.store.inbox("owner", pending_umo="another")
+    due = (await attention.store.inbox("owner", pending_umo=SCOPE.umo))[0]
     assert due.status == "needs_you" and due.version == waiting.version + 2
     assert (await attention.store.inbox("owner"))[0].version == due.version
     assert not await attention.store.reminders("owner", attention.today())
@@ -384,7 +385,22 @@ async def test_thread_uses_parent_policy_and_preserves_thread_on_answer(
         resolve_bot_session_umo=AsyncMock(return_value=None),
     )
     service = AttentionService(chat, "user", login)
-    assert (await service.inbox())[0]["session_id"] == "room"
+    direct = await attention.report(
+        SCOPE, title="Budget", content="Which currency?", status="needs_you"
+    )
+    tasks = {row["id"]: row for row in await service.inbox()}
+    assert tasks[item.id]["session_id"] == tasks[direct.id]["session_id"] == "room"
+    assert tasks[item.id]["thread_id"] == thread.thread_id
+    assert tasks[direct.id]["thread_id"] is None
+    delegated = await attention.report(
+        SCOPE, title="Delegate", content="Review reply", status="needs_you"
+    )
+    await attention.store.change(
+        delegated, delivery={"recipient": "team", "draft": "Review"}
+    )
+    # A composer check never queries a platform worker or a sibling conversation.
+    assert await service.inbox(thread.thread_id) == [tasks[item.id]]
+    assert await service.inbox("room") == [tasks[direct.id]]
     resume = AsyncMock()
     monkeypatch.setattr(
         "astrbot.dashboard.services.attention_service.wake_main_agent", resume

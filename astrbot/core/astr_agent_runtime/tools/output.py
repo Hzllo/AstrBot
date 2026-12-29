@@ -4,9 +4,10 @@ from astrbot.core.agent.events import OutputReady
 from astrbot.core.agent_output_content import content_from_chain
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.message.message_event_result import MessageChain
+from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
 
 
-def prepare_tool_output(
+async def prepare_tool_output(
     agent_context: AstrAgentContext,
     message: MessageChain,
     *,
@@ -39,4 +40,11 @@ def prepare_tool_output(
         )
     elif not agent_context.send_to_user:
         raise RuntimeError("caller-owned delivery requires an active output turn.")
+    event = agent_context.event
+    if (
+        agent_context.send_to_user
+        and isinstance(event, AgentWakeupEvent)
+        and await event.stage_inbox_output(message, target_umo)
+    ):
+        return False
     return agent_context.send_to_user

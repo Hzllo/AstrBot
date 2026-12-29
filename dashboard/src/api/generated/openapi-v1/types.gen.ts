@@ -379,6 +379,8 @@ export type InboxItemView = {
     status: 'needs_you' | 'working' | 'waiting' | 'done' | 'failed' | 'canceled' | 'expired' | 'unknown' | 'archived';
     version: number;
     session_id: string;
+    thread_id?: (string | null);
+    history_pending?: boolean;
     updated: number;
     expires: (number | null);
     follow_up: (number | null);
@@ -4472,6 +4474,12 @@ export type AcknowledgeReminderData = {
 export type AcknowledgeReminderResponse = (SuccessEnvelope);
 
 export type AcknowledgeReminderError = (ErrorEnvelope);
+
+export type ListInboxData = {
+    query?: {
+        pending_for?: (string | null);
+    };
+};
 
 export type ListInboxResponse = (InboxResponse);
 

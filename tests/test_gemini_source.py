@@ -563,6 +563,36 @@ async def test_prepare_conversation_pairs_reused_ids_and_replays_tool_parts():
 
 
 @pytest.mark.asyncio
+async def test_single_text_request_disables_gemini_recitation_and_sdk_retries():
+    provider = _gemini_stream_provider()
+    provider.api_keys = ["unused"]
+    blocked = types.GenerateContentResponse(
+        candidates=[types.Candidate(finish_reason="RECITATION")]
+    )
+    success = types.GenerateContentResponse(
+        candidates=[
+            types.Candidate(
+                content=types.ModelContent(parts=[types.Part(text="ok")]),
+                finish_reason="STOP",
+            )
+        ]
+    )
+    generate = AsyncMock(side_effect=[blocked, blocked, success])
+    provider.client.models.generate_content = generate
+
+    with pytest.raises(EmptyModelOutputError, match="recitation"):
+        await provider.text_chat(prompt="hello", single_text_request=True)
+    generate.assert_awaited_once()
+    config = generate.await_args.kwargs["config"]
+    assert config.http_options.retry_options.attempts == 1
+
+    reply = await provider.text_chat(prompt="hello", request_max_retries=1)
+    assert reply.completion_text == "ok"
+    assert generate.await_count == 3
+    assert generate.await_args.kwargs["config"].http_options is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("streaming", [False, True])
 async def test_gemini_thinking_usage_preserves_context_estimate(streaming):
     provider = _gemini_stream_provider()

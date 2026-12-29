@@ -2070,8 +2070,8 @@ export const attentionApi = {
   acknowledge(reminder_id: string) {
     return typed<void>(openApiV1.acknowledgeReminder({ path: { reminder_id }, authSession: getAuthSession() }));
   },
-  inbox(signal: AbortSignal) {
-    return typed<InboxItemView[]>(openApiV1.listInbox({ signal, authSession: getAuthSession() }));
+  inbox(signal?: AbortSignal, pending_for?: string) {
+    return typed<InboxItemView[]>(openApiV1.listInbox({ query: { pending_for }, signal, authSession: getAuthSession() }));
   },
   decide(item_id: string, body: InboxDecisionRequest) {
     return typed<void>(openApiV1.decideInboxItem({ path: { item_id }, body, authSession: getAuthSession() }));

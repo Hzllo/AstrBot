@@ -21,34 +21,98 @@ function stubComponents(route) {
 test('the chat composer keeps permissions beside the microphone and its pending cards clickable', () => {
   const part = name => parse(readFileSync(new URL(`../src/components/chat/${name}.vue`, import.meta.url), 'utf8')).descriptor;
   const chat = part('Chat').template.content;
-  assert.match(chat, /<ChatPendingItems[^>]*>[\s\S]*?<ChatInput/);
+  assert.match(chat, /<ChatPendingItems[^>]*>[\s\S]*?<ChatInput\s+v-if="!needsReply"/);
+  assert.match(chat, /v-else-if="currSessionId && isSessionRunning\(currSessionId\)"[^>]*@click="stopCurrentSession"[^>]*>[\s\S]*?input\.stopGenerating/);
+  assert.match(part('ChatPendingItems').template.content, /<section v-if="[^"]*status\.failed/);
+  assert.match(part('ThreadPanel').template.content, /<ChatPendingItems[^>]*>\s*<form\s+v-if="!attention.thread\?\.needsReply"/);
   assert.match(part('ChatPendingItems').styles[0].content, /\.chat-pending\s*\{[^}]*pointer-events:\s*auto/);
   assert.equal((chat.match(/:show-session-permission="!props.chatboxMode"/g) || []).length, 2);
   assert.match(part('ChatInput').template.content, /<Mic [^>]*\/>[\s\S]*?<SessionPermissionMenu [^>]*\/>\s*<\/div>/);
   assert.doesNotMatch(part('ChatToolbarContext').template.content, /SessionPermissionMenu/);
 });
 
-test('an inbox update during chat refreshes the current conversation after streaming ends', async (t) => {
+test('switching chats hides the old thread and restores it only for its parent', () => {
+  const { scriptSetup, template } = parse(readFileSync(new URL('../src/components/chat/Chat.vue', import.meta.url), 'utf8')).descriptor;
+  assert.match(template.content, /<ThreadPanel\s+:model-value="threadPanelVisible"/);
+  const source = scriptSetup.content.match(/const threadPanelVisible = computed\([\s\S]*?\n\);/)[0];
+  const context = {
+    props: reactive({ active: true }), currSessionId: ref('room'), threadPanelOpen: ref(true),
+    activeThread: ref({ thread_id: 'child', parent_session_id: 'room' }), computed,
+  };
+  const visible = vm.runInNewContext(ts.transpile(source + '\nthreadPanelVisible;'), context);
+  assert.equal(visible.value, true);
+  context.currSessionId.value = 'other';
+  assert.equal(visible.value, false);
+  context.currSessionId.value = 'room';
+  assert.equal(visible.value, true);
+  context.props.active = false;
+  assert.equal(visible.value, false);
+});
+
+test('a new question cancels the voice context and stops submissions before clearing a draft or its files', async () => {
   const script = parse(readFileSync(new URL('../src/components/chat/Chat.vue', import.meta.url), 'utf8')).descriptor.scriptSetup.content;
-  const source = script.match(/const attention = useAttentionStore\(\);\s*watch\([\s\S]*?\n\);/)[0];
-  const item = reactive({ id: 'question', kind: 'task', session_id: 'room', version: 1 });
-  const props = reactive({ active: true });
-  const running = ref(false);
-  const loaded = [];
+  const voice = script.match(/useChatVoice\(\{[\s\S]*?\n\}\);/)[0];
+  const send = script.match(/async function sendCurrentMessage[\s\S]*?\n\}/)[0];
+  const needsReply = ref(false), sending = ref(false), draft = ref('keep this draft'), stagedFiles = ref(['keep.txt']);
+  const context = {
+    useChatVoice: options => options, props: { active: true }, currSessionId: ref('here'),
+    activeWorkspace: ref('chat'), selectedProjectId: ref(''), selectedProject: ref(null),
+    activeDraftSessionId: 'here', needsReply, draft, stagedFiles, sending,
+    canOperate: ref(true), canSend: ref(true), getAuthSession: () => 'owner',
+    permission: { mode: 'full', ready: true, canSend: async () => true },
+    attention: { canSend: async () => false },
+    buildOutgoingParts: () => [], focusChatInput() {}, tm: key => key,
+    console: { error(...args) { assert.fail(String(args)); } },
+  };
+  const options = vm.runInNewContext(ts.transpile(send + '\n' + voice, { target: ts.ScriptTarget.ES2022 }), context);
+  const before = options.contextKey();
+  await options.send();
+  assert.equal(options.contextKey(), before);
+  assert.equal(draft.value, 'keep this draft');
+  context.attention.canSend = async id => { assert.equal(id, 'here'); needsReply.value = true; return true; };
+  await options.send();
+  assert.notEqual(options.contextKey(), before);
+  await options.send();
+  assert.equal(sending.value, false);
+  assert.equal(draft.value, 'keep this draft');
+  assert.deepEqual(stagedFiles.value, ['keep.txt']);
+});
+
+function watchInbox(t, context) {
+  const script = parse(readFileSync(new URL('../src/components/chat/Chat.vue', import.meta.url), 'utf8')).descriptor.scriptSetup.content;
+  const source = script.match(/const activeHistoryId = [\s\S]*?\n\);/)[0];
   const scope = effectScope();
   t.after(() => scope.stop());
-  scope.run(() => vm.runInNewContext(ts.transpile(source), {
-    watch, props, currSessionId: ref('room'), loadedSessions: { room: true },
-    currentBotSession: ref({ sessionId: 'room', employee: true }),
-    isSessionRunning: () => running.value, useAttentionStore: () => ({ items: [item] }),
-    loadSessionMessages: (...args) => loaded.push(args),
-  }));
+  scope.run(() => vm.runInNewContext(ts.transpile(source), { watch, computed, attention: context.useAttentionStore(), ...context }));
+}
+
+for (const source of ['employee', 'webchat', 'local bot', 'relay']) test(`inbox history refresh for a cached ${source} conversation after streaming ends`, async (t) => {
+  const employee = source === 'employee';
+  const item = reactive({ id: 'question', kind: 'task', session_id: 'room', status: 'needs_you', version: 1 });
+  const items = reactive([item]);
+  const attention = reactive({ items, state: { inbox: {} } });
+  const activeMessages = ref([]);
+  const props = reactive({ active: true });
+  const running = ref(false);
+  let pending;
+  const loaded = [];
+  watchInbox(t, {
+    props, activeMessages, currSessionId: ref('room'), loadedSessions: { room: true },
+    currentBotSession: ref(source === 'webchat' ? null : { sessionId: 'room', employee, relay: source === 'relay' }),
+    currentSession: ref({ platform_id: source === 'webchat' ? 'webchat' : 'target' }),
+    isSessionRunning: () => running.value, useAttentionStore: () => attention,
+    loadSessionMessages: (...args) => { loaded.push(args); return pending ?? true; },
+  });
   running.value = true;
   item.version++;
   await nextTick();
   assert.equal(loaded.length, 0);
   running.value = false;
   await nextTick();
+  if (source === 'relay') {
+    assert.equal(loaded.length, 0);
+    return;
+  }
   assert.deepEqual(loaded, [['room', true, false, true]]);
   props.active = false;
   item.version++;
@@ -57,6 +121,169 @@ test('an inbox update during chat refreshes the current conversation after strea
   props.active = true;
   await nextTick();
   assert.equal(loaded.length, 2);
+  if (employee) return;
+  items.push({ ...item, id: 'approval', kind: 'approval' }, { ...item, id: 'elsewhere', session_id: 'other' },
+    { ...item, id: 'child', thread_id: 'one' });
+  running.value = true;
+  await nextTick();
+  running.value = false;
+  await nextTick();
+  assert.equal(loaded.length, 2, 'unrelated changes and another turn must not reload unchanged history');
+  item.status = 'working';
+  item.version++;
+  await nextTick();
+  assert.equal(loaded.length, 2, 'the in-progress card does not imply a persisted answer');
+  activeMessages.value = [{ id: 'local-bot-failed', content: { message: [{ type: 'error' }] } }];
+  item.status = 'needs_you';
+  item.history_pending = true;
+  item.version++;
+  await nextTick();
+  assert.equal(loaded.length, 2, 'the new question can block input before its history is ready');
+  item.history_pending = false;
+  await nextTick();
+  assert.equal(loaded.length, 3, 'a failed turn must not block new inbox history');
+  attention.items = [];
+  attention.state = { inbox: {} };
+  await nextTick();
+  attention.items = [item];
+  await nextTick();
+  assert.equal(loaded.length, 4, 'a fresh login must not reuse the old login’s revision cache');
+  let finish;
+  pending = new Promise(resolve => { finish = resolve; });
+  item.version++;
+  await nextTick();
+  running.value = true;
+  await nextTick();
+  finish();
+  await nextTick();
+  running.value = false;
+  await nextTick();
+  assert.equal(loaded.length, 6, 'a stream starting during history loading defers the interrupted refresh until idle');
+});
+
+test('only reopening an idle cached conversation revalidates history when there are no visible cards', async t => {
+  const currSessionId = ref('room');
+  const props = reactive({ active: true });
+  const attention = reactive({ items: [], state: { inbox: {} } });
+  const loadedSessions = reactive({ room: true });
+  const running = ref(false);
+  const loaded = [];
+  watchInbox(t, {
+    props, currSessionId, loadedSessions, currentBotSession: ref(null), currentSession: ref({ platform_id: 'webchat' }),
+    isSessionRunning: () => running.value, useAttentionStore: () => attention,
+    loadSessionMessages: (...args) => { loaded.push(args); return true; },
+  });
+  currSessionId.value = 'other';
+  await nextTick();
+  loadedSessions.other = true;
+  await nextTick();
+  assert.equal(loaded.length, 0, 'the initial GET is sufficient');
+  running.value = true;
+  currSessionId.value = 'room';
+  await nextTick();
+  assert.equal(loaded.length, 0);
+  running.value = false;
+  await nextTick();
+  assert.deepEqual(loaded, [['room', true, false, true]]);
+  attention.items = [{ kind: 'task', session_id: 'other', status: 'done', id: 'other', version: 3 }];
+  await nextTick();
+  running.value = true;
+  await nextTick();
+  running.value = false;
+  await nextTick();
+  assert.equal(loaded.length, 1, 'polls and normal stream completion must not revalidate without a change');
+});
+
+for (const scenario of ['during first load', 'after reopening', 'after manual retry', 'after a local failure']) test(`inbox history reaches a cached session ${scenario}`, async t => {
+  const duringInitialLoad = scenario === 'during first load';
+  const manualRetry = scenario === 'after manual retry';
+  const localFailure = scenario === 'after a local failure';
+  const source = readFileSync(new URL('../src/composables/useMessages.ts', import.meta.url), 'utf8');
+  const ast = ts.createSourceFile('messages.ts', source, ts.ScriptTarget.Latest, true);
+  const code = ast.statements.filter(node => !ts.isImportDeclaration(node)).map(node => node.getText(ast)).join('\n');
+  const history = ids => ({ data: { status: 'ok', data: { has_more: true, history: ids.map(id => ({ id, content: { type: 'bot', message: [] } })) } } });
+  const pages = [];
+  let release, calls = 0, latest = [1, 2, 3];
+  const context = {
+    exports: {}, computed, reactive, ref, provide() {}, onBeforeUnmount() {}, viewActionKey: Symbol(),
+    useI18n: () => ({ locale: ref('zh-CN') }), console: { error() {} },
+    chatApi: { getSession: async (_, { page }) => {
+      pages.push(page);
+      if (page === 2) return history([0]);
+      if (++calls === 1) return new Promise(resolve => { release = resolve; });
+      if (!duringInitialLoad && !localFailure && calls === 2) throw new Error('temporary history read failure');
+      return history(latest);
+    } },
+  };
+  vm.runInNewContext(ts.transpile(code, { module: ts.ModuleKind.CommonJS }), context);
+  const currSessionId = ref('room'), props = reactive({ active: true });
+  const attention = reactive({ items: [], state: { inbox: {} } });
+  const messages = context.exports.useMessages({ currentSessionId: currSessionId });
+  watchInbox(t, {
+    ...messages, currSessionId, props, currentBotSession: ref(null), currentSession: ref({ platform_id: 'webchat' }),
+    useAttentionStore: () => attention,
+  });
+  const answer = { id: 'question', session_id: 'room', status: 'done', version: 3, kind: 'task' };
+  const initial = messages.loadSessionMessages('room');
+  if (duringInitialLoad) attention.items = [answer];
+  await nextTick();
+  assert.equal(calls, 1);
+  release(history([1]));
+  await initial;
+  if (localFailure) {
+    const { botRecord } = messages.createLocalExchange({ sessionId: 'room', messageId: 'failed', parts: [{ type: 'plain', text: 'hello' }] });
+    context.exports.appendError(botRecord, new Error('503'));
+  }
+  if (!duringInitialLoad) attention.items = [answer];
+  await new Promise(setImmediate);
+  assert.equal(calls, 2);
+  const reopen = async () => {
+    props.active = false;
+    await nextTick();
+    props.active = true;
+    await new Promise(setImmediate);
+  };
+  if (manualRetry) {
+    const script = parse(readFileSync(new URL('../src/components/chat/Chat.vue', import.meta.url), 'utf8')).descriptor.scriptSetup.content;
+    const retry = script.match(/async function retryCurrentSessionLoad[\s\S]*?\n\}/)[0];
+    await vm.runInNewContext(ts.transpile(retry + '\nretryCurrentSessionLoad()'), {
+      ...messages, currSessionId, activeSessionPagination: computed(() => messages.paginationBySession.room),
+      loadEarlierWithAnchor: () => messages.loadEarlierMessages('room'),
+    });
+    assert.deepEqual(pages, [1, 1, 1]);
+    assert.equal(messages.paginationBySession.room.error, undefined);
+  } else if (!duringInitialLoad && !localFailure) await reopen();
+  assert.deepEqual(Array.from(messages.activeMessages.value, row => row.id),
+    localFailure ? [1, 'local-user-failed', 'local-bot-failed', 2, 3] : [1, 2, 3]);
+  if (manualRetry) return;
+  const before = calls;
+  await messages.loadEarlierMessages('room');
+  props.active = false;
+  await nextTick();
+  latest = [1, 2, 3, 4, 5];
+  attention.items = [{ ...answer, id: 'another-answer' }];
+  await nextTick();
+  attention.items = localFailure ? [answer] : [{ ...answer, session_id: 'other' }];
+  await nextTick();
+  assert.equal(calls, before, 'hidden rooms do not refresh history');
+  props.active = true;
+  await new Promise(setImmediate);
+  assert.equal(calls, before + 1, 'returning checks the cached room once even if the new answer left the inbox');
+  assert.equal(messages.paginationBySession.room.page, 2);
+  assert.deepEqual(Array.from(messages.activeMessages.value, row => row.id),
+    [0, 1, ...(localFailure ? ['local-user-failed', 'local-bot-failed'] : []), 2, 3, 4, 5]);
+});
+
+for (const chatboxMode of [true, false]) test(`chat completion refreshes the inbox alongside sessions (embedded: ${chatboxMode})`, async () => {
+  const script = parse(readFileSync(new URL('../src/components/chat/Chat.vue', import.meta.url), 'utf8')).descriptor.scriptSetup.content;
+  const source = script.match(/useMessages\(\{[\s\S]*?\n\}\);/)[0];
+  const loads = [];
+  const options = vm.runInNewContext(ts.transpile(source), {
+    useMessages: options => options, currSessionId: ref('room'), props: { chatboxMode },
+    attention: { load: target => loads.push(target) }, getSessions: () => loads.push('sessions'),
+  });
+  await options.onSessionsChanged();
+  assert.deepEqual(loads.sort(), ['inbox', 'sessions']);
 });
 
 test('closed mobile navigation drawers are inert and regain interaction when shown', async () => {

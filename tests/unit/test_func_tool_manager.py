@@ -120,6 +120,7 @@ async def test_local_execute_shell_manages_running_and_closed_results(
             }
 
     class FakeEvent:
+        get_extra = {}.get
         unified_msg_origin = "umo"
         role = "admin"
 
@@ -227,6 +228,7 @@ async def test_local_shell_tools_fail_closed_without_sender_identity(
             return {"provider_settings": {"computer_use_runtime": "local"}}
 
     class FakeEvent:
+        get_extra = {}.get
         unified_msg_origin = "umo"
         role = "admin"
 
@@ -301,6 +303,7 @@ async def test_local_member_shell_uses_sandbox_backend(
             }
 
     class FakeEvent:
+        get_extra = {}.get
         unified_msg_origin = "umo"
         role = "member"
 
@@ -377,6 +380,7 @@ async def test_local_member_shell_is_denied_without_supported_sandbox(monkeypatc
             }
 
     class FakeEvent:
+        get_extra = {}.get
         unified_msg_origin = "umo"
         role = "member"
 
@@ -428,6 +432,7 @@ async def test_shell_session_tool_lists_sessions_for_current_owner(monkeypatch):
             return {"provider_settings": {"computer_use_runtime": "local"}}
 
     class FakeEvent:
+        get_extra = {}.get
         unified_msg_origin = "umo"
         role = "admin"
 
@@ -504,6 +509,7 @@ async def test_shell_session_tool_passes_member_identity_to_session_actions(
             }
 
     class FakeEvent:
+        get_extra = {}.get
         unified_msg_origin = "group-umo"
         role = "member"
 
@@ -592,6 +598,7 @@ async def test_execute_shell_defaults_to_foreground(monkeypatch):
             return {"provider_settings": {"computer_use_runtime": "sandbox"}}
 
     class FakeEvent:
+        get_extra = {}.get
         unified_msg_origin = "umo"
         role = "admin"
 
@@ -639,6 +646,7 @@ async def test_execute_shell_uses_fresh_default_env_per_call(monkeypatch):
             return {"provider_settings": {"computer_use_runtime": "sandbox"}}
 
     class FakeEvent:
+        get_extra = {}.get
         unified_msg_origin = "umo"
         role = "admin"
 
@@ -687,6 +695,7 @@ async def test_execute_shell_copies_user_env_before_execution(monkeypatch):
             return {"provider_settings": {"computer_use_runtime": "sandbox"}}
 
     class FakeEvent:
+        get_extra = {}.get
         unified_msg_origin = "umo"
         role = "admin"
 
@@ -734,6 +743,7 @@ async def test_execute_shell_avoids_double_background_for_detached_commands(
             return {"provider_settings": {"computer_use_runtime": "sandbox"}}
 
     class FakeEvent:
+        get_extra = {}.get
         unified_msg_origin = "umo"
         role = "admin"
 
@@ -781,6 +791,7 @@ async def test_execute_shell_recognizes_commented_background_command(monkeypatch
             return {"provider_settings": {"computer_use_runtime": "sandbox"}}
 
     class FakeEvent:
+        get_extra = {}.get
         unified_msg_origin = "umo"
         role = "admin"
 
@@ -849,6 +860,7 @@ async def test_execute_shell_reports_blank_exception_type(monkeypatch):
             return {"provider_settings": {"computer_use_runtime": "sandbox"}}
 
     class FakeEvent:
+        get_extra = {}.get
         unified_msg_origin = "umo"
         role = "admin"
 

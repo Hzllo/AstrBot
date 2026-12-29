@@ -1099,23 +1099,23 @@ class LocalPythonComponent(PythonComponent):
                         f"{_LOCAL_SANDBOX_MAX_OUTPUT_BYTES} bytes."
                     )
                     stderr = f"{stderr}\n{limit_error}".strip()
-                execution_error = (
-                    stderr
-                    if result.returncode != 0 or stdout_limited or stderr_limited
-                    else ""
+                success = (
+                    result.returncode == 0 and not stdout_limited and not stderr_limited
                 )
                 return {
+                    "success": success,
                     "data": {
                         "output": {"text": stdout, "images": []},
-                        "error": execution_error,
-                    }
+                        "error": "" if success else stderr,
+                    },
                 }
             except (SandboxTimeoutError, subprocess.TimeoutExpired):
                 return {
+                    "success": False,
                     "data": {
                         "output": {"text": "", "images": []},
                         "error": "Execution timed out.",
-                    }
+                    },
                 }
 
         return await asyncio.to_thread(_run)

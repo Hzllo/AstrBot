@@ -23,6 +23,7 @@ from astrbot.core.llm_error_messages import LLM_ERROR_MESSAGES
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.persona_mgr import PersonaManager
 from astrbot.core.platform import Platform
+from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
 from astrbot.core.platform.astr_message_event import (
     AstrMessageEvent,
     MessageSesion,
@@ -761,10 +762,14 @@ class Context:
             except BaseException as e:
                 raise ValueError("不合法的 session 字符串: " + str(e))
 
+        event = current_message_event.get()
+        if isinstance(event, AgentWakeupEvent) and await event.stage_inbox_output(
+            message_chain, str(session)
+        ):
+            return True
         for platform in self.platform_manager.platform_insts:
             if platform.meta().id == session.platform_name:
                 await platform.send_by_session(session, message_chain)
-                event = current_message_event.get()
                 if (
                     event is not None
                     and event._execution_active

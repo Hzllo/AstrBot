@@ -20,6 +20,7 @@ from .fs import _read_allowed_roots, _write_allowed_roots
 from .util import (
     check_admin_permission,
     check_local_execution_permission,
+    report_execution,
     workspace_root_for_context,
 )
 
@@ -63,6 +64,7 @@ async def handle_result(
     data = result.get("data", {})
     output = data.get("output", {})
     error = data.get("error", "")
+    report_execution(event, result, failed=bool(error))
     images: list[dict] = output.get("images", [])
     text: str = output.get("text", "")
 
@@ -81,7 +83,7 @@ async def handle_result(
 
             if event.get_platform_name() == "webchat":
                 message = MessageChain().base64_image(img["image/png"])
-                if prepare_tool_output(agent_context, message):
+                if await prepare_tool_output(agent_context, message):
                     await event.send(message=message)
         if event.get_platform_name() == "webchat" and not agent_context.send_to_user:
             resp.content.append(

@@ -100,6 +100,17 @@ class AttentionService:
             return encode_bot_session_id(item.umo)
         return ""
 
+    def _thread_id(self, item: InboxItem) -> str | None:
+        """Threads share the parent's navigation link, but own their input."""
+        target = item.umo.rpartition("!")[2]
+        if (
+            item.session_id
+            and item.session_id != target
+            and item.umo == build_thread_unified_msg_origin(self.username, target)
+        ):
+            return target
+        return None
+
     def _employee(self, item: InboxItem):
         bot_id = item.umo.partition(":")[0]
         platform = self.context.get_platform_inst(bot_id)
@@ -107,8 +118,14 @@ class AttentionService:
             return platform
         return None
 
-    async def inbox(self) -> list[dict]:
-        rows = await self.store.inbox(self.owner)
+    async def inbox(self, pending_for: str | None = None) -> list[dict]:
+        # A composer needs only its own questions, never a platform worker refresh.
+        scope = (
+            await self.session_scope(pending_for) if pending_for is not None else None
+        )
+        rows = await self.store.inbox(
+            self.owner, pending_umo=scope.umo if scope else None
+        )
         # One local worker lookup per bot also catches manual replies during a restart.
         pending_by_bot = {}
         for row in rows:
@@ -123,6 +140,8 @@ class AttentionService:
             rows = await self.store.inbox(self.owner)
         result = []
         for row in rows:
+            # Show a new question immediately, even while saving the last reply.
+            saving = (row.owner, row.id) in self.attention.resuming
             pending = self.attention.pending.get(row.id)
             content = row.content
             if (
@@ -153,11 +172,15 @@ class AttentionService:
                     if row.delivery and row.status == "needs_you"
                     else None,
                     "operation_label": label,
-                    "status": row.status,
+                    "status": "working"
+                    if saving and row.status != "needs_you"
+                    else row.status,
+                    "history_pending": saving,
                     "updated": row.updated,
                     "expires": row.expires,
                     "follow_up": row.follow_up,
                     "session_id": self.session_id(row),
+                    "thread_id": self._thread_id(row),
                     "answer": row.answer,
                     "suggestions": row.suggestions if row.status == "needs_you" else [],
                     "recommendation": row.recommendation
@@ -244,8 +267,7 @@ class AttentionService:
                 return
         scope = await self.session_scope(self.session_id(item), item.mode_limit)
         if scope.umo != item.umo:
-            thread_id = item.umo.rpartition("!")[2]
-            if item.umo != build_thread_unified_msg_origin(self.username, thread_id):
+            if not (thread_id := self._thread_id(item)):
                 raise ItemConflict
             thread = await self.session_scope(thread_id, item.mode_limit)
             if thread.parent_umo != scope.umo:

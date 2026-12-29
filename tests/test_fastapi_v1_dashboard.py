@@ -1809,6 +1809,7 @@ async def test_config_update_revokes_only_affected_shell_sessions(
                 event=SimpleNamespace(
                     role=role,
                     unified_msg_origin="test:friend:revocation",
+                    get_extra={}.get,
                     get_sender_id=lambda sender_id=sender_id: sender_id,
                 ),
             )
@@ -6251,6 +6252,10 @@ async def test_personal_inbox_reminders_and_session_permission_api(
     other = sign_in("other")
     assert (await asgi_client.get(path, headers=other)).json()["data"] == []
     assert (await asgi_client.get(inbox, headers=other)).json()["data"] == []
+    query = {"pending_for": session.session_id}
+    assert (
+        await asgi_client.get(inbox, headers=other, params=query)
+    ).status_code == 404
     assert (await asgi_client.get(policy, headers=other)).status_code == 404
     assert (
         await asgi_client.post(decision, json=answer, headers=other)
@@ -6265,6 +6270,14 @@ async def test_personal_inbox_reminders_and_session_permission_api(
     assert item["id"] == question.id and item["status"] == "needs_you"
     assert item["suggestions"] == ["上午", "下午"]
     assert item["recommendation"] == "上午还有空位"
+    assert (await asgi_client.get(inbox, headers=headers, params=query)).json()[
+        "data"
+    ] == [item]
+    assert not (
+        await asgi_client.get(
+            inbox, headers=headers, params={"pending_for": bound["session_id"]}
+        )
+    ).json()["data"]
     assert not {"owner", "umo", "request_key"}.intersection(item)
     assert (
         await asgi_client.post(
@@ -6309,6 +6322,9 @@ async def test_personal_inbox_reminders_and_session_permission_api(
     assert str(path) not in wake.await_args.kwargs["user_prompt"]
     (answered,) = (await asgi_client.get(inbox, headers=headers)).json()["data"]
     assert answered["status"] == "working" and answered["suggestions"] == []
+    assert not (await asgi_client.get(inbox, headers=headers, params=query)).json()[
+        "data"
+    ]
 
     # A tool already waiting in this turn consumes the new instruction itself.
     current = ActionScope(owner, scope.umo, session.session_id, attention.login)
@@ -6430,6 +6446,8 @@ def test_attention_contract_has_only_personal_operations(asgi_app):
         )
     }
     assert sum(len(methods) for methods in routes.values()) == 6
+    query = routes["/api/v1/inbox"]["get"]["parameters"]
+    assert query == contract["paths"]["/api/v1/inbox"]["get"]["parameters"]
     for path, methods in routes.items():
         for method, route in methods.items():
             published = contract["paths"][path][method]

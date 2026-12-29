@@ -2,7 +2,7 @@ import asyncio
 import json
 import typing as T
 import uuid
-from collections.abc import Sequence
+from collections.abc import Coroutine, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import aclosing
 from copy import copy
@@ -35,11 +35,13 @@ from astrbot.core.astr_agent_runtime.tools.computer_tools import (
     PythonTool,
     ShellSessionTool,
 )
+from astrbot.core.attention import ReplyAttachmentError
 from astrbot.core.message.components import Image
 from astrbot.core.message.interactive_ui import ViewResult, emit_view
 from astrbot.core.message.message_event_result import (
     MessageChain,
 )
+from astrbot.core.platform.astr_message_event import AstrMessageEvent
 from astrbot.core.provider.register import llm_tools
 from astrbot.core.star.tool_execution import call_local_llm_tool
 from astrbot.core.utils.active_event_registry import active_event_registry
@@ -62,6 +64,15 @@ BACKGROUND_TASK_RESULT_WOKE_USER_PROMPT = (
     "{background_task_result}"
     "\n</system_reminder>"
 )
+
+
+def _submit_background(
+    event: AstrMessageEvent, task_id: str, work: Coroutine[T.Any, T.Any, None]
+) -> None:
+    """Register the worker and distinguish its submission from a completed action."""
+    active_event_registry.register_background_task(event, asyncio.create_task(work))
+    if report := event.get_extra("report_tool_outcome"):
+        report("pending", task_id)
 
 
 class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
@@ -197,8 +208,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                         exc_info=True,
                     )
 
-            task = asyncio.create_task(_run_in_background())
-            active_event_registry.register_background_task(event, task)
+            _submit_background(event, task_id, _run_in_background())
             text_content = mcp.types.TextContent(
                 type="text",
                 text=f"Background task submitted. task_id={task_id}",
@@ -440,8 +450,7 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                     exc_info=True,
                 )
 
-        task = asyncio.create_task(_run_handoff_in_background())
-        active_event_registry.register_background_task(event, task)
+        _submit_background(event, task_id, _run_handoff_in_background())
 
         text_content = mcp.types.TextContent(
             type="text",
@@ -669,10 +678,11 @@ class FunctionToolExecutor(BaseFunctionToolExecutor[AstrAgentContext]):
                                         )
                                     )
                                 except Exception as e:
-                                    logger.error(
-                                        f"Tool 直接发送消息失败: {e}",
-                                        exc_info=True,
-                                    )
+                                    if not isinstance(e, ReplyAttachmentError):
+                                        logger.error(
+                                            f"Tool 直接发送消息失败: {e}",
+                                            exc_info=True,
+                                        )
                         yield None
                 except TimeoutError as exc:
                     raise TimeoutError(

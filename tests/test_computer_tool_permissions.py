@@ -55,6 +55,7 @@ def _make_run_context(require_admin: bool, role: str = "member") -> ContextWrapp
     event = SimpleNamespace(
         role=role,
         unified_msg_origin="qq_official:friend:user-1",
+        get_extra={}.get,
         get_sender_id=lambda: "user-1",
     )
     astr_ctx = SimpleNamespace(context=config_holder, event=event)
@@ -73,6 +74,7 @@ def _make_local_run_context(role: str, policy: dict) -> ContextWrapper:
     event = SimpleNamespace(
         role=role,
         unified_msg_origin="qq_official:friend:user-1",
+        get_extra={}.get,
         get_sender_id=lambda: "user-1",
     )
     return ContextWrapper(context=SimpleNamespace(context=config_holder, event=event))

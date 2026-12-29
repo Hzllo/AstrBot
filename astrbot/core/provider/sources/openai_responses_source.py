@@ -16,7 +16,7 @@ from astrbot.core.provider.entities import LLMResponse, TokenUsage, ToolCallsRes
 
 from ..headers import build_conversation_headers
 from ..register import register_provider_adapter
-from .chat_request import chat_request
+from .chat_request import chat_request, model_only_extra_body
 from .openai_source import ProviderOpenAIOfficial
 
 
@@ -308,6 +308,7 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
         tools: ToolSet | None,
         *,
         request_max_retries: int | None = None,
+        single_text_request: bool = False,
         conversation_id: str | None = None,
     ) -> LLMResponse:
         """Send a non-streaming Responses API request.
@@ -316,6 +317,7 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
             payloads: Prepared Responses API payload.
             tools: Functions available to the model.
             request_max_retries: Maximum transport-level request attempts.
+            single_text_request: Keep only the model override from the custom body.
 
         Returns:
             Normalized AstrBot LLM response.
@@ -340,6 +342,8 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
         for key in list(payloads):
             if key not in self.default_params:
                 extra_body[key] = payloads.pop(key)
+        if single_text_request:
+            extra_body = model_only_extra_body(extra_body)
 
         reasoning_effort = extra_body.pop("reasoning_effort", None)
         if reasoning_effort is not None and "reasoning" not in extra_body:
@@ -370,11 +374,9 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
 
         if not isinstance(response, Response):
             raise TypeError(
-                f"Responses API returned an unexpected type: {type(response)}: "
-                f"{response}."
+                f"Responses API returned an unexpected type: {type(response)}."
             )
 
-        logger.debug("response: %s", response)
         return await self._parse_response(response, tools)
 
     async def _query_stream(

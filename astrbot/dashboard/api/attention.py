@@ -1,6 +1,7 @@
 """Personal dashboard endpoints. An API key cannot act for the owner."""
 
 from collections.abc import AsyncIterator
+from typing import Any
 
 from fastapi import APIRouter, Depends, Request, Response
 
@@ -67,8 +68,10 @@ async def acknowledge_reminder(
 
 
 @router.get("/inbox", operation_id="listInbox", response_model=InboxResponse)
-async def inbox(service: AttentionService = Depends(get_service)):
-    return ok(await service.inbox())
+async def inbox(
+    pending_for: str | None = None, service: AttentionService = Depends(get_service)
+) -> dict[str, Any]:
+    return ok(await service.inbox(pending_for))
 
 
 @router.post("/inbox/{item_id}/decision", operation_id="decideInboxItem")

@@ -1,30 +1,43 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, inject, ref, shallowReactive, watch } from "vue";
 import { ChevronDown, MessageCircleQuestion, ShieldCheck } from "@lucide/vue";
 import { useI18n, useModuleI18n } from "@/i18n/composables";
-import { useAttentionStore } from "@/stores/attention";
+import { useAttentionStore, type ChatInbox } from "@/stores/attention";
 import InboxCard from "./InboxCard.vue";
 import { inboxPresentation } from "./inboxPresentation";
 
+const props = defineProps<{ inbox: ChatInbox }>();
 const { tm } = useModuleI18n("features/chat");
 const { t } = useI18n();
 const center = useAttentionStore();
 const status = computed(() => center.state.inbox);
+const loginRevision = ref(0);
+watch(status, () => { loginRevision.value++; });
+
+// The chat owns each editor. The two sorted lists only supply its current location.
+const threadTargets = inject<Map<string, Element>>("threadPendingTargets")!;
+const targets = props.inbox.threadId ? threadTargets : shallowReactive(new Map<string, Element>());
+const staging = ref<HTMLElement>();
+const cards = computed(() => [...center.chat.pending, ...(center.thread?.pending ?? [])]);
+function setTarget(id: string, element: Element | null) {
+  if (element) targets.set(id, element);
+  else targets.delete(id);
+}
 </script>
 
 <template>
-  <section v-if="center.pendingHere.length || center.workingHere.length || center.failedHere" class="chat-pending" :aria-label="t('core.navigation.inbox')">
-    <div v-if="status.failed || center.failedHere" role="alert" class="text-error text-body-2">
-      {{ tm(center.failedHere ? "attention.actionFailed" : "attention.loadFailed") }}
+  <section v-if="inbox.pending.length || inbox.working.length || inbox.failed || status.failed" class="chat-pending" :aria-label="t('core.navigation.inbox')">
+    <div v-if="status.failed || inbox.failed" role="alert" class="text-error text-body-2">
+      {{ tm(inbox.failed ? "attention.actionFailed" : "attention.loadFailed") }}
       <v-btn size="small" variant="text" @click="status.failedActionId = ''; center.load('inbox')">{{ tm("attention.retry") }}</v-btn>
     </div>
-    <div v-for="item in center.workingHere" :key="item.id" class="progress" role="status">
+    <div v-for="item in inbox.working" :key="item.id" class="progress" role="status">
       <v-progress-circular size="14" width="2" indeterminate color="primary" aria-hidden="true" />
       <strong>{{ tm("attention.working") }}</strong>
       <span class="subject">{{ item.title }}</span>
     </div>
-    <details v-for="(item, index) in center.pendingHere" :key="item.id + ':' + item.version"
-      name="chat-pending" :open="index === 0">
+    <details v-for="(item, index) in inbox.pending" :key="item.id + ':' + item.version"
+      :name="inbox.threadId ? 'thread-pending' : 'chat-pending'" :open="index === 0">
       <summary>
         <ShieldCheck v-if="item.kind === 'approval'" :size="17" />
         <MessageCircleQuestion v-else :size="17" />
@@ -33,9 +46,17 @@ const status = computed(() => center.state.inbox);
         <span class="subject">{{ inboxPresentation(item, tm).title }}</span>
         <ChevronDown class="toggle" :size="16" />
       </summary>
-      <InboxCard :item="item" in-chat />
+      <div :ref="el => setTarget(item.id, el as Element | null)" />
     </details>
   </section>
+  <!-- Keep Teleport enabled while targets change so Vue unmounts editors on teardown. -->
+  <div v-if="!inbox.threadId" ref="staging" hidden />
+  <template v-if="staging">
+    <Teleport v-for="item in cards" :key="loginRevision + ':' + item.id + ':' + item.version"
+      :to="targets.get(item.id) ?? threadTargets.get(item.id) ?? staging">
+      <InboxCard :item="item" in-chat />
+    </Teleport>
+  </template>
 </template>
 
 <style scoped>

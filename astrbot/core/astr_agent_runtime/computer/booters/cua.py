@@ -387,7 +387,8 @@ class CuaPythonComponent(PythonComponent):
         output_text = "" if silent else proc.stdout
         error_text = proc.stderr
         return {
-            "success": proc.success if not silent else not bool(error_text),
+            "success": proc.success,
+            "exit_code": proc.exit_code,
             "data": {
                 "output": {"text": output_text, "images": []},
                 "error": error_text,

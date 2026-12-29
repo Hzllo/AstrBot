@@ -79,8 +79,9 @@ async def runtime(monkeypatch):
         cleaned=asyncio.Event(),
         requests=[],
         events=[],
-        deliver=False,
+        delivery=None,
         fail=False,
+        reply=None,
     )
     control.gate.set()
 
@@ -151,8 +152,10 @@ async def runtime(monkeypatch):
         control.started.set()
         try:
             await control.gate.wait()
-            if control.deliver:
-                await event.send(MessageChain().message("Explicit delivery"))
+            if control.delivery:
+                await event.send(control.delivery)
+            if control.reply is not None:
+                return control.reply
             return LLMResponse(
                 role="err" if control.fail else "assistant",
                 completion_text=f"Reply {len(control.requests)}",
@@ -257,7 +260,8 @@ async def test_scheduled_turn_waits_for_pipeline_without_posting_internal_output
     status,
 ):
     manager = CronJobManager(database)
-    runtime.deliver = deliver
+    if deliver:
+        runtime.delivery = MessageChain().message("Explicit delivery")
     runtime.fail = fail
     runtime.gate.clear()
     await manager.start(runtime.context)
@@ -306,7 +310,7 @@ async def test_wakeup_output_policy_preserves_explicit_sends_and_history(runtime
         runtime: Real pipeline and offline model host.
         source: Mechanism initiating the wakeup.
     """
-    runtime.deliver = True
+    runtime.delivery = MessageChain().message("Explicit delivery")
     history = [{"role": "user", "content": "Existing context"}]
     runtime.conversation.history = json.dumps(history)
     umo = "target:GroupMessage:user_group"
@@ -787,3 +791,215 @@ async def test_inbox_resume_cannot_leave_a_finished_turn_working(
     if not failed:
         assert doc.name in str(runtime.requests[0][-1])
     runtime.context.send_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "media", "bot_state"),
+    [
+        ("webchat", None, "online"),
+        ("thread", None, "online"),
+        ("approval", None, "online"),
+        ("bot", None, "online"),
+        ("bot", None, "disabled"),
+        ("bot", None, "removed"),
+        ("bot", None, "unavailable"),
+        ("bot_thread", None, "online"),
+        ("bot_thread", None, "disabled"),
+        ("external", None, "online"),
+        ("external", None, "disabled"),
+        ("webchat", "mixed", "online"),
+        ("thread", "image", "online"),
+        ("thread", "tool", "online"),
+        ("bot", "tool", "disabled"),
+    ],
+)
+async def test_inbox_answer_appears_only_in_its_private_chat(
+    runtime, database, tmp_path, source, media, bot_state
+):
+    """Project an accepted card answer and final reply once without replaying the turn."""
+    from pathlib import Path
+
+    from astrbot.core.attention import ActionDenied, Attention
+    from astrbot.core.message.components import File, Image, Json, Plain
+    from astrbot.core.platform.astr_message_event import is_local_chat_event
+    from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
+    from astrbot.core.platform_message_history_mgr import PlatformMessageHistoryManager
+    from astrbot.dashboard.responses import ApiError
+    from astrbot.dashboard.schemas import InboxDecisionRequest
+    from astrbot.dashboard.services.attention_service import AttentionService
+    from astrbot.dashboard.services.chat_service import (
+        ChatService,
+        encode_bot_session_id,
+    )
+    from tests.fixtures.helpers import pending_approval
+
+    context = runtime.context
+    config = context.get_config()
+    config["platform"] = [
+        {"id": "target", "type": "aiocqhttp", "enable": bot_state != "disabled"}
+    ]
+    context.attention = attention = Attention(database, config)
+    context.get_db = lambda: database
+    platform = "target" if source in ("bot", "bot_thread", "external") else "webchat"
+    is_thread = source in ("thread", "bot_thread")
+    webchat = WebChatAdapter({"id": "webchat"}, {}, context.get_event_queue())
+    adapters = {"webchat": webchat}
+    if bot_state == "online":
+        adapters["target"] = context.get_platform_inst("target")
+    context.get_platform_inst = adapters.get
+    chat = ChatService(
+        database,
+        SimpleNamespace(
+            star_context=context,
+            conversation_manager=context.conversation_manager,
+            platform_message_history_manager=PlatformMessageHistoryManager(database),
+            umop_config_router=None,
+            astrbot_config=config,
+        ),
+    )
+    login = SimpleNamespace(owner="owner", current=lambda: True)
+    service = AttentionService(chat, "user", login)
+    await database.create_platform_session(
+        creator="user", platform_id=platform, session_id="room"
+    )
+    session_id = "room"
+    if source == "external":
+        umo = "target:GroupMessage:conversation"
+        await database.create_conversation(user_id=umo, platform_id=platform)
+        session_id = encode_bot_session_id(umo)
+    elif is_thread:
+        thread = await database.create_webchat_thread(
+            creator="user",
+            parent_session_id="room",
+            parent_message_id=1,
+            base_event_id="base",
+            selected_text="Schedule",
+        )
+        session_id = thread.thread_id
+    scope = await service.session_scope(session_id)
+    if source == "approval" or bot_state == "disabled":
+        await attention.set_mode(scope, "ask", 0)
+    if source == "approval":
+        approval = asyncio.create_task(
+            attention.authorize(scope, name="send", preview="draft", key="key")
+        )
+        item = await pending_approval(attention)
+    else:
+        item = await attention.report(
+            scope, title="Schedule", content="Which date?", status="needs_you"
+        )
+    doc = tmp_path / "calendar.csv"
+    doc.write_text("Date,Time", encoding="utf-8")
+    upload = await database.insert_attachment(str(doc), "file", "text/csv")
+    file = {"attachment_id": upload.attachment_id, "filename": doc.name}
+    if media == "tool":
+        runtime.delivery = MessageChain([File(name="schedule.csv", file=str(doc))])
+    elif media:
+        chart = tmp_path / "chart.png"
+        chart.write_bytes(b"image fixture")
+        chain = [Image.fromFileSystem(chart)]
+        if media == "mixed":
+            chain = [
+                Plain("Report"),
+                *chain,
+                File(name="private/checks.csv", file=str(doc)),
+                Json({"internal": "private"}),
+                Plain("Ready"),
+            ]
+        runtime.reply = LLMResponse(
+            role="assistant",
+            result_chain=MessageChain(chain=chain),
+            reasoning_content="hidden",
+        )
+    answer = None if is_thread else "Friday"
+    decision = InboxDecisionRequest(
+        action="answer", version=item.version, answer=answer, attachments=[file]
+    )
+    if bot_state == "removed":
+        config["platform"].clear()
+    if bot_state in ("removed", "unavailable") or (
+        bot_state == "disabled" and source == "external"
+    ):
+        with pytest.raises(ApiError) as error:
+            await service.decide(item.id, decision)
+        assert error.value.status_code == (404 if bot_state == "removed" else 409)
+        await asyncio.wait_for(runtime.drain(), 3)
+        assert not runtime.requests and not runtime.events
+        context.send_message.assert_not_awaited()
+        (pending,) = await attention.store.inbox(scope.owner)
+        assert pending.status == "needs_you" and not pending.answer
+        assert not await chat.platform_history_mgr.get(platform, "room")
+        return
+    await service.decide(item.id, decision)
+    if source == "approval":
+        with pytest.raises(ActionDenied):
+            await approval
+    async with asyncio.timeout(3):
+        await runtime.drain()
+        await asyncio.gather(*attention.running)
+    assert len(runtime.requests) == 1
+    assert doc.name in str(runtime.requests[0][-1])
+    context.send_message.assert_not_awaited()
+    if bot_state == "disabled":
+        (event,) = runtime.events
+        bound = event.get_extra("action_scope")
+        assert event.get_platform_name() == "webchat"
+        if source == "bot":
+            assert event.get_platform_id() == "target"
+            assert not event.platform_meta.support_proactive_message
+        assert webchat.meta().id == "webchat"
+        assert event.unified_msg_origin == bound.umo == scope.umo
+        assert bound.policy_key == "target:FriendMessage:target!user!room"
+        assert bound.owner == scope.owner and bound.login is login
+        assert bound.limit == "ask" and event.role == "member"
+        mode = await attention.store.permission(scope.owner, scope.policy_key)
+        assert mode == ("ask", 1)
+        assert not is_local_chat_event(event)
+        assert context.get_platform_inst("target") is None
+        assert config["platform"][0]["enable"] is False
+    history = (await chat.get_session("user", "room"))["history"]
+    if platform != "webchat":
+        assert not await chat.platform_history_mgr.get("webchat", "room")
+    if is_thread:
+        assert not history
+        history = (await chat.get_thread("user", session_id))["history"]
+    if source in ("approval", "external"):
+        assert not history
+        assert not await chat.platform_history_mgr.get(platform, session_id)
+        return
+    parts = [{"type": "plain", "text": "Friday"}] if answer else []
+    parts.append({"type": "file", **file})
+    user, bot = [row["content"] for row in history]
+    assert user == {"type": "user", "message": parts}
+    assert bot["type"] == "bot"
+    assert not history[0]["can_edit"] and not history[1]["can_retry"]
+    if not media:
+        assert bot["message"] == [{"type": "plain", "text": "Reply 1"}]
+        return
+    messages = bot["message"]
+    assert "hidden" not in str(messages) and "private" not in str(messages)
+    if media == "mixed":
+        assert [part["type"] for part in messages] == [
+            "plain",
+            "image",
+            "file",
+            "plain",
+        ]
+        assert [messages[0]["text"], messages[-1]["text"]] == ["Report", "Ready"]
+        assert messages[2]["filename"] == "checks.csv"
+    elif media == "tool":
+        assert [part["type"] for part in messages] == ["plain", "file"]
+        assert messages[0]["text"] == "Reply 1"
+        assert messages[1]["filename"] == "schedule.csv"
+    else:
+        assert [part["type"] for part in messages] == ["image"]
+    for part in messages:
+        if part["type"] != "plain":
+            assert "path" not in part
+            saved = await database.get_attachment_by_id(part["attachment_id"])
+            original = chart if part["type"] == "image" else doc
+            assert (
+                Path(saved.path) != original
+                and Path(saved.path).read_bytes() == original.read_bytes()
+            )

@@ -28,6 +28,7 @@ from astrbot.core.platform.button_interaction import (
     decode_button_callback_async,
     encode_button_callback_async,
 )
+from astrbot.core.utils.asyncio_utils import finish_owned
 from astrbot.core.utils.datetime_utils import generate_timestamp_id
 from astrbot.core.utils.media_utils import MediaResolver
 
@@ -658,14 +659,27 @@ async def _copy_file_to_attachment_part(
 
     suffix = src_path.suffix
     target_path = attachments_dir / f"{generate_timestamp_id()}{suffix}"
-    shutil.copy2(src_path, target_path)
+    created = False
 
-    mime_type, _ = mimetypes.guess_type(target_path.name)
-    attachment = await insert_attachment(
-        str(target_path),
-        attach_type,
-        mime_type or "application/octet-stream",
-    )
+    def copy() -> None:
+        nonlocal created
+        target_path.touch(exist_ok=False)
+        created = True
+        shutil.copy2(src_path, target_path)
+
+    attachment = None
+    try:
+        # A cancelled copy must finish before its destination can be removed.
+        await finish_owned(asyncio.create_task(asyncio.to_thread(copy)))
+        mime_type, _ = mimetypes.guess_type(target_path.name)
+        attachment = await insert_attachment(
+            str(target_path),
+            attach_type,
+            mime_type or "application/octet-stream",
+        )
+    finally:
+        if created and not attachment:
+            await asyncio.to_thread(target_path.unlink, missing_ok=True)
     if not attachment:
         return None
 

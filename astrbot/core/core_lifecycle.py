@@ -427,6 +427,7 @@ class AstrBotCoreLifecycle:
         context = getattr(self, "star_context", None)
         if isinstance(context, Context):
             await context.agent.close()
+            await context.attention.drain()
         if self.subagents is not None:
             await self.subagents.close()
 
@@ -482,6 +483,7 @@ class AstrBotCoreLifecycle:
         context = getattr(self, "star_context", None)
         if isinstance(context, Context):
             await context.agent.close()
+            await context.attention.drain()
         if self.subagents is not None:
             await self.subagents.close()
         if self.official_kb is not None:

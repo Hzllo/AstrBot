@@ -7,7 +7,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Literal
 
-from astrbot.core.message.components import Plain
+from astrbot.core.message.components import ActionRow, InteractiveView, Plain
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.astr_message_event import (
     AstrMessageEvent,
@@ -114,20 +114,45 @@ class AgentWakeupEvent(AstrMessageEvent):
         self.set_extra("_role_resolved", True)
         self.set_extra("enable_streaming", False)
 
+    async def stage_inbox_output(
+        self, message: MessageChain, target_umo: str | None = None
+    ) -> bool:
+        """Collect visible output addressed to this local card's conversation."""
+        if not self.get_extra("inbox_exchange") or (
+            target_umo is not None and target_umo != self.unified_msg_origin
+        ):
+            return False
+        if message.type in (
+            "reasoning",
+            "tool_call",
+            "tool_call_result",
+            "agent_stats",
+        ):
+            return True
+        if message.type not in (None, "tool_direct_result") or any(
+            isinstance(part, (ActionRow, InteractiveView)) for part in message.chain
+        ):
+            return False
+        await self.context_obj.attention.capture_reply(self, message, from_tool=True)
+        return True
+
     async def send(self, message: MessageChain) -> None:
         """Deliver through the target session and account only for successful sends.
 
         Args:
             message: Message chain to deliver.
         """
-        if message is None:
+        if message is None or await self.stage_inbox_output(message):
             return
         # The outer event.send records delivery; suppress its nested public send.
         token = streaming_response_event.set(self)
+        sent = False
         try:
             sent = await self.context_obj.send_message(self.session, message)
         finally:
             streaming_response_event.reset(token)
+            if not sent and (report := self.get_extra("report_tool_outcome")):
+                report("failed")
         if sent:
             await super().send(message)
 

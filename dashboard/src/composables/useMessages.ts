@@ -95,6 +95,26 @@ export interface HistoryPaginationState {
   has_more: boolean;
   loading: boolean;
   error?: string;
+  failedPage?: number;
+}
+
+export function mergeChatHistory(existing: ChatRecord[], records: ChatRecord[]): ChatRecord[] {
+  const positions = new Map<string, number>();
+  records.forEach((row, index) => {
+    if (row.id != null) positions.set(String(row.id), index);
+  });
+  const merged: ChatRecord[] = [];
+  let next = 0;
+  for (const row of existing) {
+    if (row.content.isLoading && !row.content.message.length) continue;
+    const index = row.id == null ? undefined : positions.get(String(row.id));
+    // Keep earlier pages and local errors in place. Each match also fills its preceding gap.
+    if (index === undefined) merged.push(row);
+    else {
+      while (next <= index) merged.push(records[next++]);
+    }
+  }
+  return merged.concat(records.slice(next));
 }
 
 export interface ChatThread {
@@ -362,8 +382,8 @@ export function useMessages(options: UseMessagesOptions) {
     resumeRuns = true,
     showLoading = true,
     preserveLoadedPages = false,
-  ) {
-    if (!sessionId) return;
+  ): Promise<boolean> {
+    if (!sessionId) return false;
     if (showLoading) {
       loadingMessagesState.value = true;
       loadingSessionId.value = sessionId;
@@ -387,41 +407,28 @@ export function useMessages(options: UseMessagesOptions) {
       );
       attachThreads(records, payload.threads || []);
       await resolveRecordMedia(records);
-      if (sessionLoadEpochs[sessionId] !== epoch) return;
+      if (sessionLoadEpochs[sessionId] !== epoch) return false;
       // A completion refresh must not replace a new turn started during the fetch.
-      if (preserveLoadedPages && isSessionRunning(sessionId)) return;
+      if (preserveLoadedPages && isSessionRunning(sessionId)) return false;
       const previousPagination = paginationBySession[sessionId];
-      if (preserveLoadedPages && previousPagination?.page > 1) {
-        const refreshedById = new Map(
-          records
-            .filter((record) => record.id != null)
-            .map((record) => [String(record.id), record]),
-        );
-        const existing = messagesBySession[sessionId] || [];
-        const merged = existing.map(
-          (record) => refreshedById.get(String(record.id)) || record,
-        );
-        const existingIds = new Set(
-          existing
-            .filter((record) => record.id != null)
-            .map((record) => String(record.id)),
-        );
-        messagesBySession[sessionId] = [
-          ...merged,
-          ...records.filter(
-            (record) =>
-              record.id == null || !existingIds.has(String(record.id)),
-          ),
-        ];
+      const existing = messagesBySession[sessionId] || [];
+      const keepPages = preserveLoadedPages && previousPagination?.page > 1;
+      const hasLocalError = preserveLoadedPages && existing.some(row =>
+        String(row.id).startsWith("local-") && row.content.message.some(part => part.type === "error"),
+      );
+      messagesBySession[sessionId] = keepPages || hasLocalError
+        ? mergeChatHistory(existing, records)
+        : records;
+      if (keepPages) {
         paginationBySession[sessionId] = {
           ...previousPagination,
           total: Number(payload.total) || previousPagination.total,
           has_more: previousPagination.has_more,
           loading: false,
           error: undefined,
+          failedPage: undefined,
         };
       } else {
-        messagesBySession[sessionId] = records;
         paginationBySession[sessionId] = {
           page: Number(payload.page) || 1,
           page_size: Number(payload.page_size) || 50,
@@ -436,8 +443,9 @@ export function useMessages(options: UseMessagesOptions) {
       if (resumeRuns && Array.isArray(payload.active_runs)) {
         await restoreNextActiveRun(sessionId, payload.active_runs);
       }
+      return true;
     } catch (error) {
-      if (sessionLoadEpochs[sessionId] !== epoch) return;
+      if (sessionLoadEpochs[sessionId] !== epoch) return false;
       console.error("Failed to load session messages:", error);
       messagesBySession[sessionId] = messagesBySession[sessionId] || [];
       const previousPagination = paginationBySession[sessionId];
@@ -448,7 +456,9 @@ export function useMessages(options: UseMessagesOptions) {
         has_more: previousPagination?.has_more || false,
         loading: false,
         error: String((error as Error)?.message || error),
+        failedPage: 1,
       };
+      return false;
     } finally {
       // A background refresh can supersede the first visible load of this session.
       if (
@@ -469,6 +479,7 @@ export function useMessages(options: UseMessagesOptions) {
     const nextPage = state.page + 1;
     state.loading = true;
     state.error = undefined;
+    state.failedPage = undefined;
     try {
       const response = await chatApi.getSession(sessionId, {
         page: nextPage,
@@ -502,6 +513,7 @@ export function useMessages(options: UseMessagesOptions) {
     } catch (error) {
       if (sessionLoadEpochs[sessionId] !== epoch) return;
       state.error = String((error as Error)?.message || error);
+      state.failedPage = nextPage;
       console.error("Failed to load earlier session messages:", error);
     } finally {
       if (sessionLoadEpochs[sessionId] === epoch) state.loading = false;

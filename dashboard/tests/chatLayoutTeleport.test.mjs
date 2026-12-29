@@ -66,6 +66,94 @@ function rendererHost() {
 const settle = async () => { await vue.nextTick(); await new Promise(setImmediate); await vue.nextTick(); };
 const hasClass = name => element => String(element.props.class || '').split(' ').includes(name);
 
+for (const name of ['ChatDetail', 'ChatBoxDetail']) test(`${name} keeps the same editor and files across thread moves until the item or login changes`, async t => {
+  const { renderer, body, missingTargets } = rendererHost();
+  const route = { name, params: { conversationId: 'room' } };
+  const { useAttentionStore } = evaluate(source('stores/attention.ts'), {
+    vue, pinia: { defineStore: (_, setup) => () => vue.reactive(setup()) },
+    'vue-router': { useRoute: () => route }, '@/api/v1': {}, '@/api/http': {},
+  });
+  const center = useAttentionStore();
+  const question = { id: 'question', title: 'Question', kind: 'task', status: 'needs_you', version: 1,
+    session_id: 'room', thread_id: 'one', expires: 20, suggestions: [] };
+  center.items = [question];
+  const cleared = [];
+  const imports = {
+    vue, 'vue-router': { useRouter: () => ({}) }, '@/stores/attention': { useAttentionStore: () => center },
+    '@lucide/vue': new Proxy({}, { get: () => () => vue.h('svg') }),
+    '@/i18n/composables': { useI18n: () => ({ t: key => key }), useModuleI18n: () => ({ tm: key => key }) },
+    './inboxPresentation': { inboxPresentation: item => ({ title: item.title, fields: [] }) },
+    '@/composables/useMediaHandling': { useMediaHandling() {
+      const stagedFiles = vue.ref([]);
+      return { stagedFiles, activeUploadViews: vue.ref([]), failedUploadViews: vue.ref([]),
+        processAndUploadFile: file => stagedFiles.value.push({ attachment_id: file.name, original_name: file.name }),
+        clearStaged: () => cleared.push(stagedFiles.value.map(file => file.original_name)) };
+    } },
+  };
+  const component = name => {
+    const { descriptor } = parse(source(`components/chat/${name}.vue`));
+    return evaluate(compileScript(descriptor, { id: name, inlineTemplate: true }).content, imports).default;
+  };
+  imports['./InboxCard.vue'] = { default: component('InboxCard') };
+  const Pending = component('ChatPendingItems');
+  const app = renderer.createApp({ setup: () => () => vue.h('main', {}, [
+    vue.h('parent', {}, [vue.h(Pending, { inbox: center.chat })]),
+    center.thread && vue.h('thread', {}, [vue.h(Pending, { inbox: center.thread })]),
+  ]) });
+  const threadTargets = vue.shallowReactive(new Map());
+  app.provide('threadPendingTargets', threadTargets);
+  for (const tag of ['v-textarea', 'v-btn', 'v-spacer', 'v-progress-circular'])
+    app.component(tag, (props, { slots }) => vue.h(tag, props, slots.default?.()));
+  const errors = [];
+  app.config.warnHandler = warning => errors.push(warning);
+  app.config.errorHandler = error => errors.push(error);
+  app.mount(body);
+  t.after(() => {
+    app.unmount();
+    assert.deepEqual(errors, []);
+    assert.deepEqual(missingTargets, []);
+    assert.equal(threadTargets.size, 0);
+    assert.equal(cleared.length, 4, 'each editor releases its files exactly once');
+  });
+  await settle();
+  const panel = tag => find(body, node => node.tag === tag);
+  const editor = root => find(root, node => node.tag === 'v-textarea');
+  const attachment = root => find(root, node => String(node.text).includes('notes.pdf'));
+  const original = editor(panel('parent'));
+  original.props['onUpdate:modelValue']('Keep this draft');
+  find(body, hasClass('editor')).props.onPaste({ stopPropagation() {}, preventDefault() {},
+    clipboardData: { files: [{ name: 'notes.pdf' }] } });
+  await settle();
+  assert.equal(original.props.modelValue, 'Keep this draft');
+  assert.ok(attachment(panel('parent')));
+  for (const [thread, location] of [['one', 'thread'], ['two', 'parent'], ['one', 'thread'], [undefined, 'parent']]) {
+    center.openThreadId = thread;
+    await settle();
+    assert.equal(editor(panel(location)).props.modelValue, 'Keep this draft');
+    assert.equal(editor(panel(location)), original);
+    assert.ok(attachment(panel(location)));
+    assert.deepEqual(cleared, []);
+  }
+  center.openThreadId = 'one';
+  await settle();
+  center.items.push({ ...question, id: 'urgent', title: 'Urgent', expires: 10 });
+  await settle();
+  assert.equal(find(panel('thread'), hasClass('subject')).text, 'Urgent');
+  center.items = [{ ...question, version: 2 }];
+  await settle();
+  assert.equal(editor(panel('thread')).props.modelValue, '');
+  assert.equal(cleared.length, 2);
+  assert.deepEqual(cleared.flat(), ['notes.pdf']);
+  editor(panel('thread')).props['onUpdate:modelValue']('Previous login');
+  await settle();
+  center.reset('other');
+  center.items = [{ ...question, version: 2 }];
+  await settle();
+  assert.equal(editor(panel('thread')).props.modelValue, '');
+  center.openThreadId = undefined;
+  await settle();
+});
+
 async function mountChatLayout(t, initialPath, mobile = false, messages = []) {
   const { renderer, body, missingTargets } = rendererHost();
   const document = { getElementById: id => find(body, element => element.props.id === id) };
@@ -150,7 +238,7 @@ async function mountChatLayout(t, initialPath, mobile = false, messages = []) {
       const { state, closeTab, openPage } = useChatWorkbench(currSessionId, vue.toRef(chatHeader, 'workbenchWidth'));
       return { props, currSessionId, chatHeader, workbench: state, ...layout, ...widthBindings,
         isMobile, isOnboardingWorkspace, messages, isEmptyChat: messages.length === 0,
-        mobileDrawer: { open: false }, sidebarResizing: false, dragEvents: {}, threadPanelOpen: false, refsSidebarOpen: false,
+        mobileDrawer: { open: false }, sidebarResizing: false, dragEvents: {}, threadPanelVisible: false, refsSidebarOpen: false,
         workbenchVisible: vue.computed(() => Boolean(state.value?.open)), isDark: false,
         tm: key => key, closeWorkbenchTab: closeTab, openWorkbenchPage: openPage };
     },

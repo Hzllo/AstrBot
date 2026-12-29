@@ -338,7 +338,7 @@ class SendMessageToUserTool(FunctionTool[AstrAgentContext]):
 
         message_chain = MessageChain(chain=components)
         try:
-            send_to_user = prepare_tool_output(
+            send_to_user = await prepare_tool_output(
                 context.context, message_chain, target_umo=str(target_session)
             )
         except (RuntimeError, ValueError) as exc:

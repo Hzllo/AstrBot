@@ -137,6 +137,8 @@ def test_wakeup_rejects_invalid_origin_or_target(source, platform_id, error):
 async def test_send_accounting_respects_context_result(wakeup_event, outcomes):
     event, send, metric = wakeup_event
     send.side_effect = outcomes
+    receipts = []
+    event.set_extra("report_tool_outcome", receipts.append)
 
     sent = False
     for outcome in outcomes:
@@ -148,6 +150,7 @@ async def test_send_accounting_respects_context_result(wakeup_event, outcomes):
     assert event._has_send_oper is any(outcomes)
     assert send.await_count == len(outcomes)
     assert metric.await_count == sum(outcomes)
+    assert receipts == ["failed"] * outcomes.count(False)
 
 
 @pytest.mark.asyncio
@@ -171,6 +174,8 @@ async def test_empty_stream_does_not_send(wakeup_event, empty_chunk):
 async def test_send_exception_preserves_accounting(wakeup_event, prior_send):
     event, send, metric = wakeup_event
     event._has_send_oper = prior_send
+    receipts = []
+    event.set_extra("report_tool_outcome", receipts.append)
     error = OSError("controlled transport error")
     send.side_effect = error
 
@@ -180,6 +185,7 @@ async def test_send_exception_preserves_accounting(wakeup_event, prior_send):
 
     assert caught.value is error
     assert event._has_send_oper is prior_send
+    assert receipts == ["failed"]
     metric.assert_not_awaited()
 
 

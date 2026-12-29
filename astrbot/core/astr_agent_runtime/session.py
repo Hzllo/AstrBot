@@ -33,6 +33,7 @@ from astrbot.core.utils.session_lock import session_lock_manager
 
 from .execution import execute_native_loop
 from .history import save_agent_history
+from .inbox import prepare_inbox, settle_inbox
 
 if TYPE_CHECKING:
     from astrbot.core.agent.runners.tool_loop_agent_runner import FollowUpTicket
@@ -148,6 +149,8 @@ class NativeAgentSession(AgentSession):
         writer = result.conversation_events
         status = None
         try:
+            if self.is_main and req.conversation is not None:
+                prepare_inbox(event)
             if writer is not None:
                 trigger = {"kind": "agent", "umo": self.umo}
                 if isinstance(event, AgentWakeupEvent):
@@ -311,6 +314,8 @@ class NativeAgentSession(AgentSession):
                             "history_save_failed", str(exc)
                         ) from exc
                     logger.warning("Could not settle conversation turn", exc_info=True)
+        if self.is_main and saved and status == TurnStatus.COMPLETED:
+            await settle_inbox(turn, result, self.runtime.context)
 
     async def cancel_turn(self, turn: AgentTurn) -> None:
         """Stop this session's current native execution.

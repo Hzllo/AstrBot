@@ -3,10 +3,43 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from astrbot.core.attention import InboxExchange
 from astrbot.core.message.components import Image, Plain, Record, Reply
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.pipeline.process_stage.method.agent_sub_stages import third_party
 from astrbot.core.provider.entities import LLMResponse
+
+
+@pytest.mark.asyncio
+async def test_deferred_card_captures_the_final_chain_without_sending(monkeypatch):
+    async def no_intermediate_output(*args, **kwargs):
+        if False:
+            yield
+
+    monkeypatch.setattr(third_party, "run_third_party_agent", no_intermediate_output)
+    capture = AsyncMock()
+    context = SimpleNamespace(attention=SimpleNamespace(capture_reply=capture))
+    stage = third_party.ThirdPartyAgentSubStage()
+    stage.ctx = SimpleNamespace(plugin_manager=SimpleNamespace(context=context))
+    event = MagicMock()
+    extras = {
+        "defer_reply": True,
+        "inbox_exchange": InboxExchange([{"type": "plain", "text": "June"}]),
+    }
+    event.get_extra.side_effect = extras.get
+    event.set_extra.side_effect = extras.__setitem__
+    reply = MessageChain().message("Done").file_image("chart.png")
+    runner = MagicMock()
+    runner.get_final_llm_resp.return_value = LLMResponse(
+        role="assistant", result_chain=reply
+    )
+    async for _ in stage._handle_non_streaming_response(
+        runner=runner, event=event, stream_to_general=True, custom_error_message=None
+    ):
+        pytest.fail("A deferred answer must not generate a send")
+    assert extras["final_reply"] == "Done"
+    capture.assert_awaited_once_with(event, reply)
+    event.set_result.assert_not_called()
 
 
 @pytest.mark.asyncio

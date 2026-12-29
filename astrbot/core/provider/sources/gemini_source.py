@@ -231,6 +231,8 @@ class ProviderGoogleGenAI(Provider):
         system_instruction: str | None = None,
         modalities: list[str] | None = None,
         conversation_id: str | None = None,
+        *,
+        single_text_request: bool = False,
     ) -> types.GenerateContentConfig:
         """Build the shared generation config for regular and streaming requests.
 
@@ -241,6 +243,7 @@ class ProviderGoogleGenAI(Provider):
             system_instruction: System prompt for the request.
             modalities: Requested response modalities.
             conversation_id: Conversation ID sent through request-scoped headers.
+            single_text_request: Disable native tools, custom options and SDK retries.
 
         Returns:
             SDK config with explicit generation parameters and adapter settings.
@@ -253,7 +256,7 @@ class ProviderGoogleGenAI(Provider):
         model_name = _normalize_gemini_model_name(model)
         is_gemini_3 = model_name.startswith("gemini-3")
         is_gemini_4 = model_name.startswith("gemini-4")
-        if not modalities or is_gemini_4:
+        if not modalities or is_gemini_4 or single_text_request:
             modalities = ["TEXT"]
 
         # 流式输出不支持图片模态
@@ -267,9 +270,10 @@ class ProviderGoogleGenAI(Provider):
             modalities = ["TEXT"]
 
         tool_list: list[types.Tool] | None = []
-        native_coderunner = self.provider_config.get("gm_native_coderunner", False)
-        native_search = self.provider_config.get("gm_native_search", False)
-        url_context = self.provider_config.get("gm_url_context", False)
+        options = {} if single_text_request else self.provider_config
+        native_coderunner = options.get("gm_native_coderunner", False)
+        native_search = options.get("gm_native_search", False)
+        url_context = options.get("gm_url_context", False)
 
         if "gemini-2.0-lite" in model_name:
             if native_coderunner or native_search or url_context:
@@ -326,7 +330,7 @@ class ProviderGoogleGenAI(Provider):
                     )
             tool_config = types.ToolConfig(**tool_config_kwargs)
 
-        extra_body = self.provider_config.get("custom_extra_body")
+        extra_body = options.get("custom_extra_body")
         if extra_body is None:
             extra_body = {}
         if not isinstance(extra_body, dict):
@@ -403,12 +407,14 @@ class ProviderGoogleGenAI(Provider):
         if "should_return_http_response" in sdk_fields:
             generation_config["should_return_http_response"] = None
         conversation_headers = build_conversation_headers(conversation_id)
+        http_options = None
+        if single_text_request or conversation_headers:
+            http_options = types.HttpOptions(headers=conversation_headers)
+            if single_text_request:
+                # An explicit budget also disables implicit connection retries.
+                http_options.retry_options = types.HttpRetryOptions(attempts=1)
         generation_config.update(
-            http_options=(
-                types.HttpOptions(headers=conversation_headers)
-                if conversation_headers
-                else None
-            ),
+            http_options=http_options,
             system_instruction=system_instruction,
             response_modalities=modalities,
             tools=cast(types.ToolListUnion | None, tool_list),
@@ -738,7 +744,10 @@ class ProviderGoogleGenAI(Provider):
     ) -> MessageChain:
         """处理内容部分并构建消息链"""
         if not candidate.content:
-            logger.warning(f"Gemini candidate.content is empty: {candidate}")
+            logger.warning(
+                "Gemini candidate content is empty finish_reason=%s",
+                candidate.finish_reason,
+            )
             if validate_output:
                 raise EmptyModelOutputError(
                     "Gemini candidate content is empty. "
@@ -766,7 +775,10 @@ class ProviderGoogleGenAI(Provider):
                 raise Exception("The model output violates Gemini platform policy.")
 
         if not result_parts:
-            logger.warning(f"Gemini candidate.content.parts is empty: {candidate}")
+            logger.warning(
+                "Gemini candidate parts are empty finish_reason=%s",
+                candidate.finish_reason,
+            )
             if validate_output:
                 raise EmptyModelOutputError(
                     "Gemini candidate content parts are empty. "
@@ -866,6 +878,7 @@ class ProviderGoogleGenAI(Provider):
         tools: ToolSet | None,
         *,
         request_max_retries: int | None = None,
+        single_text_request: bool = False,
         conversation_id: str | None = None,
         client=None,
     ) -> LLMResponse:
@@ -897,6 +910,7 @@ class ProviderGoogleGenAI(Provider):
                     system_instruction,
                     modalities,
                     conversation_id,
+                    single_text_request=single_text_request,
                 )
                 async with chat_request(
                     self,
@@ -912,15 +926,16 @@ class ProviderGoogleGenAI(Provider):
                 ) as (result, request):
                     if result.usage_metadata is not None:
                         request.usage = self._extract_usage(result.usage_metadata)
-                logger.debug(f"genai result: {result}")
 
                 if not result.candidates:
-                    logger.error(
-                        f"Gemini request failed: candidates is empty: {result}"
-                    )
+                    logger.error("Gemini returned no candidates.")
                     raise Exception("Gemini request failed: candidates is empty.")
 
                 if result.candidates[0].finish_reason == types.FinishReason.RECITATION:
+                    if single_text_request:
+                        raise EmptyModelOutputError(
+                            "Gemini blocked the response for recitation."
+                        )
                     if recitation_retries >= 2:
                         raise Exception(
                             "Gemini recitation still occurred after 2 retries."
@@ -935,6 +950,8 @@ class ProviderGoogleGenAI(Provider):
                 break
 
             except APIError as e:
+                if single_text_request:
+                    raise
                 if e.message is None:
                     e.message = ""
                 if "Developer instruction is not enabled" in e.message:
@@ -1191,6 +1208,7 @@ class ProviderGoogleGenAI(Provider):
         extra_user_content_parts=None,
         tool_choice: Literal["auto", "required"] = "auto",
         request_max_retries: int | None = None,
+        single_text_request: bool = False,
         **kwargs,
     ) -> LLMResponse:
         conversation_id = kwargs.pop("conversation_id", None)
@@ -1225,6 +1243,14 @@ class ProviderGoogleGenAI(Provider):
         model = model or self.get_model()
 
         payloads = {"messages": context_query, "model": model}
+        if single_text_request:
+            return await self._query(
+                payloads,
+                None,
+                single_text_request=True,
+                request_max_retries=1,
+                conversation_id=conversation_id,
+            )
         if func_tool and not func_tool.empty():
             payloads["tool_choice"] = tool_choice
 

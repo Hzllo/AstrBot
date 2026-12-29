@@ -263,9 +263,12 @@ class ThirdPartyAgentSubStage(Stage):
         event.set_extra(THIRD_PARTY_RUNNER_ERROR_EXTRA_KEY, is_runner_error)
         if defer_agent_reply(event):
             if not is_runner_error:
-                event.set_extra(
-                    "final_reply", MessageChain(final_chain).get_plain_text()
-                )
+                reply = MessageChain(final_chain)
+                event.set_extra("final_reply", reply.get_plain_text())
+                if event.get_extra("inbox_exchange"):
+                    await self.ctx.plugin_manager.context.attention.capture_reply(
+                        event, reply
+                    )
             return
         result_content_type = (
             ResultContentType.AGENT_RUNNER_ERROR

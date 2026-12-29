@@ -43,7 +43,7 @@ from astrbot.core.utils.string_utils import normalize_and_dedupe_strings
 
 from ..headers import build_conversation_headers
 from ..register import register_provider_adapter
-from .chat_request import chat_request
+from .chat_request import chat_request, model_only_extra_body
 from .request_retry import retry_provider_request
 
 
@@ -836,6 +836,7 @@ class ProviderOpenAIOfficial(Provider):
         tools: ToolSet | None,
         *,
         request_max_retries: int | None = None,
+        single_text_request: bool = False,
         conversation_id: str | None = None,
     ) -> LLMResponse:
         if tools:
@@ -848,21 +849,23 @@ class ProviderOpenAIOfficial(Provider):
                 payloads["tools"] = tool_list
                 payloads["tool_choice"] = payloads.get("tool_choice", "auto")
 
-        # 不在默认参数中的参数放在 extra_body 中
         extra_body = {}
-        to_del = []
-        for key in payloads:
+        for key in list(payloads):
             if key not in self.default_params:
-                extra_body[key] = payloads[key]
-                to_del.append(key)
-        for key in to_del:
-            del payloads[key]
-
-        # 读取并合并 custom_extra_body 配置
+                extra_body[key] = payloads.pop(key)
         custom_extra_body = self.provider_config.get("custom_extra_body", {})
         if isinstance(custom_extra_body, dict):
             extra_body.update(custom_extra_body)
         self._apply_provider_specific_request_overrides(extra_body)
+
+        if single_text_request:
+            # Native extensions (e.g. xAI search) may already be in the payload.
+            payloads = {
+                key: value
+                for key, value in payloads.items()
+                if key in {"messages", "model", "timeout"}
+            }
+            extra_body = model_only_extra_body(extra_body)
 
         self._sanitize_assistant_messages(payloads)
 
@@ -882,10 +885,8 @@ class ProviderOpenAIOfficial(Provider):
 
         if not isinstance(completion, ChatCompletion):
             raise Exception(
-                f"API 返回的 completion 类型错误：{type(completion)}: {completion}。",
+                f"API 返回的 completion 类型错误：{type(completion)}。",
             )
-
-        logger.debug(f"completion: {completion}")
 
         llm_response = await self._parse_openai_completion(completion, tools)
 
@@ -1134,7 +1135,7 @@ class ProviderOpenAIOfficial(Provider):
                 text_val = raw_content.get("text", "")
                 return str(text_val) if text_val is not None else ""
             # For other dict formats, return empty string and log
-            logger.warning(f"Unexpected dict format content: {raw_content}")
+            logger.warning("Unexpected dict format for completion content.")
             return ""
 
         if isinstance(raw_content, list):
@@ -1307,7 +1308,9 @@ class ProviderOpenAIOfficial(Provider):
             and not has_reasoning_output
             and not llm_response.tools_call_args
         ):
-            logger.error(f"OpenAI completion has no usable output: {completion}.")
+            logger.error(
+                "OpenAI completion has no usable output response_id=%s", completion.id
+            )
             raise EmptyModelOutputError(
                 "OpenAI completion has no usable output. "
                 f"response_id={completion.id}, finish_reason={choice.finish_reason}"
@@ -1572,6 +1575,7 @@ class ProviderOpenAIOfficial(Provider):
         extra_user_content_parts=None,
         tool_choice: Literal["auto", "required"] = "auto",
         request_max_retries: int | None = None,
+        single_text_request: bool = False,
         **kwargs,
     ) -> LLMResponse:
         conversation_id = kwargs.pop("conversation_id", None)
@@ -1587,11 +1591,19 @@ class ProviderOpenAIOfficial(Provider):
             extra_user_content_parts=extra_user_content_parts,
             **kwargs,
         )
-        if func_tool and not func_tool.empty():
-            payloads["tool_choice"] = tool_choice
         if timeout is not None:
             # A per-request SDK timeout for long batch work; chat keeps the client default.
             payloads["timeout"] = timeout
+        if single_text_request:
+            return await self._query(
+                payloads,
+                None,
+                single_text_request=True,
+                request_max_retries=1,
+                conversation_id=conversation_id,
+            )
+        if func_tool and not func_tool.empty():
+            payloads["tool_choice"] = tool_choice
 
         llm_response = None
         max_retries = 10

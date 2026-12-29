@@ -8,10 +8,22 @@ import pytest
 from PIL import Image as PILImage
 
 from astrbot.core.agent.tool import FunctionTool, ToolSet
+from astrbot.core.astr_agent_runtime.inbox import InboxTurn
 from astrbot.core.astr_agent_runtime.subagents.caller import DelegatedAgentInput
 from astrbot.core.astr_agent_runtime.subagents.store import AgentState
 from astrbot.core.message.components import Image
 from astrbot.core.provider.entities import LLMResponse
+
+
+@pytest.mark.asyncio
+async def test_delegated_request_keeps_the_main_inbox_model(environment):
+    env = environment
+    inbox = InboxTurn(model="main-model")
+    env.event.set_extra("inbox_turn", inbox)
+    agent = await env.service.spawn(env.root, [{"type": "plain", "text": "Check"}])
+    result = await env.service.wait(env.root, [agent["agent_id"]], 2000, "all")
+    assert result["agents"][0]["state"] == "completed"
+    assert inbox.model == "main-model"
 
 
 @pytest.mark.asyncio
@@ -205,6 +217,8 @@ async def test_native_running_followup_is_text_and_does_not_create_another_promp
     environment,
 ):
     env = environment
+    inbox = InboxTurn()
+    env.event.set_extra("report_tool_outcome", inbox.record_operation)
     started, release = asyncio.Event(), asyncio.Event()
 
     class BlockingTool(FunctionTool):
@@ -237,11 +251,13 @@ async def test_native_running_followup_is_text_and_does_not_create_another_promp
     )
     record = env.store.get(agent["agent_id"], env.scope)
     assert len(record.turns) == 2
+    assert not inbox.can_report("done")
     task = env.service._workers[record.agent_id]
     release.set()
     await asyncio.wait_for(task, 3)
     assert len(record.turns) == 1
     assert record.current.state == AgentState.COMPLETED
+    assert inbox.can_report("done")
     assert env.provider.text_chat.await_count == 2
     history = json.dumps(
         await (

@@ -90,6 +90,50 @@ async def test_webchat_file_send_keeps_original_filename(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_cancelled_attachment_copy_does_not_leave_partial_files(
+    tmp_path, monkeypatch
+):
+    import threading
+
+    from astrbot.core.platform.sources.webchat import message_parts_helper
+
+    source = tmp_path / "source.txt"
+    source.write_text("report", encoding="utf-8")
+    folder = tmp_path / "attachments"
+    started = asyncio.Event()
+    finish = threading.Event()
+    loop = asyncio.get_running_loop()
+    copy = message_parts_helper.shutil.copy2
+
+    def delayed_copy(src, dst):
+        loop.call_soon_threadsafe(started.set)
+        assert finish.wait(5)
+        return copy(src, dst)
+
+    monkeypatch.setattr(message_parts_helper.shutil, "copy2", delayed_copy)
+    insert = AsyncMock()
+    task = asyncio.create_task(
+        message_chain_to_storage_message_parts(
+            MessageChain([File(name=source.name, file=str(source))]),
+            session_id="room",
+            attachments_dir=folder,
+            insert_attachment=insert,
+        )
+    )
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        task.cancel()
+        await asyncio.sleep(0)
+    finally:
+        finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not list(folder.iterdir())
+    assert source.read_text(encoding="utf-8") == "report"
+    insert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_attachment_part_uses_display_filename_with_stored_filename(tmp_path):
     """Attachment parts should show the display name while keeping the stored name."""
     stored_file = tmp_path / "uuid.txt"

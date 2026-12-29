@@ -12,7 +12,8 @@ const router = useRouter();
 const { tm } = useModuleI18n("features/chat");
 const center = useAttentionStore();
 const permission = useSessionPermission();
-const enabled = computed(() => Boolean(authSession.value && route.meta.requiresAuth && route.meta.chatWorkspace !== "onboarding"));
+const enabled = computed(() => Boolean(authSession.value && (route.meta.requiresAuth || center.embedded) &&
+  route.meta.chatWorkspace !== "onboarding"));
 let timer: number | undefined;
 let session: string | null = null;
 function openInbox() {
@@ -45,7 +46,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <v-snackbar v-if="center.notice" :key="center.notice.id + ':' + center.notice.version"
+  <v-snackbar v-if="!center.embedded && center.notice" :key="center.notice.id + ':' + center.notice.version"
     :model-value="true" location="top right" :timeout="9000" color="surface" rounded="lg"
     @update:model-value="(show: boolean) => { if (!show) center.notice = null; }">
     <div class="notice"><Inbox :size="18" />{{ tm("attention.pending", { count: center.needsYou.length }) }}</div>

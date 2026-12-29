@@ -36,7 +36,27 @@ from .store import (
 )
 
 if TYPE_CHECKING:
+    from astrbot.core.platform.astr_message_event import AstrMessageEvent
     from astrbot.core.star.context import Context
+
+
+def _report_task(
+    event: AstrMessageEvent,
+    agent: AgentRecord,
+    turn: TaskRecord,
+    *,
+    merged: bool = False,
+) -> None:
+    """Track one accepted input independently of earlier results from this agent."""
+    if not (report := event.get_extra("report_tool_outcome")):
+        return
+    operation = f"subagent:{agent.agent_id}:{turn.turn_id}"
+    if merged or turn.state == AgentState.COMPLETED:
+        report("completed", operation)
+    elif turn.finished:
+        report("failed", operation)
+    else:
+        report("pending", operation)
 
 
 class SubAgentService:
@@ -258,6 +278,7 @@ class SubAgentService:
             self.store.agents[agent.agent_id] = agent
             self._task_callers[(agent.agent_id, 1)] = caller
             self._schedule(agent, caller)
+            _report_task(caller.event, agent, agent.current)
             return agent.describe()
 
     async def send(
@@ -315,6 +336,7 @@ class SubAgentService:
                     )
                     self._deliveries.setdefault(agent.agent_id, set()).add(task)
             self._schedule(agent, caller)
+            _report_task(caller.event, agent, turn)
             return {**agent.describe(), "accepted": True}
 
     async def _confirm_follow_up(
@@ -330,8 +352,12 @@ class SubAgentService:
         try:
             if await receipt:
                 agent.turns.remove(turn)
-                self._task_callers.pop((agent.agent_id, turn.turn_id), None)
+                caller = self._task_callers.pop((agent.agent_id, turn.turn_id), None)
                 await self.store.save(agent)
+                if caller:
+                    # A consumed follow-up now depends on the running input's result.
+                    _report_task(caller.event, agent, agent.current)
+                    _report_task(caller.event, agent, turn, merged=True)
         finally:
             current = asyncio.current_task()
             if current is not None:
@@ -365,6 +391,7 @@ class SubAgentService:
         if turn.finished and turn.delivery != DeliveryStage.COMMITTED:
             turn.delivery = DeliveryStage.OBSERVED
             await self.store.save(agent)
+        _report_task(context.event, agent, turn)
         return agent.describe(turn, result=True)
 
     async def wait(
@@ -424,6 +451,7 @@ class SubAgentService:
                 if turn.delivery != DeliveryStage.COMMITTED:
                     turn.delivery = DeliveryStage.OBSERVED
                     await self.store.save(agent)
+            _report_task(context.event, agent, turn)
             results.append(agent.describe(turn, result=True))
         return {
             "agents": results,
@@ -457,6 +485,7 @@ class SubAgentService:
         self.delivery.schedule(agent.scope)
         async with self._changed:
             self._changed.notify_all()
+        _report_task(caller.event, agent, agent.current)
         return {**agent.describe(result=True), "cancel_requested": True}
 
     def _schedule(self, agent: AgentRecord, caller: AgentCaller) -> None:
@@ -502,7 +531,10 @@ class SubAgentService:
         for turn in agent.turns:
             if not turn.finished:
                 turn.state, turn.error, turn.finished_at = state, error, time()
-                self._task_callers.pop((agent.agent_id, turn.turn_id), None)
+                if caller := self._task_callers.pop(
+                    (agent.agent_id, turn.turn_id), None
+                ):
+                    _report_task(caller.event, agent, turn)
 
     async def _flush_stopped(self, agent: AgentRecord) -> None:
         """Persist cancellation that happened before driver startup.
@@ -677,6 +709,7 @@ class SubAgentService:
                     turn.finished_at = time()
                     self._task_callers.pop((agent.agent_id, turn.turn_id), None)
                     await self.store.save(agent)
+                    _report_task(caller.event, agent, turn)
                     async with self._changed:
                         self._changed.notify_all()
                     self.delivery.schedule(agent.scope)

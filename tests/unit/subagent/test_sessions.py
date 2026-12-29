@@ -11,15 +11,91 @@ from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runtime import AgentPermissions, AgentRole
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
+from astrbot.core.astr_agent_runtime.inbox import InboxTurn
 from astrbot.core.astr_agent_runtime.main_agent import subagent
 from astrbot.core.astr_agent_runtime.subagents.store import AgentState
 from astrbot.core.astr_agent_runtime.tools.subagent import (
     CancelAgentTool,
+    GetAgentResultTool,
     ListAgentsTool,
     SendAgentMessageTool,
     SpawnAgentTool,
     WaitAgentTool,
 )
+
+
+@pytest.mark.asyncio
+async def test_inbox_wait_for_earlier_input_does_not_confirm_queued_followup(
+    environment,
+):
+    env = environment
+    inbox = InboxTurn()
+    env.event.set_extra("report_tool_outcome", inbox.record_operation)
+    selected = await env.save_agent("worker", runtime="memory")
+    env.memory.release = first = asyncio.Event()
+    agent = json.loads(
+        await SpawnAgentTool().call(
+            env.wrapper,
+            [{"type": "plain", "text": "First"}],
+            config_id=selected.config_id,
+        )
+    )
+    agent_id = agent["agent_id"]
+    assert not inbox.can_report("done")
+    await asyncio.wait_for(env.memory.started.get(), 2)
+    env.memory.release = asyncio.Event()
+    await SendAgentMessageTool().call(
+        env.wrapper, agent_id, [{"type": "plain", "text": "Second"}]
+    )
+    wait = asyncio.create_task(WaitAgentTool().call(env.wrapper, [agent_id], 2000))
+    await asyncio.sleep(0)
+    first.set()
+    earlier = json.loads(await wait)["agents"][0]
+    assert earlier["result"] == "First"
+    await asyncio.wait_for(env.memory.started.get(), 2)
+    assert not inbox.can_report("done")
+    env.memory.release.set()
+    later = json.loads(await WaitAgentTool().call(env.wrapper, [agent_id], 2000))
+    assert later["agents"][0]["result"] == "Second"
+    assert inbox.can_report("done")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["cancel", "wait", "result"])
+async def test_inbox_uses_observed_agent_outcome_even_if_started_elsewhere(
+    environment, action
+):
+    env = environment
+    env.memory.release = asyncio.Event()
+    agent = await env.service.spawn(
+        env.root, [{"type": "plain", "text": "Check"}], runtime="memory"
+    )
+    agent_id = agent["agent_id"]
+    await asyncio.wait_for(env.memory.started.get(), 2)
+    inbox = InboxTurn()
+    event = copy.copy(env.event)
+    event._extras = dict(env.event.get_extra())
+    event.set_extra("report_tool_outcome", inbox.record_operation)
+    reader = ContextWrapper(context=replace(env.root, event=event))
+    if action == "cancel":
+        await CancelAgentTool().call(reader, agent_id)
+    else:
+        if action == "wait":
+            response = json.loads(await WaitAgentTool().call(reader, [agent_id], 0))
+            assert response["timed_out"]
+        else:
+            response = json.loads(await GetAgentResultTool().call(reader, agent_id))
+            assert response["state"] == "running"
+        assert not inbox.can_report("waiting")
+        env.memory.failure = ValueError("Agent failed")
+        env.memory.release.set()
+        await asyncio.wait_for(env.service._workers[agent_id], 2)
+        if action == "wait":
+            await WaitAgentTool().call(reader, [agent_id], 0)
+        else:
+            await GetAgentResultTool().call(reader, agent_id)
+    assert inbox.operation_failed
+    assert not inbox.can_report("done")
 
 
 @pytest.mark.asyncio

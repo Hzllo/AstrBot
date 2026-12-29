@@ -23,6 +23,12 @@
       </blockquote>
 
       <div ref="messagesEl" class="thread-messages">
+        <ChatLoadError
+          v-if="historyFailed"
+          :message="tm('history.loadFailed')"
+          :loading="loadingHistory"
+          @retry="retryHistory"
+        />
         <ChatMessageList
           :messages="messages"
           :is-dark="isDark"
@@ -33,7 +39,8 @@
         />
       </div>
 
-      <form class="thread-composer" @submit.prevent="send">
+      <ChatPendingItems v-if="attention.thread" :inbox="attention.thread" />
+      <form v-if="!attention.thread?.needsReply" class="thread-composer" @submit.prevent="send">
         <textarea
           v-model="draft"
           class="thread-input"
@@ -58,10 +65,11 @@
 
 <script setup lang="ts">
 import "@/components/chat/chatPanelTransition.css";
-import { nextTick, provide, ref, watch } from "vue";
+import { computed, nextTick, provide, reactive, ref, watch } from "vue";
 import { streamViewAction, viewActionKey, workbenchKey } from "@/utils/chatViews";
 import { chatApi } from "@/api/v1";
-import { fetchWithAuth } from "@/api/http";
+import { fetchWithAuth, getAuthSession } from "@/api/http";
+import { useAttentionStore } from "@/stores/attention";
 import {
   appendPlain,
   appendError,
@@ -71,6 +79,7 @@ import {
   finishToolCall,
   hasPlainText,
   markMessageStarted,
+  mergeChatHistory,
   normalizeMessageParts,
   parseJsonSafe,
   payloadText,
@@ -82,10 +91,13 @@ import {
 } from "@/composables/useMessages";
 import { useI18n, useModuleI18n } from "@/i18n/composables";
 import ChatMessageList from "@/components/chat/ChatMessageList.vue";
+import ChatLoadError from "./ChatLoadError.vue";
+import ChatPendingItems from "./ChatPendingItems.vue";
 
 const props = defineProps<{
   modelValue: boolean;
   thread: ChatThread | null;
+  inboxRevision?: string;
   isDark: boolean;
   deleting?: boolean;
   getProviderSelection: () => { providerId: string; modelName: string };
@@ -102,9 +114,17 @@ const { tm } = useModuleI18n("features/chat");
 provide(workbenchKey, undefined);
 const { locale } = useI18n();
 const messages = ref<ChatRecord[]>([]);
-const draft = ref("");
-const sending = ref(false);
+const drafts = reactive(new Map<string, string>());
+const draft = computed({
+  get: () => props.thread ? drafts.get(props.thread.thread_id) ?? "" : "",
+  set(value: string) {
+    if (!props.thread) return;
+    if (value) drafts.set(props.thread.thread_id, value);
+    else drafts.delete(props.thread.thread_id);
+  },
+});
 const activeBotRecord = ref<ChatRecord | null>(null);
+const sending = computed(() => !!activeBotRecord.value);
 const messagesEl = ref<HTMLElement | null>(null);
 
 provide(viewActionKey, (viewId, input) => {
@@ -115,11 +135,8 @@ provide(viewActionKey, (viewId, input) => {
   }).value;
   let visible = false;
   activeBotRecord.value = botRecord;
-  sending.value = true;
-  let currentThread = true;
-  const stopThread = watch(() => props.thread?.thread_id, () => { currentThread = false; }, { flush: "sync" });
   return streamViewAction(viewId, input, (payload) => {
-    if (!currentThread) return;
+    if (activeBotRecord.value !== botRecord) return;
     if (payload.type === "run_started") return;
     if (processPayload(botRecord, undefined, payload)) return;
     if (!visible && payload.type !== "end" && payload.type !== "user_message_saved") {
@@ -128,20 +145,69 @@ provide(viewActionKey, (viewId, input) => {
     }
     if (visible) scrollToBottom();
   }, () => {
-    stopThread();
-    sending.value = false;
-    activeBotRecord.value = null;
+    if (activeBotRecord.value === botRecord) activeBotRecord.value = null;
   });
 });
 
+const attention = useAttentionStore();
+const threadId = computed(() => props.thread?.thread_id);
+const openThreadId = computed(() => props.modelValue ? threadId.value : undefined);
+const inboxSession = computed(() => attention.state.inbox);
+watch(openThreadId, (id, _, onCleanup) => {
+  if (!id) return;
+  attention.openThreadId = id;
+  onCleanup(() => { attention.openThreadId = undefined; });
+}, { immediate: true });
+let threadController: AbortController;
+watch([threadId, inboxSession], ([, session], [, previousSession], onCleanup) => {
+  if (session !== previousSession) drafts.clear();
+  // A hidden panel still owns the stream until the thread or account changes.
+  threadController = new AbortController();
+  onCleanup(() => {
+    activeBotRecord.value = null;
+    threadController.abort();
+  });
+}, { immediate: true, flush: "sync" });
 
+const historyFailed = ref(false);
+const loadingHistory = ref(false);
+const historyRetry = ref(0);
+function retryHistory() {
+  historyRetry.value++;
+}
+let needsHistory = false;
 watch(
-  () => props.thread?.thread_id,
-  (threadId) => {
-    if (threadId) {
-      loadThread(threadId);
-    } else {
+  [threadId, () => props.inboxRevision, sending, inboxSession, () => props.modelValue, historyRetry],
+  async ([id, revision, busy, session, open], [previousId, previousRevision, wasBusy, previousSession, wasOpen], onCleanup) => {
+    if (id !== previousId || session !== previousSession) {
       messages.value = [];
+      historyFailed.value = false;
+      needsHistory = !!id;
+    } else if (wasBusy && !busy) void attention.load("inbox", true);
+    if ((open && !wasOpen) || (revision && revision !== previousRevision)) needsHistory = true;
+    if (!id || !open || busy || !needsHistory) return;
+    let current = true;
+    loadingHistory.value = true;
+    onCleanup(() => { current = false; loadingHistory.value = false; });
+    try {
+      const response = await chatApi.getThread(id);
+      if (!current) return;
+      const history = response.data?.data?.history;
+      if (response.data?.status !== "ok" || !Array.isArray(history)) {
+        historyFailed.value = true;
+        return;
+      }
+      const records = history.map(normalizeRecord);
+      messages.value = messages.value.some(row => String(row.id).startsWith("local-"))
+        ? mergeChatHistory(messages.value, records)
+        : records;
+      historyFailed.value = false;
+      needsHistory = false;
+      scrollToBottom();
+    } catch {
+      if (current) historyFailed.value = true;
+    } finally {
+      if (current) loadingHistory.value = false;
     }
   },
   { immediate: true },
@@ -151,20 +217,15 @@ function close() {
   emit("update:modelValue", false);
 }
 
-async function loadThread(threadId: string) {
-  try {
-    const response = await chatApi.getThread(threadId);
-    const history = response.data?.data?.history || [];
-    messages.value = history.map(normalizeRecord);
-    scrollToBottom();
-  } catch (error) {
-    console.error("Failed to load thread:", error);
-    messages.value = [];
-  }
-}
-
 async function send() {
-  if (!props.thread || sending.value || !draft.value.trim()) return;
+  if (!props.thread || sending.value || attention.thread?.needsReply || !draft.value.trim()) return;
+  const { signal } = threadController;
+  const login = getAuthSession();
+  const id = props.thread.thread_id;
+  const original = draft.value;
+  if (!(await attention.canSend(id))) return;
+  if (signal.aborted || login !== getAuthSession() || openThreadId.value !== id || draft.value !== original ||
+    sending.value || attention.thread?.needsReply) return;
   const text = draft.value.trim();
   draft.value = "";
   const messageId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
@@ -191,9 +252,7 @@ async function send() {
   const threadBotRecord = messages.value[messages.value.length - 1];
   scrollToBottom();
 
-  const abort = new AbortController();
   activeBotRecord.value = threadBotRecord;
-  sending.value = true;
   try {
     const selection = props.getProviderSelection();
     const response = await fetchWithAuth(
@@ -210,22 +269,23 @@ async function send() {
           selected_provider: selection.providerId,
           selected_model: selection.modelName,
         }),
-        signal: abort.signal,
+        signal,
       },
     );
     if (!response.ok || !response.body) {
       throw new Error(`Thread request failed: ${response.status}`);
     }
-    await readSseStream(response.body, (payload) => {
+    await readSseStream(response.body, signal, (payload) => {
+      if (activeBotRecord.value !== threadBotRecord) return;
       processPayload(threadBotRecord, threadUserRecord, payload);
       scrollToBottom();
     });
   } catch (error) {
+    if (activeBotRecord.value !== threadBotRecord) return;
     appendError(threadBotRecord, error, "connection_error");
     console.error("Failed to send thread message:", error);
   } finally {
-    sending.value = false;
-    activeBotRecord.value = null;
+    if (activeBotRecord.value === threadBotRecord) activeBotRecord.value = null;
   }
 }
 
@@ -234,8 +294,9 @@ async function handleButtonClick(payload: {
   callbackData: string;
 }) {
   if (!props.thread || sending.value || !payload.callbackData) return;
+  const { signal } = threadController;
   const messageId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
-  const botRecord: ChatRecord = {
+  const botRecord = ref<ChatRecord>({
     id: `local-thread-button-bot-${messageId}`,
     created_at: new Date().toISOString(),
     content: {
@@ -244,7 +305,7 @@ async function handleButtonClick(payload: {
       reasoning: "",
       isLoading: true,
     },
-  };
+  }).value;
   let visible = false;
   const showBotRecord = () => {
     if (visible) return;
@@ -254,13 +315,13 @@ async function handleButtonClick(payload: {
   };
 
   activeBotRecord.value = botRecord;
-  sending.value = true;
   try {
     const response = await fetchWithAuth(
       chatApi.sendThreadMessageUrl(props.thread.thread_id),
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal,
         body: JSON.stringify({
           message: [
             {
@@ -276,7 +337,8 @@ async function handleButtonClick(payload: {
     if (!response.ok || !response.body) {
       throw new Error(`Thread button request failed: ${response.status}`);
     }
-    await readSseStream(response.body, (streamPayload) => {
+    await readSseStream(response.body, signal, (streamPayload) => {
+      if (activeBotRecord.value !== botRecord) return;
       const type = streamPayload?.type || streamPayload?.t;
       if (type !== "end" && type !== "user_message_saved") {
         showBotRecord();
@@ -285,12 +347,12 @@ async function handleButtonClick(payload: {
       scrollToBottom();
     });
   } catch (error) {
+    if (activeBotRecord.value !== botRecord) return;
     showBotRecord();
     appendError(botRecord, error, "connection_error");
     console.error("Failed to send thread button interaction:", error);
   } finally {
-    sending.value = false;
-    activeBotRecord.value = null;
+    if (activeBotRecord.value === botRecord) activeBotRecord.value = null;
   }
 }
 
@@ -317,30 +379,42 @@ function normalizeRecord(record: any): ChatRecord {
 
 async function readSseStream(
   stream: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
   onPayload: (payload: any) => void,
 ) {
+  if (signal.aborted) return stream.cancel();
   const reader = stream.getReader();
+  const cancel = () => {
+    // The aborted fetch may already have closed the response body.
+    void reader.cancel().catch(() => {});
+  };
+  signal.addEventListener("abort", cancel, { once: true });
   const decoder = new TextDecoder();
   let buffer = "";
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const chunks = buffer.split("\n\n");
-    buffer = chunks.pop() || "";
-    for (const chunk of chunks) {
-      const data = chunk
-        .split("\n")
-        .filter((line) => line.startsWith("data:"))
-        .map((line) => line.slice(5).trimStart())
-        .join("\n");
-      if (!data) continue;
-      try {
-        onPayload(JSON.parse(data));
-      } catch (error) {
-        console.error("Failed to parse thread SSE payload:", error, data);
+  try {
+    while (!signal.aborted) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const chunks = buffer.split("\n\n");
+      buffer = chunks.pop() || "";
+      for (const chunk of chunks) {
+        const data = chunk
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart())
+          .join("\n");
+        if (!data) continue;
+        try {
+          onPayload(JSON.parse(data));
+        } catch {
+          console.error("Failed to process thread SSE payload.");
+        }
       }
     }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
   }
 }
 
@@ -484,6 +558,7 @@ function scrollToBottom() {
 <style scoped>
 .thread-panel {
   --chat-side-panel-width: 380px;
+  --chat-content-width: calc(100% - 24px);
   width: var(--chat-side-panel-width);
   height: calc(100% - var(--chat-panel-top-offset, 0px));
   margin-top: var(--chat-panel-top-offset, 0px);

@@ -16,14 +16,18 @@ from astrbot.core.astr_agent_runtime.computer.computer_client import get_booter
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.astr_agent_runtime.tools.computer_tools.util import (
     check_admin_permission,
+    report_execution,
 )
 from astrbot.core.astr_agent_runtime.tools.output import prepare_tool_output
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
 
 
-def _to_json(data: Any) -> str:
-    return json.dumps(data, ensure_ascii=False, default=str)
+def _gui_result(
+    context: ContextWrapper[AstrAgentContext], result: dict[str, Any]
+) -> str:
+    report_execution(context.context.event, result)
+    return json.dumps(result, ensure_ascii=False, default=str)
 
 
 def _exception_detail(error: Exception) -> str:
@@ -83,7 +87,7 @@ class CuaScreenshotTool(FunctionTool):
             payload = {"success": True, **result, "path": path}
             if send_to_user:
                 message = MessageChain().file_image(path)
-                if prepare_tool_output(context.context, message):
+                if await prepare_tool_output(context.context, message):
                     await context.context.event.send(message)
                     payload["sent_to_user"] = True
                 else:
@@ -91,7 +95,7 @@ class CuaScreenshotTool(FunctionTool):
                     payload["delivery"] = "prepared_for_caller"
             image_data = payload.pop("base64", "")
             content: list[ContentBlock] = [
-                mcp.types.TextContent(type="text", text=_to_json(payload))
+                mcp.types.TextContent(type="text", text=_gui_result(context, payload))
             ]
             if return_image_to_llm:
                 content.append(
@@ -137,7 +141,7 @@ class CuaMouseClickTool(FunctionTool):
             return err
         try:
             gui = await _get_gui_component(context)
-            return _to_json(await gui.click(x, y, button=button))
+            return _gui_result(context, await gui.click(x, y, button=button))
         except Exception as e:
             return f"Error clicking CUA desktop: {_exception_detail(e)}"
 
@@ -165,7 +169,7 @@ class CuaKeyboardTypeTool(FunctionTool):
             return err
         try:
             gui = await _get_gui_component(context)
-            return _to_json(await gui.type_text(text))
+            return _gui_result(context, await gui.type_text(text))
         except Exception as e:
             return f"Error typing in CUA desktop: {_exception_detail(e)}"
 

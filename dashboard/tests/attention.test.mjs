@@ -91,27 +91,235 @@ test("the open chat shows all its requests inline while other chats can still no
   const center = load("stores/attention", { route, inbox: () => ok(rows) }).useAttentionStore();
   center.reset("owner");
   await center.load("inbox");
-  assert.deepEqual(Array.from(center.pendingHere, item => item.id), ["urgent", "permission", "question"]);
-  assert.deepEqual(Array.from(center.workingHere, item => item.id), ["active"]);
+  assert.deepEqual(Array.from(center.chat.pending, item => item.id), ["urgent", "permission", "question"]);
+  assert.deepEqual(Array.from(center.chat.working, item => item.id), ["active"]);
+  assert.equal(center.chat.needsReply, true);
   assert.deepEqual(Array.from(center.needsYou, item => item.id), ["question", "permission", "urgent"]);
   assert.equal(center.notice, null);
   rows = [{ ...here, version: 2 }, elsewhere];
   await center.load("inbox");
-  assert.equal(center.workingHere.length, 0);
+  assert.equal(center.chat.working.length, 0);
   assert.equal(center.notice.id, "elsewhere");
   route.params.conversationId = "other";
   await vue.nextTick();
   assert.equal(center.notice, null);
-  assert.deepEqual(Array.from(center.pendingHere, item => item.id), ["elsewhere"]);
+  assert.deepEqual(Array.from(center.chat.pending, item => item.id), ["elsewhere"]);
   route.name = "Inbox";
   rows = [{ ...here, version: 3 }];
   await center.load("inbox");
   assert.equal(center.notice, null);
-  assert.equal(center.pendingHere.length, 0);
+  assert.equal(center.chat.pending.length, 0);
   center.group = "done";
   rows = [{ ...here, version: 4 }];
   await center.load("inbox");
   assert.equal(center.notice.version, 4);
+});
+
+test("embedded chat polls and handles the same cards without reminders or a management notice", async t => {
+  const route = vue.reactive({ name: "ChatBoxDetail", params: { conversationId: "here" }, meta: { chatWorkspace: "chat" } });
+  const rows = [{ ...question, session_id: "here" }, { ...question, id: "other", session_id: "there" }];
+  const calls = [];
+  const center = load("stores/attention", {
+    route, inbox: () => { calls.push("inbox"); return ok([...rows]); },
+    reminders: () => { calls.push("reminders"); return ok([]); },
+    decide: () => { rows.shift(); return ok(); },
+  }).useAttentionStore();
+  const cleanup = [];
+  const scope = vue.effectScope();
+  t.after(() => { cleanup.forEach(fn => fn()); scope.stop(); });
+  const { binding } = scope.run(() => vueSetup("components/chat/AttentionCenter.vue", {
+    useRoute: () => route, useRouter: () => ({}), useAttentionStore: () => center,
+    useSessionPermission: () => ({ open() {} }), authSession: vue.ref({}),
+    getAuthSession: () => "owner", onAuthSessionChange: () => () => {},
+    onBeforeUnmount: fn => cleanup.push(fn), watch: vue.watch,
+    window: { clearInterval() {}, setInterval() {} }, document: { removeEventListener() {} },
+  }));
+  await setImmediate();
+  assert.equal(binding.enabled.value, true);
+  assert.deepEqual(calls, ["inbox"]);
+  assert.equal(center.chat.needsReply, true);
+  assert.equal(center.notice, null);
+  await center.act(question.id, { action: "cancel", version: 1 });
+  assert.equal(center.chat.needsReply, false);
+  route.params.conversationId = "there";
+  assert.equal(center.chat.needsReply, true);
+  assert.equal(center.notice, null);
+});
+
+test("only unanswered questions block their own chat or thread until the last successful decision", async () => {
+  const route = vue.reactive({ name: "ChatDetail", params: { conversationId: "here" } });
+  const main = { ...question, session_id: "here", thread_id: null };
+  const child = { ...main, id: "child", thread_id: "one" };
+  const rows = [child, { ...child, id: "sibling", thread_id: "two" },
+    { ...main, id: "approval", kind: "approval" }, { ...main, id: "working", status: "working" },
+    { ...main, id: "unknown", status: "unknown" }, { ...main, id: "outgoing", draft: "reply" },
+    { ...main, id: "instructions", draft: "" }, { ...main, id: "other", session_id: "other" }];
+  let fail = true;
+  const center = load("stores/attention", {
+    route, inbox: () => ok([...rows]), reminders: () => ok([reminder]),
+    decide: id => {
+      if (fail) throw new Error("retry");
+      rows.splice(rows.findIndex(row => row.id === id), 1);
+      return ok();
+    },
+  }).useAttentionStore();
+  center.reset("owner");
+  await center.refresh();
+  assert.equal(center.notice.id, "other");
+  assert.equal(center.chat.needsReply, false);
+  assert.deepEqual(Array.from(center.chat.pending, item => item.id), ["child", "sibling", "approval", "unknown", "outgoing", "instructions"]);
+  center.openThreadId = "one";
+  assert.deepEqual(Array.from(center.chat.pending, item => item.id), ["sibling", "approval", "unknown", "outgoing", "instructions"]);
+  assert.equal(center.chat.needsReply, false);
+  assert.equal(center.thread.needsReply, true);
+  assert.deepEqual(Array.from(center.thread.pending, item => item.id), ["child"]);
+  rows.push(main, { ...main, id: "second" });
+  await center.load("inbox");
+  const cancel = id => center.act(id, { action: "cancel", version: 1 });
+  await cancel(main.id);
+  await setImmediate();
+  assert.equal(center.chat.failed, true);
+  assert.equal(center.thread.failed, false);
+  assert.equal(center.chat.needsReply, true);
+  fail = false;
+  await cancel(main.id);
+  assert.equal(center.chat.needsReply, true);
+  await center.act("second", { action: "answer", version: 1, answer: "tomorrow" });
+  assert.equal(center.chat.needsReply, false);
+  assert.equal(center.thread.needsReply, true);
+  await cancel("child");
+  assert.equal(center.thread.needsReply, false);
+  center.openThreadId = "two";
+  assert.equal(center.thread.needsReply, true);
+  route.params.conversationId = "elsewhere";
+  assert.equal(center.chat.needsReply, false);
+  assert.equal(center.thread.needsReply, false);
+});
+
+test("send checks only the current conversation and keeps newer questions ahead of an old poll", async () => {
+  const route = { name: "ChatDetail", params: { conversationId: "here" } };
+  const requests = [];
+  const center = load("stores/attention", {
+    route, inbox: (signal, id) => new Promise(resolve => requests.push({ signal, id, resolve })),
+  }).useAttentionStore();
+  center.reset("owner");
+  void center.load("inbox");
+  requests[0].resolve(ok([{ ...question, id: "unrelated", session_id: "other" }]));
+  await setImmediate();
+  void center.load("inbox");
+  const ready = center.canSend("here");
+  assert.equal(requests[2].id, "here");
+  requests[2].resolve(ok([{ ...question, session_id: "here" }]));
+  assert.equal(await ready, false);
+  requests[1].resolve(ok([]));
+  await setImmediate();
+  assert.equal(center.chat.needsReply, true);
+  assert.equal(center.notice.id, "unrelated");
+  assert.equal(center.items.length, 2);
+  const child = center.canSend("thread");
+  assert.equal(requests[3].id, "thread");
+  center.reset("other");
+  requests[3].resolve(ok([{ ...question, session_id: "here", thread_id: "thread" }]));
+  assert.equal(await child, false);
+  assert.equal(center.items.length, 0);
+});
+
+test("a late send check cannot reopen a canceled card or abort a newer poll", async () => {
+  const route = { name: "ChatDetail", params: { conversationId: "here" } };
+  const pending = { ...question, session_id: "here" };
+  const canceled = { ...pending, status: "canceled", version: 2 };
+  const requests = [];
+  const center = load("stores/attention", {
+    route, decide: () => ok(), inbox: signal => new Promise(resolve => requests.push({ signal, resolve })),
+  }).useAttentionStore();
+  center.reset("owner");
+  const check = center.canSend("here");
+  const poll = center.load("inbox");
+  requests[1].resolve(ok([pending]));
+  await poll;
+  await center.act(question.id, { action: "cancel", version: 1 });
+  requests[2].resolve(ok([canceled]));
+  await setImmediate();
+  const latest = center.load("inbox");
+  requests[0].resolve(ok([pending]));
+  assert.equal(await check, false);
+  assert.equal(center.chat.needsReply, false);
+  assert.equal(center.items[0].version, 2);
+  assert.equal(requests[3].signal.aborted, false);
+  requests[3].resolve(ok([canceled]));
+  await latest;
+});
+
+test("a late answer cannot dismiss a newer follow-up when the next inbox refresh fails", async () => {
+  const route = { name: "ChatDetail", params: { conversationId: "here" } };
+  const first = { ...question, session_id: "here" };
+  const other = { ...question, id: "other", session_id: "elsewhere" };
+  let current = first;
+  let finish;
+  const center = load("stores/attention", {
+    route, inbox: () => {
+      if (!current) throw new Error("Unavailable");
+      return ok([current, other]);
+    },
+    decide: (_, { version }) => version === first.version ? new Promise(resolve => { finish = resolve; }) : ok(),
+  }).useAttentionStore();
+  center.reset("owner");
+  await center.load("inbox");
+  const answering = center.act(first.id, { action: "answer", version: 1, answer: "tomorrow" });
+  current = { ...first, version: 3, title: "Which time?" };
+  await center.load("inbox", true);
+  const followUp = center.chat.pending[0];
+  assert.equal(followUp.version, 3);
+  assert.equal(center.chat.needsReply, true);
+
+  current = null;
+  finish(ok());
+  await answering;
+  assert.equal(center.state.inbox.failed, true);
+  assert.equal(center.chat.pending[0], followUp);
+  assert.equal(center.chat.needsReply, true);
+  await center.act(followUp.id, { action: "answer", version: 3, answer: "9 am" });
+  assert.equal(center.chat.needsReply, false);
+  assert.deepEqual(Array.from(center.items, item => item.id), [other.id]);
+});
+
+test("a decision in another chat cannot skip or block the current send check", async () => {
+  const route = { name: "ChatDetail", params: { conversationId: "here" } };
+  let finish;
+  let rows = [{ ...question, session_id: "other" }];
+  const center = load("stores/attention", {
+    route, inbox: (_, id) => ok(rows.filter(row => !id || row.session_id === id)),
+    decide: () => new Promise(resolve => { finish = resolve; }),
+  }).useAttentionStore();
+  center.reset("owner");
+  await center.load("inbox");
+  const cancel = center.act(question.id, { action: "cancel", version: 1 });
+  assert.equal(await center.canSend("here"), true);
+  assert.equal(center.chat.needsReply, false);
+  rows.push({ ...question, id: "second", session_id: "here" });
+  assert.equal(await center.canSend("here"), false);
+  assert.equal(center.chat.needsReply, true);
+  rows = rows.slice(1);
+  finish(ok());
+  await cancel;
+  assert.equal(center.chat.needsReply, true);
+});
+
+test("a failed list does not authorize a send from an empty or stale cache", async () => {
+  const route = { name: "ChatDetail", params: { conversationId: "here" } };
+  let fail = true;
+  const center = load("stores/attention", {
+    route, inbox: () => {
+      if (fail) throw new Error("Unavailable");
+      return ok([]);
+    },
+  }).useAttentionStore();
+  center.reset("owner");
+  assert.equal(await center.canSend("here"), false);
+  assert.equal(center.state.inbox.failed, true);
+  fail = false;
+  assert.equal(await center.canSend("here"), true);
+  assert.equal(center.state.inbox.failed, false);
 });
 
 test("order approvals describe the business criteria without changing or inventing arguments", () => {
@@ -301,10 +509,10 @@ test("a failed resume remains visible in its chat even after canceling the old a
   await center.load("inbox");
   await center.act(item.id, { action: "answer", version: 1, answer: "换个时间" });
   await setImmediate();
-  assert.equal(center.pendingHere.length, 0);
-  assert.equal(center.failedHere, true);
+  assert.equal(center.chat.pending.length, 0);
+  assert.equal(center.chat.failed, true);
   route.params.conversationId = "other";
-  assert.equal(center.failedHere, false);
+  assert.equal(center.chat.failed, false);
 });
 
 test("a failed acknowledgement preserves the reminder and keeps the inbox usable", async () => {
@@ -320,6 +528,26 @@ test("a failed acknowledgement preserves the reminder and keeps the inbox usable
   assert.equal(center.state.inbox.failedActionId, "");
   assert.equal(center.reminders.length, 1);
   assert.equal(center.needsYou.length, 1);
+});
+
+test("acknowledging a reminder still discards any earlier reminder poll", async () => {
+  let poll, finish;
+  const center = load("stores/attention", {
+    reminders: signal => {
+      if (poll) return ok([]);
+      return new Promise(resolve => { poll = { signal, resolve }; });
+    },
+    acknowledge: () => new Promise(resolve => { finish = resolve; }),
+  }).useAttentionStore();
+  center.reset("owner");
+  const previous = center.load("reminders");
+  const ack = center.act(reminder.id);
+  assert.equal(poll.signal.aborted, true);
+  poll.resolve(ok([reminder]));
+  await previous;
+  assert.equal(center.reminders.length, 0);
+  finish(ok());
+  await ack;
 });
 
 test("late list requests from another login cannot repopulate either tab", async () => {

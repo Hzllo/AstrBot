@@ -222,6 +222,24 @@ class ToolRejected(OutputValue):
     content: tuple[OutputComponent, ...]
 
 
+def tool_outcome(
+    result: ToolFinished | ToolRejected, text: str
+) -> Literal["completed", "failed", "unknown"]:
+    """Keep unconfirmed delivery distinct from an unsuccessful invocation."""
+    if isinstance(result, ToolRejected):
+        return "failed"
+    detail = result.structured_result
+    if isinstance(detail, dict) and detail.get("delivery") == "unknown":
+        return "unknown"
+    if (
+        result.status != TurnStatus.COMPLETED
+        or result.exit_code not in (None, 0)
+        or text.lstrip().lower().startswith(("error:", "error "))
+    ):
+        return "failed"
+    return "completed"
+
+
 class UsageUpdated(OutputValue):
     """Replace the turn usage and execution metric snapshots."""
 

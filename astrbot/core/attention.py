@@ -6,26 +6,35 @@ import asyncio
 import hashlib
 import json
 import time
+import traceback
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Literal
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal, TypedDict
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from astrbot.core import logger
 from astrbot.core.db.attention import OPEN, AttentionStore, ItemConflict
-from astrbot.core.db.po import InboxItem, TodayReminder
+from astrbot.core.db.po import Attachment, InboxItem, TodayReminder
 from astrbot.core.platform.message_session import (
     build_thread_unified_msg_origin,
     build_webchat_unified_msg_origin,
 )
+from astrbot.core.utils.astrbot_path import get_astrbot_data_path
+from astrbot.core.utils.asyncio_utils import finish_owned
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from astrbot.core.agent.output import OutputComponent
     from astrbot.core.db import BaseDatabase
+    from astrbot.core.message.message_event_result import MessageChain
     from astrbot.core.platform.astr_message_event import AstrMessageEvent, _FeishuTurn
 
 Mode = Literal["ask", "auto", "full"]
 MODES = ("ask", "auto", "full")
+TASK_RESULTS = ("done", "waiting", "canceled")
 
 
 def valid_approval_minutes(minutes: object, now: float) -> bool:
@@ -35,6 +44,27 @@ def valid_approval_minutes(minutes: object, now: float) -> bool:
 
 class ActionDenied(PermissionError):
     """The operation must not be dispatched, including on authorization failure."""
+
+
+def log_inbox_error(operation: str, reference: str, error: Exception) -> None:
+    """Trace unexpected failures without model output or database parameters."""
+    frames = ""
+    if not isinstance(error, (ActionDenied, TimeoutError, ValueError)):
+        frames = " ".join(
+            f"{Path(frame.f_code.co_filename).name}:{lineno}:{frame.f_code.co_name}"
+            for frame, lineno in traceback.walk_tb(error.__traceback__)
+        )
+    logger.warning(
+        "Inbox %s failed ref=%s error_type=%s frames=%s",
+        operation,
+        reference,
+        type(error).__name__,
+        frames,
+    )
+
+
+class ReplyAttachmentError(ValueError):
+    """The delivery failure was recorded where the attachment was saved."""
 
 
 class ActionRevised(ActionDenied):
@@ -102,6 +132,152 @@ class Pending:
     attachments: list[dict] = field(default_factory=list)
 
 
+class InboxReport(TypedDict):
+    title: str
+    content: str
+    status: str
+    follow_up: float | None
+    suggestions: list[str]
+    recommendation: str | None
+
+
+@dataclass(repr=False)
+class InboxExchange:
+    """One local card answer and the output owned by its processing receipt."""
+
+    answer: list[dict]
+    output: dict[str | OutputComponent, dict] = field(default_factory=dict)
+    reply: list[dict] | None = None
+    result: tuple[InboxItem, InboxReport] | None = None
+    copies: dict[str, Path] = field(default_factory=dict)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    async def capture(
+        self,
+        db: BaseDatabase,
+        event: AstrMessageEvent,
+        chain: MessageChain,
+        *,
+        from_tool: bool,
+    ) -> None:
+        """Copy visible media before the tool or pipeline removes temporary files."""
+        from astrbot.core.agent.output import PathMedia
+        from astrbot.core.agent_output_content import content_from_chain
+        from astrbot.core.message.components import File, Image, Plain, Record, Video
+        from astrbot.core.platform.sources.webchat.message_parts_helper import (
+            message_chain_to_storage_message_parts,
+        )
+        from astrbot.core.utils.media_utils import file_uri_to_path
+
+        scope = event.get_extra("action_scope")
+        staged = self.output
+
+        async def save(path: str, kind: str, mime: str) -> Attachment | None:
+            async def register() -> Attachment | None:
+                attachment = await db.insert_attachment(path, kind, mime)
+                if attachment:
+                    self.copies[attachment.attachment_id] = Path(path)
+                return attachment
+
+            # A committed copy must be tracked before cancellation reaches cleanup.
+            return await finish_owned(asyncio.create_task(register()))
+
+        parts = []
+        seen = set()
+        failed = False
+        for component in chain.chain:
+            if isinstance(component, Plain) and component.text:
+                part = {"type": "plain", "text": component.text}
+                if from_tool:
+                    staged[component.text] = part
+                else:
+                    staged.pop(component.text, None)
+                    parts.append(part)
+                continue
+            if not isinstance(component, (Image, File, Record, Video)):
+                continue
+            try:
+                scope.check()
+                single = chain.derive([component])
+                # A reply can include the same file a tool already handed back.
+                (key,) = content_from_chain(single)
+                path = None
+                if isinstance(key.source, PathMedia):
+                    path = Path(file_uri_to_path(key.source.path))
+                    key = key.model_copy(update={"source": PathMedia(path=str(path))})
+                if key in seen:
+                    continue
+                seen.add(key)
+                if not from_tool and key in staged:
+                    # Temporary tool files may have gone away or been overwritten.
+                    previous = staged.pop(key)
+                    if path is None or not await asyncio.to_thread(path.is_file):
+                        parts.append(previous)
+                        continue
+                (part,) = await message_chain_to_storage_message_parts(
+                    single,
+                    session_id=scope.session_id,
+                    insert_attachment=save,
+                    attachments_dir=Path(get_astrbot_data_path()) / "attachments",
+                )
+            except Exception as exc:
+                # Keep the visible text without confirming a partial delivery.
+                failed = True
+                self.result = None
+                log_inbox_error("attachment", str(event.message_obj.message_id), exc)
+                continue
+            if from_tool:
+                staged[key] = part
+            else:
+                parts.append(part)
+        if not from_tool:
+            self.reply = [*parts, *staged.values()]
+        elif failed:
+            raise ReplyAttachmentError("The reply attachment could not be saved.")
+
+    def prepare_attachments(self) -> None:
+        """Check staged copies and merge inline media with its cached version."""
+        if not self.reply:
+            return
+
+        def label(part: dict) -> tuple[str, str | None]:
+            return part["type"], part["filename"] if part["type"] == "file" else None
+
+        counts = Counter(label(part) for part in self.reply)
+        seen = set()
+        reply = []
+        for part in self.reply:
+            if attachment_id := part.get("attachment_id"):
+                try:
+                    with self.copies[attachment_id].open("rb") as stream:
+                        group = label(part)
+                        if counts[group] > 1:
+                            key = group, hashlib.file_digest(stream, "sha256").digest()
+                            if key in seen:
+                                continue
+                            seen.add(key)
+                except OSError as exc:
+                    self.result = None
+                    log_inbox_error("attachment", attachment_id, exc)
+                    continue
+            reply.append(part)
+        self.reply = reply
+
+    async def discard_copies(self, db: BaseDatabase, reference: str) -> None:
+        """Release only the copies that did not become part of chat history."""
+        if not self.copies:
+            return
+        try:
+            await db.delete_attachments(list(self.copies))
+        except Exception as exc:
+            log_inbox_error("discard attachments", reference, exc)
+        for path in self.copies.values():
+            try:
+                await asyncio.to_thread(path.unlink, missing_ok=True)
+            except OSError as exc:
+                log_inbox_error("discard copy", reference, exc)
+
+
 class Attention:
     def __init__(
         self,
@@ -113,7 +289,8 @@ class Attention:
         self.store = AttentionStore(db)
         self.config = config
         self.pending: dict[str, Pending] = {}
-        self.running: set[asyncio.Task[None]] = set()
+        self.resuming: Counter[tuple[str, str]] = Counter()
+        self.running: dict[asyncio.Task[None], asyncio.Future[None]] = {}
         self._lock = asyncio.Lock()
         self.login: _FeishuTurn | None = None
 
@@ -258,6 +435,12 @@ class Attention:
 
     def track_work(self, event: AstrMessageEvent, item: InboxItem) -> None:
         """Only this execution can leave its own outstanding revisions interrupted."""
+        if item.status != "working" and (inbox := event.get_extra("inbox_turn")):
+            inbox.reported[item.id] = item
+        if item.status == "needs_you" and (
+            execution := event.get_extra("cron_execution")
+        ):
+            execution.run.item_id = item.id
         working = event.get_extra("working_items")
         if working is None:
             if item.status != "working":
@@ -265,15 +448,49 @@ class Attention:
             working = {}
             event.set_extra("working_items", working)
             receipt = event.request_processing_receipt()
-            task = asyncio.create_task(self._settle_work(event, receipt, working))
-            self.running.add(task)
-            task.add_done_callback(self.running.discard)
+            if event.get_extra("inbox_exchange"):
+                self.resuming[item.owner, item.id] += 1
+            task = asyncio.create_task(self._settle_work(event, receipt, working, item))
+            self.running[task] = receipt
+            task.add_done_callback(self.running.pop)
         if item.status == "working":
             working[item.id] = item
         else:
             working.pop(item.id, None)
 
-    async def _settle_work(self, event, receipt, working) -> None:
+    async def drain(self) -> None:
+        """After pipeline shutdown, interrupt unclaimed receipts and finish writes."""
+        for receipt in self.running.values():
+            receipt.cancel()
+        await asyncio.gather(*self.running, return_exceptions=True)
+
+    async def capture_reply(
+        self, event: AstrMessageEvent, chain: MessageChain, *, from_tool: bool = False
+    ) -> None:
+        """Include sends already in progress, then close the reply to late output."""
+        exchange: InboxExchange = event.get_extra("inbox_exchange")
+        try:
+            async with exchange.lock:
+                if (
+                    exchange.reply is not None
+                    or event.request_processing_receipt().done()
+                ):
+                    raise RuntimeError("The card reply is already closed.")
+                await exchange.capture(self.store.db, event, chain, from_tool=from_tool)
+        except (asyncio.CancelledError, ReplyAttachmentError):
+            if exchange.reply is None:
+                exchange.result = None
+                if from_tool and (report := event.get_extra("report_tool_outcome")):
+                    report("failed")
+            raise
+
+    async def _settle_work(
+        self,
+        event: AstrMessageEvent,
+        receipt: asyncio.Future[None],
+        working: dict[str, InboxItem],
+        initial: InboxItem,
+    ) -> None:
         status = "unknown"
         try:
             await receipt
@@ -285,11 +502,44 @@ class Attention:
             pass
         except Exception:
             status = "failed"
+        exchange: InboxExchange | None = event.get_extra("inbox_exchange")
+        if exchange:
+            try:
+                async with exchange.lock:
+                    completed = not receipt.cancelled() and status != "failed"
+                    if completed and exchange.copies:
+                        await asyncio.to_thread(exchange.prepare_attachments)
+                    if completed and exchange.reply:
+                        scope = event.get_extra("action_scope")
+                        scope.check()
+                        await self.store.append_exchange(
+                            scope,
+                            exchange.answer,
+                            exchange.reply,
+                            exchange.result,
+                            answered_at=initial.updated,
+                        )
+                        for part in exchange.reply:
+                            if attachment_id := part.get("attachment_id"):
+                                exchange.copies.pop(attachment_id, None)
+                        if exchange.result:
+                            working.pop(initial.id, None)
+            except Exception as exc:
+                log_inbox_error("history", initial.id, exc)
+            finally:
+                # A follow-up can be answered before the previous reply is saved.
+                key = initial.owner, initial.id
+                self.resuming[key] -= 1
+                if not self.resuming[key]:
+                    del self.resuming[key]
+            await exchange.discard_copies(self.store.db, initial.id)
         for item in working.values():
             try:
                 await self.store.change(item, status=status)
             except ItemConflict:
                 continue
+            except Exception as exc:
+                log_inbox_error("settlement", item.id, exc)
 
     async def report(
         self,
@@ -302,20 +552,13 @@ class Attention:
         version: int = 0,
         follow_up: float | None = None,
         suggestions: list[str] | None = None,
-        recommendation: str = "",
+        recommendation: str | None = None,
     ) -> InboxItem:
         """Bots can update their own work, but never answer or approve for the owner."""
         scope.check()
-        if status not in (*OPEN, "done", "canceled"):
-            raise ValueError("Invalid inbox status.")
-        if follow_up is not None and (
-            status != "waiting" or not time.time() < follow_up < 253402300800
-        ):
-            raise ValueError("A follow-up needs a future time and waiting status.")
-        title, content = checked_text(title, 120), checked_text(content, 2000)
-        suggestions, recommendation = checked_options(suggestions, recommendation)
-        if suggestions and status != "needs_you":
-            raise ValueError("Only questions accept suggested replies.")
+        fields = checked_report(
+            title, content, status, follow_up, suggestions, recommendation
+        )
         if item_id:
             item = await self.store.get(scope.owner, item_id, version)
             if (
@@ -327,29 +570,15 @@ class Attention:
                 and status != "needs_you"
             ):
                 raise ItemConflict
-            return await self.store.change(
-                item,
-                title=title,
-                content=content,
-                status=status,
-                follow_up=follow_up,
-                suggestions=suggestions,
-                recommendation=recommendation,
-                answer=None,
-            )
+            return await self.store.change(item, **fields, answer=None)
         item = InboxItem(
             owner=scope.owner,
             umo=scope.umo,
             session_id=scope.session_id,
             kind="task",
-            title=title,
-            content=content,
-            status=status,
             mode_limit=(await self.snapshot(scope))["limit"],
             updated=time.time(),
-            follow_up=follow_up,
-            suggestions=suggestions,
-            recommendation=recommendation,
+            **fields,
         )
         await self.store.create(item)
         return item
@@ -516,6 +745,35 @@ def checked_text(value: str, limit: int) -> str:
     if not isinstance(value, str) or not 0 < len(value.strip()) <= limit:
         raise ValueError(f"Text must contain 1 to {limit} characters.")
     return value.strip()
+
+
+def checked_report(
+    title: str,
+    content: str,
+    status: str,
+    follow_up: float | None = None,
+    suggestions: list[str] | None = None,
+    recommendation: str | None = None,
+) -> InboxReport:
+    """Validate both a proposed outcome and its eventual write."""
+    if status not in (*OPEN, "done", "canceled"):
+        raise ValueError("Invalid inbox status.")
+    if follow_up is not None and (
+        status != "waiting" or not time.time() < follow_up < 253402300800
+    ):
+        raise ValueError("A follow-up needs a future time and waiting status.")
+    title, content = checked_text(title, 120), checked_text(content, 2000)
+    choices, reason = checked_options(suggestions, recommendation)
+    if choices and status != "needs_you":
+        raise ValueError("Only questions accept suggested replies.")
+    return {
+        "title": title,
+        "content": content,
+        "status": status,
+        "follow_up": follow_up,
+        "suggestions": choices,
+        "recommendation": reason,
+    }
 
 
 def checked_options(suggestions, recommendation):

@@ -5879,6 +5879,15 @@ paths:
       - Attention
       summary: Inbox
       operationId: listInbox
+      parameters:
+      - name: pending_for
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Pending For
       responses:
         '200':
           description: Successful Response
@@ -5889,6 +5898,8 @@ paths:
         '401':
           $ref: '#/components/responses/Error'
         '403':
+          $ref: '#/components/responses/Error'
+        '404':
           $ref: '#/components/responses/Error'
         '409':
           $ref: '#/components/responses/Error'
@@ -8289,6 +8300,15 @@ components:
         session_id:
           type: string
           title: Session Id
+        thread_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Thread Id
+        history_pending:
+          type: boolean
+          title: History Pending
+          default: false
         updated:
           type: number
           title: Updated

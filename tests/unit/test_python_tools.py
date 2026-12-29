@@ -105,6 +105,7 @@ async def test_local_python_tool_uses_session_workspace(tmp_path, monkeypatch):
         unified_msg_origin="onebot:GroupMessage:12345",
         role="admin",
         get_platform_name=lambda: "onebot",
+        get_extra={}.get,
     )
     context = ContextWrapper(
         context=SimpleNamespace(
@@ -175,6 +176,7 @@ async def test_local_python_uses_sandbox_backend(
         unified_msg_origin="onebot:GroupMessage:12345",
         role=role,
         get_platform_name=lambda: "onebot",
+        get_extra={}.get,
     )
     context = ContextWrapper(
         context=SimpleNamespace(

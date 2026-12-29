@@ -345,6 +345,8 @@ class InboxItemView(BaseModel):
     ]
     version: int
     session_id: str
+    thread_id: str | None = None
+    history_pending: bool = False
     updated: float
     expires: float | None
     follow_up: float | None

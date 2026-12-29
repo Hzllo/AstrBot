@@ -22,6 +22,7 @@ async def test_builtin_media_is_prepared_without_sending(kind, monkeypatch, tmp_
         unified_msg_origin="test:FriendMessage:user",
         send=AsyncMock(),
         get_platform_name=lambda: "webchat",
+        get_extra={}.get,
     )
     context = ContextWrapper(
         context=SimpleNamespace(

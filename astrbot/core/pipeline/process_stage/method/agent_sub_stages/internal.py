@@ -234,6 +234,15 @@ class InternalAgentSubStage(Stage):
                 event.set_extra("agent_failed", True)
             if deferred and result.status == TurnStatus.COMPLETED and not result.error:
                 event.set_extra("final_reply", result.text)
+                if event.get_extra("inbox_exchange"):
+                    visible = [
+                        part
+                        for part in result.content
+                        if part.type not in ("reasoning", "extension")
+                    ]
+                    await self.ctx.plugin_manager.context.attention.capture_reply(
+                        event, chain_from_content(visible)
+                    )
             if result.status == TurnStatus.CANCELLED and not event.get_extra(
                 "agent_user_aborted"
             ):

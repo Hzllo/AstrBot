@@ -367,7 +367,7 @@
         'empty-chat': isEmptyChat,
         'has-side-panel':
           workbenchVisible ||
-          threadPanelOpen ||
+          threadPanelVisible ||
           refsSidebarOpen ||
           chatHeader.workspaceFilesOpen,
       }"
@@ -375,7 +375,7 @@
     >
       <transition name="drop-fade">
         <div
-          v-if="isDragging && !isProviderWorkspace && !isOnboardingWorkspace"
+          v-if="isDragging && !isProviderWorkspace && !isOnboardingWorkspace && !needsReply"
           class="chat-drop-overlay"
         >
           <div class="chat-drop-overlay-content">
@@ -580,7 +580,7 @@
               aria-hidden="true"
             />
           </button>
-          <ChatPendingItems v-if="!props.chatboxMode && currSessionId && currSessionId === routeSessionId" />
+          <ChatPendingItems v-if="chatInbox" :inbox="chatInbox" />
           <div v-if="currentBotSession">
             <v-alert
               class="bot-session-notice"
@@ -603,6 +603,7 @@
             </v-alert>
           </div>
           <ChatInput
+            v-if="!needsReply"
             ref="inputRef"
             v-model:prompt="draft"
             :staged-images-url="stagedImagesUrl"
@@ -643,6 +644,13 @@
             @file-select="handleFilesSelected"
             @clear-reply="replyTarget = null"
           />
+          <v-btn
+            v-else-if="currSessionId && isSessionRunning(currSessionId)"
+            class="stop-pending"
+            color="primary"
+            variant="flat"
+            @click="stopCurrentSession"
+          >{{ tm("input.stopGenerating") }}</v-btn>
         </section>
       </div>
     </main>
@@ -725,8 +733,10 @@
       </v-card>
     </v-dialog>
     <ThreadPanel
-      v-model="threadPanelOpen"
+      :model-value="threadPanelVisible"
+      @update:model-value="threadPanelOpen = $event"
       :thread="activeThread"
+      :inbox-revision="threadPanelVisible && activeThread ? inboxRevisionFor(activeThread.thread_id) : undefined"
       :is-dark="isDark"
       :deleting="deletingThread"
       :get-provider-selection="getSelectedProviderSelection"
@@ -776,6 +786,7 @@ import {
   provide,
   reactive,
   ref,
+  shallowReactive,
   toRef,
   watch,
 } from "vue";
@@ -933,7 +944,7 @@ const {
 } = useMediaHandling();
 
 const { isDragging, dragEvents } = useDragUpload((files) => {
-  if (isProviderWorkspace.value || isOnboardingWorkspace.value) return;
+  if (isProviderWorkspace.value || isOnboardingWorkspace.value || needsReply.value) return;
   handleFilesSelected(files);
 });
 
@@ -946,6 +957,14 @@ const activeWorkspace = computed(() => route.meta.chatWorkspace ?? "chat");
 const routeSessionId = computed(() =>
   typeof route.params.conversationId === "string" ? route.params.conversationId : "",
 );
+const attention = useAttentionStore();
+provide("threadPendingTargets", shallowReactive(new Map<string, Element>()));
+const chatInbox = computed(() =>
+  currSessionId.value && currSessionId.value === routeSessionId.value
+    ? attention.chat
+    : undefined,
+);
+const needsReply = computed(() => !!chatInbox.value?.needsReply);
 const projectDialogOpen = ref(false);
 const editingProject = ref<Project | null>(null);
 const projectDialogError = ref("");
@@ -997,6 +1016,9 @@ let autoScrollFrame: number | null = null;
 const replyTarget = ref<ChatRecord | null>(null);
 const threadPanelOpen = ref(false);
 const activeThread = ref<ChatThread | null>(null);
+const threadPanelVisible = computed(() =>
+  threadPanelOpen.value && props.active && activeThread.value?.parent_session_id === currSessionId.value,
+);
 const deletingThread = ref(false);
 const refsSidebarOpen = ref(false);
 const selectedRefs = ref<Record<string, unknown> | null>(null);
@@ -1037,7 +1059,7 @@ const {
   draft,
   stagedFiles,
   contextKey: () =>
-    `${currSessionId.value}:${selectedProjectId.value}:${activeWorkspace.value}:${props.active}`,
+    `${currSessionId.value}:${selectedProjectId.value}:${activeWorkspace.value}:${props.active}:${needsReply.value}`,
   send: sendCurrentMessage,
   configureStt: () => { void openProviderWorkspace("speech_to_text"); },
 });
@@ -1140,7 +1162,10 @@ const {
   stopSession,
 } = useMessages({
   currentSessionId: currSessionId,
-  onSessionsChanged: getSessions,
+  onSessionsChanged: () => {
+    void attention.load("inbox", true);
+    return getSessions();
+  },
   onStreamUpdate: (sessionId) => {
     if (sessionId === currSessionId.value && shouldStickToBottom.value) {
       scrollToBottom();
@@ -1280,22 +1305,37 @@ const currentBotSession = computed(() => {
   return null;
 });
 
-// A decision may finish in Inbox while this conversation is cached or streaming.
-const attention = useAttentionStore();
+const activeHistoryId = computed(() => props.active ? currSessionId.value : "");
+function inboxRevisionFor(threadId?: string) {
+  const id = activeHistoryId.value;
+  if (!id) return;
+  const bot = currentBotSession.value;
+  if (bot ? bot.relay : currentSession.value?.platform_id !== "webchat") return;
+  const employee = bot?.employee;
+  const revisions = attention.items
+    .filter(item => item.session_id === id && (item.thread_id ?? undefined) === threadId &&
+      item.kind === "task" && !item.history_pending && (employee || item.status !== "working"))
+    .map(item => item.id + ":" + item.version)
+    .join(",");
+  return employee || revisions ? id + ":" + revisions : "";
+}
+// Completed cards can leave the inbox while a chat is cached. Recheck once on return.
+let needsHistory = false;
 watch(
-  () => {
-    const chat = currentBotSession.value;
-    if (!chat?.employee || !props.active || isSessionRunning(chat.sessionId)) return;
-    return chat.sessionId + ":" + attention.items
-      .filter(item => item.session_id === chat.sessionId && item.kind === "task")
-      .map(item => item.id + ":" + item.version)
-      .join(",");
-  },
-  (revision) => {
-    const id = currSessionId.value;
-    if (id && revision !== undefined && loadedSessions[id]) {
-      void loadSessionMessages(id, true, false, true);
+  [activeHistoryId, () => inboxRevisionFor(), () => !!loadedSessions[activeHistoryId.value],
+    () => isSessionRunning(activeHistoryId.value), () => attention.state.inbox],
+  async ([id, revision, loaded, busy, login], [previousId, previousRevision, , wasBusy, previousLogin], onCleanup) => {
+    if (id !== previousId || login !== previousLogin) {
+      needsHistory = loaded && (login === previousLogin || !!revision);
+    } else if ((revision && revision !== previousRevision) || (wasBusy && !busy && currentBotSession.value?.employee)) {
+      needsHistory = true;
     }
+    // A first load or a stream can predate the answer. Wait for it to finish.
+    if (!id || revision === undefined || !loaded || busy || !needsHistory) return;
+    let current = true;
+    onCleanup(() => { current = false; });
+    const applied = await loadSessionMessages(id, true, false, true);
+    if (current && applied) needsHistory = false;
   },
 );
 
@@ -1361,7 +1401,7 @@ const workbenchVisible = computed(() =>
 watch(workbenchVisible, (open) => {
   if (open) closeSecondaryPanels();
 });
-watch([threadPanelOpen, refsSidebarOpen, () => chatHeader.workspaceFilesOpen], (panels) => {
+watch([threadPanelVisible, refsSidebarOpen, () => chatHeader.workspaceFilesOpen], (panels) => {
   if (panels.some(Boolean) && workbench.value) workbench.value.open = false;
 });
 const chatHeaderTitle = computed(() =>
@@ -2064,7 +2104,7 @@ async function sendCurrentMessage(viewText?: string) {
     if (viewText !== undefined) throw new Error(tm("permission.failed"));
     return;
   }
-  if (viewText === undefined && !canSend.value) return;
+  if (viewText === undefined && (!canSend.value || needsReply.value)) return;
   const login = getAuthSession();
   const initialMode = permission.mode;
 
@@ -2097,10 +2137,12 @@ async function sendCurrentMessage(viewText?: string) {
       await getSessions();
     }
 
+    if (viewText === undefined && draftSessionId && !(await attention.canSend(sessionId))) return;
     if ((!props.chatboxMode && (!(await permission.canSend(sessionId)) || permission.mode !== initialMode)) ||
         login !== getAuthSession() || currSessionId.value !== sessionId) {
       throw new Error(tm("permission.failed"));
     }
+    if (viewText === undefined && needsReply.value) return;
 
     const messageId = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
     const selection = getSelectedProviderSelection();
@@ -2445,11 +2487,11 @@ async function loadEarlierWithAnchor() {
 async function retryCurrentSessionLoad() {
   const sessionId = currSessionId.value;
   if (!sessionId || activeSessionPagination.value?.loading) return;
-  if (activeMessages.value.length && activeSessionPagination.value?.has_more) {
+  if ((activeSessionPagination.value?.failedPage ?? 1) > 1) {
     await loadEarlierWithAnchor();
     return;
   }
-  await loadSessionMessages(sessionId, true, true);
+  await loadSessionMessages(sessionId, true, true, !!loadedSessions[sessionId]);
 }
 
 async function deleteThread(thread: ChatThread) {
@@ -3523,6 +3565,12 @@ async function stopCurrentSession() {
   isolation: isolate;
   background: transparent;
   padding: 0 0 18px;
+}
+
+.stop-pending {
+  display: flex;
+  margin-inline: auto;
+  pointer-events: auto;
 }
 
 .scroll-to-bottom {

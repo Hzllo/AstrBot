@@ -116,6 +116,7 @@ class Provider(AbstractProvider):
         extra_user_content_parts: list[ContentPart] | None = None,
         tool_choice: Literal["auto", "required"] = "auto",
         request_max_retries: int | None = None,
+        single_text_request: bool = False,
         **kwargs,
     ) -> LLMResponse:
         """获得 LLM 的文本对话结果。会使用当前的模型进行对话。
@@ -131,6 +132,9 @@ class Provider(AbstractProvider):
             tool_calls_result: 回传给 LLM 的工具调用结果。参考: https://platform.openai.com/docs/guides/function-calling
             extra_user_content_parts: 额外的内容块列表，用于在用户消息后添加额外的文本块（如系统提醒、指令等）
             request_max_retries: 可重试请求错误的最大尝试次数，包含首次请求。
+            single_text_request: Make one non-streaming, tool-free attempt. Keep
+                the model selection but omit all other custom body fields.
+                Overrides request_max_retries and func_tool for this call only.
             kwargs: 其他参数
 
         Notes:

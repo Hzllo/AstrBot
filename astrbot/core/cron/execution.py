@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import NotRequired, TypedDict
 
-from astrbot.core.agent.events import ToolFinished, ToolRejected, TurnStatus
+from astrbot.core.agent.events import ToolFinished, ToolRejected, tool_outcome
 from astrbot.core.db.po import CronRun
 
 
@@ -40,15 +40,10 @@ class CronExecution:
     ) -> None:
         if name in self.send_tools and not self.expected_delivery:
             self.expected_delivery = "message"
-        detail = result.structured_result if isinstance(result, ToolFinished) else None
-        if isinstance(detail, dict) and detail.get("delivery") == "unknown":
+        outcome = tool_outcome(result, text)
+        if outcome == "unknown":
             self.run.status, self.run.reason = "unknown", "unconfirmed"
-        elif (
-            isinstance(result, ToolRejected)
-            or result.status != TurnStatus.COMPLETED
-            or result.exit_code not in (None, 0)
-            or text.lstrip().lower().startswith(("error:", "error "))
-        ):
+        elif outcome == "failed":
             self.failed_tools.add(name)
         else:
             self.failed_tools.discard(name)

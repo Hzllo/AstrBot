@@ -27,6 +27,12 @@ if TYPE_CHECKING:
     from astrbot.core.provider.provider import Provider
 
 
+def model_only_extra_body(extra_body: dict[str, object]) -> dict[str, str]:
+    """Preserve the resolved model without enabling tools or other extensions."""
+    model = extra_body.get("model")
+    return {"model": model} if isinstance(model, str) and model.strip() else {}
+
+
 @dataclass
 class ChatAttempt:
     """Usage snapshots collected during one request."""

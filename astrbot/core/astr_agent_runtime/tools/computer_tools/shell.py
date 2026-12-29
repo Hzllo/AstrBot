@@ -24,8 +24,26 @@ from .util import (
     check_local_execution_permission,
     get_local_permission_policy,
     is_local_runtime,
+    report_execution,
     workspace_root_for_context,
 )
+
+
+def _report_process(
+    context: ContextWrapper[AstrAgentContext],
+    result: dict[str, Any],
+    *,
+    background: bool = False,
+) -> None:
+    """Only a final exit code confirms a managed process or foreground command."""
+    status = result.get("status")
+    report_execution(
+        context.context.event,
+        result,
+        failed=status not in ("completed", "running", None),
+        pending=background or status == "running" or result.get("exit_code") is None,
+        session_id=result.get("session_id"),
+    )
 
 
 def _quote_redirect_path(path: str, *, local_runtime: bool) -> str:
@@ -172,6 +190,7 @@ class ExecuteShellTool(FunctionTool):
                     **sandbox_roots,
                 )
                 elapsed_seconds = monotonic() - started_at
+                _report_process(context, result)
                 if result.get("session_closed") and result.get("status") in {
                     "completed",
                     "failed",
@@ -204,6 +223,7 @@ class ExecuteShellTool(FunctionTool):
                 env=env,
                 timeout=timeout or 300,
             )
+            _report_process(context, result, background=background)
             if stdout_file:
                 result["stdout"] = (
                     f"Command is running in the background. stdout/stderr is being "
@@ -457,6 +477,7 @@ class ShellSessionTool(FunctionTool):
                     )
                 else:
                     return f"Error managing shell session: unsupported action {action}."
+                _report_process(context, result)
             return json.dumps(result, ensure_ascii=False)
         except Exception as exc:
             detail = str(exc) or type(exc).__name__

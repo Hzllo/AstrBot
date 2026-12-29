@@ -9,11 +9,21 @@ from astrbot.core.astr_agent_runtime.computer.computer_client import get_booter
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
 from astrbot.core.astr_agent_runtime.tools.computer_tools.util import (
     check_admin_permission,
+    report_execution,
 )
 
 
-def _to_json(data: Any) -> str:
-    return json.dumps(data, ensure_ascii=False, default=str)
+def _browser_result(
+    context: ContextWrapper[AstrAgentContext], result: dict[str, Any]
+) -> str:
+    """Batch and skill receipts include per-step exits even with stop_on_error off."""
+    report_execution(
+        context.context.event,
+        result,
+        failed=any(step.get("exit_code") != 0 for step in result.get("results", ())),
+        pending=result.get("completed_steps") != result.get("total_steps"),
+    )
+    return json.dumps(result, ensure_ascii=False, default=str)
 
 
 async def _get_browser_component(context: ContextWrapper[AstrAgentContext]) -> Any:
@@ -82,7 +92,7 @@ class BrowserExecTool(FunctionTool):
                 learn=learn,
                 include_trace=include_trace,
             )
-            return _to_json(result)
+            return _browser_result(context, result)
         except Exception as e:
             return f"Error executing browser command: {str(e)}"
 
@@ -146,7 +156,7 @@ class BrowserBatchExecTool(FunctionTool):
                 learn=learn,
                 include_trace=include_trace,
             )
-            return _to_json(result)
+            return _browser_result(context, result)
         except Exception as e:
             return f"Error executing browser batch command: {str(e)}"
 
@@ -192,6 +202,6 @@ class RunBrowserSkillTool(FunctionTool):
                 description=description,
                 tags=tags,
             )
-            return _to_json(result)
+            return _browser_result(context, result)
         except Exception as e:
             return f"Error running browser skill: {str(e)}"

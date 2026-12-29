@@ -12,6 +12,8 @@ from astrbot.core.agent.events import (
     RequestStarted,
     RuntimeErrorInfo,
     RuntimeTokenUsage,
+    ToolFinished,
+    ToolRejected,
     ToolStarted,
     TurnUsage,
     UsageUpdated,
@@ -22,6 +24,7 @@ from astrbot.core.agent.runtime import AgentTurn, TurnResult, TurnStatus
 from astrbot.core.agent_output_content import content_from_chain
 from astrbot.core.astr_agent_runtime.history import ConversationHistoryObserver
 from astrbot.core.astr_agent_runtime.runner import AgentRunner, _watch_agent_stop_signal
+from astrbot.core.astr_agent_runtime.subagents.caller import DelegatedAgentInput
 
 if TYPE_CHECKING:
     from astrbot.core.agent.conversation_events import ConversationEventWriter
@@ -130,6 +133,7 @@ async def execute_native_loop(
         Native outcome; the session commits history before publishing completion.
     """
     event = turn.input.event
+    inbox = event.get_extra("inbox_turn")
     watcher = asyncio.create_task(_watch_agent_stop_signal(runner, event))
     seen: set[str] = set()
     active_requests: set[str] = set()
@@ -140,6 +144,10 @@ async def execute_native_loop(
     try:
         async with aclosing(runner.step_until_done(max_steps)) as responses:
             async for payload in responses:
+                if inbox and isinstance(
+                    payload, (ToolStarted, ToolFinished, ToolRejected)
+                ):
+                    inbox.observe(payload)
                 memory = getattr(
                     runner.run_context.context.context, "memory_manager", None
                 )
@@ -165,6 +173,8 @@ async def execute_native_loop(
                             type(exc).__name__,
                         )
                 if isinstance(payload, RequestStarted):
+                    if inbox and not isinstance(turn.input, DelegatedAgentInput):
+                        inbox.model = payload.model
                     active_requests.add(payload.request_id)
                     if usage.source == "unknown":
                         usage = TurnUsage(source="requests", complete=False)

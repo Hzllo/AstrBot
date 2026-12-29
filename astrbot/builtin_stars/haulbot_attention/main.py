@@ -6,9 +6,11 @@ from datetime import datetime
 from astrbot.api import star
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.core.attention import (
+    TASK_RESULTS,
     ActionDenied,
     ActionScope,
     checked_options,
+    checked_report,
     checked_text,
 )
 from astrbot.core.db.attention import ItemConflict
@@ -57,7 +59,7 @@ class Main(star.Star):
         title: str,
         content: str,
         status: str,
-        item_id: str = "",
+        item_id: str | None = None,
         version: int = 0,
         follow_up: str = "",
         suggestions: list[str] | None = None,
@@ -69,6 +71,7 @@ class Main(star.Star):
         Describe the business decision in plain language. Keep tool names and JSON out of the card.
         Use working only during this turn. Before stopping, update the same item with its ID
         and version to waiting for an external result, needs_you, done with evidence or canceled.
+        A pending outcome for the answered task applies when the turn succeeds. Do not repeat it.
         Never use for simple reminders, greetings, credentials or tool authorization.
         An owner answer is not permission to send a message.
 
@@ -76,7 +79,7 @@ class Main(star.Star):
             title(string): Brief action or outcome in the owner's language.
             content(string): Question or concise progress and evidence. No secrets.
             status(string): needs_you, working, waiting, done or canceled.
-            item_id(string): Previous item ID when updating. Empty for new items.
+            item_id(string): Previous ID when updating. Omit to continue the task just answered. Use an empty string for a separate new task.
             version(number): Latest returned version when updating, 0 when creating.
             follow_up(string): Optional future ISO timestamp with offset for waiting items.
             suggestions(array[string]): Up to four distinct replies in the owner's language, each at most 80 characters. Only for needs_you. Do not include a custom reply option.
@@ -106,22 +109,33 @@ class Main(star.Star):
             when = datetime.fromisoformat(follow_up) if follow_up else None
             if when and when.tzinfo is None:
                 return "error: follow_up requires a timezone offset."
+            fields = {
+                "title": title,
+                "content": content,
+                "status": status,
+                "follow_up": when.timestamp() if when else None,
+                "suggestions": suggestions,
+                "recommendation": recommendation,
+            }
+            if (inbox := event.get_extra("inbox_turn")) and inbox.answer:
+                current = event.get_extra("working_items", {}).get(inbox.answer.id)
+                if item_id is None:
+                    if current is None:
+                        raise ItemConflict
+                    item_id, version = current.id, current.version
+                if item_id == inbox.answer.id and status in TASK_RESULTS:
+                    if current is None or version != current.version:
+                        raise ItemConflict
+                    if not inbox.can_report(status):
+                        return "error: A task step failed or remains unconfirmed. Do not repeat unconfirmed operations or claim success."
+                    inbox.pending_report = (version, checked_report(**fields))
+                    return json.dumps(
+                        {"item_id": item_id, "version": version, "pending": status}
+                    )
             item = await self.context.attention.report(
-                scope,
-                title=title,
-                content=content,
-                status=status,
-                item_id=item_id,
-                version=version,
-                follow_up=when.timestamp() if when else None,
-                suggestions=suggestions,
-                recommendation=recommendation,
+                scope, item_id=item_id or "", version=version, **fields
             )
             self.context.attention.track_work(event, item)
-            if status == "needs_you" and (
-                execution := event.get_extra("cron_execution")
-            ):
-                execution.run.item_id = item.id
         except ItemConflict:
             return (
                 "error: this item has changed or cannot be updated. Do not recreate it."

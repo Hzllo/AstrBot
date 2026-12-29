@@ -37,7 +37,13 @@ from astrbot.core.agent.message import (
 from astrbot.core.agent.tool import FunctionTool, ToolSet
 from astrbot.core.agent.tool_image_cache import CachedImage, tool_image_cache
 from astrbot.core.agent_output_content import content_from_chain
-from astrbot.core.attention import ActionDenied, ActionRevised, ActionScope, Attention
+from astrbot.core.attention import (
+    ActionDenied,
+    ActionRevised,
+    ActionScope,
+    Attention,
+    ReplyAttachmentError,
+)
 from astrbot.core.exceptions import ConversationPersistenceError, EmptyModelOutputError
 from astrbot.core.operation_approval import (
     approval_result,
@@ -2022,7 +2028,7 @@ class ToolLoopAgentRunner(BaseAgentRunner[TContext]):
                             )
                         ),
                     )
-                elif not isinstance(e, ActionDenied):
+                elif not isinstance(e, (ActionDenied, ReplyAttachmentError)):
                     logger.warning(traceback.format_exc())
                 if not self._tool_execution_started and self._events.active:
                     await self._events.emit(
