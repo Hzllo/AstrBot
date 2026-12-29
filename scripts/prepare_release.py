@@ -108,7 +108,7 @@ def validate_version(version: str) -> str:
         raise ReleaseError(
             "Pass the version without the tag prefix, for example 4.25.0"
         )
-    if not VERSION_PATTERN.fullmatch(version):
+    if ".." in version or not VERSION_PATTERN.fullmatch(version):
         raise ReleaseError(
             "Unsupported version format. Expected a value like 4.25.0 or 4.26.0-beta.8"
         )
@@ -237,7 +237,7 @@ def write_changelog(version: str, commits: list[str]) -> Path:
     Raises:
         ReleaseError: The changelog file already exists.
     """
-    changelog_path = REPO_ROOT / "changelogs" / f"v{version}.md"
+    changelog_path = REPO_ROOT / "changelogs" / "haulbot" / f"v{version}.md"
     if changelog_path.exists():
         raise ReleaseError(f"Changelog already exists: {changelog_path}")
 
@@ -246,7 +246,7 @@ def write_changelog(version: str, commits: list[str]) -> Path:
     changelog_path.write_text(
         "\n".join(
             [
-                "## What's Changed",
+                f"## HaulBot v{version}",
                 "",
                 "<!-- Review, group, and polish these entries before publishing. -->",
                 "",

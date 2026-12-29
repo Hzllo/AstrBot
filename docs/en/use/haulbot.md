@@ -51,7 +51,7 @@ HaulBot does not download official AstrBot core, WebUI, or desktop updates. Rein
 
 ## Attribution and support
 
-About displays only the HaulBot brand, maintainer, version and build. Overview resource cards and the documentation, FAQ, GitHub and source buttons have been removed. Distributed packages still include corresponding source, original copyright and license files. Technical namespaces and plugin version declarations keep their existing contracts.
+About displays the HaulBot brand, maintainer, version, build and changelog. Overview resource cards and the documentation, FAQ, GitHub and source buttons have been removed. Distributed packages still include corresponding source, original copyright and license files. Technical namespaces and plugin version declarations keep their existing contracts.
 
 Brand icons use the supplied square ICO. Plugin cards and detail pages contain each image within fixed square dimensions without stretching or cropping it. The ICO has a maximum size of 64×64; it is not a high-resolution master.
 

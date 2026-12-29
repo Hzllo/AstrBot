@@ -39,6 +39,37 @@ def _make_service(db) -> StatService:
     return StatService(db_helper=db, core_lifecycle=core_lifecycle, config={})
 
 
+def test_only_haulbot_changelogs_are_listed_and_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(stat_service, "get_astrbot_path", lambda: str(tmp_path))
+    service = _make_service(MagicMock())
+    root = tmp_path / "changelogs"
+    root.mkdir()
+    (root / "v4.30.3.md").write_text("Upstream", encoding="utf-8")
+    (root / "v4.30.4.md").write_text("Upstream", encoding="utf-8")
+    assert service.list_changelog_versions() == {"versions": []}
+
+    product = root / "haulbot"
+    product.mkdir()
+    (product / "v4.30.4.md").write_text("HaulBot 更新", encoding="utf-8")
+    (product / "v4.30.10.md").write_text("Next", encoding="utf-8")
+    (product / "v4.30.5+2.md").write_text("Build", encoding="utf-8")
+    (product / "unreleased.md").write_text("Draft", encoding="utf-8")
+    (product / "versions.md").write_text("Index", encoding="utf-8")
+
+    assert service.list_changelog_versions() == {
+        "versions": ["4.30.10", "4.30.5+2", "4.30.4"]
+    }
+    assert service.get_changelog("4.30.5+2")["content"] == "Build"
+    assert service.get_changelog("4.30.4") == {
+        "version": "4.30.4",
+        "content": "HaulBot 更新",
+    }
+    with pytest.raises(stat_service.StatServiceError, match="not found"):
+        service.get_changelog("4.30.3")
+    with pytest.raises(stat_service.StatServiceError, match="Invalid version"):
+        service.get_changelog("versions")
+
+
 @pytest.mark.parametrize(
     ("system", "arch", "executable", "backend", "status"),
     [

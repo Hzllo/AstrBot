@@ -95,34 +95,36 @@ Use conventional commits for repository commits.
 
 ## Release versions
 
+The dashboard lists only `changelogs/haulbot/v<version>.md`, starting with `v4.30.4.md`. Add one Markdown file per HaulBot release. The newest bundled note opens first, independently of the Core compatibility version. Review generated drafts for user-facing HaulBot changes before merging.
+
 Use a short-lived `release/*` branch for each release. The release branch is the stabilization area for version bumps, changelog updates, release-blocking fixes, and final validation only. Do not add unrelated features or broad refactors to a release branch.
 
 Prepare a release from a clean worktree with:
 
 ```bash
-uv run python scripts/prepare_release.py 4.25.0
+uv run python scripts/prepare_release.py 4.30.5
 ```
 
-The script updates `pyproject.toml` and `astrbot/__init__.py`, creates `changelogs/v4.25.0.md`, runs the required Python checks, and prints the remaining steps. Use these flags when needed:
+The script updates `pyproject.toml` and `astrbot/__init__.py`, creates `changelogs/haulbot/v4.30.5.md`, runs the required Python checks, and prints the remaining steps. Use these flags when needed:
 
 ```bash
-uv run python scripts/prepare_release.py 4.25.0 --generate-api-client
-uv run python scripts/prepare_release.py 4.25.0 --dashboard-build
-uv run python scripts/prepare_release.py 4.25.0 --commit --push
+uv run python scripts/prepare_release.py 4.30.5 --generate-api-client
+uv run python scripts/prepare_release.py 4.30.5 --dashboard-build
+uv run python scripts/prepare_release.py 4.30.5 --commit --push
 ```
 
-Open a PR from `release/4.25.0` to `master`. The PR title must use the conventional commit format, for example `chore: bump version to 4.25.0`. Only when release and tag publication are authorized, create and push the tag from the merged product commit:
+Open a PR from `release/4.30.5` to `master`. The PR title must use the conventional commit format, for example `chore: bump version to 4.30.5`. Only when release and tag publication are authorized, create and push the tag from the merged product commit:
 
 ```bash
 git checkout master
 git pull --ff-only origin master
-git tag v4.25.0
-git push origin v4.25.0
+git tag v4.30.5
+git push origin v4.30.5
 ```
 
-For one-off release candidate branches, delete the release branch after the tag is pushed and verified. For maintained release lines, use a branch such as `release/4.25` and keep it until that line reaches EOL.
+For one-off release candidate branches, delete the release branch after the tag is pushed and verified. For maintained release lines, use a branch such as `release/4.30` and keep it until that line reaches EOL.
 
 ```bash
-git branch -d release/4.25.0
-git push origin --delete release/4.25.0
+git branch -d release/4.30.5
+git push origin --delete release/4.30.5
 ```

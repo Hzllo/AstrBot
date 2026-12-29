@@ -63,7 +63,7 @@
     "error": "読み込みに失敗しました",
     "notFound": "このバージョンの変更履歴が見つかりません",
     "selectVersion": "バージョンを選択",
-    "current": "現在"
+    "latest": "最新"
   },
   "configTabs": {
     "normal": "一般設定",

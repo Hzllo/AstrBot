@@ -63,7 +63,7 @@
     "error": "Failed to load",
     "notFound": "Changelog for this version not found",
     "selectVersion": "Select Version",
-    "current": "Current"
+    "latest": "Latest"
   },
   "configTabs": {
     "normal": "Normal Config",

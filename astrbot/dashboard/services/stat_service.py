@@ -72,6 +72,16 @@ _GITHUB_SPEED_TARGET_URL = (
 )
 
 
+def _changelog_dir() -> Path:
+    return Path(get_astrbot_path()) / "changelogs" / "haulbot"
+
+
+def _is_changelog_version(version: str) -> bool:
+    return ".." not in version and bool(
+        re.fullmatch(r"\d+\.\d+\.\d+[-+._a-zA-Z0-9]*", version)
+    )
+
+
 class StatService:
     def __init__(
         self,
@@ -978,13 +988,11 @@ class StatService:
             if not version:
                 raise StatServiceError("version parameter is required")
 
-            version = version.lstrip("v")
-            if not re.match(r"^[a-zA-Z0-9._-]+$", version):
-                raise StatServiceError("Invalid version format")
-            if ".." in version or "/" in version or "\\" in version:
+            version = version.removeprefix("v")
+            if not _is_changelog_version(version):
                 raise StatServiceError("Invalid version format")
 
-            changelogs_dir = (Path(get_astrbot_path()) / "changelogs").resolve()
+            changelogs_dir = _changelog_dir().resolve()
             changelog_path = (changelogs_dir / f"v{version}.md").resolve(strict=False)
             if not changelog_path.is_relative_to(changelogs_dir):
                 logger.warning(
@@ -1007,17 +1015,15 @@ class StatService:
 
     def list_changelog_versions(self) -> dict:
         try:
-            changelogs_dir = Path(get_astrbot_path()) / "changelogs"
+            changelogs_dir = _changelog_dir()
             if not changelogs_dir.exists():
                 return {"versions": []}
 
             versions = []
-            for path in changelogs_dir.iterdir():
-                filename = path.name
-                if filename.endswith(".md") and filename.startswith("v"):
-                    version = filename[1:-3]
-                    if re.match(r"^[a-zA-Z0-9._-]+$", version):
-                        versions.append(version)
+            for path in changelogs_dir.glob("v*.md"):
+                version = path.stem[1:]
+                if _is_changelog_version(version) and path.is_file():
+                    versions.append(version)
 
             versions.sort(
                 key=cmp_to_key(

@@ -4,6 +4,8 @@ The HaulBot admin panel features plugin management, log viewing, visual configur
 
 Overview no longer displays resource cards. **System Settings → About** retains the brand, version and changelog without official documentation, FAQ, GitHub or source links. Plugin logos fit their square containers without cropping.
 
+Open **System Settings → About → Changelog** to read the bundled HaulBot release notes offline, starting with v4.30.4. The dialog opens the release marked **Latest**. Use **Select Version** to switch to another bundled release.
+
 ## Navigation and Previous Entry Points
 
 The main sidebar’s **List** contains Overview, Chat, Cockpit, Inbox, Today’s reminders and My assistants, in that order. System functions contains Assistant settings, Skill Center and Data & Logs. Extensions support collapsing, pinning and grouping by plugin.

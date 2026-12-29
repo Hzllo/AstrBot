@@ -63,7 +63,7 @@
     "error": "加载失败",
     "notFound": "未找到该版本的更新日志",
     "selectVersion": "选择版本",
-    "current": "当前"
+    "latest": "最新"
   },
   "configTabs": {
     "normal": "普通配置",

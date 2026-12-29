@@ -44,7 +44,7 @@
 
 - 修改菜单入口、页面结构或界面术语时，在同一个 PR 中更新 `docs/zh` 和 `docs/en` 的相关操作说明、链接与截图。没有对应英文页面时无需为此翻译整篇文档，但应检查已有英文说明。
 - 按当前默认侧边栏、实际按钮文案和完整操作流程核对文档。重点检查配置文件、模型提供商、机器人、插件和系统设置；仅通过链接检查不能证明入口说明仍然正确。
-- 入口改名、移动或合并时，在对应文档和 `changelogs/` 中写明「旧入口 → 新入口」，并同步维护 [WebUI 入口对照](docs/zh/use/webui.md#菜单与旧入口对照)。截图若仍展示旧结构，应更新或移除，并用可独立完成操作的文字步骤替代。
+- 入口改名、移动或合并时，在对应文档和 `changelogs/haulbot/` 中写明「旧入口 → 新入口」，并同步维护 [WebUI 入口对照](docs/zh/use/webui.md#菜单与旧入口对照)。截图若仍展示旧结构，应更新或移除，并用可独立完成操作的文字步骤替代。
 - 将布局重设计与新增功能尽量拆成独立 PR。新增功能优先沿用现有页面结构；确需调整已有入口时，在 PR 中说明原因和受影响的流程，避免连续、无关的页面重排。
 - 提交前运行 `cd docs && pnpm run docs:build`，并按更新后的步骤核对相关 WebUI 页面。在 PR 中写明核对的页面和验证结果。
 
@@ -116,7 +116,7 @@ uv run python scripts/prepare_release.py X.Y.Z --dashboard-build
 uv run python scripts/prepare_release.py X.Y.Z --commit --push
 ```
 
-脚本会同步 `pyproject.toml` 与 `astrbot/__init__.py` 的版本号、生成 `changelogs/vX.Y.Z.md`，并执行必要的 Python 检查。
+脚本会同步 `pyproject.toml` 与 `astrbot/__init__.py` 的版本号、生成 `changelogs/haulbot/vX.Y.Z.md`，并执行必要的 Python 检查。
 
 随后从 `release/X.Y.Z` 向 `master` 提交 PR，标题使用语义化前缀，例如 `chore: bump version to X.Y.Z`。合并后打 tag，**先确认 `master` 顶端就是该 PR 的合并提交**——如果期间有其他 PR 合入，请对那个合并提交打 tag，而不是对最新的 `master`：
 
@@ -176,7 +176,7 @@ We use the `fix/` prefix for bug fixes and the `feat/` prefix for new features. 
 
 - When changing navigation, page structure, or UI labels, update the affected instructions, links, and screenshots in `docs/zh` and `docs/en` in the same PR. Check existing English instructions; translating an entire missing English page is not required.
 - Verify the default sidebar, actual button labels, and complete workflows. Pay particular attention to profiles, providers, platforms, extensions, and system settings. Passing link checks does not establish that navigation instructions are correct.
-- For renamed, moved, or merged entry points, include an **old entry → new entry** mapping in the relevant docs and `changelogs/`, and maintain the [WebUI navigation reference](docs/en/use/webui.md#navigation-and-previous-entry-points). Replace or remove screenshots showing outdated layouts, with text instructions sufficient to complete the task on their own.
+- For renamed, moved, or merged entry points, include an **old entry → new entry** mapping in the relevant docs and `changelogs/haulbot/`, and maintain the [WebUI navigation reference](docs/en/use/webui.md#navigation-and-previous-entry-points). Replace or remove screenshots showing outdated layouts, with text instructions sufficient to complete the task on their own.
 - Keep layout redesigns and feature additions in separate PRs where practical. Prefer the existing page structure for new features. Explain necessary navigation changes and affected workflows in the PR to avoid repeated, unrelated rearrangements.
 - Before submitting, run `cd docs && pnpm run docs:build` and check the affected WebUI pages against the updated steps. Include the checked pages and validation results in the PR.
 
@@ -248,7 +248,7 @@ uv run python scripts/prepare_release.py X.Y.Z --dashboard-build
 uv run python scripts/prepare_release.py X.Y.Z --commit --push
 ```
 
-The script updates the version in `pyproject.toml` and `astrbot/__init__.py`, creates `changelogs/vX.Y.Z.md`, and runs the required Python checks.
+The script updates the version in `pyproject.toml` and `astrbot/__init__.py`, creates `changelogs/haulbot/vX.Y.Z.md`, and runs the required Python checks.
 
 Open a PR from `release/X.Y.Z` to `master`. The PR title must use the conventional commit format, for example `chore: bump version to X.Y.Z`. After the release PR is merged, **first confirm that `master`'s tip is that PR's merge commit** — if other PRs landed in between, tag the merge commit rather than the latest `master`:
 
