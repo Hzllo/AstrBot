@@ -41,7 +41,7 @@ Enabling **Allow network during execution** permits network access during Shell/
 - **Workspace**: Filesystem tools are limited to the current user session's workspace (identified by UMO) and the following directories:
   - Workspace directory, under `data/workspaces/<normalized_umo>/`: **read/write**. ChatUI projects can also use a shared project workspace or a custom workspace.
   - AstrBot temporary directory, `data/temp/`: **read/write**.
-  - Tool temporary directory, `<system temporary directory>/.astrbot/`: **read/write**.
+  - The tool temporary directory is **read/write**. Default HaulBot Desktop installations use `data/tool_temp/` and clear it when switching accounts. Other deployments use `<system temporary directory>/.astrbot/`.
   - Installed Agent skills, `data/skills/`: **read-only for members; read/write for administrators**.
   - Plugin-provided skills, `data/plugins/<plugin_name>/skills/`: **read-only**.
   - Built-in plugin skills, `<AstrBot source or installation directory>/astrbot/builtin_stars/<plugin_name>/skills/`: **read-only**.
@@ -56,7 +56,7 @@ New installations use the same default permissions on Windows, Linux, and macOS:
 | Member | No | No | Workspace |
 | Administrator | Yes | Yes | Entire environment |
 
-These defaults do not require Local process isolation. Existing saved permissions are preserved, except for the [Windows upgrade migration](#local-windows).
+These defaults do not require Local process isolation. A [local data reset](./haulbot.md#local-data) in HaulBot Desktop restores these defaults. When you keep your configuration, saved permissions stay the same except for the [Windows upgrade migration](#local-windows).
 
 The permission matrix applies these dependencies:
 

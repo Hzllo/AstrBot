@@ -3915,6 +3915,70 @@ async def _tms_login(app: FastAPIAppAdapter, **body):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "record", [{}, {"id": 1}, {"id": ""}, {"id": "a" * 32, "owner": ""}]
+)
+async def test_tms_desktop_rejects_invalid_owner_without_reset(
+    app, fake_tms, desktop_root, record
+):
+    data = desktop_root / "data"
+    data.mkdir(parents=True)
+    marker = data / "account-owner.json"
+    marker.write_text(json.dumps(record))
+    (data / "my-chats").touch()
+    response, result = await _tms_login(app)
+    assert response.status_code == 503
+    assert result["status"] == "error" and not result.get("data")
+    assert "本机" in result["message"]
+    assert await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None) is None
+    assert (data / "my-chats").exists() and json.loads(marker.read_text()) == record
+    assert not (data / "account-switch.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_tms_desktop_login_keeps_one_owner_until_confirmed_reset(
+    app, fake_tms, desktop_root
+):
+    data = desktop_root / "data"
+    data.mkdir(parents=True)
+    marker = data / "account-owner.json"
+    marker.write_text(json.dumps({"id": uuid.uuid4().hex}))
+    client = app.test_client()
+
+    async def sign_out(login):
+        response = await client.post(
+            "/api/v1/auth/logout",
+            headers={"Authorization": f"Bearer {login['data']['token']}"},
+        )
+        assert response.status_code == 200
+
+    _, first = await _tms_login(app)
+    await sign_out(first)
+    saved = marker.read_text()
+    (data / "my-chats").touch()
+    fake_tms.user_response = lambda: _tms_ok_user(
+        {**_FAKE_TMS_USER, "userId": "second-user"}
+    )
+    response, other = await _tms_login(app, username="second")
+    assert response.status_code == 409
+    assert other["status"] == "error"
+    switch = data / "account-switch.json"
+    assert json.loads(switch.read_text()) == {"id": other["data"]["account_switch_id"]}
+    assert "token" not in other["data"]
+    assert await sp.global_get(TMS_ACCOUNT_SNAPSHOT_KEY, None) is None
+    assert await sp.global_get(TMS_PROVIDER_PREF_KEY, None) is None
+    assert marker.read_text() == saved and (data / "my-chats").exists()
+
+    # Cancel, then sign in under a different spelling of the original account.
+    fake_tms.user_response = _tms_ok_user
+    _, same = await _tms_login(app, username="original-alias")
+    assert same["data"]["local_data_id"] == first["data"]["local_data_id"]
+    assert not switch.exists()
+    assert (data / "my-chats").exists()
+    await sign_out(same)
+
+
+@pytest.mark.asyncio
 async def test_tms_login_issues_local_owner_session_and_snapshot(
     app: FastAPIAppAdapter,
     core_lifecycle_td: AstrBotCoreLifecycle,

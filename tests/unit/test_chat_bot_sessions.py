@@ -1,6 +1,7 @@
 """ChatUI bot sessions: main session, existing sessions and reply relay."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -232,6 +233,97 @@ async def test_bot_sessions_run_as_the_bot_and_keep_main_history_local(
         assert event.get_extra("selected_model") == expected
         assert event.get_extra("selected_provider") == (expected and "own-provider")
     assert await service.platform_history_mgr.get("", existing) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("compact", [None, "truncate", "summary"])
+async def test_bot_chat_stream_and_history_identify_the_same_exchange(
+    database, compact
+):
+    from astrbot.core.agent.conversation_events import ConversationEventWriter
+
+    service = make_service(database)
+    store = database.conversation_store
+    user = {"role": "user", "content": "帮我确认一下"}
+    bot = {"role": "assistant", "content": "已确认。"}
+    system = {"role": "system", "content": "persona"}
+    conv = await store.create(
+        umo=GROUP, platform_id="研发群", content=[system] + [user, bot] * 30
+    )
+    cid = conv.conversation_id
+    service.conv_mgr = SimpleNamespace(
+        get_curr_conversation_id=AsyncMock(return_value=cid)
+    )
+    session = encode_bot_session_id(GROUP)
+    stream = await service.build_chat_stream(
+        "owner", {"session_id": session, "message": "帮我确认一下"}, chatui_origin=True
+    )
+    _, _, request = await webchat_queue_mgr.get_or_create_queue(session).get()
+    webchat_queue_mgr.remove_queue(session)
+    run_id = request["message_id"]
+    before = await store.read(cid)
+    writer = ConversationEventWriter(store, before)
+    await writer.start_turn({"kind": "agent"}, event_id=request["turn_id"])
+    question = await writer.append_message(user)
+    if compact:
+        # The native runner compacts old turns after persisting the new input.
+        recent = writer.get_messages()[5:]
+        if compact == "summary":
+            recent[:0] = [
+                {"role": "user", "content": "Earlier conversation summary"},
+                {"role": "assistant", "content": "Acknowledged."},
+            ]
+        writer.stage_history([system, *recent], reason="compaction", origin="system")
+        await writer.flush()
+    reply = await writer.append_message(bot)
+    await writer.finish_turn("completed")
+    if compact:
+        await webchat_queue_mgr.put_back_queue(
+            run_id, {"type": "run_started", "data": {"run_id": run_id}}
+        )
+    # Third-party runners can complete without sending a typing notification.
+    for frame in ({"type": "plain", "data": "已确认。"}, {"type": "end"}):
+        await webchat_queue_mgr.put_back_queue(run_id, frame)
+    frames = [json.loads(line.removeprefix("data: ")) async for line in stream]
+    rows = (await service.get_session("owner", session, page=2))["history"]
+    rows += (await service.get_session("owner", session))["history"]
+    assert (await store.read(cid)).entries[0]["id"] == before.entries[0]["id"]
+    retained = before.entries[5:] if compact else before.entries[1:]
+    if compact == "summary":
+        rows = rows[2:]
+    assert [row["id"] for row in rows[:-2]] == [entry["id"] for entry in retained]
+    assert [(row["id"], row["turn_id"]) for row in rows[-2:]] == [
+        (question.event_id, request["turn_id"]),
+        (reply.event_id, request["turn_id"]),
+    ]
+    assert frames[0]["type"] == "session_id"
+    assert frames[0]["turn_id"] == request["turn_id"]
+    assert frames[-1]["type"] == "end"
+
+
+@pytest.mark.asyncio
+async def test_captured_bot_follow_up_links_to_the_receiving_turn(database):
+    service = make_service(database)
+    run = ChatRunState(
+        run_id="follow-up",
+        username="owner",
+        session_id=encode_bot_session_id(GROUP),
+        turn_id="follow-up-turn",
+        platform_history_id="",
+        back_queue=asyncio.Queue(),
+    )
+    stream = service._subscribe_chat_run(run, include_snapshot=False)
+    run.back_queue.put_nowait(
+        {
+            "type": "follow_up_captured",
+            "data": {"target_run_id": "original", "_target_turn_id": "original-turn"},
+        }
+    )
+    run.back_queue.put_nowait({"type": "end"})
+    await service._consume_chat_run(run)
+    frames = [json.loads(line.removeprefix("data: ")) async for line in stream]
+    assert frames[-2]["data"] == {"target_run_id": "original"}
+    assert frames[-2]["turn_id"] == "original-turn"
 
 
 @pytest.mark.asyncio
@@ -517,11 +609,11 @@ async def test_bot_relay_waits_for_the_owner_before_sending(database, action):
 
 @pytest.mark.asyncio
 async def test_employee_reviews_are_private_and_never_enter_model_messages(database):
-    from astrbot.core.conversation_mgr import ConversationManager
     from astrbot.builtin_stars.haulbot_feishu_employee.adapter import (
         FeishuEmployeeAdapter,
     )
     from astrbot.core.attention import fingerprint
+    from astrbot.core.conversation_mgr import ConversationManager
 
     service = make_service(database)
     manager = ConversationManager(database)

@@ -2,30 +2,29 @@
 
 import asyncio
 import datetime
-import sys
 import time
 from dataclasses import dataclass, field
 
 from astrbot import logger
+from astrbot.utils.managed_credentials import (
+    TMS_ACCOUNT,
+    TMS_SERVICE,
+    delete_credential,
+    native_vault,
+)
 
 
 def credential(key: str, operation: str, secret: str = "") -> str | None:
-    # Select only native backends. Third-party keyring plugins may store plaintext.
+    service = TMS_SERVICE + key
+    if operation == "delete":
+        delete_credential(service, TMS_ACCOUNT)
+        return None
     try:
-        if sys.platform == "darwin":
-            from keyring.backends.macOS import Keyring
-        elif sys.platform == "win32":
-            from keyring.backends.Windows import WinVaultKeyring as Keyring
-        else:
-            from keyring.backends.SecretService import Keyring
-        vault = Keyring()
-        service = f"HaulBot/{key}"
+        vault = native_vault()
         if operation == "save":
-            vault.set_password(service, "session", secret)
+            vault.set_password(service, TMS_ACCOUNT, secret)
         elif operation == "load":
-            return vault.get_password(service, "session")
-        elif operation == "delete":
-            vault.delete_password(service, "session")
+            return vault.get_password(service, TMS_ACCOUNT)
     except Exception as exc:
         logger.warning(
             "TMS credential %s unavailable (%s)", operation, type(exc).__name__

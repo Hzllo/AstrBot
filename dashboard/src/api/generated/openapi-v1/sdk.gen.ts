@@ -7,6 +7,7 @@ export const client = createClient(createConfig());
 
 /**
  * Login to the dashboard API
+ * Managed desktop TMS login returns local_data_id for the current installation's data. A different verified account receives HTTP 409 with account_switch_id instead of a session. Only the desktop application can confirm and clear local data before a new login.
  */
 export const login = <ThrowOnError extends boolean = false>(options: OptionsLegacyParser<LoginData, ThrowOnError>) => {
     return (options?.client ?? client).post<LoginResponse, LoginError, ThrowOnError>({
@@ -718,6 +719,7 @@ export const getProviderEmbeddingDimension = <ThrowOnError extends boolean = fal
 
 /**
  * Send a webchat message
+ * For bot conversations, the initial session_id event includes turn_id to match the stream to saved messages. If a running turn accepts a follow-up, follow_up_captured supplies that turn's turn_id instead.
  */
 export const sendChatMessage = <ThrowOnError extends boolean = false>(options: OptionsLegacyParser<SendChatMessageData, ThrowOnError>) => {
     return (options?.client ?? client).post<SendChatMessageResponse, SendChatMessageError, ThrowOnError>({
@@ -763,6 +765,7 @@ export const openLiveChatWebSocket = <ThrowOnError extends boolean = false>(opti
 
 /**
  * Open the unified live/chat WebSocket
+ * For bot conversations, the initial session_id event includes turn_id to match the stream to saved messages. If a running turn accepts a follow-up, follow_up_captured supplies that turn's turn_id instead.
  */
 export const openUnifiedChatWebSocket = <ThrowOnError extends boolean = false>(options: OptionsLegacyParser<OpenUnifiedChatWebSocketData, ThrowOnError>) => {
     return (options?.client ?? client).get<void, unknown, ThrowOnError>({
@@ -814,7 +817,7 @@ export const batchDeleteChatSessions = <ThrowOnError extends boolean = false>(op
 
 /**
  * Get a webchat session and its messages
- * Includes session metadata independently of the paginated session list.
+ * Includes session metadata independently of the paginated session list. Treat each history id as opaque. Bot conversation rows use stable event IDs. Their optional turn_id links a streamed exchange to its saved rows. Multiple distinct messages can belong to one turn.
  */
 export const getChatSession = <ThrowOnError extends boolean = false>(options: OptionsLegacyParser<GetChatSessionData, ThrowOnError>) => {
     return (options?.client ?? client).get<GetChatSessionResponse, GetChatSessionError, ThrowOnError>({

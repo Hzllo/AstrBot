@@ -303,8 +303,14 @@ async def test_handle_chat_interrupt_without_message_id_targets_all_requests():
 
 
 @pytest.mark.asyncio
-async def test_handle_chat_message_scopes_events_to_request_by_default():
+@pytest.mark.parametrize("journal", [False, True])
+async def test_handle_chat_message_scopes_events_to_request_by_default(journal):
     service = _service()
+    if journal:
+        service.chat_service.resolve_bot_session_umo = AsyncMock(
+            return_value="team:GroupMessage:group"
+        )
+        service.config["platform"] = [{"id": "team", "type": "feishu_employee"}]
     session = service.create_session("alice")
     session_id = "multiplexed-chat-session"
     message_id = "request-1"
@@ -348,7 +354,11 @@ async def test_handle_chat_message_scopes_events_to_request_by_default():
         )
         await asyncio.wait_for(task, timeout=1)
 
-        assert sent[0]["type"] == "user_message_saved"
+        if journal:
+            assert sent[0]["type"] == "session_id"
+            assert sent[0]["turn_id"] == request["turn_id"]
+        else:
+            assert sent[0]["type"] == "user_message_saved"
         assert sent[0]["message_id"] == message_id
         assert sent[-1]["type"] == "end"
         assert sent[-1]["message_id"] == message_id

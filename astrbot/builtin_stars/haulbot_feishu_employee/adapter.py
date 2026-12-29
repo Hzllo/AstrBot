@@ -715,8 +715,8 @@ class FeishuEmployeeAdapter(Platform):
         if text.strip():
             parts.append({"kind": "text", "text": text})
             if (
-                isinstance(owner_event, AgentWakeupEvent)
-                and owner_event.source == "inbox"
+                owner_event
+                and not owner_event.get_extra("cron_execution")
                 and any(user != "all" for user in mentions)
             ):
                 parts[-1]["verify_mentions"] = True

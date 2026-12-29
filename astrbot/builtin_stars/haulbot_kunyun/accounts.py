@@ -3,40 +3,35 @@
 import asyncio
 import json
 import re
-import sys
 from collections.abc import Awaitable, Callable
 from uuid import uuid4
 
 from astrbot.api import AstrBotConfig
+from astrbot.utils.managed_credentials import (
+    KUNYUN_PLUGIN as PLUGIN,
+)
+from astrbot.utils.managed_credentials import (
+    KUNYUN_SERVICE,
+    delete_credential,
+    native_vault,
+)
 
 from .catalog import QueryError, invalid
 from .client import Client, Session, http_client
-
-PLUGIN = "haulbot_kunyun"
 
 
 def _vault(service: str, operation: str, secret: str = "") -> str | None:
     """Use native stores only. A plaintext keyring fallback is not acceptable."""
     try:
-        if sys.platform == "darwin":
-            from keyring.backends.macOS import Keyring
-        elif sys.platform == "win32":
-            from keyring.backends.Windows import WinVaultKeyring as Keyring
-        else:
-            from keyring.backends.SecretService import Keyring
-
-        backend = Keyring()
-        if operation == "save":
+        if operation == "delete":
+            delete_credential(service, PLUGIN)
+        elif operation == "save":
+            backend = native_vault()
             backend.set_password(service, PLUGIN, secret)
             if backend.get_password(service, PLUGIN) != secret:
                 raise ValueError
         elif operation == "load":
-            return backend.get_password(service, PLUGIN)
-        elif operation == "delete":
-            if backend.get_password(service, PLUGIN) is not None:
-                backend.delete_password(service, PLUGIN)
-                if backend.get_password(service, PLUGIN) is not None:
-                    raise ValueError
+            return native_vault().get_password(service, PLUGIN)
         else:
             raise ValueError
     except Exception:
@@ -103,7 +98,7 @@ class ConnectorConfig(AstrBotConfig):
                 raise invalid("鲲运配置不可用。")
             # A locked vault must never reactivate a revoked account on restart.
             super().save_config({"kunyun_account": "", "kunyun_password": ""})
-            _vault("HaulBot/Kunyun/" + ref, "delete")
+            _vault(KUNYUN_SERVICE + ref, "delete")
         if credentials is None:
             super().save_config({"kunyun_ref": ""})
             return
@@ -113,7 +108,7 @@ class ConnectorConfig(AstrBotConfig):
         secret = json.dumps(
             {"account": username, "password": password}, ensure_ascii=False
         )
-        _vault("HaulBot/Kunyun/" + ref, "save", secret)
+        _vault(KUNYUN_SERVICE + ref, "save", secret)
         super().save_config({"kunyun_account": _mask(username)})
 
 
@@ -146,7 +141,7 @@ class Accounts:
 
     async def credentials(self) -> tuple[str, str]:
         self.check()
-        secret = await asyncio.to_thread(_vault, "HaulBot/Kunyun/" + self.ref, "load")
+        secret = await asyncio.to_thread(_vault, KUNYUN_SERVICE + self.ref, "load")
         self.check()
         try:
             account = json.loads(secret) if secret else {}

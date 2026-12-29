@@ -31,6 +31,8 @@ from astrbot.core.db.po import CronRun
 from astrbot.core.message.components import Plain
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.operation_approval import unconfirmed_delivery
+from astrbot.core.pipeline.context import PipelineContext
+from astrbot.core.pipeline.waking_check.stage import WakingCheckStage
 from astrbot.core.platform.astr_message_event import (
     CHATUI_ORIGIN_EXTRA,
     AstrMessageEvent,
@@ -166,7 +168,9 @@ async def chat(database, monkeypatch):
         await context.attention.bind(event)
         provider.text_chat = AsyncMock(side_effect=respond or responses)
         turn = await run_session.run_turn(
-            MainAgentInput(event, AgentPermissions(), streaming=streaming)
+            MainAgentInput(
+                event, AgentPermissions.from_event(event), streaming=streaming
+            )
         )
         result = await asyncio.wait_for(turn.result(), 5)
         if result.status == TurnStatus.FAILED:
@@ -196,6 +200,135 @@ async def chat(database, monkeypatch):
         scope=ActionScope("owner", umo, "room", login),
     )
     await session.close()
+
+
+@pytest_asyncio.fixture
+async def waking(chat, database):
+    stage = WakingCheckStage()
+    await stage.initialize(
+        PipelineContext(
+            chat.context.get_config(),
+            SimpleNamespace(context=chat.context),
+            "test",
+            database,
+        )
+    )
+    return stage
+
+
+@pytest.mark.parametrize("role", ["admin", "member"])
+@pytest.mark.parametrize("second_task", [False, True])
+async def test_chat_and_card_use_the_same_login_for_tool_permissions(
+    chat, waking, monkeypatch, role, second_task
+):
+    handler = AsyncMock(return_value="Reviewed.")
+    manager = chat.context.get_llm_tool_manager.return_value
+    manager.func_list.append(
+        FunctionTool(
+            name="read_report",
+            description="Check report.",
+            parameters={"type": "object", "properties": {}},
+            handler=handler,
+            handler_module_path=__name__,
+        )
+    )
+    monkeypatch.setattr(
+        "astrbot.core.provider.func_tool_manager.legacy_setting",
+        AsyncMock(return_value={"_default": {"read_report": "admin"}}),
+    )
+    chat.scope.login.chat_role = role
+    source = chat.source("Review the report")
+    await waking.process(source)
+    assert source.role == role
+    question = {"title": "Check", "status": "needs_you", "content": "Which month?"}
+    await chat.send("", report_call(**question), reply("Which month?"), event=source)
+    (item,) = await chat.context.attention.store.inbox("owner")
+    answer = await chat.answer(
+        item, "June. Also check the budget." if second_task else "June"
+    )
+    if second_task:
+        await chat.send(
+            "",
+            report_call(
+                item_id="", title="Budget", status="needs_you", content="What year?"
+            ),
+            reply("June reviewed. What year for the budget?"),
+            reply(
+                '{"status":"done","title":"Check","content":"Reviewed.","requires_delivery":false}'
+            ),
+            event=answer,
+        )
+        tasks = await chat.context.attention.store.inbox("owner")
+        (budget,) = [task for task in tasks if task.title == "Budget"]
+        assert budget.task_context is None
+        answer = await chat.answer(budget, "2026")
+    await waking.process(answer)
+    assert answer.role == source.role
+    await chat.send(
+        "",
+        LLMResponse(
+            role="assistant",
+            tools_call_name=["read_report"],
+            tools_call_args=[{}],
+            tools_call_ids=["review"],
+        ),
+        reply("Finished."),
+        reply('{"status":"done","title":"Check","content":"Finished."}'),
+        event=answer,
+    )
+    if role == "admin":
+        handler.assert_awaited_once_with(answer)
+    else:
+        handler.assert_not_awaited()
+        assert "Permission denied" in str(chat.provider.text_chat.await_args_list[1])
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_file_only_chat_can_finish_the_report_after_a_card_answer(
+    chat, waking, tmp_path, explicit
+):
+    from astrbot.core.message.components import File
+
+    chat.context.get_config()["provider_settings"]["computer_use_runtime"] = "local"
+    doc = tmp_path / "amounts.csv"
+    doc.write_text("13\n26\n39\n52\n", encoding="utf-8")
+    source = chat.source("")
+    source.message_obj.message = [File(name=doc.name, file=str(doc))]
+    await waking.process(source)
+    question = {"title": "Report", "status": "needs_you", "content": "Sum or average?"}
+    if explicit:
+        await chat.send(
+            "", report_call(**question), reply(question["content"]), event=source
+        )
+    else:
+        await chat.send(
+            "", reply(question["content"]), reply(json.dumps(question)), event=source
+        )
+    (item,) = await chat.context.attention.store.inbox("owner")
+    assert item.task_context is None
+    answer = await chat.answer(item, "Sum the amounts.")
+    await waking.process(answer)
+    assert answer.role == source.role
+    code = f"with open({str(doc)!r}) as f: print('Total', sum(map(int, f)))"
+    await chat.send(
+        "",
+        LLMResponse(
+            role="assistant",
+            tools_call_name=["astrbot_execute_python"],
+            tools_call_args=[{"code": code}],
+            tools_call_ids=["sum"],
+        ),
+        report_call(title="Report", content="Total 130", status="done"),
+        reply("Total 130"),
+        event=answer,
+    )
+    assert any(
+        m["role"] == "tool" and "Total 130" in str(m["content"])
+        for call in chat.provider.text_chat.await_args_list
+        for m in call.kwargs.get("contexts", [])
+    )
+    (saved,) = await chat.context.attention.store.inbox("owner")
+    assert (saved.id, saved.status) == (item.id, "done")
 
 
 @pytest.mark.parametrize("delivery", [False, True])

@@ -16,6 +16,8 @@ HaulBot 保留 AstrBot 的聊天、模型接入、插件、知识库、MCP 和�
 
 ## 桌面安装与升级
 
+**从未隔离账号的桌面版升级后，首次启动会直接清空本机旧数据和授权，包括应用内备份。** 请先把要保留的文件和备份导出到 `~/.haulbot` 以外。详见[升级与换号说明](docs/zh/use/haulbot.md#local-data)。
+
 从 [HaulBot Releases](https://github.com/Hzllo/HaulBot-desktop/releases) 获取完整安装包。Apple Silicon Mac 打开 DMG 后将 `HaulBot.app` 拖入 Applications，Windows x64 运行安装程序。安装包包含桌面壳、Core、WebUI、CPython 和基础 Python 依赖。模型服务账号及额外插件/MCP 所需的外部程序由用户按需配置。
 
 在右上角选择「选项 → 更新 HaulBot」检查正式版本。桌面端可下载匹配的安装包并校验 SHA-256。请先备份 `~/.haulbot`，完全退出应用，再手动安装。试用包的 Windows 安装程序未签名，macOS 应用采用临时签名且未经公证。请保留系统安全保护。

@@ -53,6 +53,18 @@ def pytest_sessionfinish():
 
 
 @pytest.fixture
+def desktop_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Isolate the installed Desktop's home and all managed data."""
+    root = tmp_path / ".haulbot"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("ASTRBOT_DESKTOP_CLIENT", "1")
+    monkeypatch.setenv("ASTRBOT_DESKTOP_MANAGED", "1")
+    monkeypatch.setenv("ASTRBOT_ROOT", str(root))
+    return root
+
+
+@pytest.fixture
 def temp_dir(tmp_path: Path) -> Path:
     """创建临时目录用于测试。"""
     return tmp_path

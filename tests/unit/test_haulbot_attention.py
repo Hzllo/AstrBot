@@ -348,7 +348,7 @@ async def test_thread_uses_parent_policy_and_preserves_thread_on_answer(
     )
     attention = Attention(database, {})
     await attention.set_mode(SCOPE, "ask", 0)
-    login = SimpleNamespace(owner="owner", current=lambda: True)
+    login = SimpleNamespace(owner="owner", current=lambda: True, chat_role="admin")
     extras = {
         "feishu_turn": login,
         "view_history_platform_id": "webchat_thread",
@@ -409,6 +409,7 @@ async def test_thread_uses_parent_policy_and_preserves_thread_on_answer(
         item.id, InboxDecisionRequest(action="answer", version=1, answer="下午")
     )
     resume.assert_awaited_once()
+    assert resume.await_args.kwargs["role"] == login.chat_role
     resumed = resume.await_args.kwargs["action_scope"]
     assert (
         resumed.umo == scope.umo
@@ -677,7 +678,7 @@ async def test_approval_reply_cancels_host_send_and_only_wakes_source_once(
     await database.create_platform_session(
         creator="user", platform_id="webchat", session_id="room", is_group=0
     )
-    login = SimpleNamespace(owner="owner", current=lambda: True)
+    login = SimpleNamespace(owner="owner", current=lambda: True, chat_role="member")
     attention = Attention(database, {})
     await attention.set_mode(SCOPE, "ask", 0)
     ctx = SimpleNamespace(attention=attention)
@@ -723,6 +724,7 @@ async def test_approval_reply_cancels_host_send_and_only_wakes_source_once(
         await attention.decide("owner", item.id, 1, True)
     wake.assert_awaited_once()
     args = wake.await_args.kwargs
+    assert args["role"] == login.chat_role
     assert args["umo"] == SCOPE.umo
     assert args["action_scope"].limit == "ask"
     assert "改到下周" in args["user_prompt"]

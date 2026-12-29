@@ -135,7 +135,7 @@ class WakingCheckStage(Stage):
                 and api_key_allow_admin_role is None
             )
             if isinstance(turn, _FeishuTurn) and turn.current():
-                event.role = "admin"
+                event.role = turn.chat_role
             elif (
                 (external or api_key_allow_admin_role is True)
                 and not event.get_extra(CHATUI_ORIGIN_EXTRA)

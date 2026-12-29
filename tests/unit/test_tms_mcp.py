@@ -752,6 +752,43 @@ async def session_claims(auth):
 
 
 @pytest.mark.asyncio
+async def test_desktop_reset_retries_credentials_locked_during_logout(
+    auth, desktop_root, monkeypatch
+):
+    from astrbot.core.db.sqlite import SQLiteDatabase
+    from astrbot.core.utils.shared_preferences import SharedPreferences
+    from astrbot.dashboard.services import tms_session
+    from astrbot.utils import local_account, managed_credentials
+
+    local_account.reset_local_data()
+    data = desktop_root / "data"
+    db = SQLiteDatabase(str(data / "data_v4.db"))
+    await db.initialize()
+    prefs = SharedPreferences(db)
+    monkeypatch.setattr(auth_service, "sp", prefs)
+    vault = MagicMock()
+    vault.get_password.return_value = "fixture-session"
+    vault.delete_password.side_effect = PermissionError
+    monkeypatch.setattr(managed_credentials, "native_vault", lambda: vault)
+    monkeypatch.setattr(tms_session, "native_vault", lambda: vault)
+    monkeypatch.setattr(auth_service, "credential", tms_session.credential)
+    try:
+        claims = await session_claims(auth)
+        key = auth.service._session.key
+        await auth.service.logout(claims)
+        assert await prefs.global_get(auth_service.TMS_ACCOUNT_SNAPSHOT_KEY) is None
+        assert not await auth.service.validate_session(claims)
+    finally:
+        await prefs.close()
+        await db.engine.dispose()
+
+    vault.delete_password.reset_mock(side_effect=True)
+    vault.get_password.side_effect = ["fixture-session", None]
+    managed_credentials.clear_managed_credentials(data)
+    vault.delete_password.assert_called_once_with("HaulBot/" + key, "session")
+
+
+@pytest.mark.asyncio
 async def test_sliding_session_and_independent_business_grants(auth, runtime):
     auth.token["sessionExpiresAt"] = int(time.time() + 300) * 1000
     claims = await session_claims(auth)

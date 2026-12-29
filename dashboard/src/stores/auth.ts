@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia';
 import { clampChatSidebarWidth, useCustomizerStore } from '@/stores/customizer';
-import { chatPreferences } from '@/utils/chatPreferences';
+import { CHAT_PREFERENCES_KEY, chatPreferences } from '@/utils/chatPreferences';
 import { router } from '@/router';
 import { getPluginInstallReturnUrl } from '@/utils/pluginInstallLink.mjs';
 import {
@@ -16,20 +16,31 @@ import {
 import { authSession, getAuthSession, httpClient, setAuthToken } from '@/api/http';
 import { useProviderModelSelection } from '@/composables/useProviderModelSelection';
 
+const LOCAL_DATA_ID = 'haulbot.localDataId';
+
+function clearSiteData() {
+  localStorage.clear();
+  sessionStorage.clear();
+}
+
 export const useAuthStore = defineStore("auth", {
   state: () => ({
     // @ts-ignore
     username: '',
-    returnUrl: null,
+    returnUrl: null as string | null,
     account: null as AuthAccount | null,
     authOperationVersion: 0,
     // Set by a TMS login; the login form turns it into a toast.
     providerNotice: null as { notice: string; reason: string | null } | null,
   }),
   actions: {
-    async finishAuthenticatedSession(data: any, operationVersion: number, continueSetup = false): Promise<void> {
+    async finishAuthenticatedSession(
+      data: any,
+      operationVersion: number,
+      mode: 'login' | 'setup' | 'reload',
+    ): Promise<void> {
       if (operationVersion !== this.authOperationVersion) return;
-      // `username` is the local data owner; the TMS identity lives in `account`.
+      // The dashboard username is shared across TMS sign-ins.
       this.username = data.username;
       this.account = data.tms_user ? { source: 'tms', tms_user: data.tms_user } : null;
       this.providerNotice = data.provider_notice
@@ -74,18 +85,25 @@ export const useAuthStore = defineStore("auth", {
         router.replace({ path: '/auth/setup', query: { redirect: installReturnUrl } });
         return;
       }
-      if (continueSetup && data?.onboarding_required === true) {
+      if (mode === 'setup' && data?.onboarding_required === true) {
         router.replace(
           installReturnUrl
             ? { path: '/chat/onboarding', query: { redirect: installReturnUrl } }
             : '/chat/onboarding',
         );
+        return;
+      }
+      const target = installReturnUrl ||
+        (await this.checkOnboardingCompleted() ? '/dashboard/default' : '/welcome');
+      if (operationVersion !== this.authOperationVersion || !authSession.value) return;
+      if (mode === 'reload') {
+        // Mount the destination only in the new document, after old plugins are gone.
+        window.history.replaceState(null, '', `#${target}`);
+        window.location.reload();
       } else if (installReturnUrl) {
         router.replace(installReturnUrl);
       } else {
-        const onboardingCompleted = await this.checkOnboardingCompleted();
-        if (operationVersion !== this.authOperationVersion || !authSession.value) return;
-        router.push(onboardingCompleted ? '/dashboard/default' : '/welcome');
+        router.push(target);
       }
     },
     async login(
@@ -94,17 +112,24 @@ export const useAuthStore = defineStore("auth", {
       code?: string,
       trustDeviceToken = false,
       source: 'tms' | 'local' = 'tms',
-    ): Promise<'totp_required' | 'upgrade_recovery_required' | void> {
+      confirmSwitch?: (requestId: string) => Promise<boolean>,
+    ): Promise<'totp_required' | 'upgrade_recovery_required' | 'switch_failed' | void> {
       const operationVersion = ++this.authOperationVersion;
       try {
-        const res = await authApi.login({
-          username,
-          password,
-          code,
-          trust_device_flag: trustDeviceToken,
-          source,
-        });
+        const payload = { username, password, code, trust_device_flag: trustDeviceToken, source };
+        let reload = false;
+        let res = await authApi.login(payload);
         if (operationVersion !== this.authOperationVersion) return;
+        if ('accountSwitchId' in res) {
+          if (!confirmSwitch) return 'switch_failed';
+          if (!await confirmSwitch(res.accountSwitchId)) return;
+          if (operationVersion !== this.authOperationVersion) return;
+          clearSiteData();
+          reload = true;
+          res = await authApi.login(payload);
+          if (operationVersion !== this.authOperationVersion) return;
+          if ('accountSwitchId' in res) return 'switch_failed';
+        }
 
         if (res.data.status === 'error') {
           return Promise.reject(res.data.message);
@@ -149,7 +174,16 @@ export const useAuthStore = defineStore("auth", {
           }
         }
 
-        await this.finishAuthenticatedSession(res.data.data, operationVersion);
+        // A browser may still hold drafts after a reset in the desktop app.
+        const dataId = res.data.data?.local_data_id;
+        if (source === 'tms' && typeof dataId === 'string' && dataId && localStorage.getItem(LOCAL_DATA_ID) !== dataId) {
+          if (!reload) {
+            reload = !!(localStorage.getItem(LOCAL_DATA_ID) || localStorage.getItem(CHAT_PREFERENCES_KEY));
+            clearSiteData();
+          }
+          localStorage.setItem(LOCAL_DATA_ID, dataId);
+        }
+        await this.finishAuthenticatedSession(res.data.data, operationVersion, reload ? 'reload' : 'login');
       } catch (error: any) {
         if (operationVersion !== this.authOperationVersion) return;
         if (error?.response?.status === 401 && error.response?.data?.data?.totp_required) {
@@ -176,7 +210,7 @@ export const useAuthStore = defineStore("auth", {
           return Promise.reject(res.data.message);
         }
 
-        await this.finishAuthenticatedSession(res.data.data, operationVersion, true);
+        await this.finishAuthenticatedSession(res.data.data, operationVersion, 'setup');
       } catch (error) {
         if (operationVersion !== this.authOperationVersion) return;
         return Promise.reject(error);

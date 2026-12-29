@@ -46,7 +46,7 @@ const { t } = useI18n();
 const authStore = useAuthStore();
 const account = computed(() => authStore.account);
 const user = computed(() => (authStore.account?.source === 'tms' ? authStore.account.tms_user : null));
-const accountName = computed(() => account.value?.source === 'tms' ? account.value.tms_user.username : account.value?.username || '');
+const accountName = computed(() => (account.value?.source === 'tms' ? account.value.tms_user.username : account.value?.username) ?? '');
 const permissions = computed(() => user.value?.permissions || []);
 const showPermissions = ref(false);
 const hour = ref(new Date().getHours());

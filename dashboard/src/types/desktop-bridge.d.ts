@@ -41,6 +41,10 @@ declare global {
         ok: boolean;
         reason: string | null;
       }>;
+      switchAccount?: (requestId: string) => Promise<{
+        ok: boolean;
+        reason: 'cancelled' | 'failed' | null;
+      }>;
       stopBackend: () => Promise<{
         ok: boolean;
         reason: string | null;

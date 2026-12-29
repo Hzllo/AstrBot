@@ -1724,6 +1724,7 @@
           "Chat"
         ],
         "summary": "Send a webchat message",
+        "description": "For bot conversations, the initial session_id event includes turn_id to match the stream to saved messages. If a running turn accepts a follow-up, follow_up_captured supplies that turn's turn_id instead.\n\n**Required scope:** `chat`\n\n**Conditional sensitive scope:** `chat:admin`",
         "operationId": "sendChatMessage",
         "x-astrbot-scope": "chat",
         "x-astrbot-sensitive-scopes": [
@@ -1743,8 +1744,7 @@
           "200": {
             "$ref": "#/components/responses/Ok"
           }
-        },
-        "description": "**Required scope:** `chat`\n\n**Conditional sensitive scope:** `chat:admin`"
+        }
       }
     },
     "/api/v1/chat/ws": {
@@ -1910,7 +1910,7 @@
           "Chat"
         ],
         "summary": "Get a webchat session and its messages",
-        "description": "Includes session metadata independently of the paginated session list.\n\n**Required scope:** `chat`",
+        "description": "Includes session metadata independently of the paginated session list. Treat each history id as opaque. Bot conversation rows use stable event IDs. Their optional turn_id links a streamed exchange to its saved rows. Multiple distinct messages can belong to one turn.\n\n**Required scope:** `chat`",
         "operationId": "getChatSession",
         "x-astrbot-scope": "chat",
         "parameters": [

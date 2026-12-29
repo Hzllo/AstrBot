@@ -1645,6 +1645,62 @@ def employee_answer(
     return plugin, event
 
 
+@pytest.fixture(params=["chat", "card"])
+def group_request(request, adapter, reply_context):
+    if request.param == "card":
+        plugin, event = employee_answer(adapter, reply_context)
+    else:
+        plugin = Main(reply_context)
+        plugin.connection = adapter.connection
+        event = employee_chat(adapter, reply_context, "在这个群 @林，问他需要帮助吗")
+    reader = reply_context.get_llm_tool_manager().get_func("feishu_read_messages")
+    reader.handler = plugin.feishu_read_messages
+    return plugin, event
+
+
+@pytest.mark.asyncio
+async def test_group_mention_uses_known_id_and_confirms_one_delivery(
+    adapter, reply_context, group_request
+):
+    from astrbot.core.astr_agent_runtime.tools.message_tools import (
+        SendMessageToUserTool,
+    )
+
+    plugin, event = group_request
+    await model_input(event, reply_context, plugin)
+    adapter.connection.tool = AsyncMock(
+        return_value={"items": [{"sender": "林二", "sender_id": "ou_member"}]}
+    )
+    if event.get_extra("working_items"):
+        reply_context.llm_generate.return_value = model_result(send=True, identifiers=0)
+    adapter.worker.request.return_value["mention_ids"] = ["ou_member"]
+    result = await SendMessageToUserTool().call(
+        SimpleNamespace(
+            context=SimpleNamespace(
+                event=event, context=reply_context, _output_turn=None, send_to_user=True
+            )
+        ),
+        messages=[
+            {"type": "mention_user", "mention_user_id": "ou_member"},
+            {"type": "plain", "text": "有什么需要帮助的吗？"},
+        ],
+    )
+    assert json.loads(result)["message_id"] == "sent"
+    if event.get_extra("working_items"):
+        adapter.connection.tool.assert_awaited_once()
+        data = json.loads(reply_context.llm_generate.await_args.kwargs["prompt"])
+        assert data["mention_names"] == {"ou_member": "林二"}
+    else:
+        adapter.connection.tool.assert_not_awaited()
+        reply_context.llm_generate.assert_not_awaited()
+    adapter.worker.request.assert_awaited_once()
+    method, params = adapter.worker.request.await_args.args
+    assert method == "send" and params["chat_id"] == "oc_chat"
+    assert params["thread_id"] == event.session.session_id.split("/")[-1]
+    assert params["verify_mentions"] is True
+    assert params["text"] == '<at user_id="ou_member"></at> 有什么需要帮助的吗？'
+
+
 @pytest.mark.asyncio
 async def test_owner_answer_reads_chat_then_mentions_the_verified_member(
     adapter, reply_context
@@ -1677,6 +1733,7 @@ async def test_owner_answer_reads_chat_then_mentions_the_verified_member(
     chain = MessageChain().at("", "ou_member").message("需要帮助吗？")
     adapter.worker.request.return_value["mention_ids"] = ["ou_member"]
     await adapter.send_from_chat(reply_context, event, chain)
+    adapter.connection.tool.assert_awaited_once()
     data = json.loads(reply_context.llm_generate.await_args.kwargs["prompt"])
     assert data["owner"] == event.inbox_item.task_context["instruction"]
     assert data["clarification"] == "林二"
@@ -1689,13 +1746,43 @@ async def test_owner_answer_reads_chat_then_mentions_the_verified_member(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mention_ids", [[], ["ou_other"], ["ou_member", "ou_other"]])
-async def test_owner_answer_requires_exact_mention_readback_without_resending(
-    adapter, reply_context, mention_ids
+@pytest.mark.parametrize("failure", ["disabled", "not_allowed", "denied"])
+async def test_member_verification_preserves_history_access_controls(
+    adapter, reply_context, failure
 ):
     from astrbot.core.attention import ActionDenied
 
     plugin, event = employee_answer(adapter, reply_context)
+    await model_input(event, reply_context, plugin)
+    manager = reply_context.get_llm_tool_manager()
+    manager.get_func("feishu_read_messages").handler = plugin.feishu_read_messages
+    manager.get_func("feishu_read_messages").active = failure != "disabled"
+    if failure == "not_allowed":
+        manager._check_tool_permission.return_value = "denied"
+    adapter.connection.tool = AsyncMock(
+        side_effect=WorkerError("private", code="RESOURCE_DENIED")
+    )
+    with pytest.raises(ActionDenied):
+        await adapter.send_from_chat(
+            reply_context, event, MessageChain().at("", "ou_member").message("需要帮助吗？")
+        )
+    if failure == "denied":
+        adapter.connection.tool.assert_awaited_once()
+        assert TOOL_ERRORS["RESOURCE_DENIED"] in event.get_extra("employee_receipt")
+    else:
+        adapter.connection.tool.assert_not_awaited()
+    reply_context.llm_generate.assert_not_awaited()
+    adapter.worker.request.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mention_ids", [[], ["ou_other"], ["ou_member", "ou_other"]])
+async def test_owner_requires_exact_mention_readback_without_resending(
+    adapter, reply_context, group_request, mention_ids
+):
+    from astrbot.core.attention import ActionDenied
+
+    plugin, event = group_request
     await model_input(event, reply_context, plugin)
     adapter.connection.tool = AsyncMock(
         return_value={"items": [{"sender": "林二", "sender_id": "ou_member"}]}
@@ -1722,6 +1809,8 @@ async def test_owner_answer_requires_exact_mention_readback_without_resending(
 async def test_owner_card_private_reply_is_limited_to_the_same_contact(
     adapter, reply_context
 ):
+    from astrbot.core.attention import ActionDenied
+
     plugin, event = employee_answer(
         adapter, reply_context, umo="employee:FriendMessage:tenant/self/oc_private/"
     )
@@ -1744,8 +1833,23 @@ async def test_owner_card_private_reply_is_limited_to_the_same_contact(
         completion_text='{"send":true,"identifiers":0}'
     )
     await plugin.feishu_send_message(event, "周一开会")
+    decision = json.loads(reply_context.llm_generate.await_args.kwargs["prompt"])
+    assert decision["clarification"] == "周一" and decision["mention_names"] == {}
     method, params = adapter.worker.request.await_args.args
     assert method == "send" and params["peer_id"] == "ou_peer"
+
+    plugin, event = employee_answer(adapter, reply_context, umo=event.unified_msg_origin)
+    await model_input(event, reply_context, plugin)
+    reply_context.llm_generate.reset_mock()
+    adapter.worker.request.reset_mock()
+    with pytest.raises(ActionDenied):
+        await adapter.send_from_chat(
+            reply_context, event, MessageChain().at("", "ou_member").message("周一开会")
+        )
+    reply_context.llm_generate.assert_not_awaited()
+    assert all(
+        call.args[0] == "session.target" for call in adapter.worker.request.await_args_list
+    )
 
 
 @pytest.mark.asyncio
@@ -1756,12 +1860,16 @@ async def test_owner_answer_requires_one_trusted_member_id(
     from astrbot.core.attention import ActionDenied
 
     plugin, event = employee_answer(adapter, reply_context)
+    reader = reply_context.get_llm_tool_manager().get_func("feishu_read_messages")
+    reader.handler = plugin.feishu_read_messages
     await model_input(event, reply_context, plugin)
     if other:
         rows = [{"sender": "林二", "sender_id": uid} for uid in ("ou_member", other)]
         adapter.connection.tool = AsyncMock(return_value={"items": rows})
         await plugin.feishu_read_messages(event)
-    with pytest.raises(ActionDenied, match="群成员"):
+    else:
+        adapter.connection.tool = AsyncMock(return_value={"items": []})
+    with pytest.raises(ActionDenied, match="请.*群成员"):
         await adapter.send_from_chat(
             reply_context,
             event,
@@ -1781,7 +1889,6 @@ async def test_owner_answer_requires_one_trusted_member_id(
         {"kind": "approval"},
         {"status": "done"},
         {"delivery": {"draft": "external"}},
-        {"task_context": None},
     ],
 )
 async def test_invalid_card_cannot_acquire_employee_authority(
@@ -1805,18 +1912,24 @@ async def test_invalid_card_cannot_acquire_employee_authority(
 
 
 @pytest.mark.asyncio
-async def test_owner_answer_cannot_authorize_a_new_send(adapter, reply_context):
+@pytest.mark.parametrize("instruction", ["整理群记录", None])
+async def test_owner_answer_cannot_authorize_a_new_send(
+    adapter, reply_context, instruction
+):
     plugin, event = employee_answer(adapter, reply_context)
-    event.inbox_item.task_context = {
-        "instruction": "整理群记录",
-        "requires_delivery": False,
-    }
+    event.inbox_item.task_context = (
+        {"instruction": instruction, "requires_delivery": False} if instruction else None
+    )
     event.inbox_item.answer = event.message_obj.message_str = "发到群里"
     await model_input(event, reply_context, plugin)
+    adapter.connection.tool = AsyncMock(return_value={"items": []})
+    await plugin.feishu_read_messages(event)
+    adapter.connection.tool.assert_awaited_once()
     reply_context.llm_generate.return_value = SimpleNamespace(
         completion_text='{"send":true,"identifiers":0}'
     )
-    assert (await plugin.feishu_send_message(event, "群记录")).startswith("error:")
+    result = await plugin.feishu_send_message(event, "群记录")
+    assert result.startswith("error:") and "原事项未授权" in result
     adapter.worker.request.assert_not_awaited()
     reply_context.llm_generate.assert_not_awaited()
 
@@ -1884,7 +1997,7 @@ async def test_owner_model_knows_only_the_open_employee_session(adapter, reply_c
         assert ("Beta" if name == "Alpha" else "Alpha") not in text
         assert "Camille" not in text and chat_id not in text
         assert "tenant/self" not in text and "本人" in text
-        assert "mention_user_id" not in text
+        assert "send_message_to_user" in text and "mention_user_id" in text
     adapter.worker.request.assert_not_awaited()
 
     main = employee_chat(
@@ -1902,6 +2015,7 @@ async def test_owner_model_knows_only_the_open_employee_session(adapter, reply_c
     )
     text = await model_input(private, reply_context, plugin)
     assert "私聊" in text and "Camille" in text and "ou_peer" not in text
+    assert "mention_user_id" not in text
     assert "Alpha" not in text and "Beta" not in text
     assert adapter.worker.request.await_args.args[0] == "session.target"
     reply_context.llm_generate.assert_not_awaited()
@@ -2036,11 +2150,10 @@ async def test_invalid_bindings_do_not_read_or_expand_to_the_account(adapter, re
 async def test_employee_denial_preserves_known_recipient(adapter, reply_context):
     from astrbot.core.provider.entities import LLMResponse
 
-    plugin = Main(reply_context)
-    plugin.connection = adapter.connection
     reply_context.llm_generate.return_value = model_result(send=False, identifiers=0)
     for target, reason in (("oc_wrong", "当前会话"), ("", "授权")):
-        event = employee_chat(adapter, reply_context, "当前群是什么？")
+        plugin, event = employee_answer(adapter, reply_context)
+        await model_input(event, reply_context, plugin)
         result = await plugin.feishu_send_message(event, "demo", chat_id=target)
         assert result.startswith("error:")
         reply = LLMResponse(role="assistant", completion_text="sent")
@@ -2049,7 +2162,8 @@ async def test_employee_denial_preserves_known_recipient(adapter, reply_context)
         assert "发给谁" not in reply.completion_text
     reply_context.llm_generate.assert_awaited_once()
     reply_context.llm_generate.side_effect = TimeoutError()
-    event = employee_chat(adapter, reply_context)
+    plugin, event = employee_answer(adapter, reply_context)
+    await model_input(event, reply_context, plugin)
     error = await plugin.feishu_send_message(event, "demo")
     assert "Group" in error and "授权校验未能完成" in error
     adapter.worker.request.assert_not_awaited()
@@ -2065,6 +2179,48 @@ def employee_inbox(adapter, reply_context):
         _bot_configs=lambda: [adapter.config],
     )
     return AttentionService(chat, "owner", reply_context.attention.login)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ["webchat", "employee"])
+@pytest.mark.parametrize("instruction", ["查一下今天的消息", None])
+async def test_local_card_answer_keeps_the_original_employee_tool_scope(
+    adapter, reply_context, employee_inbox, platform, instruction
+):
+    from astrbot.dashboard.schemas import InboxDecisionRequest
+
+    employee_inbox.chat.resolve_bot_session_umo = AsyncMock(return_value=None)
+    await reply_context.get_db().create_platform_session("owner", platform, "room")
+    reply_context.get_event_queue = lambda: adapter._event_queue
+    scope = await employee_inbox.session_scope("room")
+    task = await reply_context.attention.report(
+        scope, title="查记录", content="重新查吗？", status="needs_you",
+        task_context=(
+            {"instruction": instruction, "requires_delivery": False} if instruction else None
+        ),
+    )
+    await employee_inbox.decide(
+        task.id, InboxDecisionRequest(action="answer", version=task.version, answer="再查一次")
+    )
+    event = adapter._event_queue.get_nowait()
+    plugin = Main(reply_context)
+    plugin.connection = adapter.connection
+    args = ["im", "+messages-search", "--query", "会议"]
+    adapter.worker.request.return_value = {"data": {"exit_code": 0}}
+    try:
+        assert event.get_extra("feishu_turn") is None
+        assert json.loads(await plugin.feishu_cli(event, args)) == {"data": {"exit_code": 0}}
+        adapter.worker.request.assert_awaited_once_with(
+            "feishu.cli", {"argv": args}, timeout=180
+        )
+        assert adapter.connection.cli_identity.await_count == 2
+        assert adapter.connection.cli_identity.await_args.args[0] is scope.login
+        scope.login._service._identity_generation += 1
+        assert await plugin.feishu_cli(event, args) == SESSION_REQUIRED
+        adapter.worker.request.assert_awaited_once()
+    finally:
+        event.resolve_processing_receipt()
+        await asyncio.gather(*reply_context.attention.running)
 
 
 @pytest.mark.asyncio
@@ -2642,10 +2798,14 @@ async def test_employee_chat_only_sends_requested_waybills_once_with_real_mentio
         text.replace("WB004", "WB003"),
         "WB001",
     ):
-        event = employee_chat(adapter, reply_context, prompt)
+        plugin, event = employee_answer(adapter, reply_context)
+        event.inbox_item.task_context["instruction"] = prompt
+        await model_input(event, reply_context, plugin)
         assert (
             await plugin.feishu_send_message(event, wrong, mention_all=True)
         ).startswith("error:")
+    assert reply_context.llm_generate.await_count == 4
+    reply_context.llm_generate.reset_mock()
     wrong = employee_chat(adapter, reply_context, prompt)
     assert (
         await plugin.feishu_send_message(wrong, text, chat_id="oc_other")
@@ -2665,6 +2825,7 @@ async def test_employee_chat_only_sends_requested_waybills_once_with_real_mentio
         *(plugin.feishu_send_message(event, text, mention_all=True) for _ in range(2))
     )
     assert sum(response.startswith("error:") for response in responses) == 1
+    reply_context.llm_generate.assert_not_awaited()
     adapter.worker.request.assert_awaited_once()
     method, params = adapter.worker.request.await_args.args
     assert (

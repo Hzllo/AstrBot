@@ -7,6 +7,16 @@ import pytest
 from astrbot.core.utils.astrbot_path import get_astrbot_system_tmp_path
 
 
+def test_installed_tool_output_stays_with_the_account(desktop_root):
+    assert Path(get_astrbot_system_tmp_path()).is_relative_to(desktop_root / "data")
+
+
+def test_server_does_not_require_a_desktop_home(monkeypatch):
+    monkeypatch.delenv("ASTRBOT_DESKTOP_CLIENT", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: pytest.fail("server has no home"))
+    assert get_astrbot_system_tmp_path()
+
+
 @pytest.mark.parametrize("existing_dir", [False, True])
 def test_system_tmp_path_lives_in_the_system_temp_dir(
     monkeypatch, tmp_path, existing_dir

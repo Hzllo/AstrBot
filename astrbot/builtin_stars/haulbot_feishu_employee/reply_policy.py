@@ -98,10 +98,8 @@ def chat_owner(event: AstrMessageEvent) -> _FeishuTurn:
             or item.kind != "task"
             or item.status != "working"
             or item.delivery is not None
-            or not item.task_context
-            or not item.task_context.get("instruction")
         ):
-            raise ActionDenied("无法确认原事项、本人指令或当前会话。")
+            raise ActionDenied("无法确认原事项、本人身份或当前会话。")
         scope.check()
         return scope.login
     if (
@@ -368,7 +366,7 @@ async def guarded_history(
     *,
     summary: str,
     key: str,
-) -> AsyncIterator[None]:
+) -> AsyncIterator[FunctionTool]:
     """Apply the session's read-tool permissions outside the normal tool loop."""
     name = "feishu_read_messages"
     manager = context.get_llm_tool_manager()
@@ -407,7 +405,7 @@ async def guarded_history(
         safe=plugin_level(tool),
     ):
         await check_access()
-        yield
+        yield tool
 
 
 async def _match_rules(
@@ -496,6 +494,33 @@ async def choose_reply(
     return action, "\n".join(r["condition"] for r in matched)
 
 
+async def _card_mention_names(
+    context: "Context", event: AgentWakeupEvent, mentions: list[str]
+) -> dict[str, str]:
+    """Verify the proposed IDs in the original chat, including IDs from a prior turn."""
+    people = [user for user in mentions if user != "all"]
+    if not people:
+        return {}
+    members = event.get_extra("employee_members")
+    if members is None and not event.is_private_chat():
+        async with guarded_history(
+            context,
+            event,
+            event.get_extra("action_scope"),
+            summary="从当前群记录核实要提及的成员。",
+            key=fingerprint(event.message_obj.message_id, "members"),
+        ) as reader:
+            result = await reader.handler(event, limit=50)
+            members = event.get_extra("employee_members")
+            if members is None:
+                raise ActionDenied(result.removeprefix("error: "))
+    members = members or {}
+    counts = Counter(members.values())
+    if any(not members.get(uid) or counts[members[uid]] != 1 for uid in people):
+        raise ActionDenied("请先从本轮当前群记录中确认唯一的群成员。")
+    return {uid: members[uid] for uid in people}
+
+
 async def send_denial(
     context, event, recipient: str, text: str, mentions: list[str], media: list[str]
 ) -> str | None:
@@ -514,16 +539,10 @@ async def send_denial(
         ):
             return "原事项未授权对外发送。"
         owner = item.task_context["instruction"]
-        members = event.get_extra("employee_members", {})
-        counts = Counter(members.values())
-        names = {}
-        for user in mentions:
-            if user == "all":
-                continue
-            name = members.get(user)
-            if not name or counts[name] != 1:
-                return "请先从本轮当前群记录中确认唯一的群成员。"
-            names[user] = name
+        try:
+            names = await _card_mention_names(context, event, mentions)
+        except ActionDenied as exc:
+            return str(exc)
         details = {
             "clarification": event.message_obj.message_str,
             "mention_names": names,
@@ -539,6 +558,9 @@ async def send_denial(
     if text.strip() == owner:
         return "正文与本机指令相同，请单独说明要发送的内容。"
     review = event.get_extra("employee_review")
+    # Direct owner input already passed the session's tool approval.
+    if not isinstance(event, AgentWakeupEvent) and not review and not execution:
+        return None
     result = await classify(
         context,
         event.unified_msg_origin,

@@ -128,7 +128,9 @@ After starting AstrBot, you can access the admin panel by visiting `http://local
 
 ## Login
 
-For first-time login, AstrBot generates a random initial password and prints it in startup logs. Please read the startup log line containing the WebUI credential and use that password to log in (username is usually `astrbot`). Change the password immediately after logging in.
+HaulBot Desktop uses TMS sign-in. Signing out and returning with the same account keeps your local data. Switching accounts requires **Delete and switch** in the desktop app. Cancelling lets you sign back in with the original account. Read [what the first upgrade and account switches erase](./haulbot.md#local-data).
+
+Local emergency sign-in is disabled by default. The two-factor settings below apply to local accounts enabled by an administrator.
 
 ## Two-Factor Authentication
 
@@ -222,7 +224,7 @@ Select `Config` in the sidebar, then choose the profile to edit from the selecto
 
 - In `AI`, built-in AI settings have `Model`, `Persona`, `Capabilities`, and `Advanced` tabs. Use `… → Change execution mode` beside the AI heading to connect a third-party agent.
 - In `AI → Capabilities`, settings appear in this order: Web Search, Agent Computer Use, Subagents, Knowledge Base, and Proactive Agent.
-- New installations select **Local environment** under **Default profile → AI → Capabilities → Agent Computer Use → Runtime**. Members can access workspace files only, with code execution and networking disabled. Administrators can run code, access the network and use the entire host filesystem. Give this role only to trusted accounts. Upgrades preserve the saved runtime.
+- New installations and [local data resets](./haulbot.md#local-data) select **Local environment** under **Default profile → AI → Capabilities → Agent Computer Use → Runtime**. Members can access workspace files only, with code execution and networking disabled. Administrators can run code, access the network and use the entire host filesystem. Give this role only to trusted accounts. Upgrades that keep local data preserve the saved runtime.
 - `Access Control` contains administrator IDs and the session whitelist, including whitelist logs and administrator exemptions.
 - `Platforms & Messages` contains message-trigger, session-isolation, and delivery settings.
 - `Plugin` selects the plugins enabled for this profile. To edit an individual plugin's parameters, open `Extensions` and click that plugin's gear icon (`Extension Config`).

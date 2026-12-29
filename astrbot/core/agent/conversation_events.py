@@ -14,6 +14,7 @@ from astrbot.core.db.conversation import (
     ContextUnavailableError,
     ConversationAppendResult,
     ConversationSnapshot,
+    context_entry,
     persistent_entries,
     persistent_messages,
     reconcile_history,
@@ -254,7 +255,11 @@ class ConversationEventWriter:
                         effective = persistent_messages([event.payload["message"]])
                         if effective:
                             additions.append(
-                                {"id": event.event_id, "message": effective[0]}
+                                context_entry(
+                                    event.event_id,
+                                    effective[0],
+                                    event.payload.get("turn_id"),
+                                )
                             )
 
         remaining = [
@@ -281,7 +286,9 @@ class ConversationEventWriter:
                     effective = persistent_messages([payload["message"]])
                     if effective:
                         staged.append(
-                            {"id": draft["event_id"], "message": effective[0]}
+                            context_entry(
+                                draft["event_id"], effective[0], payload.get("turn_id")
+                            )
                         )
 
         # No await or projection work follows: all committed state moves together.

@@ -103,6 +103,11 @@ paths:
     post:
       tags: [Auth]
       summary: Login to the dashboard API
+      description: >-
+        Managed desktop TMS login returns local_data_id for the current installation's
+        data. A different verified account receives HTTP 409 with account_switch_id
+        instead of a session. Only the desktop application can confirm and clear
+        local data before a new login.
       operationId: login
       security: []
       requestBody:
@@ -113,13 +118,31 @@ paths:
               $ref: "#/components/schemas/LoginRequest"
       responses:
         "200":
-          $ref: "#/components/responses/Ok"
+          description: Signed-in session or dashboard account validation error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [status, data]
+                    properties:
+                      status: { type: string, const: ok }
+                      message: { type: [string, "null"] }
+                      data:
+                        $ref: "#/components/schemas/LoginResult"
+                  - $ref: "#/components/schemas/ErrorEnvelope"
         "400":
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
         "403":
           $ref: "#/components/responses/Error"
+        "409":
+          description: Local data belongs to another TMS account
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccountSwitchRequired"
         "502":
           $ref: "#/components/responses/Error"
         "503":
@@ -1175,6 +1198,10 @@ paths:
     post:
       tags: [Chat]
       summary: Send a webchat message
+      description: >-
+        For bot conversations, the initial session_id event includes turn_id
+        to match the stream to saved messages. If a running turn accepts a
+        follow-up, follow_up_captured supplies that turn's turn_id instead.
       operationId: sendChatMessage
       x-astrbot-scope: chat
       x-astrbot-sensitive-scopes: ["chat:admin"]
@@ -1274,6 +1301,10 @@ paths:
     get:
       tags: [Chat]
       summary: Open the unified live/chat WebSocket
+      description: >-
+        For bot conversations, the initial session_id event includes turn_id
+        to match the stream to saved messages. If a running turn accepts a
+        follow-up, follow_up_captured supplies that turn's turn_id instead.
       operationId: openUnifiedChatWebSocket
       x-websocket: true
       x-astrbot-scope: chat
@@ -1369,7 +1400,11 @@ paths:
     get:
       tags: [Chat]
       summary: Get a webchat session and its messages
-      description: Includes session metadata independently of the paginated session list.
+      description: >-
+        Includes session metadata independently of the paginated session list.
+        Treat each history id as opaque. Bot conversation rows use stable event
+        IDs. Their optional turn_id links a streamed exchange to its saved rows.
+        Multiple distinct messages can belong to one turn.
       operationId: getChatSession
       x-astrbot-scope: chat
       parameters:
@@ -7253,6 +7288,54 @@ components:
           default: tms
           description: TMS account login by default; local requires dashboard.local_login_enable.
       additionalProperties: false
+
+    TmsUser:
+      type: object
+      required: [account, userId, userType, username, permissions, login_at, expires_at]
+      properties:
+        account: { type: string }
+        userId: { type: string }
+        userType: { type: [integer, "null"] }
+        username: { type: [string, "null"] }
+        permissions:
+          type: array
+          items: { type: string }
+        login_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+
+    LoginResult:
+      type: object
+      required: [token, username, change_pwd_hint, md5_pwd_hint, password_upgrade_required]
+      properties:
+        token: { type: string }
+        username: { type: string }
+        change_pwd_hint: { type: boolean }
+        md5_pwd_hint: { type: boolean }
+        password_upgrade_required: { type: boolean }
+        tms_user:
+          $ref: "#/components/schemas/TmsUser"
+        provider_notice: { type: [string, "null"] }
+        provider_reason: { type: [string, "null"] }
+        local_data_id:
+          type: string
+          pattern: "^[0-9a-f]{32}$"
+          description: Identifies managed Desktop data until it is cleared.
+
+    AccountSwitchRequired:
+      type: object
+      required: [status, message, data]
+      properties:
+        status: { type: string, const: error }
+        message: { type: string }
+        data:
+          type: object
+          required: [account_switch_id]
+          properties:
+            account_switch_id:
+              type: string
+              pattern: "^[0-9a-f]{32}$"
+              description: Pass this request ID to the desktop confirmation dialog.
+          additionalProperties: false
 
     SetupAuthRequest:
       type: object

@@ -606,7 +606,7 @@ class LiveChatService:
                 if not event.startswith("data: "):
                     continue
                 outgoing = json.loads(event.removeprefix("data: "))
-                if outgoing.get("type") == "session_id":
+                if outgoing.get("type") == "session_id" and not outgoing.get("turn_id"):
                     continue
                 await self.send_chat_payload(
                     session,

@@ -858,7 +858,7 @@ async def test_inbox_answer_appears_only_in_its_private_chat(
             astrbot_config=config,
         ),
     )
-    login = SimpleNamespace(owner="owner", current=lambda: True)
+    login = SimpleNamespace(owner="owner", current=lambda: True, chat_role="member")
     service = AttentionService(chat, "user", login)
     await database.create_platform_session(
         creator="user", platform_id=platform, session_id="room"

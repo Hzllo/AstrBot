@@ -130,6 +130,14 @@ def persistent_messages(messages: list[dict], *, detach: bool = True) -> list[di
     return result
 
 
+def context_entry(message_id: str, message: dict, turn_id: str | None) -> dict:
+    """Keep delivery identities outside the message sent to the model."""
+    entry = {"id": message_id, "message": message}
+    if turn_id:
+        entry["turn_id"] = turn_id
+    return entry
+
+
 def persistent_entries(entries: list[dict]) -> list[dict]:
     """Project raw baseline entries without changing their message identities.
 
@@ -140,7 +148,7 @@ def persistent_entries(entries: list[dict]) -> list[dict]:
         Detached entries with temporary messages and parts filtered out.
     """
     return [
-        {"id": entry["id"], "message": message}
+        context_entry(entry["id"], message, entry.get("turn_id"))
         for entry in entries
         for message in persistent_messages([entry["message"]])
     ]
@@ -227,26 +235,35 @@ def reconcile_history(
                 }
             )
             if message is not None:
-                entries.append({"id": identity, "message": deepcopy(message)})
+                entries.append(context_entry(identity, deepcopy(message), turn_id))
     else:
         identity = new_event_id()
-        retained_ids = defaultdict(deque)
+        # Compaction keeps recent turns. Match from the end when text repeats.
+        if reason == "compaction":
+            entries.reverse()
+            raw_history.reverse()
+        retained = defaultdict(deque)
         for entry in entries:
-            retained_ids[json.dumps(entry["message"], sort_keys=True)].append(
-                entry["id"]
-            )
+            retained[json.dumps(entry["message"], sort_keys=True)].append(entry)
         entries = []
         raw_entries = []
         for original, message, _ in raw_history:
             matches = (
-                retained_ids[json.dumps(message, sort_keys=True)]
+                retained[json.dumps(message, sort_keys=True)]
                 if message is not None
                 else None
             )
-            message_id = matches.popleft() if matches else new_event_id()
-            raw_entries.append({"id": message_id, "message": deepcopy(original)})
+            entry = (
+                matches.popleft()
+                if matches
+                else context_entry(new_event_id(), original, turn_id)
+            )
+            raw_entries.append({**entry, "message": deepcopy(original)})
             if message is not None:
-                entries.append({"id": message_id, "message": deepcopy(message)})
+                entries.append({**entry, "message": deepcopy(message)})
+        if reason == "compaction":
+            entries.reverse()
+            raw_entries.reverse()
         # A rebase already contains the raw temporary messages; do not also
         # write them as separate message events.
         drafts = [
@@ -554,7 +571,11 @@ class ConversationStore:
             # Older journals contain a separate raw copy marked as excluded.
             # Keep ignoring it so upgrading cannot replay both stored copies.
             if event.payload.get("include_in_context", True) and effective:
-                snapshot.entries.append({"id": event.event_id, "message": effective[0]})
+                snapshot.entries.append(
+                    context_entry(
+                        event.event_id, effective[0], event.payload.get("turn_id")
+                    )
+                )
             snapshot.replay_count += 1
         return snapshot
 

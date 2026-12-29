@@ -9,8 +9,7 @@ Root path:
 
 Data subdirectories:
 - Most runtime data lives under ``<root>/data``.
-- A few tool-runtime files intentionally live under the system temporary
-  directory as ``.astrbot``.
+- Tool files use the system temporary directory outside the managed Desktop.
 """
 
 import os
@@ -18,6 +17,7 @@ import tempfile
 from pathlib import Path
 
 from astrbot.core.utils.runtime_env import is_packaged_desktop_runtime
+from astrbot.utils.local_account import managed_root
 
 
 def get_astrbot_path() -> str:
@@ -89,9 +89,9 @@ def get_astrbot_workspaces_path() -> str:
 
 
 def get_astrbot_system_tmp_path() -> str:
-    """Return the shared system temporary directory used by local tools.
+    """Keep installed Desktop tool output inside its managed data directory.
 
-    The directory is the ``.astrbot`` entry of the system temporary
+    Elsewhere the directory is the ``.astrbot`` entry of the system temporary
     directory. When the system temporary directory is unusable, Python falls
     back to the current working directory, which is where ``astrbot init``
     leaves the ``.astrbot`` marker file. In that case a sibling directory is
@@ -100,6 +100,8 @@ def get_astrbot_system_tmp_path() -> str:
     Returns:
         Absolute path of the shared system temporary directory.
     """
+    if root := managed_root():
+        return str(root / "data" / "tool_temp")
     system_tmp = Path(tempfile.gettempdir())
     candidate = system_tmp / ".astrbot"
     if candidate.is_file():

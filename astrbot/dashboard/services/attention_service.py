@@ -304,6 +304,7 @@ class AttentionService:
                 umo=item.umo,
                 source="inbox",
                 source_id=item.id,
+                role=self.login.chat_role,
                 action_scope=scope,
                 working_item=updated,
                 user_prompt=prompt,

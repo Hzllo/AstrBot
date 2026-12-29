@@ -4,6 +4,7 @@ import { authApi } from '@/api/v1';
 import { useAuthStore } from '@/stores/auth';
 import { useModuleI18n } from '@/i18n/composables';
 import { useToast } from '@/utils/toast';
+import { getDesktopRuntimeInfo } from '@/utils/desktopRuntime';
 import AuthStageAccount from './stages/AuthStageAccount.vue';
 import AuthStageTotp from './stages/AuthStageTotp.vue';
 import AuthStageRecovery from './stages/AuthStageRecovery.vue';
@@ -17,7 +18,7 @@ const totpCode = ref('');
 const trustTotpDevice = ref(false);
 const recoveryCode = ref('');
 const loading = ref(false);
-const apiError = ref('');
+const apiError = ref<string | { key: 'tms.switchInDesktop' | 'tms.switchFailed' }>('');
 const stage = ref<'account' | 'totp' | 'recovery'>('account');
 const source = ref<'tms' | 'local'>('tms');
 const localLoginEnabled = ref(false);
@@ -47,6 +48,7 @@ function showProviderNotice() {
 }
 
 function toggleSource() {
+  if (loading.value) return;
   source.value = source.value === 'tms' ? 'local' : 'tms';
   apiError.value = '';
 }
@@ -73,8 +75,20 @@ function goToRecoveryStage() {
   recoveryCode.value = '';
 }
 
+async function confirmAccountSwitch(requestId: string): Promise<boolean> {
+  const { bridge, isDesktopRuntime } = await getDesktopRuntimeInfo();
+  if (!isDesktopRuntime || !bridge?.switchAccount) {
+    apiError.value = { key: 'tms.switchInDesktop' };
+    return false;
+  }
+  const result = await bridge.switchAccount(requestId).catch(() => null);
+  if (result?.ok) return true;
+  if (result?.reason !== 'cancelled') apiError.value = { key: 'tms.switchFailed' };
+  return false;
+}
+
 async function submitAccountStage() {
-  if (!username.value || !password.value) {
+  if (loading.value || !username.value || !password.value) {
     return;
   }
   loading.value = true;
@@ -86,9 +100,12 @@ async function submitAccountStage() {
       undefined,
       false,
       source.value,
+      confirmAccountSwitch,
     );
     if (res === 'totp_required') {
       goToTotpStage();
+    } else if (res === 'switch_failed') {
+      apiError.value = { key: 'tms.switchFailed' };
     } else if (res === 'upgrade_recovery_required') {
       return;
     } else {
@@ -197,7 +214,7 @@ async function submitRecoveryStage() {
 
     <div v-if="apiError" class="mt-4 error-container">
       <v-alert color="error" variant="tonal" icon="mdi-alert-circle" border="start">
-        {{ apiError }}
+        {{ typeof apiError === 'string' ? apiError : t(apiError.key) }}
       </v-alert>
     </div>
   </div>

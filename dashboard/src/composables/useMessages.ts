@@ -78,6 +78,7 @@ export interface ChatRecord {
   sender_id?: string;
   sender_name?: string;
   turn_id?: string | null;
+  localError?: boolean;
   context_event_id?: string | null;
   can_fork?: boolean;
   can_edit?: boolean;
@@ -100,18 +101,37 @@ export interface HistoryPaginationState {
 
 export function mergeChatHistory(existing: ChatRecord[], records: ChatRecord[]): ChatRecord[] {
   const positions = new Map<string, number>();
+  const turns = new Map<string, number>();
   records.forEach((row, index) => {
     if (row.id != null) positions.set(String(row.id), index);
+    if (row.turn_id) turns.set(`${row.turn_id}:${row.content.type}`, index);
   });
   const merged: ChatRecord[] = [];
   let next = 0;
   for (const row of existing) {
     if (row.content.isLoading && !row.content.message.length) continue;
-    const index = row.id == null ? undefined : positions.get(String(row.id));
+    const id = String(row.id);
+    let index = positions.get(id);
+    // Only stream placeholders share an identity with a whole turn. Persisted
+    // messages (including separate tool commentary) keep their individual IDs.
+    if (index === undefined && row.turn_id && (id.startsWith("local-") || id.startsWith("active-run-"))) {
+      index = turns.get(`${row.turn_id}:${row.content.type}`);
+    }
     // Keep earlier pages and local errors in place. Each match also fills its preceding gap.
     if (index === undefined) merged.push(row);
     else {
-      while (next <= index) merged.push(records[next++]);
+      while (next < index) merged.push(records[next++]);
+      if (next === index) {
+        const saved = records[next++];
+        // The server may have finished the reply after the connection closed.
+        if (row.localError && !saved.content.message.some(part => part.type === "error")) {
+          const errors = row.content.message.filter(part => part.type === "error");
+          const content = { ...saved.content, message: [...saved.content.message, ...errors] };
+          merged.push({ ...saved, content, localError: true });
+        } else {
+          merged.push(saved);
+        }
+      }
     }
   }
   return merged.concat(records.slice(next));
@@ -413,10 +433,8 @@ export function useMessages(options: UseMessagesOptions) {
       const previousPagination = paginationBySession[sessionId];
       const existing = messagesBySession[sessionId] || [];
       const keepPages = preserveLoadedPages && previousPagination?.page > 1;
-      const hasLocalError = preserveLoadedPages && existing.some(row =>
-        String(row.id).startsWith("local-") && row.content.message.some(part => part.type === "error"),
-      );
-      messagesBySession[sessionId] = keepPages || hasLocalError
+      const keepErrors = preserveLoadedPages && existing.some(row => row.localError);
+      messagesBySession[sessionId] = keepPages || keepErrors
         ? mergeChatHistory(existing, records)
         : records;
       if (keepPages) {
@@ -1371,6 +1389,11 @@ export function useMessages(options: UseMessagesOptions) {
     const chainType = normalized?.chain_type;
     const data = normalized?.data ?? "";
 
+    if (normalized?.turn_id) {
+      botRecord.turn_id = normalized.turn_id;
+      if (userRecord) userRecord.turn_id = normalized.turn_id;
+    }
+
     if (msgType === "view" && data && typeof data === "object" && replaceViewPart(
       connection ? messagesBySession[connection.sessionId] || [botRecord] : [botRecord],
       { ...data, type: "view", workbenchLive: true },
@@ -1442,6 +1465,7 @@ export function useMessages(options: UseMessagesOptions) {
     }
     if (msgType === "message_saved") {
       markMessageStarted(botRecord);
+      delete botRecord.localError;
       botRecord.id = data?.id || botRecord.id;
       botRecord.created_at = data?.created_at || botRecord.created_at;
       botRecord.turn_id =
@@ -1851,6 +1875,7 @@ function firstNonEmptyPartIndex(parts: MessagePart[]) {
 /** Preserve error identity across stream transports and thread messages. */
 export function appendError(record: ChatRecord, error: unknown, code = "agent_error") {
   markMessageStarted(record);
+  record.localError = true;
   const data = error && typeof error === "object"
     ? error as { code?: unknown; message?: unknown }
     : undefined;

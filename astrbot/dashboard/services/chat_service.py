@@ -1286,6 +1286,9 @@ class ChatService:
                         "data": None,
                         "session_id": run.session_id,
                     }
+                    # Journal-backed chats have no user_message_saved frame.
+                    if not run.platform_history_id:
+                        session_info["turn_id"] = run.turn_id
                     yield f"data: {json.dumps(session_info, ensure_ascii=False)}\n\n"
                     if saved_user_record:
                         user_saved_info = {
@@ -1517,6 +1520,8 @@ class ChatService:
                     reply.add_part({**result_text, "type": msg_type})
                 elif msg_type == "follow_up_captured" and isinstance(result_text, dict):
                     target_turn_id = result_text.pop("_target_turn_id", None)
+                    if target_turn_id and not run.platform_history_id:
+                        result["turn_id"] = target_turn_id
                     if target_turn_id and run.user_message_created_at is not None:
                         from sqlalchemy import update
 
@@ -1863,10 +1868,11 @@ class ChatService:
             to_utc_isoformat(snapshot.conversation.updated_at) if snapshot else None
         )
 
-        def add(key, role, text, when, *, parts=None, **metadata):
+        def add(key, role, text, when, *, parts=None, turn_id=None, **metadata):
             history.append(
                 {
                     "id": key,
+                    "turn_id": turn_id,
                     "platform_id": umo.partition(":")[0],
                     "user_id": session_id,
                     "content": {
@@ -1901,7 +1907,7 @@ class ChatService:
             reviews, times = await self._employee_reviews(snapshot, feishu_turn.owner)
             if not feishu_turn.current():
                 raise ChatServiceError("Permission denied")
-        for index, entry in enumerate(entries):
+        for entry in entries:
             message = entry["message"]
             role = message.get("role")
             text = conversation_text(message.get("content"))
@@ -1910,10 +1916,11 @@ class ChatService:
             records = reviews.get(entry["id"], [])
             if not any(data.get("reply_id") == entry["id"] for _, _, data in records):
                 add(
-                    index + 1,
+                    entry["id"],
                     "user" if role == "user" else "bot",
                     text,
                     times.get(entry["id"], created_at),
+                    turn_id=entry.get("turn_id"),
                 )
             for event_id, timestamp, data in records:
                 when = to_utc_isoformat(timestamp)

@@ -52,7 +52,10 @@ function loadAuthStore(loginResponse, me = async () => ({ data: { status: 'ok', 
     {
       pinia: { defineStore: (_id, options) => () => ({ ...options.state(), ...options.actions }) },
       '@/stores/customizer': { clampChatSidebarWidth: (value) => value, useCustomizerStore: () => ({}) },
-      '@/utils/chatPreferences': { chatPreferences: () => ({ global: {} }) },
+      '@/utils/chatPreferences': {
+        CHAT_PREFERENCES_KEY: 'astrbot.chat.preferences',
+        chatPreferences: () => ({ global: {} }),
+      },
       '@/router': {
         router: {
           currentRoute: { value: { query: {} } },
@@ -86,9 +89,17 @@ function loadAuthStore(loginResponse, me = async () => ({ data: { status: 'ok', 
     getItem: (key) => storage.get(key) ?? null,
     setItem: (key, value) => storage.set(key, value),
     removeItem: (key) => storage.delete(key),
+    clear: () => storage.clear(),
   };
-  context.sessionStorage = { setItem: (key, value) => recoveryStorage.set(key, value) };
-  context.window = { dispatchEvent: () => events.push('upgrade-event') };
+  context.sessionStorage = {
+    setItem: (key, value) => recoveryStorage.set(key, value),
+    clear: () => recoveryStorage.clear(),
+  };
+  context.window = {
+    dispatchEvent: () => events.push('upgrade-event'),
+    history: { replaceState: (_state, _title, url) => events.push(`history:${url}`) },
+    location: { reload: () => events.push('reload') },
+  };
   return { store: exports.useAuthStore(), storage, requests, events, authSession, api, client, recoveryStorage };
 }
 
@@ -469,12 +480,14 @@ test('TMS login keeps the provider notice and logout calls the API before droppi
     token: 'haulbot-jwt',
     username: 'astrbot',
     tms_user: { userId: '1', username: 'u', permissions: [] },
+    local_data_id: 'first-install',
     provider_notice: 'no_config',
     provider_reason: 'NO_API_KEY',
   });
 
   await store.login('tms-user', 'fake-password');
   assert.deepEqual({ ...store.providerNotice }, { notice: 'no_config', reason: 'NO_API_KEY' });
+  assert.deepEqual(events, ['push:/welcome']);
 
   await store.logout();
   assert.deepEqual(events.slice(-2), ['logout:haulbot-jwt', 'push:/auth/login']);
@@ -482,15 +495,17 @@ test('TMS login keeps the provider notice and logout calls the API before droppi
 });
 
 test('local emergency login sends source=local', async () => {
-  const { store, requests } = loadAuthStore({ token: 'jwt', username: 'astrbot' });
+  const { store, requests, storage } = loadAuthStore({ token: 'jwt', username: 'astrbot' });
+  storage.set('astrbot.chat.preferences', 'my draft');
 
   await store.login('astrbot', 'fake-password', undefined, false, 'local');
 
   assert.equal(requests[0].source, 'local');
   assert.equal(store.account, null);
+  assert.equal(storage.get('astrbot.chat.preferences'), 'my draft');
 });
 
-async function mountLoginForm(localLoginEnabled, environmentOverridden = false) {
+async function mountLoginForm(localLoginEnabled, environmentOverridden = false, store = {}, bridge) {
   const { descriptor } = parse(
     readFileSync(new URL('../src/views/authentication/authForms/AuthLogin.vue', import.meta.url), 'utf8'),
   );
@@ -511,7 +526,10 @@ async function mountLoginForm(localLoginEnabled, environmentOverridden = false) 
           }),
         },
       },
-      '@/stores/auth': { useAuthStore: () => ({}) },
+      '@/stores/auth': { useAuthStore: () => store },
+      '@/utils/desktopRuntime': {
+        getDesktopRuntimeInfo: async () => ({ isDesktopRuntime: !!bridge, bridge }),
+      },
       '@/i18n/composables': { useModuleI18n: () => ({ tm: (key) => key }) },
       '@/utils/toast': { useToast: () => ({ warning: () => {} }) },
       './stages/AuthStageAccount.vue': {},
@@ -524,8 +542,123 @@ async function mountLoginForm(localLoginEnabled, environmentOverridden = false) 
   return { form: exports.form, template: descriptor.template.content };
 }
 
+test('TMS login clears old site data only when the local data identity changes', async () => {
+  const login = { ...authenticated('first').data.data, local_data_id: 'data-one' };
+  const { store, storage, recoveryStorage, events } = loadAuthStore(login);
+  storage.set('astrbot.chat.preferences', 'legacy drafts');
+  recoveryStorage.set('astrbot:last_chat_route', 'old');
+  await store.login('first', 'fake-password');
+  assert.equal(storage.has('astrbot.chat.preferences'), false);
+  assert.equal(recoveryStorage.size, 0);
+  assert.deepEqual(events, ['history:#/welcome', 'reload']);
+
+  storage.set('astrbot.chat.preferences', 'my draft');
+  await store.logout();
+  await store.login('same-account-alias', 'fake-password');
+  assert.equal(storage.get('astrbot.chat.preferences'), 'my draft');
+  assert.equal(events.at(-1), 'push:/welcome');
+
+  await store.logout();
+  login.local_data_id = 'fresh-data';
+  events.length = 0;
+  store.checkOnboardingCompleted = async () => true;
+  await store.login('first', 'fake-password');
+  assert.equal(storage.has('astrbot.chat.preferences'), false);
+  assert.deepEqual(events, ['history:#/dashboard/default', 'reload']);
+});
+
+function loginFacade(login, post) {
+  return runModule(readFileSync(new URL('../src/api/v1.ts', import.meta.url), 'utf8'), {
+    './generated/openapi-v1': { client: { setConfig() {} }, login },
+    './http': { httpClient: { post } },
+  }).exports.authApi.login;
+}
+
+const switchId = 'a'.repeat(32);
+const switchResponse = () => ({
+  status: 409,
+  data: { status: 'error', message: 'Confirm the switch', data: { account_switch_id: switchId } },
+});
+
+test('the login API distinguishes a TMS switch from errors and still supports the legacy login endpoint', async () => {
+  const response = switchResponse();
+  const legacy = [];
+  const login = loginFacade(async () => { throw { response }; }, async path => {
+    legacy.push(path);
+    return authenticated('old');
+  });
+  assert.equal((await login({ source: 'tms' })).accountSwitchId, switchId);
+  await assert.rejects(login({ source: 'local' }));
+  response.data.data = {};
+  await assert.rejects(login({ source: 'tms' }));
+  assert.deepEqual(legacy, []);
+  response.status = 404;
+  assert.equal((await login({ source: 'tms' })).legacyFallback, true);
+  assert.deepEqual(legacy, ['/api/auth/login']);
+});
+
+test('account switching requires the desktop confirmation and retries the same login only once', async t => {
+  for (const result of ['browser', 'cancelled', 'failed', 'ok', 'conflict']) {
+    await t.test(result, async () => {
+      const { store, storage, events, recoveryStorage, api, requests } = loadAuthStore({});
+      storage.set('astrbot.chat.preferences', 'first account drafts');
+      recoveryStorage.set('astrbot:last_chat_route', 'old');
+      api.login = loginFacade(async ({ body }) => {
+        requests.push({ ...body });
+        if (requests.length === 1 || result === 'conflict') {
+          throw { response: switchResponse() };
+        }
+        const response = authenticated('second');
+        response.data.data.local_data_id = 'second-data';
+        return response;
+      });
+      const approved = ['ok', 'conflict'].includes(result);
+      const calls = [];
+      const bridge = result === 'browser' ? undefined : {
+        switchAccount: async (...args) => {
+          calls.push(args);
+          assert.equal(storage.get('astrbot.chat.preferences'), 'first account drafts');
+          assert.equal(storage.has('token'), false);
+          return { ok: approved, reason: approved ? null : result };
+        },
+      };
+      const mounted = await mountLoginForm(false, false, store, bridge);
+      const { form } = mounted;
+      form.username.value = 'second';
+      form.password.value = 'fake-password';
+      await Promise.all([form.submitAccountStage(), form.submitAccountStage()]);
+      assert.deepEqual(calls, bridge ? [[switchId]] : []);
+      assert.equal(requests.length, approved ? 2 : 1);
+      assert.equal(form.loading.value, false);
+      assert.equal(storage.has('astrbot.chat.preferences'), !approved);
+      assert.equal(recoveryStorage.has('astrbot:last_chat_route'), !approved);
+      assert.equal(storage.has('token'), result === 'ok');
+      if (approved) assert.deepEqual(requests[1], requests[0]);
+      if (result === 'ok') {
+        assert.deepEqual(events, ['history:#/welcome', 'reload']);
+        assert.equal(store.account.tms_user.userId, 'second');
+      } else {
+        assert.deepEqual(events, []);
+        assert.equal(store.account, null);
+        if (result !== 'cancelled') {
+          const key = result === 'browser' ? 'tms.switchInDesktop' : 'tms.switchFailed';
+          assert.ok((await renderMountedLogin(mounted)).includes(key));
+          form.t = key => `en:${key}`;
+          assert.ok((await renderMountedLogin(mounted)).includes(`en:${key}`));
+          assert.equal(form.username.value, 'second');
+        } else {
+          assert.equal(form.apiError.value, '');
+        }
+      }
+    });
+  }
+});
+
 async function renderLoginForm(localLoginEnabled, environmentOverridden = false) {
-  const { form, template } = await mountLoginForm(localLoginEnabled, environmentOverridden);
+  return renderMountedLogin(await mountLoginForm(localLoginEnabled, environmentOverridden));
+}
+
+async function renderMountedLogin({ form, template }) {
   const app = createSSRApp({ template, setup: () => form });
   for (const name of ['AuthStageAccount', 'AuthStageTotp', 'AuthStageRecovery']) {
     app.component(name, { render: () => h('section', name) });

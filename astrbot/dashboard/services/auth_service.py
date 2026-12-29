@@ -62,6 +62,11 @@ from astrbot.dashboard.services.tms_session import (
     credential,
     session_expiry,
 )
+from astrbot.utils.local_account import managed_root, select_local_account
+from astrbot.utils.managed_credentials import (
+    TMS_ACCOUNT_SNAPSHOT_KEY,
+    TMS_PENDING_REMOVAL,
+)
 
 CHAT_ADMIN_SCOPE = "chat:admin"
 CONFIG_EDIT_ADMIN_SCOPE = "config:edit_admin"
@@ -100,7 +105,6 @@ TMS_BASE_URL_ENV = "HAULBOT_TMS_BASE_URL"
 DATA_BASE_URL_ENV = "HAULBOT_DATA_BASE_URL"
 HAULBOT_USE_PERMISSION = "haulbot:use"
 TMS_REQUEST_TIMEOUT_SECONDS = 15.0
-TMS_ACCOUNT_SNAPSHOT_KEY = "dashboard_tms_account"
 TMS_ACCOUNT_MAX_LENGTH = 256
 TMS_PASSWORD_MAX_LENGTH = 1024
 TMS_INVALID_INPUT_MESSAGE = "请输入正确的 TMS 账号和密码"
@@ -146,6 +150,10 @@ def tms_base_url() -> str:
 
 def data_base_url() -> str:
     return _source_run_override(DATA_BASE_URL_ENV) or DATA_API_BASE_URL
+
+
+def _tms_owner(user_id: str) -> str:
+    return fingerprint("tms", tms_base_url(), data_base_url(), user_id)
 
 
 def is_environment_overridden() -> bool:
@@ -213,9 +221,7 @@ class AuthService:
 
     def _owner_turn(self, claims: dict, session: tuple, generation: int) -> _FeishuTurn:
         if claims.get("auth_source") == "tms":
-            owner = fingerprint(
-                "tms", tms_base_url(), data_base_url(), claims["tms_user_id"]
-            )
+            owner = _tms_owner(claims["tms_user_id"])
         else:
             owner = fingerprint("local", claims["username"])
         turn = _FeishuTurn(self, session, generation, owner=owner)
@@ -647,6 +653,25 @@ class AuthService:
         async with self._identity_lock:
             if generation != self._identity_generation:
                 return self.error("登录已失效，请重新登录", status_code=401)
+            local_data = {}
+            if root := managed_root():
+                try:
+                    local_data = await asyncio.to_thread(
+                        select_local_account, root / "data", _tms_owner(user["userId"])
+                    )
+                except (OSError, ValueError):
+                    await self._revoke_session(secret)
+                    return self.error(
+                        "无法核对本机数据归属，请联系管理员检查本机数据目录。",
+                        status_code=503,
+                    )
+                if "account_switch_id" in local_data:
+                    await self._revoke_session(secret)
+                    return self.error(
+                        "本机已有其他账号数据，请在 HaulBot 桌面端确认切换。",
+                        data=local_data,
+                        status_code=409,
+                    )
             provider_notice = await self._apply_bootstrap(user["userId"], bootstrap)
             await self._apply_memory(user["userId"], bootstrap)
             username = self.config["dashboard"]["username"]
@@ -672,6 +697,7 @@ class AuthService:
                 "token": token,
                 "username": username,
                 "tms_user": tms_user,
+                **local_data,
                 **provider_notice,
                 "change_pwd_hint": False,
                 "md5_pwd_hint": False,
@@ -1011,21 +1037,30 @@ class AuthService:
             return
         if not session and revoke:
             secret = await asyncio.to_thread(credential, key, "load")
-        await asyncio.to_thread(credential, key, "delete")
+        try:
+            await asyncio.to_thread(credential, key, "delete")
+        except RuntimeError:
+            logger.warning("TMS credential removal unavailable")
+            if managed_root():
+                # Keep only the opaque reference for reset, never a restorable session.
+                pending = await sp.global_get(TMS_PENDING_REMOVAL, [])
+                await sp.global_put(TMS_PENDING_REMOVAL, [*pending, key])
         if revoke and secret:
-            try:
-                async with httpx.AsyncClient(
-                    timeout=TMS_REQUEST_TIMEOUT_SECONDS
-                ) as client:
-                    response = await client.post(
-                        f"{tms_base_url()}/admin/auth/session/logout",
-                        json={"sessionToken": secret},
-                    )
-                if response.status_code == 204:
-                    return
-            except httpx.HTTPError:
-                pass
-            logger.warning("Local logout completed, TMS revocation unconfirmed")
+            await self._revoke_session(secret)
+
+    @staticmethod
+    async def _revoke_session(secret: str) -> None:
+        try:
+            async with httpx.AsyncClient(timeout=TMS_REQUEST_TIMEOUT_SECONDS) as client:
+                response = await client.post(
+                    f"{tms_base_url()}/admin/auth/session/logout",
+                    json={"sessionToken": secret},
+                )
+            if response.status_code == 204:
+                return
+        except httpx.HTTPError:
+            pass
+        logger.warning("Local logout completed, TMS revocation unconfirmed")
 
     async def logout(self, payload: dict | None = None, *, revoke: bool = True) -> bool:
         if (

@@ -1,7 +1,8 @@
-import type { AxiosRequestConfig, AxiosResponse } from 'axios';
+import type { AxiosError, AxiosRequestConfig, AxiosResponse } from 'axios';
 
 import * as openApiV1 from './generated/openapi-v1';
 import {
+  type AccountSwitchRequired,
   type BackupChunkUploadRequest,
   client as openApiV1Client,
   type BackupExportRequest,
@@ -44,6 +45,7 @@ import {
   type KnowledgeBaseCreateRequest,
   type KnowledgeBaseRequest,
   type LoginRequest,
+  type LoginResult,
   type ListConversationsData,
   type McpServerConfig,
   type ModelScopeSyncRequest,
@@ -61,6 +63,7 @@ import {
   type UmoListRequest,
   type SuccessEnvelope,
   type T2iTemplateRequest,
+  type TmsUser,
   type TotpSetupRequest,
   type TraceSettingsRequest,
   type UpdateAccountRequest,
@@ -678,15 +681,7 @@ export const providerApi = {
   },
 };
 
-export type TmsUser = {
-  account: string;
-  userId: string;
-  userType: number;
-  username: string;
-  permissions: string[];
-  login_at: string;
-  expires_at: string;
-};
+export type { TmsUser };
 
 export type TmsProviderStatus = {
   available: boolean;
@@ -702,9 +697,17 @@ export type AuthAccount = { tms_provider?: TmsProviderStatus } & (
 
 export const authApi = {
   login(payload: LoginRequest) {
-    return withLegacyFallback<any>(openApiV1.login({ body: payload }), () =>
-      httpClient.post<ApiEnvelope<any>>('/api/auth/login', payload),
-    );
+    return withLegacyFallback<LoginResult>(openApiV1.login({ body: payload }), () =>
+      httpClient.post<ApiEnvelope<LoginResult>>('/api/auth/login', payload),
+    ).catch((error: AxiosError<AccountSwitchRequired>) => {
+      const response = error?.response;
+      const id = response?.data?.data?.account_switch_id;
+      if (payload.source !== 'local' && response?.status === 409 && response.data?.status === 'error' &&
+          typeof id === 'string' && /^[0-9a-f]{32}$/.test(id)) {
+        return { accountSwitchId: id };
+      }
+      throw error;
+    });
   },
   me() {
     return typed<AuthAccount>(openApiV1.getAuthMe());

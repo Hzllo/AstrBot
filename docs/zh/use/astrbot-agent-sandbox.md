@@ -41,7 +41,7 @@ AstrBot 内置 AI 支持让 Agent 通过执行代码、读写文件等方式访�
 - **工作区**：Agent 只能访问对应用户会话（按 UMO 来划分）的以下目录：
   - 工作区目录（在 `data/workspaces/<umo>/` 下）【**读写**】
   - AstrBot 的临时目录（`data/temp/`）【**读写**】
-  - 系统临时目录（`<系统临时目录>/.astrbot/`）【**读写**】
+  - 工具临时目录【**读写**】。HaulBot 桌面端默认安装使用 `data/tool_temp/`，换号时一起清理。其他部署使用 `<系统临时目录>/.astrbot/`。
   - AstrBot 提供给 Agent 的的技能（Skills）目录 (`data/skills/`) 【普通成员**只读**，管理员**读写**】
   - AstrBot 插件提供的技能（Skills）目录 (`data/plugins/<插件名>/skills/`) 【**只读**】
   - AstrBot 内置插件提供的技能（Skills）目录 (`<AstrBot 运行安装目录>/builtin_stars/<插件名>/skills/`) 【**只读**】
@@ -56,7 +56,7 @@ AstrBot 为 Agent 提供的文件工具包括 `astrbot_file_read_tool`, `astrbot
 | 普通成员 | 否 | 否 | 工作区 |
 | 管理员 | 是 | 是 | 整个环境 |
 
-这两组默认权限均不依赖本机进程隔离能力。除 [Windows 升级迁移](#local-windows) 外，已有配置中保存的权限保持不变。
+这两组默认权限均不依赖本机进程隔离能力。HaulBot 桌面端[清空本机数据](./haulbot.md#local-data)后恢复默认权限。保留原配置时，除 [Windows 升级迁移](#local-windows) 外，已有权限保持不变。
 
 已勾选的执行权限暂时无法生效时，复选框保留勾选并显示“未生效”；悬浮或点击“未生效”标签可查看原因。
 

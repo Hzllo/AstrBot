@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { computed, createSSRApp, effectScope, nextTick, reactive, ref, watch } from 'vue';
+import { computed, createSSRApp, effectScope, markRaw, nextTick, reactive, ref, watch } from 'vue';
 import { parse } from 'vue/compiler-sfc';
 import { renderToString } from 'vue/server-renderer';
 import { createServer } from 'vite';
@@ -194,19 +194,112 @@ test('only reopening an idle cached conversation revalidates history when there 
   assert.equal(loaded.length, 1, 'polls and normal stream completion must not revalidate without a change');
 });
 
+function messageModule(options) {
+  const source = readFileSync(new URL('../src/composables/useMessages.ts', import.meta.url), 'utf8');
+  const ast = ts.createSourceFile('messages.ts', source, ts.ScriptTarget.Latest, true);
+  const code = ast.statements.filter(node => !ts.isImportDeclaration(node)).map(node => node.getText(ast)).join('\n');
+  const context = {
+    exports: {}, computed, reactive, ref, provide() {}, onBeforeUnmount() {}, viewActionKey: Symbol(),
+    useI18n: () => ({ locale: ref('zh-CN') }), console, ...options,
+  };
+  vm.runInNewContext(ts.transpile(code, { module: ts.ModuleKind.CommonJS }), context);
+  return context.exports;
+}
+
+test('after reading earlier group messages, each send appears once even when the text repeats', async t => {
+  let socket;
+  class Socket {
+    static OPEN = 1;
+    readyState = Socket.OPEN;
+    constructor() { socket = markRaw(this); }
+    send(body) { this.request = JSON.parse(body); }
+    close() { this.readyState = 3; return this.onclose(); }
+    receive(type, data, extra = {}) {
+      this.onmessage({ data: JSON.stringify({ ct: 'chat', type, data, message_id: this.request.message_id, ...extra }) });
+    }
+  }
+  const row = (id, type, text, turn_id) => ({ id, turn_id, content: { type, message: [{ type: 'plain', text }] } });
+  const history = Array.from({ length: 60 }, (_, i) =>
+    row('old-' + i, i % 2 ? 'bot' : 'user', '之前的消息'));
+  const api = messageModule({
+    WebSocket: Socket, localStorage: { getItem: () => null },
+    chatApi: {
+      unifiedWebSocketUrl: () => '',
+      stopSession: async () => ({ data: { status: 'ok' } }),
+      getSession: async (_, { page, page_size }) => {
+        const end = history.length - (page - 1) * page_size;
+        return { data: { status: 'ok', data: {
+          page, page_size, total: history.length, has_more: end > page_size,
+          history: history.slice(Math.max(0, end - page_size), end),
+        } } };
+      },
+    },
+  });
+  const currSessionId = ref('group');
+  const messages = api.useMessages({ currentSessionId: currSessionId });
+  watchInbox(t, {
+    ...messages, currSessionId, props: reactive({ active: true }),
+    currentBotSession: ref({ employee: true }), useAttentionStore: () => reactive({ items: [], state: { inbox: {} } }),
+  });
+  await messages.loadSessionMessages('group');
+  await messages.loadEarlierMessages('group');
+  for (const turn of ['first', 'second', 'stop', 'disconnect', 'again']) {
+    const send = { sessionId: 'group', messageId: turn, parts: [{ type: 'plain', text: '帮我确认一下' }] };
+    messages.sendMessageStream({ ...send, ...messages.createLocalExchange(send), transport: 'websocket' });
+    await nextTick();
+    socket.receive('session_id', null, { turn_id: turn });
+    if (turn !== 'second') socket.receive('run_started', { run_id: 'run-' + turn });
+    socket.receive('plain', turn === 'disconnect' ? '已' : '已确认。');
+    history.push(row(turn + '-user', 'user', '帮我确认一下', turn), row(turn + '-bot', 'bot', '已确认。', turn));
+    if (turn === 'disconnect') await socket.close();
+    else if (turn === 'stop') await messages.stopSession('group');
+    else socket.receive('end', '');
+    await new Promise(setImmediate);
+    assert.deepEqual(Array.from(messages.activeMessages.value, r => r.id), history.map(r => r.id));
+    assert.equal(messages.activeMessages.value.at(-1).content.message[0].text, '已确认。');
+    if (turn === 'disconnect') assert.equal(messages.activeMessages.value.at(-1).content.message[1].type, 'error');
+  }
+  await messages.loadSessionMessages('group');
+  await messages.loadEarlierMessages('group');
+  assert.deepEqual(Array.from(messages.activeMessages.value, r => r.id), history.map(r => r.id));
+});
+
+test('history keeps distinct messages within a turn and an unsaved failure', () => {
+  const { mergeChatHistory, appendError } = messageModule();
+  const row = (id, type) => ({ id, turn_id: 'shared', content: { type, message: [{ type: 'plain', text: '确认' }] } });
+  const history = [row('q1', 'user'), row('comment', 'bot'), row('q2', 'user'), row('answer', 'bot')];
+  const existing = [row('local-user-1', 'user'), row('local-user-2', 'user'), row('active-run-1', 'bot')];
+  const failed = { id: 'local-bot-3', turn_id: 'failed', content: { type: 'bot', message: [] } };
+  appendError(failed, 'offline');
+  const merged = mergeChatHistory([...existing, failed], history);
+  assert.deepEqual(Array.from(merged), [...history, failed]);
+  assert.deepEqual(Array.from(mergeChatHistory(merged, history)), [...history, failed]);
+});
+
+test('a failed run keeps its partial reply and error once through repeated history refreshes', () => {
+  const { mergeChatHistory, appendError } = messageModule();
+  const content = { type: 'bot', message: [{ type: 'plain', text: '我查一下。' }] };
+  const saved = { id: 'comment', turn_id: 't', content };
+  const partial = { ...saved, id: 'local-bot-t', content: structuredClone(content) };
+  appendError(partial, 'offline');
+  let rows = [partial];
+  for (let i = 0; i < 2; i++) {
+    rows = mergeChatHistory(rows, [saved]);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].id, saved.id);
+    assert.deepEqual(Array.from(rows[0].content.message), partial.content.message);
+  }
+});
+
 for (const scenario of ['during first load', 'after reopening', 'after manual retry', 'after a local failure']) test(`inbox history reaches a cached session ${scenario}`, async t => {
   const duringInitialLoad = scenario === 'during first load';
   const manualRetry = scenario === 'after manual retry';
   const localFailure = scenario === 'after a local failure';
-  const source = readFileSync(new URL('../src/composables/useMessages.ts', import.meta.url), 'utf8');
-  const ast = ts.createSourceFile('messages.ts', source, ts.ScriptTarget.Latest, true);
-  const code = ast.statements.filter(node => !ts.isImportDeclaration(node)).map(node => node.getText(ast)).join('\n');
   const history = ids => ({ data: { status: 'ok', data: { has_more: true, history: ids.map(id => ({ id, content: { type: 'bot', message: [] } })) } } });
   const pages = [];
   let release, calls = 0, latest = [1, 2, 3];
-  const context = {
-    exports: {}, computed, reactive, ref, provide() {}, onBeforeUnmount() {}, viewActionKey: Symbol(),
-    useI18n: () => ({ locale: ref('zh-CN') }), console: { error() {} },
+  const api = messageModule({
+    console: { error() {} },
     chatApi: { getSession: async (_, { page }) => {
       pages.push(page);
       if (page === 2) return history([0]);
@@ -214,11 +307,10 @@ for (const scenario of ['during first load', 'after reopening', 'after manual re
       if (!duringInitialLoad && !localFailure && calls === 2) throw new Error('temporary history read failure');
       return history(latest);
     } },
-  };
-  vm.runInNewContext(ts.transpile(code, { module: ts.ModuleKind.CommonJS }), context);
+  });
   const currSessionId = ref('room'), props = reactive({ active: true });
   const attention = reactive({ items: [], state: { inbox: {} } });
-  const messages = context.exports.useMessages({ currentSessionId: currSessionId });
+  const messages = api.useMessages({ currentSessionId: currSessionId });
   watchInbox(t, {
     ...messages, currSessionId, props, currentBotSession: ref(null), currentSession: ref({ platform_id: 'webchat' }),
     useAttentionStore: () => attention,
@@ -232,7 +324,7 @@ for (const scenario of ['during first load', 'after reopening', 'after manual re
   await initial;
   if (localFailure) {
     const { botRecord } = messages.createLocalExchange({ sessionId: 'room', messageId: 'failed', parts: [{ type: 'plain', text: 'hello' }] });
-    context.exports.appendError(botRecord, new Error('503'));
+    api.appendError(botRecord, new Error('503'));
   }
   if (!duringInitialLoad) attention.items = [answer];
   await new Promise(setImmediate);

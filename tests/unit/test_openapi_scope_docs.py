@@ -40,13 +40,23 @@ def test_public_openapi_documents_sensitive_subscopes() -> None:
 
     chat_send = spec["paths"]["/api/v1/chat"]["post"]
     assert chat_send["x-astrbot-sensitive-scopes"] == ["chat:admin"]
-    assert chat_send["description"] == (
+    assert chat_send["description"].endswith(
         "**Required scope:** `chat`\n\n**Conditional sensitive scope:** `chat:admin`"
     )
 
     system_config_update = spec["paths"]["/api/v1/system-config"]["put"]
     assert system_config_update["x-astrbot-sensitive-scopes"] == ["config:edit_admin"]
     assert "`config:edit_admin`" in system_config_update["description"]
+
+
+def test_bot_chat_documents_turn_ids_on_both_transports() -> None:
+    paths = load_yaml(SPEC_PATH)["paths"]
+    for operation in (
+        paths["/api/v1/chat"]["post"],
+        paths["/api/v1/unified-chat/ws"]["get"],
+    ):
+        assert "session_id event includes turn_id" in operation["description"]
+        assert "follow_up_captured" in operation["description"]
 
 
 def test_scope_reference_lists_every_supported_scope() -> None:

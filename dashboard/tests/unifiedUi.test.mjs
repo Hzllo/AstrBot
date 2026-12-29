@@ -322,6 +322,8 @@ test('account greeting follows local time and the dialog keeps every current per
   assert.doesNotMatch(refreshed, />Operator/);
   component.binding.showPermissions.value = false;
   assert.doesNotMatch(await renderUi(component), /role="dialog"|permission-new/);
+  account.value.tms_user.username = null;
+  assert.doesNotMatch(await renderUi(component), /null|Current operator/);
   account.value = { source: 'local', username: 'local-operator' };
   const local = await renderUi(component);
   assert.match(local, /local-operator/);

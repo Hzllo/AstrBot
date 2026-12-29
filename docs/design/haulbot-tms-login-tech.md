@@ -27,7 +27,7 @@ WebUI ◀── HaulBot 会话 JWT（HS256，3 天）+ HttpOnly Cookie ──┘
 
 读代码发现，JWT 的 `username` 不只是显示名，它是本机数据的归属键：WebChat 会话按 `owner/creator == username` 过滤（`astrbot/dashboard/services/chat_service.py:523,531`），对话项目按 `creator` 归属（`astrbot/dashboard/services/chatui_project_service.py:53,63`），Live Chat 会话 ID 也拼了它（`live_chat_service.py:156`），WebUI 的聊天偏好按 `localStorage.user` 分键（`dashboard/src/utils/chatPreferences.ts:57`）。
 
-如果把 TMS 用户名写进 `username`，老用户升级后会“丢失”全部历史会话和项目，换账号也会看到不同数据，违反 Q8（一台电脑一套数据）。所以：
+2026-12-29 修订 Q8。默认安装的桌面端在登录前确认整份数据的归属，既有会话和项目继续使用本机用户名。
 
 - TMS 登录签发的 JWT 里 `username` 仍取 `cmd_config.json` 的 `dashboard.username`（默认 `astrbot`），下游所有接口不用改。
 - TMS 身份放在新增 claim 里：`auth_source: "tms"`、`tms_user_id`。
@@ -106,7 +106,11 @@ WebUI ◀── HaulBot 会话 JWT（HS256，3 天）+ HttpOnly Cookie ──┘
 
 ### 2.4 账号快照存哪
 
-存在现有的 SharedPreferences 全局作用域里（`astrbot/core/utils/shared_preferences.py:439 global_put`），键名 `dashboard_tms_account`，值就是 2.1 里的 `tms_user` 对象。只存一份（Q8：一台电脑一套数据，后登录的覆盖先登录的）。
+活动会话使用 SharedPreferences 全局键 `dashboard_tms_account`，退出时删除。若退出时系统凭据库不可用，默认安装的桌面端仅保留待清理的凭据编号，切换账号时重试删除。该编号无法恢复登录。
+
+`data/account-owner.json` 保存本机数据标识和与消息中心相同的 TMS 身份指纹。首次获准登录后绑定，登录名变化不会触发清理。若文件损坏，登录会中止，保留本机数据。登录成功返回 `local_data_id`，WebUI 据此清除其他数据集遗留的草稿等站点存储。
+
+身份不同时，Core 在应用新账号的模型和记忆配置前返回 HTTP 409，响应的 `account_switch_id` 对应 `data/account-switch.json` 中的随机请求编号。桌面端在主窗口登录页通过 `switchAccount` 确认，停掉旧内核后复核编号，移除归属文件，走与首次升级相同的启动清理流程。清理成功后才重建归属文件并启动新内核。WebUI 用当前表单在内存中再登录一次。普通登录请求本身不能执行清空操作。
 
 - 不存 TMS Token、不存密码。
 - 不放进 JWT：permissions 有 60 项，放进 JWT 会让 Cookie 逼近 4 KB 上限。
@@ -121,7 +125,7 @@ WebUI ◀── HaulBot 会话 JWT（HS256，3 天）+ HttpOnly Cookie ──┘
 
 ### 2.6 退出
 
-`POST /api/v1/auth/logout`（`api/auth.py:415`）在清 Cookie 之外，再 `global_remove("dashboard_tms_account")`。WebUI 侧 `authStore.logout()`（`dashboard/src/stores/auth.ts:194`）已经会清 `localStorage` 并调这个接口。不调用 TMS（TMS 没有吊销接口，Q3）。
+`POST /api/v1/auth/logout` 清除会话 Cookie、活动账号快照和本机登录凭据。凭据可用时，Core 会请求 TMS 撤销当前会话。服务端未确认撤销时记录告警，本机仍退出。WebUI 清除登录状态，保留同账号草稿。
 
 ### 2.7 TMS 地址
 
@@ -178,11 +182,10 @@ WebUI ◀── HaulBot 会话 JWT（HS256，3 天）+ HttpOnly Cookie ──┘
 
 ## 6. 兼容与迁移
 
-- **老用户升级后第一次启动**：本机 `localStorage` 里残留的桌面免密 JWT（`auth_source: "desktop"`）被准入校验拒绝，第一个接口请求得到 401，WebUI 自动清 Token 并跳到 TMS 登录页。用户输入 TMS 账号密码后进入，历史会话、项目、配置都还在（`username` 仍是本机所有者名）。浏览器访问的老用户（本地密码 JWT）同理被拦，跳到 TMS 登录页。
-- **`cmd_config.json` 里现有的本地账号**：不删不改。`username`、`pbkdf2_password`、`jwt_secret`、TOTP 配置都保留：`username` 继续当数据所有者名，`jwt_secret` 继续签 TMS 会话，密码和 TOTP 只在应急开关打开时使用。新增的 `local_login_enable` 由现有默认配置补齐机制写入 `false`。
-- **飞书数字员工等插件**：不受影响。插件不拿 TMS Token（Q7）；插件页面和扩展接口拿到的 `username` 没变；插件页面资源 Token 不经过准入校验。
-- **第三方 OpenAPI 的 API Key**：不变，不经过登录页，也不经过准入校验。
-- **Core 与 Desktop 版本对应**：桌面安装包内置 Core，两仓改动必须进同一个安装包发布。开发时如果新 Desktop 配旧 Core 或反过来，最多是免密接口 404，不会出错。
+- **首次升级** 默认安装目录没有归属文件。桌面端在打开旧配置、数据库和后端日志前清理本机数据与授权，成功后启动全新的登录页。源码部署和自定义根目录不执行自动清空。
+- **清理范围** 首次升级和确认换号都清除默认安装目录的 `data/` 和 `logs/`，包括原 `cmd_config.json`、本地账号、插件配置、飞书本机绑定及私有 CLI 配置、OpenAPI 密钥、工作区和备份。重新启动后生成默认配置。安装文件、外部文件、系统 CLI 的共享凭据和云端资料保留。
+- **同账号重登** 不清理上述数据。换号提示取消后，原账号仍可重新登录。
+- **版本对应** 桌面安装包须同时包含配套的 Core、WebUI 和 Desktop，确保清理入口、归属标识和换号确认流程一致。
 
 ## 7. 安全
 
@@ -254,8 +257,8 @@ test 环境（用 OpenViking 里记录的测试账号，不在文档里写账号
 - [ ] 断网后登录提示“暂时无法连接 TMS，请检查网络后重试”；已登录用户断网后仍可用。
 - [ ] 关闭并重开应用，3 天内不用重新登录；把系统时间或 JWT 调到过期后，任意操作跳回登录页。
 - [ ] 退出后停在登录页，不会被自动登回去；`/auth/me` 返回 401。
-- [ ] 升级安装：在装有旧版的电脑上覆盖安装，首次启动跳 TMS 登录页，登录后历史会话、项目、插件配置都在。
-- [ ] 飞书数字员工插件升级后照常收发消息。
+- [ ] 隔离目录升级安装，旧会话、插件配置、工作区、备份和日志清空，外部文件保留。再次启动保留本次数据。
+- [ ] 同账号重登保留会话和草稿，换号取消后原账号仍能查看，确认后新账号看不到原数据。重新连接飞书后再初始化虚拟人。
 - [ ] 应急入口：开关默认看不到本地登录；改 `cmd_config.json` 打开并重启后可用本地账号登录，关回去后本地会话失效。
 - [ ] 后端日志里搜索测试密码和 `eyJ`，没有命中。
 
