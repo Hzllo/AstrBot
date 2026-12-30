@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
 Mode = Literal["ask", "auto", "full"]
 MODES = ("ask", "auto", "full")
-TASK_SUCCESSES = ("done", "waiting")
+TASK_SUCCESSES = ("done",)
 TASK_RESULTS = (*TASK_SUCCESSES, "canceled")
 
 
@@ -211,7 +211,6 @@ class InboxReport(TypedDict):
     title: str
     content: str
     status: str
-    follow_up: float | None
     suggestions: list[str]
     recommendation: str | None
 
@@ -650,7 +649,6 @@ class Attention:
         status: str,
         item_id: str = "",
         version: int = 0,
-        follow_up: float | None = None,
         suggestions: list[str] | None = None,
         recommendation: str | None = None,
         task_context: InboxTaskContext | None = None,
@@ -658,7 +656,11 @@ class Attention:
         """Bots can update their own work, but never answer or approve for the owner."""
         scope.check()
         fields = checked_report(
-            title, content, status, follow_up, suggestions, recommendation
+            title,
+            content,
+            status,
+            suggestions=suggestions,
+            recommendation=recommendation,
         )
         if item_id:
             item = await self.store.get(scope.owner, item_id, version)
@@ -853,17 +855,12 @@ def checked_report(
     title: str,
     content: str,
     status: str,
-    follow_up: float | None = None,
     suggestions: list[str] | None = None,
     recommendation: str | None = None,
 ) -> InboxReport:
     """Validate both a proposed outcome and its eventual write."""
     if status not in (*OPEN, "done", "canceled"):
         raise ValueError("Invalid inbox status.")
-    if follow_up is not None and (
-        status != "waiting" or not time.time() < follow_up < 253402300800
-    ):
-        raise ValueError("A follow-up needs a future time and waiting status.")
     title, content = checked_text(title, 120), checked_text(content, 2000)
     choices, reason = checked_options(suggestions, recommendation)
     if choices and status != "needs_you":
@@ -872,7 +869,6 @@ def checked_report(
         "title": title,
         "content": content,
         "status": status,
-        "follow_up": follow_up,
         "suggestions": choices,
         "recommendation": reason,
     }

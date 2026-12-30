@@ -250,20 +250,19 @@ async def test_question_is_not_a_tool_approval_or_a_completed_task(database):
     with pytest.raises(ItemConflict):
         await attention.store.change(item, status="working")
     updated = await attention.store.change(revised, status="working", answer="下午")
-    waiting = await attention.report(
-        SCOPE,
-        title="联系承运商",
-        content="等待回执",
-        status="waiting",
-        item_id=item.id,
-        version=updated.version,
-        follow_up=time.time() + 3600,
-    )
-    await attention.store.change(waiting, follow_up=time.time() - 1)
+    with pytest.raises(ValueError, match="Invalid inbox status"):
+        await attention.report(
+            SCOPE,
+            title="联系承运商",
+            content="等待回执",
+            status="waiting",
+            item_id=item.id,
+            version=updated.version,
+        )
     assert not await attention.store.inbox("owner", pending_umo="another")
-    due = (await attention.store.inbox("owner", pending_umo=SCOPE.umo))[0]
-    assert due.status == "needs_you" and due.version == waiting.version + 2
-    assert (await attention.store.inbox("owner"))[0].version == due.version
+    current = (await attention.store.inbox("owner"))[0]
+    assert current.status == "working" and current.version == updated.version
+    assert (await attention.store.inbox("owner"))[0].version == current.version
     assert not await attention.store.reminders("owner", attention.today())
 
 
@@ -785,7 +784,6 @@ async def test_unknown_can_only_be_archived_by_its_owner_without_dispatch(databa
         ("failed", "failed"),
         ("stopped", "unknown"),
         ("no_report", "unknown"),
-        ("waiting", "waiting"),
         ("needs_you", "needs_you"),
         ("done", "done"),
     ],
@@ -795,8 +793,8 @@ async def test_only_unsettled_work_of_this_turn_is_reconciled(
 ):
     from astrbot.core.platform.astr_message_event import AstrMessageEvent
     from astrbot.core.platform.astrbot_message import AstrBotMessage
-    from astrbot.core.platform.platform_metadata import PlatformMetadata
     from astrbot.core.platform.message_type import MessageType
+    from astrbot.core.platform.platform_metadata import PlatformMetadata
 
     attention = Attention(database, {})
     message = AstrBotMessage()
@@ -819,7 +817,7 @@ async def test_only_unsettled_work_of_this_turn_is_reconciled(
     await plugin.report_bot_item(
         event, "Test", "Progress", "working", item.id, item.version
     )
-    if exit_type in ("done", "waiting", "needs_you"):
+    if exit_type in ("done", "needs_you"):
         await plugin.report_bot_item(
             event, "Test", "Final", exit_type, item.id, item.version + 1
         )

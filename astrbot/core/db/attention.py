@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
     from . import BaseDatabase
 
-OPEN = ("needs_you", "working", "waiting")
+OPEN = ("needs_you", "working")
 # A restarted or restored process cannot resume an earlier tool invocation.
 INTERRUPTED_APPROVALS = {"needs_you": "expired", "working": "unknown"}
 
@@ -135,27 +135,10 @@ class AttentionStore:
     async def inbox(
         self, owner: str, *, closed_limit: int = 40, pending_umo: str | None = None
     ) -> list[InboxItem]:
-        now = time.time()
         filters = [InboxItem.owner == owner]
         if pending_umo is not None:
             filters.extend([InboxItem.umo == pending_umo, InboxItem.kind == "task"])
         async with self.db.get_db() as session, session.begin():
-            due = (
-                *filters,
-                InboxItem.status == "waiting",
-                col(InboxItem.follow_up) <= now,
-            )
-            if await session.scalar(select(InboxItem.id).where(*due).limit(1)):
-                await session.execute(
-                    update(InboxItem)
-                    .where(*due)
-                    .values(
-                        status="needs_you",
-                        follow_up=None,
-                        updated=now,
-                        version=InboxItem.version + 1,
-                    )
-                )
             items = (
                 select(InboxItem)
                 .where(*filters)

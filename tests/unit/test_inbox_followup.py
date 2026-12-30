@@ -4,7 +4,6 @@ import asyncio
 import copy
 import json
 import time
-from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -491,7 +490,7 @@ async def test_failed_resume_does_not_authorize_the_next_answer(chat, monkeypatc
         await asyncio.gather(*attention.running)
 
 
-async def test_waiting_task_keeps_owner_clarifications_for_its_next_question(chat):
+async def test_working_task_can_request_owner_clarification(chat):
     attention = chat.context.attention
     item = await attention.report(
         chat.scope,
@@ -505,18 +504,15 @@ async def test_waiting_task_keeps_owner_clarifications_for_its_next_question(cha
         "",
         report_call(
             title="Rule",
-            content="Awaiting confirmation.",
-            status="waiting",
-            follow_up=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+            content="Please confirm the rule.",
+            status="needs_you",
         ),
-        reply("Awaiting confirmation."),
+        reply("Please confirm the rule."),
         event=answer,
     )
-    (waiting,) = await attention.store.inbox("owner")
-    assert waiting.id == item.id and waiting.status == "waiting"
-    await attention.store.change(waiting, follow_up=time.time() - 1)
-    (due,) = await attention.store.inbox("owner")
-    event = await chat.answer(due, "Yes")
+    (question,) = await attention.store.inbox("owner")
+    assert question.id == item.id and question.status == "needs_you"
+    event = await chat.answer(question, "Yes")
     try:
         assert owner_chat_instruction(event).splitlines() == [
             "Save a reply rule.",
@@ -532,7 +528,6 @@ async def test_waiting_task_keeps_owner_clarifications_for_its_next_question(cha
     ("creation", "status", "assessed", "expected"),
     [
         ("automatic", "done", True, "unknown"),
-        ("automatic", "waiting", True, "unknown"),
         ("automatic", "canceled", True, "canceled"),
         ("explicit", "done", True, "unknown"),
         ("explicit", "done", None, "unknown"),
@@ -938,7 +933,7 @@ async def test_aborted_card_discards_only_its_own_output(
     assert not await database.get_platform_message_history("webchat", "room")
 
 
-@pytest.mark.parametrize("status", ["waiting", "done", "canceled"])
+@pytest.mark.parametrize("status", ["done", "canceled"])
 async def test_review_can_only_create_a_new_owner_question(chat, status):
     await chat.send(
         "How does shipment tracking work?",
@@ -1115,7 +1110,7 @@ async def test_review_failure_logs_a_stack_without_raw_model_or_db_data(
     assert not source_reads
 
 
-@pytest.mark.parametrize("status", ["done", "waiting", "canceled"])
+@pytest.mark.parametrize("status", ["done", "canceled"])
 async def test_terminal_card_and_display_history_roll_back_together(
     chat, database, status
 ):
@@ -1209,7 +1204,7 @@ async def test_progress_preserves_the_answer_for_review_and_uses_latest_revision
     assert saved.version == item.version + 3
 
 
-@pytest.mark.parametrize("status", ["done", "waiting", "canceled"])
+@pytest.mark.parametrize("status", ["done", "canceled"])
 @pytest.mark.parametrize(
     "report", ["assessed", "implicit_id", "explicit_id", "before_failure"]
 )
@@ -1250,7 +1245,7 @@ async def test_failed_operation_cannot_be_treated_as_success_by_the_model(
     assert assessed["steps"] == [{"name": "read_report", "status": "failed"}]
 
 
-@pytest.mark.parametrize("status", ["done", "waiting", "canceled"])
+@pytest.mark.parametrize("status", ["done", "canceled"])
 @pytest.mark.parametrize("failure", [None, "provider_error", "history_save_failed"])
 async def test_answer_report_waits_for_the_committed_turn(
     chat, monkeypatch, status, failure
@@ -1261,7 +1256,6 @@ async def test_answer_report_waits_for_the_committed_turn(
     )
     event = await chat.answer(item, "June")
     claimed = event.get_extra("working_items")[item.id]
-    when = datetime.now(UTC) + timedelta(hours=1) if status == "waiting" else None
     if failure == "history_save_failed":
         monkeypatch.setattr(
             "astrbot.core.agent.conversation_events.ConversationEventWriter.finish_turn",
@@ -1277,7 +1271,6 @@ async def test_answer_report_waits_for_the_committed_turn(
                 status=status,
                 item_id=claimed.id,
                 version=claimed.version,
-                follow_up=when.isoformat() if when else "",
             )
         (current,) = await attention.store.inbox("owner")
         observed.append((current.status, current.version))
@@ -1289,7 +1282,7 @@ async def test_answer_report_waits_for_the_committed_turn(
     (saved,) = await attention.store.inbox("owner")
     assert (saved.id, saved.version) == (item.id, claimed.version + 1)
     assert saved.status == ("failed" if failure else status)
-    assert saved.follow_up == (when.timestamp() if when and not failure else None)
+    assert saved.follow_up is None
     assert observed == [("working", claimed.version)]
     assert chat.provider.text_chat.await_count == 2
 
@@ -2132,7 +2125,7 @@ async def test_card_respects_plugin_error_receipts_without_reading_error_text(ch
     item = await chat.context.attention.report(
         chat.scope, title="Check", content="Which month?", status="needs_you"
     )
-    task = {"title": "Check", "content": "Sent.", "status": "waiting"}
+    task = {"title": "Check", "content": "Sent.", "status": "done"}
     operation = LLMResponse(
         role="assistant",
         tools_call_name=["check"],

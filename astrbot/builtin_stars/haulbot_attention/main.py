@@ -1,7 +1,6 @@
 """Private, account-bound tools. Only the owner's UI can acknowledge or decide."""
 
 import json
-from datetime import datetime
 
 from astrbot.api import star
 from astrbot.api.event import AstrMessageEvent, filter
@@ -61,7 +60,6 @@ class Main(star.Star):
         status: str,
         item_id: str | None = None,
         version: int = 0,
-        follow_up: str = "",
         suggestions: list[str] | None = None,
         recommendation: str = "",
     ) -> str:
@@ -70,7 +68,7 @@ class Main(star.Star):
         when real options exist. The owner can also type their own reply. Wait for the answer.
         Describe the business decision in plain language. Keep tool names and JSON out of the card.
         Use working only during this turn. Before stopping, update the same item with its ID
-        and version to waiting for an external result, needs_you, done with evidence or canceled.
+        and version to needs_you, done with evidence or canceled.
         A pending outcome for the answered task applies when the turn succeeds. Do not repeat it.
         Never use for simple reminders, greetings, credentials or tool authorization.
         An owner answer is not permission to send a message.
@@ -78,10 +76,9 @@ class Main(star.Star):
         Args:
             title(string): Brief action or outcome in the owner's language.
             content(string): Question or concise progress and evidence. No secrets.
-            status(string): needs_you, working, waiting, done or canceled.
+            status(string): needs_you, working, done or canceled.
             item_id(string): Previous ID when updating. Omit to continue the task just answered. Use an empty string for a separate new task.
             version(number): Latest returned version when updating, 0 when creating.
-            follow_up(string): Optional future ISO timestamp with offset for waiting items.
             suggestions(array[string]): Up to four distinct replies in the owner's language, each at most 80 characters. Only for needs_you. Do not include a custom reply option.
             recommendation(string): When one option is preferable, put it first and explain why here in one short sentence. Omit when there is no clear preference.
         """
@@ -106,14 +103,10 @@ class Main(star.Star):
                 and event.get_platform_name() == "haulbot_workbench"
             ):
                 return "error: a bot item needs a conversation."
-            when = datetime.fromisoformat(follow_up) if follow_up else None
-            if when and when.tzinfo is None:
-                return "error: follow_up requires a timezone offset."
             fields = {
                 "title": title,
                 "content": content,
                 "status": status,
-                "follow_up": when.timestamp() if when else None,
                 "suggestions": suggestions,
                 "recommendation": recommendation,
             }

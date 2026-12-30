@@ -89,6 +89,8 @@ class InboxTurn:
 
     def can_report(self, status: str) -> bool:
         """A claimed result cannot override a failed or unconfirmed operation."""
+        if status not in (*TASK_RESULTS, "needs_you", "working"):
+            return False
         if status in TASK_SUCCESSES and self.missing_delivery:
             return False
         return status not in TASK_RESULTS or (
@@ -120,7 +122,7 @@ class InboxTurn:
 
 class Outcome(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    status: Literal["none", "needs_you", "done", "waiting", "canceled"]
+    status: Literal["none", "needs_you", "done", "canceled"]
     title: str = ""
     content: str = ""
     suggestions: list[str] | None = None
@@ -134,9 +136,9 @@ Return JSON {"status":"none"} for ordinary chat, optional offers, examples, remi
 credentials, operation approvals or insufficient evidence. For an existing task include
 requires_delivery even for "none": classify the original instruction separately from the result.
 Use "needs_you" only if delegated work cannot proceed without a specific owner decision,
-correction or missing information requested in the reply. Only for an existing task use
-"waiting" for confirmed external work awaiting someone else, "done" for verified completion
-or "canceled" for explicit owner cancellation. Answering is not completion.
+correction or missing information requested in the reply. For an existing task use "done"
+for verified completion or "canceled" for explicit owner cancellation. Answering is not
+completion.
 For these outcomes return {"status":"...","title":"short task title","content":"specific question and why, or evidence","requires_delivery":true} in the owner's language.
 Set requires_delivery from the original owner instruction, not the claimed result.
 Use true if the task requires sending a message or file to others, false for work
