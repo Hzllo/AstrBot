@@ -1,10 +1,13 @@
 import json
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from openai.types.responses import Response
 
 from astrbot.core.config.default import CONFIG_METADATA_2
+from astrbot.core.exceptions import EmptyModelOutputError
+from astrbot.core.provider.sources import chat_request
 from astrbot.core.provider.sources.openai_responses_source import (
     ProviderOpenAIResponses,
 )
@@ -330,8 +333,15 @@ async def test_parse_response_extracts_text_reasoning_usage_and_replay_state():
 
 
 @pytest.mark.asyncio
-async def test_query_stream_yields_semantic_deltas_and_final_response(monkeypatch):
+@pytest.mark.parametrize("status", ["completed", "incomplete"])
+async def test_query_stream_yields_semantic_deltas_and_final_response(
+    monkeypatch, status
+):
     provider = _make_provider()
+    records = []
+    monkeypatch.setattr(
+        chat_request.db_helper.chat_usage_writer, "enqueue", records.append
+    )
     final_response = _make_response(
         [
             {
@@ -343,7 +353,8 @@ async def test_query_stream_yields_semantic_deltas_and_final_response(monkeypatc
                     {"type": "output_text", "text": "hello", "annotations": []},
                 ],
             }
-        ]
+        ],
+        status=status,
     )
     captured: dict = {}
 
@@ -354,7 +365,7 @@ async def test_query_stream_yields_semantic_deltas_and_final_response(monkeypatc
         )
         yield SimpleNamespace(type="response.reasoning_text.delta", delta="think")
         yield SimpleNamespace(type="response.output_text.delta", delta="hello")
-        yield SimpleNamespace(type="response.completed", response=final_response)
+        yield SimpleNamespace(type=f"response.{status}", response=final_response)
 
     async def fake_create(**kwargs):
         captured.update(kwargs)
@@ -379,6 +390,78 @@ async def test_query_stream_yields_semantic_deltas_and_final_response(monkeypatc
     assert results[1].completion_text == "hello"
     assert results[2].is_chunk is False
     assert results[2].completion_text == "hello"
+    assert [record.status for record in records] == ["completed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stream", "reason"), [(False, None), (True, "max_output_tokens")]
+)
+async def test_incomplete_empty_output_preserves_reason_and_usage(
+    monkeypatch, stream, reason, caplog
+):
+    response = _make_response(
+        [
+            {
+                "type": "reasoning",
+                "id": "rs_1",
+                "summary": [],
+                "encrypted_content": "private-data",
+            }
+        ],
+        id="resp_429",
+        status="incomplete",
+        incomplete_details={"reason": reason} if reason else None,
+        max_output_tokens=4,
+    ).model_dump(mode="json", exclude_none=True)
+
+    def reply(request):
+        headers = {"x-request-id": "req_test"}
+        if stream:
+            event = {
+                "type": "response.incomplete",
+                "response": response,
+                "sequence_number": 1,
+            }
+            headers["content-type"] = "text/event-stream"
+            return httpx.Response(
+                200, headers=headers, text=f"data: {json.dumps(event)}\n\n"
+            )
+        return httpx.Response(200, headers=headers, json=response)
+
+    records = []
+    monkeypatch.setattr(
+        chat_request.db_helper.chat_usage_writer, "enqueue", records.append
+    )
+    monkeypatch.setattr(
+        ProviderOpenAIResponses,
+        "_create_http_client",
+        lambda *_: httpx.AsyncClient(transport=httpx.MockTransport(reply)),
+    )
+    # A response ID containing 429 must not cause a second request with another key.
+    provider = _make_provider({"key": ["test-key-1", "test-key-2"]})
+    try:
+        with pytest.raises(EmptyModelOutputError) as exc:
+            if stream:
+                await anext(provider.text_chat_stream(prompt="private-prompt"))
+            else:
+                await provider.text_chat(prompt="private-prompt")
+    finally:
+        await provider.terminate()
+
+    (record,) = records
+    assert record.status == "error"
+    assert (
+        record.token_input_other,
+        record.token_input_cached,
+        record.token_output,
+    ) == (7, 3, 4)
+    assert "response_id=resp_429" in str(exc.value)
+    assert f"reason={reason or 'unknown'}" in str(exc.value)
+    assert "request_id=req_test" in caplog.text
+    assert "reasoning_tokens=2" in caplog.text
+    assert "output_types=reasoning" in caplog.text
+    assert "private-" not in caplog.text + str(exc.value)
 
 
 @pytest.mark.asyncio

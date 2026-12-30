@@ -1,6 +1,7 @@
 import copy
 import inspect
 import json
+import re
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -18,6 +19,17 @@ from ..headers import build_conversation_headers
 from ..register import register_provider_adapter
 from .chat_request import chat_request, model_only_extra_body
 from .openai_source import ProviderOpenAIOfficial
+
+
+def _diagnostic_code(value: object) -> str:
+    """Keep only short protocol identifiers, never free-form upstream text."""
+    if isinstance(value, str) and re.fullmatch(r"[\w.-]{1,128}", value, re.ASCII):
+        return value
+    return "unknown"
+
+
+def _token_count(value: object) -> int | None:
+    return value if isinstance(value, int) else None
 
 
 @register_provider_adapter(
@@ -369,15 +381,11 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
             max_attempts=request_max_retries,
         ) as (response, request):
             request.usage = self._extract_response_usage(response)
-            if self._field(response, "status") == "failed":
-                request.status = "error"
-
-        if not isinstance(response, Response):
-            raise TypeError(
-                f"Responses API returned an unexpected type: {type(response)}."
-            )
-
-        return await self._parse_response(response, tools)
+            if not isinstance(response, Response):
+                raise TypeError(
+                    f"Responses API returned an unexpected type: {type(response)}."
+                )
+            return await self._parse_response(response, tools)
 
     async def _query_stream(
         self,
@@ -506,7 +514,15 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
                 raise EmptyModelOutputError(
                     f"Responses stream ended without a terminal event. response_id={response_id}"
                 )
-        yield await self._parse_response(event_response, tools)
+            http_response = getattr(stream, "response", None)
+            result = await self._parse_response(
+                event_response,
+                tools,
+                request_id=http_response.headers.get("x-request-id")
+                if http_response is not None
+                else None,
+            )
+        yield result
 
     def _extract_response_usage(self, response: Response) -> TokenUsage | None:
         """Normalize an upstream Responses API usage report.
@@ -532,12 +548,15 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
         self,
         response: Response,
         tools: ToolSet | None,
+        *,
+        request_id: str | None = None,
     ) -> LLMResponse:
         """Normalize a Responses API response into AstrBot's LLM response.
 
         Args:
             response: SDK Responses API response object.
             tools: Functions available for resolving function call output items.
+            request_id: HTTP request ID from the SDK stream, if available.
 
         Returns:
             Normalized AstrBot LLM response.
@@ -558,7 +577,8 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
             )
 
         incomplete_details = self._field(response, "incomplete_details")
-        if self._field(incomplete_details, "reason") == "content_filter":
+        reason = self._field(incomplete_details, "reason")
+        if reason == "content_filter":
             raise RuntimeError(
                 "Responses API output was rejected by the provider content filter. "
                 f"response_id={response_id}"
@@ -641,9 +661,34 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
         has_text = bool((llm_response.completion_text or "").strip())
         has_reasoning = bool((llm_response.reasoning_content or "").strip())
         if not has_text and not has_reasoning and not llm_response.tools_call_args:
+            reason = _diagnostic_code(reason)
+            response_id = _diagnostic_code(response_id)
+            status = _diagnostic_code(status)
+            usage = self._field(response, "usage")
+            output_details = self._field(usage, "output_tokens_details")
+            output_types = {
+                _diagnostic_code(self._field(item, "type"))
+                for item in self._field(response, "output", []) or []
+            }
+            logger.warning(
+                "Responses API empty output model=%s request_id=%s response_id=%s "
+                "status=%s reason=%s error_code=%s output_types=%s "
+                "input_tokens=%s output_tokens=%s reasoning_tokens=%s max_output_tokens=%s",
+                _diagnostic_code(self._field(response, "model")),
+                _diagnostic_code(request_id or self._field(response, "_request_id")),
+                response_id,
+                status,
+                reason,
+                _diagnostic_code(self._field(self._field(response, "error"), "code")),
+                ",".join(sorted(output_types)) or "none",
+                _token_count(self._field(usage, "input_tokens")),
+                _token_count(self._field(usage, "output_tokens")),
+                _token_count(self._field(output_details, "reasoning_tokens")),
+                _token_count(self._field(response, "max_output_tokens")),
+            )
             raise EmptyModelOutputError(
                 "Responses API returned no usable output. "
-                f"response_id={response_id}, status={status}"
+                f"response_id={response_id}, status={status}, reason={reason}"
             )
 
         llm_response.raw_completion = response
@@ -677,6 +722,10 @@ class ProviderOpenAIResponses(ProviderOpenAIOfficial):
         Returns:
             The common retry state tuple with a rebuilt Responses input payload.
         """
+        if isinstance(error, EmptyModelOutputError):
+            # The runner owns empty-output retries. IDs are not HTTP status codes.
+            raise error
+
         compatibility_payloads = dict(payloads)
         compatibility_payloads["messages"] = context_query
         result = await super()._handle_api_error(
