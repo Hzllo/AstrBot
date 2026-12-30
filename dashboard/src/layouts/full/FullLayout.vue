@@ -186,13 +186,15 @@ onBeforeUnmount(() => {
               position: isPluginViewRoute ? 'relative' : undefined,
             }"
           >
-            <div
-              v-if="shouldMountChat"
-              v-show="isCurrentChatRoute"
-              style="height: 100%; width: 100%; overflow: hidden"
-            >
-              <Chat :active="isCurrentChatRoute" />
-            </div>
+            <Transition name="chat-page">
+              <div
+                v-if="shouldMountChat"
+                v-show="isCurrentChatRoute"
+                style="height: 100%; width: 100%; overflow: hidden"
+              >
+                <Chat :active="isCurrentChatRoute" />
+              </div>
+            </Transition>
             <RouterView v-if="!isCurrentChatRoute" />
           </div>
         </v-container>
@@ -211,6 +213,23 @@ onBeforeUnmount(() => {
 <style scoped>
 .chat-main {
   padding-top: 0 !important;
+}
+
+.chat-page-enter-active,
+.chat-page-leave-active {
+  transition: opacity 260ms ease;
+}
+
+.chat-page-enter-from,
+.chat-page-leave-to {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-page-enter-active,
+  .chat-page-leave-active {
+    transition: none;
+  }
 }
 
 /* Keep the content offset and both drawers on the same motion curve. */

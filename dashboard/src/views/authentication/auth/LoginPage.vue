@@ -90,33 +90,10 @@ const versionWarnings = computed(() => {
 });
 
 const versionItems = computed(() => {
-  const { webui, runtime, code } = versionValues.value;
-  const normalized = normalizedVersionValues.value;
-  const items: VersionItem[] = [];
-
-  if (webui) {
-    items.push({
-      key: 'webui',
-      label: t('versions.webui'),
-      value: webui,
-    });
-  }
-  if (runtime) {
-    items.push({
-      key: 'astrbot',
-      label: t('versions.astrbotRuntime'),
-      value: runtime,
-    });
-  }
-  if (runtime && code && normalized.runtime !== normalized.code) {
-    items.push({
-      key: 'astrbot-code',
-      label: t('versions.astrbotCode'),
-      value: code,
-    });
-  }
-
-  return items;
+  const runtime = versionValues.value.runtime;
+  return runtime
+    ? [{ key: 'astrbot', label: t('versions.astrbotRuntime'), value: runtime }]
+    : [];
 });
 
 onMounted(async () => {
@@ -223,8 +200,13 @@ onMounted(async () => {
             </v-menu>
           </div>
         </div>
-        <div class="ml-2" style="font-size: 26px;">{{ logoTitle }}</div>
-        <div v-if="authLoginRef?.stage !== 'totp' && authLoginRef?.stage !== 'recovery'" class="mt-2 ml-2" style="font-size: 14px; color: grey;">{{ t('logo.subtitle') }}</div>
+        <div
+          v-if="authLoginRef?.stage === 'totp' || authLoginRef?.stage === 'recovery'"
+          class="ml-2"
+          style="font-size: 26px;"
+        >
+          {{ logoTitle }}
+        </div>
       </v-card-title>
       <v-card-text>
         <AuthLogin ref="authLoginRef" />

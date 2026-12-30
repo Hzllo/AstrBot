@@ -57,10 +57,6 @@ function onSubmit() {
       @update:model-value="(value: string) => emit('update:password', value)"
     ></v-text-field>
 
-    <div class="mt-2">
-      <small style="color: grey">{{ props.tms ? t("tms.hint") : t("defaultHint") }}</small>
-    </div>
-
     <v-btn
       type="submit"
       color="secondary"

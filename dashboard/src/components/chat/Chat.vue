@@ -39,7 +39,6 @@
             <ChatUILogo v-if="!pairedNavigation" class="chat-sidebar-brand-logo" />
             <span class="chat-sidebar-brand-copy">
               <span class="chat-sidebar-brand-name">{{ pairedNavigation ? t("core.navigation.chat") : "HaulBot" }}</span>
-              <span v-if="!sidebarNavigation" class="chat-sidebar-brand-mode">ChatUI</span>
             </span>
           </div>
           <button
@@ -423,6 +422,7 @@
             :disabled="sending || !canOperate"
             :is-recording="isRecording"
             :recording-mode="recordingMode"
+            :voice-enabled="sttProviders.length > 0"
             :voice-busy="voiceBusy"
             :audio-levels="audioLevels"
             :is-running="
@@ -612,6 +612,7 @@
             :disabled="sending || !canOperate"
             :is-recording="isRecording"
             :recording-mode="recordingMode"
+            :voice-enabled="sttProviders.length > 0"
             :voice-busy="voiceBusy"
             :audio-levels="audioLevels"
             :is-running="
@@ -2954,12 +2955,6 @@ async function stopCurrentSession() {
 .chat-sidebar-brand-name {
   font-size: 18px;
   font-weight: 800;
-}
-
-.chat-sidebar-brand-mode {
-  color: var(--chat-muted);
-  font-size: 18px;
-  font-weight: 500;
 }
 
 .chat-sidebar-brand-toggle {
