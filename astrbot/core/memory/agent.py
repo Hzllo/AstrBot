@@ -55,13 +55,17 @@ def _same_owner(event, manager) -> bool:
         return False
 
 
+def current_memory_owner(context: Context) -> str | None:
+    """Identify the connection a new turn or workflow may use."""
+    manager = getattr(context, "memory_manager", None)
+    return manager.owner if manager and manager.status()["state"] == "ready" else None
+
+
 def pin_memory_owner(event: AstrMessageEvent, context: Context) -> None:
     """Bind ownership once, before turn preparation can yield to a sign-in."""
     if event.get_extra(TURN_OWNER_EXTRA, _UNSET) is not _UNSET:
         return
-    manager = getattr(context, "memory_manager", None)
-    owner = manager.owner if manager and manager.status()["state"] == "ready" else None
-    event.set_extra(TURN_OWNER_EXTRA, owner)
+    event.set_extra(TURN_OWNER_EXTRA, current_memory_owner(context))
 
 
 def _deny_memory(
@@ -274,15 +278,29 @@ async def apply_memory(
     pin_memory_owner(event, context)
     if not check_memory(event, req, context):
         return
-    manager = getattr(context, "memory_manager", None)
-    owner = manager.owner
     if not req.prompt:
         return
+    parts = await recall_memory(
+        context,
+        event.get_extra(RETRIEVAL_QUERY_EXTRA) or req.prompt,
+        event.get_extra(TURN_OWNER_EXTRA),
+    )
+    if check_memory(event, req, context):
+        req.extra_user_content_parts.extend(parts)
+
+
+async def recall_memory(
+    context: Context, query: str, owner: str | None
+) -> list[TextPart]:
+    """Retrieve temporary reference material for the owner who began this request."""
+    manager = getattr(context, "memory_manager", None)
+    if not owner or not manager or not _still_owner(manager, owner):
+        return []
     try:
         result = await manager.raw_tool(
             "search",
             {
-                "query": (event.get_extra(RETRIEVAL_QUERY_EXTRA) or req.prompt)[:8000],
+                "query": query[:8000],
                 "mode": "context",
                 "max_tokens": RECALL_MAX_TOKENS,
                 "limit": 8,
@@ -295,12 +313,8 @@ async def apply_memory(
             if getattr(part, "type", None) == "text"
         )
         # The account may have switched while recall was in flight.
-        if not _still_owner(manager, owner) or not _same_owner(event, manager):
-            _deny_memory(event, req)
-            return
-        if text.strip():
-            req.extra_user_content_parts.append(
-                TextPart(text=_RECALL_PREFIX + text[:12000]).mark_as_temp()
-            )
+        if text.strip() and _still_owner(manager, owner):
+            return [TextPart(text=_RECALL_PREFIX + text[:12000]).mark_as_temp()]
     except Exception as exc:
         logger.warning("Memory recall unavailable error_type=%s", type(exc).__name__)
+    return []

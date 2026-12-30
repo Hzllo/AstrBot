@@ -14,7 +14,7 @@ function safeErrorCode(error: unknown) {
 }
 
 export function virtualPersonRunning(task: VirtualPersonTask | null) {
-  return Boolean(task && (['collecting', 'analyzing', 'applying'].includes(task.status) || task.stage === 'waiting_employee' || task.use_collected && task.status === 'ready'));
+  return Boolean(task && (['collecting', 'analyzing', 'applying'].includes(task.status) || task.stage === 'waiting_employee' || (task.use_collected || task.missing_outputs) && task.status === 'ready'));
 }
 
 // Count characters by code point, as the server limits the persona.
@@ -184,6 +184,7 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
       if (response.data.status !== 'ok') throw new Error(action);
       acceptTask(response.data.data);
       if (action === 'start' || action === 'useCollected' || state.task?.status === 'completed') state.reviewOpen = false;
+      return true;
     } catch (error) {
       if (!disposed) {
         state.error = action;
@@ -218,6 +219,12 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
       if (needsConfirmation && !(await confirmDiscard?.())) return null;
       return signal.aborted ? null : api.start(providerId, state.selectedCollectionRange, signal);
     });
+  }
+
+  async function reinitialize() {
+    if (!state.data?.account.authorized || state.loading || virtualPersonRunning(state.task)) return;
+    const providerId = state.selectedProviderId || state.data.providers[0]?.id || null;
+    return perform('start', signal => api.start(providerId, state.selectedCollectionRange, signal, true));
   }
 
   async function cancel() {
@@ -259,5 +266,5 @@ export function createVirtualPersonState(api: VirtualPersonApi) {
     mutation?.abort();
   }
 
-  return { state, load: () => loadStatus(true), start, apply, cancel, useCollected, stop, retry, dispose };
+  return { state, load: () => loadStatus(true), start, reinitialize, apply, cancel, useCollected, stop, retry, dispose };
 }

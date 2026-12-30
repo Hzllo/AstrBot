@@ -1,5 +1,14 @@
 <template>
-  <section v-if="!props.silent" class="virtual-person-card" :class="{ 'virtual-person-card--light': !theme.current.value.dark }">
+  <div v-if="props.compact" class="ms-auto d-flex align-center flex-wrap justify-end ga-2">
+    <span v-if="state.error === 'load'" role="alert" class="text-caption text-error">{{ t('errors.load') }}</span>
+    <span v-else-if="running" role="status" class="text-caption text-medium-emphasis">{{ inlineProgress }}</span>
+    <v-btn type="button" variant="tonal" color="primary"
+      :disabled="!state.data?.account.authorized || state.loading || initializing" :aria-busy="initializing"
+      :title="t('repair.hint')" @click="reinitialize">
+      {{ t(initializing ? 'repair.running' : 'startAgain') }}
+    </v-btn>
+  </div>
+  <section v-else class="virtual-person-card" :class="{ 'virtual-person-card--light': !theme.current.value.dark }">
     <header class="virtual-person-header">
       <div class="virtual-person-heading">
         <v-icon size="24" color="primary" aria-hidden="true">mdi-account-outline</v-icon>
@@ -156,7 +165,7 @@
     </template>
   </section>
 
-  <v-dialog v-if="!props.silent" v-model="state.reviewOpen" max-width="960" scrollable aria-labelledby="virtual-person-review-title">
+  <v-dialog v-if="!props.compact" v-model="state.reviewOpen" max-width="960" scrollable aria-labelledby="virtual-person-review-title">
     <v-card v-if="state.task?.draft">
       <v-card-title id="virtual-person-review-title" tag="h2" class="text-h3 pa-4 pb-0 pl-6">{{ t('reviewTitle') }}</v-card-title>
       <v-card-text class="pa-6">
@@ -226,6 +235,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useTheme } from 'vuetify';
 import { virtualPersonApi } from '@/api/v1';
+import { useToast } from '@/utils/toast';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { askForConfirmation as askForConfirmationDialog, useConfirmDialog } from '@/utils/confirmDialog';
 import { VIRTUAL_PERSON_RANGES, createVirtualPersonState, virtualPersonCanApply, virtualPersonCanRestartDraft, virtualPersonCanRetry, virtualPersonCharacters, virtualPersonCanSkipPersona, virtualPersonEvidenceUrl, virtualPersonHasOutputs, virtualPersonProviderLabel, virtualPersonRunning } from './virtualPersonState';
@@ -236,10 +246,11 @@ import VirtualPersonProgress from './VirtualPersonProgress.vue';
 const { tm, getRaw } = useModuleI18n('features/welcome');
 const { locale } = useI18n();
 const theme = useTheme();
-const props = defineProps({ silent: { type: Boolean, default: false } });
+const props = defineProps({ compact: { type: Boolean, default: false } });
 const t = (key: string, params?: Record<string, string | number>) => tm(`virtualPerson.${key}`, params);
 const model = createVirtualPersonState(virtualPersonApi);
 const { state } = model;
+const toast = useToast();
 const confirmDialog = useConfirmDialog();
 const reviewForm = ref<{ validate(): Promise<{ valid: boolean }> } | null>(null);
 const personaInput = ref<{ focus(): void } | null>(null);
@@ -249,6 +260,7 @@ const outputKinds = ['persona', 'knowledge_base', 'memory'] as const;
 const outputIcons = { persona: 'mdi-account-circle-outline', knowledge_base: 'mdi-book-open-page-variant', memory: 'mdi-brain' };
 const summaryKinds = ['categories', 'work_topics'] as const;
 const running = computed(() => virtualPersonRunning(state.task));
+const initializing = computed(() => running.value || Boolean(state.busy));
 const canApply = computed(() => virtualPersonCanApply(state.task, state.selectedProviderId));
 const canReviewMemory = computed(() => canApply.value && !state.busy);
 const uncertainMemoryCount = computed(() => state.task?.draft?.facts.filter(fact => fact.status === 'uncertain').length || 0);
@@ -270,11 +282,19 @@ const stageLabel = computed(() => {
   const stages = getRaw('virtualPerson.stages') as Record<string, unknown> | null;
   return typeof stages?.[state.task.stage] === 'string' ? t(`stages.${state.task.stage}`) : t(`states.${state.task.status}`);
 });
+const inlineProgress = computed(() => {
+  const task = state.task;
+  if (task?.status === 'ready') return t('stages.applying');
+  if (task?.status !== 'analyzing') return stageLabel.value;
+  const progress = task.stage === 'consolidating' ? task.progress.merge : task.progress.analysis;
+  const label = task.stage === 'consolidating' && task.missing_outputs?.length === 1 ? t('states.analyzing') : stageLabel.value;
+  return progress.total ? `${label} ${formatCount(progress.completed)}/${formatCount(progress.total)}` : label;
+});
 let autoStarted = false;
 let autoAppliedTaskId = '';
 
 async function autoInitialize() {
-  if (!props.silent || state.busy || state.loading || !state.data?.account.authorized || !selectedProvider.value) return;
+  if (!props.compact || state.busy || state.loading || !state.data?.account.authorized || !selectedProvider.value) return;
   if (!state.task) {
     if (autoStarted) return;
     autoStarted = true;
@@ -286,6 +306,37 @@ async function autoInitialize() {
     await model.apply();
   }
 }
+
+function showRepairResult() {
+  const task = state.task;
+  if (!task?.missing_outputs || running.value) return;
+  const applied = task.employee_profiles?.includes('default');
+  if (!task.missing_outputs.length) {
+    if (applied) toast.success(t('repair.synced'));
+    else toast.error(issueText('EMPLOYEE_BINDING_FAILED'));
+    return;
+  }
+  const names = (keys: string[]) => t(keys.length === 2 ? 'repair.both' : `repair.${keys[0]}`);
+  const created = task.missing_outputs.filter(key => task.outputs[key].status === 'completed');
+  const failed = task.missing_outputs.filter(key => task.outputs[key].status !== 'completed');
+  const messages = [];
+  if (created.length) messages.push(t(applied ? 'repair.created' : 'repair.saved', { names: names(created) }));
+  if (failed.length) messages.push(t('repair.failed', { names: names(failed) }));
+  if (!applied) messages.push(t('repair.notApplied'));
+  else if (!created.length) messages.push(t('repair.existingApplied'));
+  if (failed.length || !applied) toast.error(messages.join(' '));
+  else if (task.status === 'partial') toast.warning([...messages, t('repair.partial')].join(' '));
+  else toast.success(messages.join(' '));
+}
+
+async function reinitialize() {
+  if (await model.reinitialize()) showRepairResult();
+  else if (state.error === 'start') toast.error(state.errorCode ? issueText(state.errorCode) : t('errors.start'));
+}
+
+watch(() => state.task, (task, previous) => {
+  if (props.compact && task?.id === previous?.id && virtualPersonRunning(previous)) showRepairResult();
+});
 
 function issueText(code: string) {
   const issues = getRaw('virtualPerson.issues') as Record<string, unknown> | null;

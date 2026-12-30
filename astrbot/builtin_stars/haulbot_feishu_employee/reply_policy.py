@@ -41,7 +41,7 @@ PRIVATE_CONTENT = re.compile(
 )
 
 
-def inbound_reply_tool(tool: FunctionTool, *, allow_recall: bool = False) -> bool:
+def inbound_reply_tool(tool: FunctionTool) -> bool:
     """External messages may retrieve evidence and ask the owner, never grant write access."""
     from astrbot.core.agent.mcp_client import MCPTool
     from astrbot.core.astr_agent_runtime.tools.knowledge_base_tools import (
@@ -55,7 +55,7 @@ def inbound_reply_tool(tool: FunctionTool, *, allow_recall: bool = False) -> boo
     if type(actual) is KnowledgeBaseQueryTool:
         return True
     if type(actual) is MemoryTool:
-        return allow_recall and actual.operation == "search"
+        return actual.operation == "search"
     if isinstance(actual, MCPTool):
         hints = actual.mcp_tool.annotations
         return (

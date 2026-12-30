@@ -89,6 +89,7 @@
       >
         {{ tm("employee.openAuthorization") }}
       </v-btn>
+      <slot />
     </div>
   </section>
 </template>

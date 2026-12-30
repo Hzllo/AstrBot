@@ -271,8 +271,7 @@ async def build_main_agent(
         req.func_tool = ToolSet(
             tools=[t for t in req.func_tool.tools if event.allows_reply_tool(t)]
         )
-    if not inbound or event.get_extra("reply_recall") is True:
-        await apply_memory(event, req, plugin_context)
+    await apply_memory(event, req, plugin_context)
     agent_runner = await create_native_runner(
         plugin_context,
         provider,

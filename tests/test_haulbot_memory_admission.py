@@ -13,6 +13,10 @@ from mcp.types import CallToolResult, TextContent
 
 from astrbot.builtin_stars.haulbot_feishu_employee.adapter import FeishuEmployeeAdapter
 from astrbot.builtin_stars.haulbot_feishu_employee.connection import EmployeeConnection
+from astrbot.builtin_stars.haulbot_feishu_employee.reply_policy import (
+    rule_scope,
+    save_rule,
+)
 from astrbot.core.agent_input import admit_agent_input, prepare_agent_input
 from astrbot.core.astr_agent_runtime import AstrAgentRuntime
 from astrbot.core.astr_agent_runtime import session as native_session
@@ -50,9 +54,16 @@ async def admission_host(tmp_path, monkeypatch, database, request):
     provider.provider_config = {"id": "offline", "modalities": ["text", "tool_use"]}
     provider.get_model.return_value = "offline"
     provider.meta.return_value = SimpleNamespace(type="fixture")
-    provider.text_chat = AsyncMock(
-        return_value=LLMResponse(role="assistant", completion_text="Offline reply")
-    )
+
+    async def generate(**kwargs):
+        concise = "Prefer concise replies." in str(
+            kwargs.get("extra_user_content_parts")
+        )
+        return LLMResponse(
+            role="assistant", completion_text="Noted." if concise else "Offline reply"
+        )
+
+    provider.text_chat = AsyncMock(side_effect=generate)
     context = MagicMock(spec=Context)
     context.get_config.side_effect = lambda **_: config
     context.get_llm_tool_manager.return_value = tools
@@ -104,7 +115,9 @@ async def admission_host(tmp_path, monkeypatch, database, request):
 
     async def mcp_response(name, arguments, timeout):
         assert name == "search"
-        return CallToolResult(content=[TextContent(type="text", text="Fixture memory")])
+        return CallToolResult(
+            content=[TextContent(type="text", text="Prefer concise replies.")]
+        )
 
     client = SimpleNamespace(
         call_tool_with_reconnect=AsyncMock(side_effect=mcp_response)
@@ -176,7 +189,7 @@ async def admission_host(tmp_path, monkeypatch, database, request):
         }
         return adapter.create_inbound_event(data)
 
-    async def dispatch(source):
+    async def dispatch(source, *, outcome="completed"):
         for gate in gates:
             await gate.process(source)
             if source.is_stopped():
@@ -196,7 +209,7 @@ async def admission_host(tmp_path, monkeypatch, database, request):
             await memory._deliver(memory._identity)
             memory.add_messages.assert_not_awaited()
             source.set_extra("final_reply", result.text)
-            assert await source.finish_reply() == "completed"
+            assert await source.finish_reply() == outcome
         await memory._deliver(memory._identity)
         return result
 
@@ -220,12 +233,60 @@ async def test_authorized_native_turn_recalls_and_captures_memory(admission_host
     host = admission_host
     source = host.event(kind)
     result = await host.dispatch(source)
-    assert result is not None and result.text == "Offline reply", result
+    assert result is not None and result.text == "Noted.", result
     calls = host.client.call_tool_with_reconnect.await_args_list
     assert [call.args[0] for call in calls] == ["search"]
     host.memory.commit.assert_awaited_once()
     messages = host.memory.add_messages.await_args.args[1]
     assert {message["role"] for message in messages} == {"user", "assistant"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["group", "private"])
+async def test_smart_draft_recalls_memory_without_sending_or_writing(
+    admission_host, kind
+):
+    host = admission_host
+    source = host.event(kind)
+    source.adapter.route["reply_mode"] = "smart"
+    store = host.context.attention.store = SimpleNamespace(
+        db=host.database, create=AsyncMock()
+    )
+    await host.dispatch(source, outcome="pending_reply")
+
+    host.client.call_tool_with_reconnect.assert_awaited_once()
+    request = host.provider.text_chat.await_args.kwargs
+    assert "Prefer concise replies." in str(request["extra_user_content_parts"])
+    assert set(request["func_tool"].names()) == {"haulbot_memory_search"}
+    assert store.create.await_args.args[0].delivery["draft"] == "Noted."
+    host.memory.add_messages.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_smart_rule_recalls_only_when_drafting_the_approved_reply(admission_host):
+    host = admission_host
+    source = host.event("group")
+    source.adapter.route["reply_mode"] = "smart"
+    host.context.attention.store = SimpleNamespace(db=host.database, create=AsyncMock())
+    scope = rule_scope(
+        "owner", "employee", source.adapter.employee_status["account"], "oc_chat"
+    )
+    key = await save_rule(host.database, scope, "Fixture preference", "auto")
+    host.context.llm_generate = AsyncMock(
+        return_value=LLMResponse(
+            role="assistant",
+            completion_text=json.dumps(
+                {"matches": {key: "Fixture preference"}, "uncertain": False}
+            ),
+        )
+    )
+    await host.dispatch(source)
+    assert "extra_user_content_parts" not in host.context.llm_generate.await_args.kwargs
+    request = host.provider.text_chat.await_args.kwargs
+    assert "Prefer concise replies." in str(request["extra_user_content_parts"])
+    assert set(request["func_tool"].names()) == {"haulbot_memory_search"}
+    host.context.attention.store.create.assert_not_awaited()
+    host.memory.add_messages.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -286,7 +347,7 @@ async def test_persona_tool_selection_remains_effective_while_automatic_memory_r
         False,
     )
     result = await host.dispatch(host.event())
-    assert result is not None and result.text == "Offline reply"
+    assert result is not None and result.text == "Noted."
     available = host.provider.text_chat.await_args.kwargs.get("func_tool")
     names = set(available.names()) if available else set()
     assert names & {

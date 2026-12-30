@@ -1083,8 +1083,12 @@ export type VirtualPersonProgressCount = {
 };
 
 export type VirtualPersonStartRequest = {
-    provider_id: string;
+    provider_id?: (string | null);
     collection_range?: '1m' | '3m' | '6m' | '1y';
+    /**
+     * Only create missing persona and knowledge resources. Rebinding alone needs no model.
+     */
+    missing_only?: boolean;
 };
 
 export type collection_range = '1m' | '3m' | '6m' | '1y';
@@ -1110,6 +1114,10 @@ export type VirtualPersonTaskResponse = {
 export type VirtualPersonTaskResult = {
     progress: VirtualPersonProgress;
     outputs: VirtualPersonOutputs;
+    /**
+     * Resources requested for repair. Empty for rebinding, null for full initialization.
+     */
+    missing_outputs?: (Array<('persona' | 'knowledge_base')> | null);
     /**
      * Model display name saved when the round started.
      */

@@ -8,13 +8,14 @@
       <v-btn type="button" variant="text" to="/platforms">{{ tm('employee.backToBots') }}</v-btn>
     </header>
     <section class="feishu-employee-page__account">
-      <FeishuEmployeeAuthorization @status="onAccountStatus" />
+      <FeishuEmployeeAuthorization @status="onAccountStatus">
+        <VirtualPersonCard ref="virtualPerson" compact />
+      </FeishuEmployeeAuthorization>
       <v-alert type="warning" variant="tonal" density="compact" class="mt-4 feishu-employee-page__warning"
         :class="{ 'feishu-employee-page__warning--light': !theme.current.value.dark }">
         {{ tm('employee.sharedReauthorizationHint') }}
       </v-alert>
     </section>
-    <VirtualPersonCard ref="virtualPerson" silent />
     <p class="text-body-2 text-medium-emphasis mt-4">{{ tm('employee.botSettingsHint') }}</p>
     <p class="text-body-2 text-medium-emphasis mt-2">{{ tm('employee.leaveHint') }}</p>
   </div>

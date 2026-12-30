@@ -358,7 +358,7 @@ test("a failed run displays paused outputs and retains real counts without conti
   assert.equal(model.state.task.progress.knowledge_base.completed, 3);
 });
 
-test("the API facade starts with provider_id only and passes the employee choice when using collected materials", async () => {
+test("only the manual reinitialization action requests missing outputs", async () => {
   const calls = [];
   const generated = {
     client: { setConfig() {} },
@@ -375,13 +375,54 @@ test("the API facade starts with provider_id only and passes the employee choice
   }).outputText, facade);
   const signal = new AbortController().signal;
   await facade.exports.virtualPersonApi.start('model-2', '3m', signal);
+  await facade.exports.virtualPersonApi.start('model-2', '3m', signal, true);
   await facade.exports.virtualPersonApi.useCollected('initialization-1', 'model-1', signal);
   assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
     ['start', { body: { provider_id: 'model-2', collection_range: '3m' }, signal: {} }],
+    ['start', { body: { provider_id: 'model-2', collection_range: '3m', missing_only: true }, signal: {} }],
     ['useCollected', { path: { task_id: 'initialization-1' }, body: { provider_id: 'model-1' }, signal: {} }],
   ]);
   assert.equal(calls[0][1].signal, signal);
   assert.equal(calls[1][1].signal, signal);
+  assert.equal(calls[2][1].signal, signal);
+});
+
+test("reinitialize after a partial result runs once and leaves application to the server", async t => {
+  const requests = [];
+  const started = deferred();
+  const previous = task({ status: "partial", can_apply: false, can_retry: false, collection_range: "6m" });
+  const model = createVirtualPersonState({
+    status: async () => ok(status(previous)),
+    start: async (...args) => { requests.push(args); return started.promise; },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  const first = model.reinitialize();
+  await model.reinitialize();
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].slice(0, 2), ["model-1", "6m"]);
+  assert.equal(requests[0][3], true);
+  started.resolve(ok(task({ id: "manual", missing_outputs: ["persona"], can_apply: false })));
+  await first;
+  assert.equal(virtualPersonRunning(model.state.task), true);
+  await model.reinitialize();
+  assert.equal(requests.length, 1);
+});
+
+test("the default profile can be resynchronized when no model is online", async t => {
+  const calls = [];
+  const model = createVirtualPersonState({
+    status: async () => ok({ ...status(null), providers: [] }),
+    start: async (id, range, signal, missing) => {
+      calls.push([id, missing]);
+      return ok(task({ status: "completed", missing_outputs: [], can_apply: false }));
+    },
+  });
+  t.after(() => model.dispose());
+  await model.load();
+  await model.reinitialize();
+  assert.deepEqual(calls, [[null, true]]);
+  assert.equal(virtualPersonRunning(model.state.task), false);
 });
 
 test("applying sends the reviewed prompt, explicit facts and revision while retaining partial results for retry", async (t) => {

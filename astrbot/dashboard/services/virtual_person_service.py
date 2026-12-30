@@ -227,6 +227,10 @@ async def _parallel[T](
         raise errors[0]
 
 
+def _auto_apply(record: dict) -> bool:
+    return bool(record.get("use_collected") or record.get("missing_outputs"))
+
+
 def _extracting(record: dict) -> bool:
     return (
         record["status"] == "analyzing"
@@ -418,7 +422,7 @@ class VirtualPersonService:
                     record["status"] in ACTIVE
                     or record["status"] == "paused"
                     or record["status"] == "ready"
-                    and record.get("use_collected")
+                    and _auto_apply(record)
                 ):
                     self._schedule(record, recovering=True)
 
@@ -554,6 +558,7 @@ class VirtualPersonService:
         )
         result["can_use_collected"] = (
             bool(record["_materials"])
+            and "missing_outputs" not in record
             and application is None
             and record["stage"] != "TASK_SUPERSEDED"
             and (
@@ -566,6 +571,7 @@ class VirtualPersonService:
         )
         result["can_apply"] = (
             bool(record.get("draft"))
+            and "missing_outputs" not in record
             and record["status"] == "ready"
             and not result["use_collected"]
             and record["provider_id"] is not None
@@ -656,7 +662,7 @@ class VirtualPersonService:
         await self.initialize()
         async with self._lock:
             record = self._get(task_id)
-            if record["status"] == "completed":
+            if record["status"] == "completed" or record["stage"] == "TASK_SUPERSEDED":
                 return self._public(record)
             record.update(status="cancelled", stage="cancelled")
             worker = self._workers.get(task_id)
@@ -788,7 +794,7 @@ class VirtualPersonService:
                 if (
                     record["status"] in ACTIVE
                     or record["stage"] == "waiting_employee"
-                    or record.get("use_collected")
+                    or _auto_apply(record)
                     and record["status"] == "ready"
                 ):
                     return self._public(record)
@@ -887,6 +893,8 @@ class VirtualPersonService:
             elif record["draft"] is not None:
                 record.update(status="ready", stage="ready")
                 await self._save(record)
+                if _auto_apply(record):
+                    self._schedule(record)
             else:
                 record.update(status="collecting", stage="resuming")
                 await self._save(record)
@@ -958,7 +966,7 @@ class VirtualPersonService:
             worker = self._workers.get(task_id)
             if worker is not None and not worker.done():
                 if worker is not asyncio.current_task():
-                    if record.get("use_collected"):
+                    if _auto_apply(record):
                         raise _error("TASK_BUSY")
                     await asyncio.shield(worker)
             await self._identity(record)
@@ -1008,32 +1016,62 @@ class VirtualPersonService:
             await finish_owned(publishing)
             return self._public(candidate)
 
-    async def _owner(self, record: dict) -> tuple[str, dict]:
+    async def _owner(
+        self, record: dict, *, plan_missing: bool = False
+    ) -> tuple[str, dict]:
         identity = digest(record["_identity"])
         stored = await self.db.get_preference("virtual_person", identity, "owner")
         if stored:
-            return identity, copy.deepcopy(stored.value)
-        locale = get_config_locale(self.core.astrbot_config)
-        persona_id = translate("virtual_person_name", locale)
-        kb_name = translate("virtual_person_kb_name", locale)
-        try:
-            await self.core.persona_mgr.get_persona(persona_id)
-        except ValueError:
-            pass
+            owner = copy.deepcopy(stored.value)
+            if not plan_missing:
+                return identity, owner
         else:
+            locale = get_config_locale(self.core.astrbot_config)
+            owner = {
+                "application_task_id": None,
+                "persona_id": translate("virtual_person_name", locale),
+                "persona_hash": None,
+                "persona_pending": None,
+                "kb_name": translate("virtual_person_kb_name", locale),
+                "kb_id": None,
+                "documents": {},
+                "memory_facts": [],
+            }
+        try:
+            persona = await self.core.persona_mgr.get_persona(owner["persona_id"])
+        except ValueError:
+            persona = None
+        if persona and not plan_missing:
             raise _error("PERSONA_CONFLICT")
-        if await self.core.kb_manager.get_kb_by_name(kb_name):
+        manager = self.core.kb_manager
+        kb = await manager.get_kb(owner["kb_id"]) if owner["kb_id"] else None
+        if kb is None:
+            kb = await manager.get_kb_by_name(owner["kb_name"])
+        if kb and not plan_missing:
             raise _error("KNOWLEDGE_BASE_CONFLICT")
-        owner = {
-            "application_task_id": None,
-            "persona_id": persona_id,
-            "persona_hash": None,
-            "persona_pending": None,
-            "kb_name": kb_name,
-            "kb_id": None,
-            "documents": {},
-            "memory_facts": [],
-        }
+        if plan_missing:
+            # Completed outputs participate in default binding but are never rewritten.
+            outputs = record["outputs"]
+            outputs["memory"].update(status="empty", error="MEMORY_SKIPPED_REPAIR")
+            if persona:
+                outputs["persona"].update(status="completed", id=owner["persona_id"])
+            else:
+                owner.update(persona_hash=None, persona_pending=None)
+            kb_id = kb.kb.kb_id if kb else None
+            if kb_id != owner["kb_id"]:
+                owner.update(kb_id=kb_id, documents={})
+            if kb:
+                outputs["knowledge_base"].update(status="completed", id=kb_id)
+            record["missing_outputs"] = [
+                name
+                for name, output in outputs.items()
+                if output["status"] == "pending"
+            ]
+            if (
+                record["missing_outputs"]
+                and self._provider(record["provider_id"]) is None
+            ):
+                raise _error("MODEL_UNAVAILABLE")
         await self._save_owner(identity, owner)
         return identity, owner
 
@@ -1141,6 +1179,9 @@ class VirtualPersonService:
             if owner["kb_id"]
             else await manager.get_kb_by_name(owner["kb_name"])
         )
+        if kb and not owner["kb_id"] and "missing_outputs" in record:
+            # A user created this library while collection was running.
+            raise _error("KNOWLEDGE_BASE_CONFLICT")
         if kb is None:
             if owner["kb_id"]:
                 raise _error("KNOWLEDGE_BASE_REMOVED")
@@ -1286,13 +1327,18 @@ class VirtualPersonService:
                 expected = digest(
                     {"doc_name": file_name, "file_type": "md", "chunks": chunks}
                 )
-                doc_id = str(
-                    uuid5(
-                        NAMESPACE_URL,
-                        f"haulbot:virtual-person:{identity}:{topic_id}:{expected}",
+                known = owner["documents"].get(topic_id)
+                # Document IDs are global, including rows left by a deleted library.
+                doc_id = (
+                    known["doc_id"]
+                    if known and known["document_hash"] == expected
+                    else str(
+                        uuid5(
+                            NAMESPACE_URL,
+                            f"haulbot:virtual-person:{kb.kb.kb_id}:{topic_id}:{expected}",
+                        )
                     )
                 )
-                known = owner["documents"].get(topic_id)
                 cleanup = copy.deepcopy(known["cleanup"]) if known else []
                 if known is not None:
                     fingerprint = await kb.document_fingerprint(known["doc_id"])
@@ -1740,13 +1786,7 @@ class VirtualPersonService:
             await finish_owned(asyncio.gather(*operations, return_exceptions=True))
         await self._identity(record)
         if bind_profile:
-            self._set_stage_issue(record, "EMPLOYEE_BINDING_FAILED", 0)
-            try:
-                record["employee_profiles"] = await self._bind_employee(record, owner)
-            except Exception as exc:
-                _report(record, "employee_binding", exc)
-                record.pop("employee_profiles", None)
-                self._issue(record, "task", "EMPLOYEE_BINDING_FAILED")
+            await self._bind_outputs(record, owner)
         record["status"] = (
             "completed"
             if all(
@@ -1760,16 +1800,30 @@ class VirtualPersonService:
         record["stage"] = "finished"
         await self._save(record)
 
+    async def _bind_outputs(self, record: dict, owner: dict) -> None:
+        self._set_stage_issue(record, "EMPLOYEE_BINDING_FAILED", 0)
+        try:
+            record["employee_profiles"] = await self._bind_employee(record, owner)
+        except Exception as exc:
+            _report(record, "employee_binding", exc)
+            record.pop("employee_profiles", None)
+            self._issue(record, "task", "EMPLOYEE_BINDING_FAILED")
+
     async def _bind_employee(self, record: dict, owner: dict) -> list[str]:
         """Persist only the generated selections in the existing default profile."""
         outputs = record["outputs"]
         persona = (
             owner["persona_id"] if outputs["persona"]["status"] == "completed" else None
         )
+        # A resource reused by a repair can disappear during collection.
+        if record.get("missing_outputs") and persona:
+            await self.core.persona_mgr.get_persona(persona)
         kb_name = None
         if outputs["knowledge_base"]["status"] == "completed" and owner.get("kb_id"):
             # The knowledge base may have been renamed since it was created.
             kb = await self.core.kb_manager.get_kb(owner["kb_id"])
+            if record.get("missing_outputs") and kb is None:
+                raise _error("KNOWLEDGE_BASE_REMOVED")
             kb_name = kb.kb.kb_name if kb is not None else None
         if persona is None and kb_name is None:
             return []
@@ -1828,14 +1882,18 @@ class VirtualPersonService:
         return ["default"]
 
     async def start(
-        self, provider_id: str, collection_range: str = DEFAULT_COLLECTION_RANGE
+        self,
+        provider_id: str | None,
+        collection_range: str = DEFAULT_COLLECTION_RANGE,
+        *,
+        missing_only: bool = False,
     ) -> dict:
         await self.initialize()
         async with self._lock:
             if self._closed:
                 raise _error("SERVICE_CLOSED", 503)
             model = self._provider(provider_id)
-            if model is None:
+            if model is None and not missing_only:
                 raise _error("MODEL_UNAVAILABLE", 409)
             connection = self._connection()
             if connection is None:
@@ -1852,6 +1910,7 @@ class VirtualPersonService:
                 raise _error("EMPLOYEE_UNAVAILABLE", 409)
             current = [identity["tenant_key"], identity["open_id"]]
             stale = []
+            previous_draft = None
             for record in self._tasks.values():
                 worker = self._workers.get(record["id"])
                 if (
@@ -1865,14 +1924,18 @@ class VirtualPersonService:
                     record["status"] == "ready"
                     and idle
                     and record["_identity"] == current
-                    and self._provider(record["provider_id"]) is None
+                    and (missing_only or self._provider(record["provider_id"]) is None)
                 ):
-                    # Its model is offline, so the draft can never be saved.
-                    stale.append(record)
+                    if missing_only:
+                        # A name conflict can leave the automatic draft waiting for approval.
+                        previous_draft = record
+                    else:
+                        stale.append(record)
                 elif record["status"] in ACTIVE | {"ready"} or not idle:
                     if (
                         record["provider_id"] == provider_id
                         and record["_identity"] == current
+                        and ("missing_outputs" in record) == missing_only
                     ):
                         return self._public(record)
                     raise _error("TASK_BUSY")
@@ -1886,7 +1949,7 @@ class VirtualPersonService:
                 "status": "collecting",
                 "stage": "messages",
                 "provider_id": provider_id,
-                "provider_name": _provider_name(model),
+                "provider_name": _provider_name(model) if model else None,
                 "account_name": str(identity.get("name") or ""),
                 "collection_range": collection_range,
                 "start_time": collection_start(created, collection_range).isoformat(),
@@ -1930,9 +1993,26 @@ class VirtualPersonService:
                 "_analysis_plan": None,
                 "_analysis_budget": None,
             }
+            if missing_only:
+                _, owner = await self._owner(record, plan_missing=True)
+                if not record["missing_outputs"]:
+                    try:
+                        record["employee_profiles"] = await self._bind_employee(
+                            record, owner
+                        )
+                    except ApiError:
+                        raise
+                    except Exception as exc:
+                        _report(record, "employee_binding", exc)
+                        raise _error("EMPLOYEE_BINDING_FAILED", 503) from exc
+                    record.update(status="completed", stage="finished")
+                if previous_draft:
+                    previous_draft.update(status="cancelled", stage="TASK_SUPERSEDED")
+                    await self._save(previous_draft)
             self._tasks[record["id"]] = record
             await self._save(record)
-            self._schedule(record)
+            if record["status"] == "collecting":
+                self._schedule(record)
             return self._public(record)
 
     def _schedule(self, record: dict, *, recovering: bool = False) -> None:
@@ -2411,7 +2491,8 @@ class VirtualPersonService:
         failed = record["_merge_failures"] = {}
         slots = record["_merges"]
         locale = get_config_locale(self.core.astrbot_config)
-        atoms = knowledge_atoms(notes)
+        targets = record.get("missing_outputs", record["outputs"])
+        atoms = knowledge_atoms(notes) if "knowledge_base" in targets else []
         vectors = await self._embed(record, [atom_text(atom) for atom in atoms])
         try:
             clusters = await asyncio.to_thread(cluster_atoms, atoms, vectors)
@@ -2419,7 +2500,7 @@ class VirtualPersonService:
             _report(record, "consolidation_routing", exc)
             self._set_stage_issue(record, "CONSOLIDATION_ROUTING_FAILED", 1)
             clusters = await asyncio.to_thread(cluster_atoms, atoms, None)
-        candidates = profile_candidates(notes)
+        candidates = profile_candidates(notes) if "persona" in targets else []
         profile_vectors = await self._embed(
             record, [item["text"] for item in candidates]
         )
@@ -2427,13 +2508,13 @@ class VirtualPersonService:
             observations = profile_observations(candidates, profile_vectors)
         except ValueError:
             observations = profile_observations(candidates)
-        subjects = relation_subjects(materials)
+        subjects = relation_subjects(materials) if "memory" in targets else {}
         grouped: dict[str, list[dict]] = {}
         for note in notes:
             for relation in note["relations"]:
                 if relation["subject"] in subjects:
                     grouped.setdefault(relation["subject"], []).append(relation)
-        samples = persona_samples(materials)
+        samples = persona_samples(materials) if "persona" in targets else []
         stats = speech_stats(materials)
 
         units: dict[str, tuple[str, str, Callable[[str | None], object]]] = {}
@@ -2531,7 +2612,7 @@ class VirtualPersonService:
         names = result("categories") or [""] * len(topics)
         for topic, name in zip(topics, names, strict=True):
             topic["category"] = name
-        facts = memory_facts(notes, locale)
+        facts = memory_facts(notes, locale) if "memory" in targets else []
         for subject, relations in sorted(grouped.items()):
             merged = (
                 result("relation:" + subject) if len(relations) > 1 else relations[0]
@@ -2698,8 +2779,19 @@ class VirtualPersonService:
                 if not record.get("use_collected"):
                     await self._collect(record)
                     await self._log_collection(record)
-                await self._analyze(record)
-            if record.get("use_collected"):
+                try:
+                    await self._analyze(record)
+                except ApiError as exc:
+                    if record.get("missing_outputs") and exc.data["code"] in {
+                        "NO_MATERIALS",
+                        "NO_VALID_ANALYSIS",
+                    }:
+                        # Reuse existing resources even if nothing new can be generated.
+                        _, owner = await self._owner(record)
+                        self._check_owner_task(record, owner)
+                        await self._bind_outputs(record, owner)
+                    raise
+            if _auto_apply(record):
                 try:
                     await self.apply(record["id"])
                 finally:

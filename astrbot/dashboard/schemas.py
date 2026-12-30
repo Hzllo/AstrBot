@@ -44,8 +44,18 @@ class EnabledPatch(BaseModel):
 
 class VirtualPersonStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    provider_id: str = Field(min_length=1, max_length=128)
+    provider_id: str | None = Field(default=None, min_length=1, max_length=128)
     collection_range: Literal["1m", "3m", "6m", "1y"] = "3m"
+    missing_only: bool = Field(
+        default=False,
+        description="Only create missing persona and knowledge resources. Rebinding alone needs no model.",
+    )
+
+    @model_validator(mode="after")
+    def require_initialization_provider(self) -> VirtualPersonStartRequest:
+        if not self.missing_only and self.provider_id is None:
+            raise ValueError("A provider is required for initialization.")
+        return self
 
 
 class VirtualPersonUseCollectedRequest(BaseModel):
@@ -116,6 +126,10 @@ class VirtualPersonOutputs(BaseModel):
 class VirtualPersonTaskResult(OpenModel):
     progress: VirtualPersonProgress
     outputs: VirtualPersonOutputs
+    missing_outputs: list[Literal["persona", "knowledge_base"]] | None = Field(
+        default=None,
+        description="Resources requested for repair. Empty for rebinding, null for full initialization.",
+    )
     provider_name: str | None = Field(
         description="Model display name saved when the round started."
     )
