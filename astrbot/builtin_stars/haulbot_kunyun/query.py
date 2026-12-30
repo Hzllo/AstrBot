@@ -1,24 +1,20 @@
-"""Build Kunyun screen requests and project their results."""
+"""Build Kunyun screen requests and return upstream rows."""
 
 import re
 from collections import Counter
 from typing import Any
 
 from .catalog import (
-    ARRIVAL_FIELDS,
     MAX_PAGE,
     ORDER_DATES,
     ORDER_PAGES,
     PAGES,
     READS,
-    REMARK_FIELDS,
     check_page,
     identifier,
     invalid,
-    is_arrival_detail,
     malformed,
     parse_value,
-    project,
     rows,
     timestamp,
 )
@@ -57,7 +53,7 @@ async def _order_routes(
         matching.setdefault(key, []).append(route)
     result = []
     for row, key in zip(orders, keys, strict=True):
-        item = {k: row[k] for k in ("id", "freightOrderId", "orderNumber") if k in row}
+        item = dict(row)
         candidates = matching.get(key, [])
         if owners[key] != 1 or len(candidates) > 1:
             item["match"] = "归属不唯一"
@@ -65,13 +61,7 @@ async def _order_routes(
             item["match"] = "未返回路由"
         else:
             route = candidates[0]
-            item.update(
-                {
-                    k: route[k]
-                    for k in ("orderId", "routeTitleCn", "orderType", "routeTime")
-                    if k in route
-                }
-            )
+            item.update(route)
             item["match"] = (
                 "货运订单 ID" if row.get("freightOrderId") else "海外订单 ID"
             )
@@ -266,36 +256,18 @@ def source(action: str) -> dict:
 
 
 async def view(
-    client: Client, action: str, filters: dict, page: int, size: int, fields: list[str]
+    client: Client, action: str, filters: dict, page: int, size: int
 ) -> dict:
     check_page(page, size)
     if action not in READS:
         raise invalid("仅支持三个指定菜单内的查询。")
     spec = READS[action]
-    if any(k not in spec.fields for k in fields):
-        raise invalid("存在未开放字段，请用 describe 查看可选字段。")
     batch, total = await _read(client, action, filters, page, size)
     offset = (page - 1) * size
     start = 0 if spec.shape == "page" or spec.paged else offset
     window = batch[start : start + size]
-    labels = spec.fields
-    if window and is_arrival_detail(action, window[0]):
-        labels = labels | ARRIVAL_FIELDS
-    selected = (
-        {k: labels[k] for k in fields}
-        if fields
-        else {
-            k: v
-            for k, v in labels.items()
-            if k not in REMARK_FIELDS and not k.startswith("deliveryPlanList[].")
-        }
-    )
-    result = []
+    result = window
     partial = False
-    for row in window:
-        record, clipped = project(action, row, selected)
-        result.append(record)
-        partial |= clipped
     metadata = source(action)
     if total is None and action + ".counts" in READS:
         metadata["countAction"] = action + ".counts"
@@ -315,11 +287,6 @@ async def view(
         "source": metadata,
         "filters": filters,
         "filterLabels": {key: spec.filters[key][1] for key in filters},
-        "fields": {
-            k: v
-            for k, v in selected.items()
-            if any(k.split(".")[0].removesuffix("[]") in r for r in result)
-        },
         "page": page,
         "pageSize": size,
         "returned": len(result),

@@ -19,7 +19,6 @@ from .catalog import (
     invalid,
     malformed,
     parse_value,
-    safe_value,
 )
 
 CONSOLE = "https://admin.kunyun.link-trans.com"
@@ -240,12 +239,11 @@ class Session:
         if not isinstance(raw, list):
             raise malformed()
         self.warehouses = {
-            identifier(row["id"]): name
+            identifier(row["id"]): row["warehouseName"]
             for row in raw
             if isinstance(row, dict)
             and row.get("id")
             and isinstance(row.get("warehouseName"), str)
-            and (name := safe_value(row["warehouseName"], "warehouseName"))
             and row.get("status", 1) in (1, "1")
         }
         check()

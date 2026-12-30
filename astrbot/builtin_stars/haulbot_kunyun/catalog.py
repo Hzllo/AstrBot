@@ -1,7 +1,6 @@
-"""Closed read catalog. API paths, request shapes and projections belong to the plugin."""
+"""Closed read catalog. API paths and request shapes belong to the plugin."""
 
 import json
-import math
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -11,7 +10,6 @@ from typing import Any
 CST = timezone(timedelta(hours=8))
 ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 MAX_PAGE = 50
-REMARK_FIELDS = {"remark", "remarks", "dismantlingRemark", "deliveryRemark"}
 ORDER_PAGES = ("O07", "O11")
 ORDER_LABELS = {
     "overseaStatus": {
@@ -41,13 +39,6 @@ ORDER_DETAIL_LABELS = ORDER_LABELS | {
 ORDER_CODES = {"O11": ORDER_LABELS} | {
     page + ".detail": ORDER_DETAIL_LABELS for page in ORDER_PAGES
 }
-ARRIVAL_FIELDS = {
-    "containerNo": "跟踪号",
-    "eta": "预计到仓时间",
-    "cabinetPickUpType": "到仓方式（原值）",
-    "cabinetPickUpTypeText": "到仓方式",
-}
-ARRIVAL_METHODS = {"1": "上门提货", "2": "自送货到仓"}
 ORDER_DATES = {
     "1": "ETA",
     "2": "卸船",
@@ -145,13 +136,7 @@ def parse_value(kind: str, value: Any) -> Any:
         v = value.strip()
         if kind == "key" and not re.fullmatch(r"[\w.-][\w.-]{0,63}", v):
             raise invalid("请提供单个完整业务单号。")
-        if (
-            v
-            and len(v) <= 256
-            and v not in (".", "..")
-            and v.isprintable()
-            and safe_value(v, key="filter") is not None
-        ):
+        if v and len(v) <= 256 and v not in (".", "..") and v.isprintable():
             return v
     raise invalid()
 
@@ -273,78 +258,6 @@ def describe(action: str, visible: set[str]) -> dict:
     }
 
 
-def safe_value(value: Any, key: str) -> Any:
-    """Project scalar leaves only. Never pass objects, arbitrary HTML or links through."""
-    if value is None or isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        if isinstance(value, float) and not math.isfinite(value):
-            return None
-        if (
-            key == "id"
-            or key.endswith(("Id", "No", "Number"))
-            or abs(value) > 2**53 - 1
-        ):
-            return str(value)
-        return value
-    if (
-        isinstance(value, str)
-        and len(value) <= 500
-        and not re.search(
-            r"https?://|<[^>]+>|bearer\s|(?:token|password|cookie|secret|authorization|密码|令牌)\s*[:=：]|[\x00-\x08\x0b\x0c\x0e-\x1f]",
-            value,
-            re.I,
-        )
-    ):
-        if key in REMARK_FIELDS or key in (
-            "fileName",
-            "title",
-            "processContent",
-            "replyRecord",
-            "content",
-            "rejectReason",
-            "followUp",
-        ):
-            value = re.sub(
-                r"[\w.+-]+@[\w.-]+\.\w+|(?<!\d)\+?\d[\d() -]{7,}\d(?!\d)",
-                "[已隐藏]",
-                value,
-            )
-        return value
-    return None
-
-
-def _project(row: dict, fields: dict[str, str], result: dict) -> bool:
-    """Merge selected leaves at their original positions and report any clipping."""
-    clipped = False
-    for key, label in fields.items():
-        root, sep, rest = key.partition(".")
-        array = root.endswith("[]")
-        root = root.removesuffix("[]")
-        if root not in row:
-            continue
-        raw = row[root]
-        if isinstance(raw, list) and len(raw) > MAX_PAGE:
-            clipped = True
-        if sep:
-            if array and isinstance(raw, list):
-                values = result.setdefault(root, [{} for _ in raw[:MAX_PAGE]])
-                for out, item in zip(values, raw, strict=False):
-                    if isinstance(item, dict):
-                        clipped |= _project(item, {rest: label}, out)
-            elif isinstance(raw, dict):
-                clipped |= _project(raw, {rest: label}, result.setdefault(root, {}))
-        elif isinstance(raw, list):
-            result[key] = [
-                safe_value(v, key)
-                for v in raw[:MAX_PAGE]
-                if not isinstance(v, (list, dict))
-            ]
-        elif not isinstance(raw, dict):
-            result[key] = safe_value(raw, key)
-    return clipped
-
-
 def rows(data: object, shape: str, action: str = "") -> tuple[list[dict], int | None]:
     if shape == "page":
         if not isinstance(data, dict):
@@ -410,14 +323,8 @@ def rows(data: object, shape: str, action: str = "") -> tuple[list[dict], int | 
     return items, total
 
 
-def is_arrival_detail(action: str, item: dict) -> bool:
-    return (
-        action in {"O07.detail", "O11.detail"} and str(item.get("productType")) == "5"
-    )
-
-
 def is_claimed(row: dict) -> bool:
-    """Match the warehouse claim button's assignee check without returning identities."""
+    """Match the warehouse claim button's assignee check for write authorization."""
     operator = next(
         (
             row[key]
@@ -430,34 +337,3 @@ def is_claimed(row: dict) -> bool:
         return True
     name = row.get("operatorName") or row.get("operateUserName")
     return bool(name and str(name).strip() and name != "-")
-
-
-def project(action: str, item: dict, fields: dict[str, str]) -> tuple[dict, bool]:
-    if action == "W02":
-        item = {**item, "claimed": is_claimed(item)}
-    if action == "O15" and item.get("sellerAllowCarrierUpdateDw") != 1:
-        item = item.copy()
-        item.pop("deliveryWindowOptions", None)
-    if action in ORDER_CODES:
-        item = item.copy()
-        files = item.get("fileList")
-        if isinstance(files, list):
-            item["hasDOFile"] = any(
-                isinstance(f, dict) and f.get("fileTypeName") == "DO" for f in files
-            )
-        labels = ORDER_CODES[action]
-        if is_arrival_detail(action, item):
-            labels = labels | {"cabinetPickUpType": ARRIVAL_METHODS}
-        for name, codes in labels.items():
-            if text := codes.get(str(item.get(name))):
-                item[name + "Text"] = text
-        quantities = [str(item.get(k)) for k in ("actInboundQty", "boxQtySum")]
-        if all(re.fullmatch(r"\d+(?:\.\d+)?", q) for q in quantities):
-            item["unpackingProgress"] = " / ".join(quantities)
-    if action in {"O07.sorting", "O11.sorting"}:
-        measured, abnormal = item.get("measuredQty"), item.get("abnormalQty")
-        if type(measured) is int and type(abnormal) is int:
-            item = {**item, "totalQty": measured + abnormal}
-    result = {}
-    clipped = _project(item, fields, result)
-    return result, clipped

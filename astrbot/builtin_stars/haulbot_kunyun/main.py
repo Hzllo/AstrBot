@@ -107,7 +107,6 @@ class Main(star.Star):
         filters: dict | None = None,
         page: int = 1,
         page_size: int = 20,
-        fields: list[str] | None = None,
     ) -> str:
         """Read Kunyun overseas operations, dispatch and warehouse data from the Kunyun console.
         No writes, exports or credentials. Use catalog, then describe for accepted filters.
@@ -118,7 +117,6 @@ class Main(star.Star):
             filters(object): Business filters only. Examples {"action":"O11"} for describe, {"containerNos":"..."} for O11, {"orderNumber":"..."} for O08.
             page(number): Page number starting at 1.
             page_size(number): Rows per page, default 20 and at most 50.
-            fields(array[string]): Optional safe field names from describe for a single page or detail.
         """
         started = time.monotonic()
         operation = "rejected"
@@ -132,17 +130,8 @@ class Main(star.Star):
             operation = action
             params = parse_filters({} if filters is None else filters)
             check_page(page, page_size)
-            if fields is not None and (
-                not isinstance(fields, list)
-                or len(fields) > 50
-                or any(not isinstance(v, str) for v in fields)
-                or action not in READS
-            ):
-                raise invalid()
             if action in READS:
                 READS[action].parameters(params, page, page_size)
-                if fields and not set(fields) <= READS[action].fields.keys():
-                    raise invalid("存在未开放字段，请用 describe 查看可选字段。")
             if action in ("catalog", "warehouses") and params:
                 raise invalid()
             if action == "describe" and (
@@ -168,7 +157,7 @@ class Main(star.Star):
                         "total": len(available),
                         "partial": page > 1 or len(available) > page_size,
                     }
-                return await view(client, action, params, page, page_size, fields or [])
+                return await view(client, action, params, page, page_size)
 
             async with asyncio.timeout(75):
                 result = await self.accounts.run(query)
