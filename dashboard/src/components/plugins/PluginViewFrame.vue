@@ -584,7 +584,7 @@ const handleWindowMessage = (event) => {
         pluginName.value === "haulbot_workbench" && plugin.value?.name === pluginName.value &&
         pageName.value === "app" && page.value?.name === pageName.value &&
         props.instance && message.app_id === props.instance && message.token === workbenchLinks.token)
-      notifyWorkbenchSaved();
+      notifyWorkbenchSaved(props.instance);
     return;
   }
 

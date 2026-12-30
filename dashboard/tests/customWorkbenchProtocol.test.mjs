@@ -62,6 +62,15 @@ test("the view shell uses the shared parsers for both bridge calls", () => {
   assert.match(app, /return result\.output/);
   assert.match(app, /subscribeSSE\(/);
   assert.match(app, /background: true/);
+  assert.match(app, /readData\(options\)/);
+  assert.match(app, /apps\/\$\{app\.id\}\/data/);
+  assert.match(app, /getSession\(\)/);
+  assert.match(app, /storage:\s*\{/);
+  assert.match(app, /cancel\(runId = activeRunId\)/);
+  assert.match(app, /actions\/cancel/);
+  assert.match(app, /actions\/ack/);
+  assert.doesNotMatch(app, /Content-Security-Policy/);
+  assert.doesNotMatch(app, /img-src data: blob:/);
   const runButton = app.slice(app.indexOf("async function runButton("), app.indexOf('window.addEventListener("message", async'));
   assert.doesNotMatch(runButton, /return result;|\.\.\.message|\.\.\.result/);
 });

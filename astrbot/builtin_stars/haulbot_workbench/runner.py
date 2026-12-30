@@ -34,9 +34,8 @@ from astrbot.core.resource_settings import tool_ref
 
 from .store import SCRIPT_FILE, AppError, AppStore, Draft
 
-SCRIPT_TIMEOUT = 120
-MAX_OUTPUT = 1024 * 1024
-TOOL_TIMEOUT = 120
+TOOL_CALL_TIMEOUT = 600
+
 # Tools with external side effects; a manifest must mark them as write tools.
 KNOWN_WRITE_TOOLS = {"feishu_send_message"}
 # Tools of this plugin are for the chat model, never for app scripts.
@@ -60,7 +59,7 @@ def _post(path, body):
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=150) as response:
+        with urllib.request.urlopen(request) as response:
             result = json.loads(response.read().decode())
     except urllib.error.HTTPError as error:
         result = json.loads(error.read().decode() or "{}")
@@ -74,9 +73,9 @@ def call_tool(name, **args):
     return _post("/tool", {"name": name, "args": args})
 
 
-def read_data():
-    """Return every data record of this app, oldest first."""
-    return _post("/data/read", {})
+def read_data(limit=None, before=None, after=None):
+    """Return this app's data, optionally selecting a history window."""
+    return _post("/data/read", {"limit": limit, "before": before, "after": after})
 
 
 def append_data(value, date=None):
@@ -119,24 +118,6 @@ def script_environment() -> dict[str, str]:
     """Pass scripts only what a runtime needs, never HaulBot's own settings."""
     keys = ENV_KEYS + (WINDOWS_ENV_KEYS if os.name == "nt" else ())
     return {key: os.environ[key] for key in keys if key in os.environ}
-
-
-async def _read_head(stream, limit: int) -> bytes:
-    """Keep the first ``limit`` bytes while draining the rest of a pipe."""
-    kept = bytearray()
-    while chunk := await stream.read(65536):
-        if len(kept) < limit:
-            kept += chunk[: limit - len(kept)]
-    return bytes(kept)
-
-
-async def _read_tail(stream, limit: int) -> bytes:
-    """Keep the last ``limit`` bytes while draining a pipe."""
-    kept = bytearray()
-    while chunk := await stream.read(65536):
-        kept += chunk
-        del kept[:-limit]
-    return bytes(kept)
 
 
 class AppToolEvent:
@@ -243,15 +224,25 @@ async def call_tool(
                 tool, "active", True
             ):
                 raise AppError("工具已变更。")
-            return await _invoke_tool(tool, event, args, structured)
-    return await _invoke_tool(tool, event, args, structured)
+            return await _invoke_tool_with_timeout(tool, event, args, structured)
+    return await _invoke_tool_with_timeout(tool, event, args, structured)
+
+
+async def _invoke_tool_with_timeout(tool, event, args, structured):
+    task = asyncio.create_task(_invoke_tool(tool, event, args, structured))
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), TOOL_CALL_TIMEOUT)
+    except TimeoutError as exc:
+        if task.done():
+            raise
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        raise AppError("工具调用超过 10 分钟仍未返回，已停止等待。") from exc
 
 
 async def _invoke_tool(tool, event: AppToolEvent, args: dict, structured: bool):
     if getattr(tool, "mcp_client", None) is not None:
-        result = await tool.call(
-            SimpleNamespace(tool_call_timeout=TOOL_TIMEOUT), **args
-        )
+        result = await tool.call(SimpleNamespace(tool_call_timeout=None), **args)
         parts = getattr(result, "content", None) or []
         texts = [
             part.text for part in parts if isinstance(getattr(part, "text", None), str)
@@ -289,7 +280,6 @@ class AppRunner:
         self._pending_records: dict[str, list[dict]] = {}
         self._record_callbacks: dict[str, Callable[[dict], Awaitable[None]]] = {}
         self._run_errors: dict[str, str] = {}
-        self._pending_bytes: dict[str, int] = {}
         self._write_runs: set[str] = set()
         self._prepare_runs: set[str] = set()
         self._site: web.TCPSite | None = None
@@ -301,7 +291,7 @@ class AppRunner:
         async with self._lock:
             if self._site is not None:
                 return
-            app = web.Application(client_max_size=MAX_OUTPUT)
+            app = web.Application(client_max_size=0)
             app.router.add_post("/tool", self._handle_tool)
             app.router.add_post("/data/read", self._handle_read)
             app.router.add_post("/data/append", self._handle_append)
@@ -376,12 +366,33 @@ class AppRunner:
         return await self._respond(request, action)
 
     async def _handle_read(self, request: web.Request):
-        async def action(app_id, run_id, _body):
+        async def action(app_id, run_id, body):
             if run_id in self._prepare_runs:
                 raise AppError("流程规则脚本不能读取历史，只能处理本次输入。")
             draft, _ = self._calls.get(run_id, (None, None))
-            history = await asyncio.to_thread(self.store.history, app_id, draft)
-            return history + self._pending_records.get(run_id, [])
+            limit = body.get("limit")
+            if limit is not None:
+                try:
+                    limit = int(limit)
+                except (TypeError, ValueError) as exc:
+                    raise AppError("limit 需是整数。") from exc
+            history = await asyncio.to_thread(
+                self.store.history,
+                app_id,
+                draft,
+                limit=limit,
+                before=body.get("before"),
+                after=body.get("after"),
+            )
+            pending = AppStore._select_records(
+                self._pending_records.get(run_id, []),
+                before=body.get("before"),
+                after=body.get("after"),
+            )
+            history += pending
+            if limit is not None:
+                return history[-limit:] if limit > 0 else []
+            return history
 
         return await self._respond(
             request,
@@ -394,11 +405,6 @@ class AppRunner:
                 raise AppError("流程规则脚本不能追加历史。")
             if run_id in self._pending_records:
                 record = self.store.data_record(body.get("value"), body.get("date"))
-                self._pending_bytes[run_id] += len(json.dumps(record).encode())
-                if self._pending_bytes[run_id] > MAX_OUTPUT:
-                    message = "单次运行的历史记录超过 1 MB。"
-                    self._run_errors.setdefault(run_id, message)
-                    raise AppError(message)
                 self._pending_records[run_id].append(record)
                 if callback := self._record_callbacks.get(run_id):
                     await callback(record)
@@ -489,7 +495,6 @@ class AppRunner:
         }
         try:
             self._pending_records[run_id] = []
-            self._pending_bytes[run_id] = 0
 
             def prepare_files():
                 if sources is not None:
@@ -518,22 +523,11 @@ class AppRunner:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             try:
-                stdout, stderr, _ = await asyncio.wait_for(
-                    asyncio.gather(
-                        _read_head(process.stdout, MAX_OUTPUT),
-                        _read_tail(process.stderr, 2000),
-                        process.wait(),
-                    ),
-                    SCRIPT_TIMEOUT,
+                stdout, stderr, _ = await asyncio.gather(
+                    process.stdout.read(),
+                    process.stderr.read(),
+                    process.wait(),
                 )
-            except TimeoutError:
-                process.kill()
-                await process.wait()
-                return {
-                    "ok": False,
-                    "output": None,
-                    "error": f"脚本超过 {SCRIPT_TIMEOUT} 秒未完成。",
-                }
             except asyncio.CancelledError:
                 if process.returncode is None:
                     process.kill()
@@ -548,7 +542,6 @@ class AppRunner:
             self._write_runs.discard(run_id)
             self._prepare_runs.discard(run_id)
             records = self._pending_records.pop(run_id)
-            self._pending_bytes.pop(run_id)
             run_error = self._run_errors.pop(run_id, None)
             if temporary is not None:
                 await asyncio.to_thread(temporary.cleanup)

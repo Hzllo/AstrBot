@@ -19,19 +19,16 @@ from astrbot.core.workspace import API_KEY_USERNAME_PREFIX
 
 from .flow import FlowRunner, digest
 from .runner import AppRunner
-from .store import MAX_HTML, AppError, AppStore, ChatScope, Draft, normalize_manifest
+from .store import AppError, AppStore, ChatScope, Draft, normalize_manifest
 
 PLUGIN = "haulbot_workbench"
 LOCAL_ONLY = "自定义工作台只能在本机用户聊天中创建和使用。"
-BACKGROUND_RUN_TTL = 3600
-MAX_BACKGROUND_RUNS = 100
-MAX_ACTIVE_BACKGROUND_RUNS = 20
-BACKGROUND_EVENT_QUEUE_SIZE = 1
+TERMINAL_RUN_TTL = 300
 
 
 class _BackgroundSubscriber:
     def __init__(self):
-        self.queue = asyncio.Queue(maxsize=BACKGROUND_EVENT_QUEUE_SIZE)
+        self.queue = asyncio.Queue()
         self.critical: dict[str, dict] = {}
 
 
@@ -75,6 +72,9 @@ class Main(star.Star):
         self._background_subscribers: dict[
             tuple[str, str], set[_BackgroundSubscriber]
         ] = {}
+        self._background_cleanup_task = asyncio.create_task(
+            self._background_cleanup_loop()
+        )
         for route, handler, methods, desc in (
             ("apps", self.list_apps, ["GET"], "List custom workbench apps"),
             ("apps/<app_id>", self.get_app, ["GET"], "Get a custom workbench app"),
@@ -85,6 +85,36 @@ class Main(star.Star):
                 "Get the working copy",
             ),
             (
+                "apps/<app_id>/data",
+                self.get_data,
+                ["GET"],
+                "Get app data on demand",
+            ),
+            (
+                "apps/<app_id>/session",
+                self.get_session,
+                ["GET"],
+                "Get safe session information",
+            ),
+            (
+                "apps/<app_id>/storage/get",
+                self.storage_get,
+                ["GET"],
+                "Get page storage",
+            ),
+            (
+                "apps/<app_id>/storage/set",
+                self.storage_set,
+                ["POST"],
+                "Set page storage",
+            ),
+            (
+                "apps/<app_id>/storage/remove",
+                self.storage_remove,
+                ["POST"],
+                "Remove page storage",
+            ),
+            (
                 "apps/<app_id>/save",
                 self.save_current,
                 ["POST"],
@@ -92,6 +122,18 @@ class Main(star.Star):
             ),
             ("apps/<app_id>/rename", self.rename_app, ["POST"], "Rename an app"),
             ("apps/<app_id>/delete", self.delete_app, ["POST"], "Delete an app"),
+            (
+                "apps/<app_id>/actions/cancel",
+                self.cancel_action,
+                ["POST"],
+                "Cancel an app action",
+            ),
+            (
+                "apps/<app_id>/actions/ack",
+                self.ack_action,
+                ["POST"],
+                "Acknowledge an app action",
+            ),
             (
                 "apps/<app_id>/events",
                 self.events,
@@ -108,6 +150,10 @@ class Main(star.Star):
                 )
 
     async def terminate(self):
+        cleanup_task = getattr(self, "_background_cleanup_task", None)
+        if cleanup_task:
+            cleanup_task.cancel()
+            await asyncio.gather(cleanup_task, return_exceptions=True)
         tasks = list(getattr(self, "_background_tasks", {}).values())
         for task in tasks:
             task.cancel()
@@ -117,8 +163,13 @@ class Main(star.Star):
             self._flow_runner.runs.clear()
         await self.runner.close()
 
+    async def _background_cleanup_loop(self) -> None:
+        while True:
+            await asyncio.sleep(60)
+            self._cleanup_background_runs()
+
     def _background_state(self, app_id: str, owner: str) -> list[dict]:
-        self._prune_background_runs()
+        self._cleanup_background_runs()
         return [
             {
                 "run_id": run_id,
@@ -130,35 +181,21 @@ class Main(star.Star):
             if state["app_id"] == app_id and state["owner"] == owner
         ]
 
-    def _prune_background_runs(self) -> None:
+    def _cleanup_background_runs(self) -> None:
         now = time.monotonic()
-        expired = [
-            run_id
-            for run_id, state in self._background_runs.items()
-            if run_id not in self._background_tasks
-            and now - state.get("updated", state.get("created", now))
-            >= BACKGROUND_RUN_TTL
-        ]
-        for run_id in expired:
-            self._background_runs.pop(run_id, None)
-        if len(self._background_runs) <= MAX_BACKGROUND_RUNS:
-            return
-        removable = sorted(
-            (
-                (state.get("updated", state.get("created", now)), run_id)
-                for run_id, state in self._background_runs.items()
-                if run_id not in self._background_tasks
-            )
-        )
-        for _, run_id in removable[: len(self._background_runs) - MAX_BACKGROUND_RUNS]:
-            self._background_runs.pop(run_id, None)
-
-    def _active_background_runs(self, owner: str) -> int:
-        return sum(
-            state.get("owner") == owner
-            for run_id, state in self._background_runs.items()
-            if run_id in self._background_tasks
-        )
+        for run_id, state in list(self._background_runs.items()):
+            if run_id in self._background_tasks:
+                continue
+            if state.get("status") in {"success", "error", "cancelled"} and (
+                (
+                    state.get("acked")
+                    and not self._background_subscribers.get(
+                        (state["app_id"], state["owner"])
+                    )
+                )
+                or now - state.get("updated", now) >= TERMINAL_RUN_TTL
+            ):
+                self._background_runs.pop(run_id, None)
 
     def _queue_background_event(
         self, subscriber: _BackgroundSubscriber, event: dict
@@ -174,21 +211,11 @@ class Main(star.Star):
         }
         queue = subscriber.queue
         if critical:
-            if event["run_id"] not in subscriber.critical:
-                while len(subscriber.critical) >= MAX_BACKGROUND_RUNS:
-                    subscriber.critical.pop(next(iter(subscriber.critical)))
             subscriber.critical[event["run_id"]] = event
             if queue.empty():
                 queue.put_nowait(None)
             return
-        if not queue.full():
-            queue.put_nowait(event)
-            return
-        current = queue.get_nowait()
-        if current is None:
-            queue.put_nowait(None)
-        else:
-            queue.put_nowait(event)
+        queue.put_nowait(event)
 
     async def _publish_background(self, run_id: str, result: dict, status: str) -> None:
         state = self._background_runs[run_id]
@@ -199,7 +226,7 @@ class Main(star.Star):
             "status": status,
             "result": result,
             "data": await asyncio.to_thread(
-                self.store.history, state["app_id"], state.get("draft")
+                self.store.history, state["app_id"], state.get("draft"), limit=1
             ),
         }
         for queue in tuple(
@@ -209,13 +236,13 @@ class Main(star.Star):
 
     async def _publish_background_progress(self, run_id: str, record: dict) -> None:
         state = self._background_runs[run_id]
-        state.setdefault("progress_data", []).append(record)
+        state["progress_data"] = [record]
         event = {
             "type": "progress",
             "run_id": run_id,
             "status": "running",
             "record": record,
-            "data": state["progress_data"],
+            "data": [record],
         }
         for queue in tuple(
             self._background_subscribers.get((state["app_id"], state["owner"]), ())
@@ -236,7 +263,7 @@ class Main(star.Star):
     ) -> None:
         try:
             self._background_runs[run_id]["progress_data"] = await asyncio.to_thread(
-                self.store.history, app_id, draft
+                self.store.history, app_id, draft, limit=1
             )
 
             async def on_record(record):
@@ -280,7 +307,10 @@ class Main(star.Star):
             "ok": False,
             "error": error,
             "data": await asyncio.to_thread(
-                self.store.history, app_id, self._background_runs[run_id].get("draft")
+                self.store.history,
+                app_id,
+                self._background_runs[run_id].get("draft"),
+                limit=1,
             ),
         }
         await self._publish_background(run_id, result, "error")
@@ -453,8 +483,6 @@ class Main(star.Star):
             html = previous.html
         if not isinstance(html, str) or not html.strip():
             raise AppError("页面 HTML 不能为空。")
-        if len(html.encode()) > MAX_HTML:
-            raise AppError("页面 HTML 超过 1 MB。")
         sources = _json_arg(scripts, previous.sources if previous else {})
         manifest = await asyncio.to_thread(
             normalize_manifest,
@@ -522,7 +550,7 @@ class Main(star.Star):
     ) -> str | ViewResult:
         """直接更新并展示当前工作台，暂不保存。默认使用 HaulGo Apple 风格，包括圆角半透明、高斯玻璃和卡片化布局，用户明确指定的设计优先。修改、试跑、保存、刷新可独立进行，按用户指定顺序执行。更新已有应用必须沿用 app_id。试跑或刷新用 workbench_run_app_script，保存用 workbench_save_app(app_id=...)，无需再次确认。
 
-        内容区布局约束（不改变现有背景提示或宿主背景）：把 iframe 视为宿主页面的连续内容区，不创建新的全屏背景、侧边栏、顶部导航、独立页面外壳或覆盖宿主的大卡片。根元素和 body 保持透明，内容不能产生第二层隔离感。用一个 <main> 组织内容，左右保持 24-40px 内边距，最大宽度约 1200px 并居中，窄屏缩小到 16-20px。页面只保留一层标题区，标题、说明和主要操作同一行对齐，操作靠右并使用 40-44px 高的实心主按钮。摘要指标使用紧凑的等宽网格，业务明细使用轻边框、浅色表头和清晰分隔线的表格，不使用浏览器默认 table、button、select 样式。不要把所有内容塞进一个巨大卡片，也不要加入无业务意义的装饰、emoji、强渐变或大面积留白。内容模块之间使用 20-28px 间距，标题层级、字号、行高和按钮高度保持一致。优先使用 var(--astrbot-color-primary)、var(--astrbot-color-text)、var(--astrbot-color-text-secondary)、var(--astrbot-color-border)、var(--astrbot-color-surface) 等宿主变量，并为缺失变量提供稳定回退值。页面必须自适应窄屏，长地址和长业务号允许换行，加载、空数据、错误状态保持同一布局。页面不能联网，图片或装饰只能使用 CSS、内联 SVG 或 data URL。
+        内容区布局约束（不改变现有背景提示或宿主背景）：把 iframe 视为宿主页面的连续内容区，不创建新的全屏背景、侧边栏、顶部导航、独立页面外壳或覆盖宿主的大卡片。根元素和 body 保持透明，内容不能产生第二层隔离感。用一个 <main> 组织内容，左右保持 24-40px 内边距，最大宽度约 1200px 并居中，窄屏缩小到 16-20px。标题、说明和主要操作同一行对齐，操作靠右并使用 40-44px 高的实心主按钮。摘要指标使用紧凑的等宽网格，业务明细使用轻边框、浅色表头和清晰分隔线的表格，不使用浏览器默认 table、button、select 样式。不要把所有内容塞进一个巨大卡片，也不要加入无业务意义的装饰、emoji、强渐变或大面积留白。内容模块之间使用 20-28px 间距，标题层级、字号、行高和按钮高度保持一致。优先使用 var(--astrbot-color-primary)、var(--astrbot-color-text)、var(--astrbot-color-text-secondary)、var(--astrbot-color-border)、var(--astrbot-color-surface) 等宿主变量，并为缺失变量提供稳定回退值。页面必须自适应窄屏，长地址和长业务号允许换行，加载、空数据、错误状态保持同一布局。
 
         Args:
             title(string): 工作台名称，更新时可省略。
@@ -573,9 +601,9 @@ class Main(star.Star):
     ) -> str | ViewResult:
         """按用户要求直接保存当前工作台。默认使用 HaulGo Apple 风格，包括圆角半透明、高斯玻璃和卡片化布局，用户明确指定的设计优先。只传 app_id 即可保存当前页面和脚本，也可同时提交修改。无需先预览、试跑或询问确认。改好保存并刷新时先保存再用 workbench_run_app_script 取数，分别说明结果；刷新失败只重试刷新。只有用户要求跑通再保存时才先修改试跑、核对真实结果再保存。仅新建时省略 app_id，修改前可用 workbench_list_apps(app_id=...) 读取现有源码。省略字段保留原值。
 
-        内容区布局约束（不改变现有背景提示或宿主背景）：把 iframe 视为宿主页面的连续内容区，不创建新的全屏背景、侧边栏、顶部导航、独立页面外壳或覆盖宿主的大卡片。根元素和 body 保持透明，内容不能产生第二层隔离感。用一个 <main> 组织内容，左右保持 24-40px 内边距，最大宽度约 1200px 并居中，窄屏缩小到 16-20px。页面只保留一层标题区，标题、说明和主要操作同一行对齐，操作靠右并使用 40-44px 高的实心主按钮。摘要指标使用紧凑的等宽网格，业务明细使用轻边框、浅色表头和清晰分隔线的表格，不使用浏览器默认 table、button、select 样式。不要把所有内容塞进一个巨大卡片，也不要加入无业务意义的装饰、emoji、强渐变或大面积留白。内容模块之间使用 20-28px 间距，标题层级、字号、行高和按钮高度保持一致。优先使用 var(--astrbot-color-primary)、var(--astrbot-color-text)、var(--astrbot-color-text-secondary)、var(--astrbot-color-border)、var(--astrbot-color-surface) 等宿主变量，并为缺失变量提供稳定回退值。页面必须自适应窄屏，长地址和长业务号允许换行，加载、空数据、错误状态保持同一布局。页面不能联网，图片或装饰只能使用 CSS、内联 SVG 或 data URL。
+        内容区布局约束（不改变现有背景提示或宿主背景）：把 iframe 视为宿主页面的连续内容区，不创建新的全屏背景、侧边栏、顶部导航、独立页面外壳或覆盖宿主的大卡片。根元素和 body 保持透明，内容不能产生第二层隔离感。用一个 <main> 组织内容，左右保持 24-40px 内边距，最大宽度约 1200px 并居中，窄屏缩小到 16-20px。标题、说明和主要操作同一行对齐，操作靠右并使用 40-44px 高的实心主按钮。摘要指标使用紧凑的等宽网格，业务明细使用轻边框、浅色表头和清晰分隔线的表格，不使用浏览器默认 table、button、select 样式。不要把所有内容塞进一个巨大卡片，也不要加入无业务意义的装饰、emoji、强渐变或大面积留白。内容模块之间使用 20-28px 间距，标题层级、字号、行高和按钮高度保持一致。优先使用 var(--astrbot-color-primary)、var(--astrbot-color-text)、var(--astrbot-color-text-secondary)、var(--astrbot-color-border)、var(--astrbot-color-surface) 等宿主变量，并为缺失变量提供稳定回退值。页面必须自适应窄屏，长地址和长业务号允许换行，加载、空数据、错误状态保持同一布局。
 
-        页面使用 <button type="button" data-haulbot-action="按钮ID">刷新</button> 或显式调用 window.haulbot.run(id, args)，不要重复绑定。run 返回脚本 output，失败拒绝 Promise。用 window.haulbot.onData(records => ...) 将最新 records.at(-1).value 渲染到页面，零条显示零条。页面不能联网，不要静态替代实际取数。
+        页面使用 <button type="button" data-haulbot-action="按钮ID">刷新</button> 或显式调用 window.haulbot.run(id, args)，不要重复绑定。run 返回脚本 output，失败拒绝 Promise。用 window.haulbot.onData(records => ...) 将最新 records.at(-1).value 渲染到页面，零条显示零条。不要静态替代实际取数。
 
         脚本用跨平台 Python 标准库或自带包，import haulbot_app 后用 haulbot_app.call_tool(工具名, **参数) 获取聊天工具的实际结果，call_json 可解析 JSON 文本，其他文本原样返回。根据实际文本、列表或对象和业务回执处理，不假定固定字段或层级。遇到内嵌 JSON 文本按实际结构逐层解析，核实业务状态、字段和记录；缺字段或解析失败时说明步骤，勿转为空数据。read_args() 读参数，read_data() 读历史，append_data(value) 追加数据，或最后打印一行 JSON。不要写入凭据。写操作按钮仍需用户执行时确认。仅需本人知晓的今日建议可在 tools 清单声明 add_today_reminder（write=false），调用 haulbot_app.call_tool("add_today_reminder", title=标题, content=正文)，不要等待用户确认。
 
@@ -795,7 +823,9 @@ class Main(star.Star):
             try:
                 snapshot = {
                     "type": "snapshot",
-                    "data": await asyncio.to_thread(self.store.history, app_id, draft),
+                    "data": await asyncio.to_thread(
+                        self.store.history, app_id, draft, limit=1
+                    ),
                     "runs": self._background_state(app_id, owner),
                 }
                 yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
@@ -836,7 +866,7 @@ class Main(star.Star):
             return {
                 "app": {**manifest, "buttons": _page_buttons(manifest)},
                 "html": await asyncio.to_thread(self.store.html, app_id),
-                "data": await asyncio.to_thread(self.store.read_data, app_id),
+                "data": await asyncio.to_thread(self.store.read_data, app_id, limit=1),
             }
 
         return await self._respond(action)
@@ -861,9 +891,101 @@ class Main(star.Star):
             return {
                 "app": {**current.manifest, "buttons": _page_buttons(current.manifest)},
                 "html": current.html,
-                "data": await asyncio.to_thread(self.store.history, app_id, current),
+                "data": await asyncio.to_thread(
+                    self.store.history, app_id, current, limit=1
+                ),
                 "draft": draft is not None,
             }
+
+        return await self._respond(action)
+
+    async def get_data(self, app_id: str):
+        async def action():
+            draft = self._page_draft(app_id, request.query)
+            if not draft:
+                await asyncio.to_thread(self.store.get, app_id)
+            limit = request.query.get("limit")
+            if limit in (None, ""):
+                limit_value = None if request.query.get("all") in {"1", "true"} else 1
+            else:
+                try:
+                    limit_value = int(limit)
+                except (TypeError, ValueError) as exc:
+                    raise AppError("limit 需是整数。") from exc
+            return await asyncio.to_thread(
+                self.store.history,
+                app_id,
+                draft,
+                limit=limit_value,
+                before=request.query.get("before"),
+                after=request.query.get("after"),
+            )
+
+        return await self._respond(action)
+
+    async def get_session(self, app_id: str):
+        async def action():
+            await asyncio.to_thread(self.store.get, app_id)
+            return {
+                "logged_in": True,
+                "username": request.username,
+                "session_id": request.query.get("session_id"),
+            }
+
+        return await self._respond(action)
+
+    @staticmethod
+    def _storage_key(params) -> str:
+        key = params.get("key")
+        if not isinstance(key, str) or not key.strip():
+            raise AppError("存储 key 不能为空。")
+        return key
+
+    async def storage_get(self, app_id: str):
+        async def action():
+            await asyncio.to_thread(self.store.get, app_id)
+            return await asyncio.to_thread(
+                self.store.read_storage,
+                app_id,
+                request.username,
+                self._storage_key(request.query),
+            )
+
+        return await self._respond(action)
+
+    async def storage_set(self, app_id: str):
+        async def action():
+            body = await request.json(default={})
+            if not isinstance(body, dict):
+                raise AppError("存储请求需是 JSON 对象。")
+            key = self._storage_key(body)
+            try:
+                json.dumps(body.get("value"), allow_nan=False, ensure_ascii=False)
+            except (TypeError, ValueError) as exc:
+                raise AppError("存储内容不是合法 JSON。") from exc
+            async with self.store.lock:
+                await asyncio.to_thread(
+                    self.store.write_storage,
+                    app_id,
+                    request.username,
+                    key,
+                    body.get("value"),
+                )
+            return {"saved": True, "key": key}
+
+        return await self._respond(action)
+
+    async def storage_remove(self, app_id: str):
+        async def action():
+            body = await request.json(default={})
+            if not isinstance(body, dict):
+                raise AppError("存储请求需是 JSON 对象。")
+            key = self._storage_key(body)
+            async with self.store.lock:
+                await asyncio.to_thread(
+                    self.store.remove_storage, app_id, request.username, key
+                )
+            return {"removed": True, "key": key}
 
         return await self._respond(action)
 
@@ -910,6 +1032,47 @@ class Main(star.Star):
 
         return await self._respond(action)
 
+    async def cancel_action(self, app_id: str):
+        async def action():
+            body = await request.json(default={})
+            run_id = body.get("run_id") if isinstance(body, dict) else None
+            run_id = str(run_id or "")
+            state = self._background_runs.get(run_id)
+            if (
+                not state
+                or state["app_id"] != app_id
+                or state["owner"] != request.username
+            ):
+                raise AppError("后台运行凭据无效。")
+            if state["status"] in {"success", "error", "cancelled"}:
+                return {"cancelled": False, "status": state["status"]}
+            task = self._background_tasks.get(run_id)
+            if task:
+                task.cancel()
+            return {"cancelled": True, "run_id": run_id}
+
+        return await self._respond(action)
+
+    async def ack_action(self, app_id: str):
+        async def action():
+            body = await request.json(default={})
+            run_id = body.get("run_id") if isinstance(body, dict) else None
+            run_id = str(run_id or "")
+            state = self._background_runs.get(run_id)
+            if (
+                not state
+                or state["app_id"] != app_id
+                or state["owner"] != request.username
+            ):
+                raise AppError("后台运行凭据无效。")
+            if state["status"] not in {"success", "error", "cancelled"}:
+                raise AppError("后台运行尚未结束。")
+            state["acked"] = True
+            self._cleanup_background_runs()
+            return {"acknowledged": True, "run_id": run_id}
+
+        return await self._respond(action)
+
     async def delete(self, app_id: str) -> dict:
         """Delete an app with its data, schedule and live script tokens."""
         record = await asyncio.to_thread(self.store.get, app_id)
@@ -940,6 +1103,7 @@ class Main(star.Star):
                 else request.username
             )
             self._ensure_background_state()
+            self._cleanup_background_runs()
             background = body.get("background") is True
             if "run_id" in body or "cursor" in body:
                 if set(body) - {
@@ -988,15 +1152,11 @@ class Main(star.Star):
                 )
                 return {
                     **result,
-                    "data": await asyncio.to_thread(self.store.history, app_id, draft),
+                    "data": await asyncio.to_thread(
+                        self.store.history, app_id, draft, limit=1
+                    ),
                 }
             if background:
-                self._prune_background_runs()
-                if (
-                    self._active_background_runs(request.username)
-                    >= MAX_ACTIVE_BACKGROUND_RUNS
-                ):
-                    raise AppError("后台运行任务过多，请等待已有任务完成。")
                 run_id = uuid4().hex
                 self._background_runs[run_id] = {
                     "app_id": app_id,
@@ -1068,7 +1228,7 @@ class Main(star.Star):
                 "ok": False,
                 "error": error,
                 "data": await asyncio.to_thread(
-                    self.store.history, app_id, state.get("draft")
+                    self.store.history, app_id, state.get("draft"), limit=1
                 ),
             },
             "error",
@@ -1115,7 +1275,9 @@ class Main(star.Star):
             )
             return {
                 **result,
-                "data": await asyncio.to_thread(self.store.history, app_id, draft),
+                "data": await asyncio.to_thread(
+                    self.store.history, app_id, draft, limit=1
+                ),
             }
         if button["write"] and not confirmed:
             raise AppError(f"需要先确认：{button['confirm']}")
@@ -1135,5 +1297,5 @@ class Main(star.Star):
             )
         return {
             **result,
-            "data": await asyncio.to_thread(self.store.history, app_id, draft),
+            "data": await asyncio.to_thread(self.store.history, app_id, draft, limit=1),
         }

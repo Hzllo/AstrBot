@@ -132,9 +132,31 @@ class TestMCPToolSchemaNormalization:
         client = SimpleNamespace(call_tool_with_reconnect=AsyncMock())
         tool = MCPTool(mcp_tool, client, "tencent-docs")
 
-        assert re.fullmatch(r"mcp__tencent-docs__t_drive_create_doc_[0-9a-f]{12}", tool.name)
+        assert re.fullmatch(
+            r"mcp__tencent-docs__t_drive_create_doc_[0-9a-f]{12}", tool.name
+        )
         await tool.call(SimpleNamespace(tool_call_timeout=30), title="Example")
-        assert client.call_tool_with_reconnect.call_args.kwargs["tool_name"] == "t_drive.create_doc"
+        assert (
+            client.call_tool_with_reconnect.call_args.kwargs["tool_name"]
+            == "t_drive.create_doc"
+        )
+
+    @pytest.mark.asyncio
+    async def test_mcp_tool_allows_an_unbounded_read_timeout(self):
+        mcp_tool = SimpleNamespace(
+            name="long_running",
+            description="Long running tool",
+            inputSchema={"type": "object", "properties": {}},
+        )
+        client = SimpleNamespace(call_tool_with_reconnect=AsyncMock())
+        tool = MCPTool(mcp_tool, client, "long-running")
+
+        await tool.call(SimpleNamespace(tool_call_timeout=None))
+
+        assert (
+            client.call_tool_with_reconnect.call_args.kwargs["read_timeout_seconds"]
+            is None
+        )
 
     def test_mcp_tool_names_distinguish_servers_and_unicode_tools(self):
         def name(server, tool):

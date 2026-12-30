@@ -90,7 +90,7 @@ class ViewResult(BaseModel):
     @field_validator("data")
     @classmethod
     def validate_data(cls, value: dict) -> dict:
-        """Copy bounded JSON data before it enters persistent view state.
+        """Copy JSON data before it enters persistent view state.
 
         Args:
             value: Plugin-supplied display data.
@@ -99,11 +99,9 @@ class ViewResult(BaseModel):
             An independent JSON-compatible object.
 
         Raises:
-            ValueError: If the data is invalid or exceeds one MiB.
+            ValueError: If the data is not valid JSON.
         """
         encoded = json.dumps(value, allow_nan=False, ensure_ascii=False)
-        if len(encoded.encode()) > 1024 * 1024:
-            raise ValueError("View data exceeds one MiB.")
         return json.loads(encoded)
 
 
@@ -128,11 +126,9 @@ class ViewActionRequest(BaseModel):
             JSON-compatible arguments.
 
         Raises:
-            ValueError: If the input exceeds 64 KiB or is not JSON-compatible.
+            ValueError: If the input is not JSON-compatible.
         """
         encoded = json.dumps(value, allow_nan=False, ensure_ascii=False)
-        if len(encoded.encode()) > 65536:
-            raise ValueError("Action data exceeds 64 KiB.")
         return json.loads(encoded)
 
 

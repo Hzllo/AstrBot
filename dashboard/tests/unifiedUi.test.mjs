@@ -269,6 +269,13 @@ test('remaining nested surfaces use shared materials and explicit list rounding'
   assert.equal(declaration(notice, 'width').value, 'var(--chat-content-width, 76%)');
 });
 
+test('saved workbench refresh targets only the matching resident frame', () => {
+  const page = read('../src/views/CustomWorkbenchPage.vue');
+  assert.match(page, /:key="`\$\{id\}:\$\{frameVersions\[id\] \|\| 0\}`"/);
+  assert.match(page, /lastSavedWorkbenchAppId/);
+  assert.match(page, /openedAppIds\.value\.includes\(savedId\)/);
+});
+
 test('panel materials cannot create a containing block around viewport-fixed chat drawers', () => {
   const fullRules = componentRules('../src/layouts/full/FullLayout.vue');
   const chatRules = componentRules('../src/components/chat/Chat.vue');

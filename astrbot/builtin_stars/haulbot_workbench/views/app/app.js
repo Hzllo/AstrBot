@@ -1,8 +1,8 @@
 import { parseApp, parseButtonResult, continueRun } from "./protocol.js";
 
 // Trusted shell of a custom workbench app. The AI-written page runs in a nested
-// sandboxed iframe without same-origin or network access; it reaches the app
-// only through the messages handled here.
+// sandboxed iframe without same-origin access and reaches app data through the
+// messages handled here.
 const bridge = window.AstrBotPluginView;
 const frame = document.getElementById("page");
 const notice = document.getElementById("notice");
@@ -19,6 +19,7 @@ let eventSubscription = null;
 let reconnectTimer = null;
 const backgroundRuns = new Map();
 const backgroundWaiters = new Map();
+let activeBackgroundRunId = null;
 const confirmingRuns = new Map();
 const queuedConfirmations = new Map();
 
@@ -179,12 +180,35 @@ function render(html, data, theme) {
     if (active !== target) target.focus({ preventScroll: true });
     request.version = focusVersion;
   }
+  let activeRunId = null;
+  function requestHost(type, payload = {}) {
+    return new Promise((resolve, reject) => {
+      const id = ++seq;
+      pending.set(id, { id, element: null, version: focusVersion, resolve, reject });
+      parent.postMessage({ channel: "${CHANNEL}", generation: ${generation}, type, id, ...payload }, "*");
+    });
+  }
   window.haulbot = {
     data: ${json(data)},
     onData(callback) {
       if (listeners.includes(callback)) return;
       listeners.push(callback);
       if (initialized) Promise.resolve().then(() => callback(window.haulbot.data)).catch(console.error);
+    },
+    readData(options) {
+      return requestHost("read-data", { options: options || {} });
+    },
+    getSession() {
+      return requestHost("session");
+    },
+    storage: {
+      get(key) { return requestHost("storage-get", { key }); },
+      set(key, value) { return requestHost("storage-set", { key, value }); },
+      remove(key) { return requestHost("storage-remove", { key }); },
+    },
+    cancel(runId = activeRunId) {
+      if (!runId) return Promise.reject(new Error("当前没有正在运行的任务。"));
+      return requestHost("cancel", { run_id: runId });
     },
     run(button, args) {
       return new Promise((resolve, reject) => {
@@ -223,9 +247,13 @@ function render(html, data, theme) {
     } else if (message.type === "data") {
       window.haulbot.data = message.data;
       for (const callback of listeners) Promise.resolve().then(() => callback(message.data)).catch(console.error);
+    } else if (message.type === "run-started") {
+      activeRunId = message.run_id || null;
     } else if (message.type === "focus" && message.id === seq && pending.has(message.id)) {
       clearReturn(); returning = pending.get(message.id); restore(returning);
-    } else if (message.type === "result" && pending.has(message.id)) {
+    } else if (message.type === "run-finished") {
+      if (message.run_id === activeRunId) activeRunId = null;
+    } else if ((message.type === "result" || (typeof message.type === "string" && message.type.endsWith("-result"))) && pending.has(message.id)) {
       const request = pending.get(message.id);
       pending.delete(message.id);
       message.ok ? request.resolve(message.result) : request.reject(new Error(message.error));
@@ -233,15 +261,13 @@ function render(html, data, theme) {
     }
   });
 })();<\/script>`;
-  // No network or local endpoints from the page itself; data comes from the host.
-  const policy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:">`;
   const base = `<style>
     html:root, html:root body { background-color: transparent !important; color: var(--astrbot-color-text) !important; }
     :where(input, select, textarea, option) { background-color: var(--astrbot-color-surface); color: var(--astrbot-color-text); border-color: var(--astrbot-color-border); }
     :root :is(button, input[type=submit], input[type=button]):not(:disabled) { background-color: var(--astrbot-color-primary); color: var(--astrbot-color-on-primary); }
     ::placeholder { color: var(--astrbot-color-text-secondary); }
   </style>`;
-  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8">${policy}${base}${runtime}</head><body>${html}</body></html>`;
+  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8">${base}${runtime}</head><body>${html}</body></html>`;
 }
 
 function reply(message) {
@@ -303,6 +329,15 @@ function receiveBackgroundRun(run, appId, updateData = true) {
   if (run.result?.kind === "workbench_flow") renderRun(run.result);
   if (run.status === "confirm") void confirmBackgroundRun(run, appId);
   if (["success", "error", "cancelled"].includes(run.status)) {
+    if (run.run_id === activeBackgroundRunId) {
+      activeBackgroundRunId = null;
+      setCancelVisible(false);
+    }
+    void bridge.apiPost(`apps/${appId}/actions/ack`, {
+      run_id: run.run_id,
+      ...(app?.draft || {}),
+    }).catch(() => {});
+    reply({ type: "run-finished", run_id: run.run_id });
     const waiter = backgroundWaiters.get(run.run_id);
     if (waiter) {
       backgroundWaiters.delete(run.run_id);
@@ -550,7 +585,18 @@ async function runButton(message) {
       await post({ button: button.id, args, confirmed: button.write, background: true }),
     );
     if (result.kind === "background_run") {
-      result = await waitForBackgroundRun(result.run_id);
+      const backgroundRunId = result.run_id;
+      activeBackgroundRunId = backgroundRunId;
+      setCancelVisible(true);
+      reply({ type: "run-started", run_id: backgroundRunId });
+      try {
+        result = await waitForBackgroundRun(backgroundRunId);
+      } finally {
+        if (activeBackgroundRunId === backgroundRunId) {
+          activeBackgroundRunId = null;
+          setCancelVisible(false);
+        }
+      }
     } else if (result.kind === "workbench_flow") {
       result = await continueRun(result, {
         post,
@@ -596,6 +642,42 @@ window.addEventListener("message", async (event) => {
       viewId: context.view?.id || null }, "*");
     return;
   }
+  if (["session", "storage-get", "storage-set", "storage-remove", "cancel"].includes(message.type)) {
+    const pageGeneration = generation;
+    try {
+      if (!app) throw new Error("工作台尚未加载。");
+      const draft = app.draft || {};
+      let result;
+      if (message.type === "session") {
+        result = await bridge.apiGet(`apps/${app.id}/session`, draft);
+      } else if (message.type === "storage-get") {
+        result = await bridge.apiGet(`apps/${app.id}/storage/get`, { key: message.key, ...draft });
+      } else if (message.type === "storage-set") {
+        result = await bridge.apiPost(`apps/${app.id}/storage/set`, { key: message.key, value: message.value, ...draft });
+      } else if (message.type === "storage-remove") {
+        result = await bridge.apiPost(`apps/${app.id}/storage/remove`, { key: message.key, ...draft });
+      } else {
+        result = await bridge.apiPost(`apps/${app.id}/actions/cancel`, { run_id: message.run_id, ...draft });
+      }
+      if (pageGeneration === generation) reply({ type: `${message.type}-result`, id: message.id, ok: true, result });
+    } catch (error) {
+      if (pageGeneration === generation) reply({ type: `${message.type}-result`, id: message.id, ok: false, error: error.message });
+    }
+    return;
+  }
+  if (message.type === "read-data") {
+    const pageGeneration = generation;
+    try {
+      if (!app) throw new Error("工作台尚未加载。");
+      const options = message.options && typeof message.options === "object" && !Array.isArray(message.options)
+        ? message.options : {};
+      const result = await bridge.apiGet(`apps/${app.id}/data`, { ...options, ...(app.draft || {}) });
+      if (pageGeneration === generation) reply({ type: "data-result", id: message.id, ok: true, result });
+    } catch (error) {
+      if (pageGeneration === generation) reply({ type: "data-result", id: message.id, ok: false, error: error.message });
+    }
+    return;
+  }
   if (message.type !== "run") return;
   const pageGeneration = generation;
   try {
@@ -611,6 +693,10 @@ window.addEventListener("message", async (event) => {
 
 const selection = document.getElementById("action");
 const execute = document.getElementById("execute");
+const cancel = document.getElementById("cancel");
+const setCancelVisible = (visible) => {
+  if (cancel) cancel.hidden = !visible;
+};
 const saveState = document.getElementById("save-state");
 const save = document.getElementById("save");
 
@@ -620,6 +706,21 @@ execute.onclick = async () => {
     await runButton({ button: selection.value });
   } catch (error) {
     if (generation === pageGeneration) show("error", error.message);
+  }
+};
+
+if (cancel) cancel.onclick = async () => {
+  if (!activeBackgroundRunId || !app) return;
+  cancel.disabled = true;
+  try {
+    await bridge.apiPost(`apps/${app.id}/actions/cancel`, {
+      run_id: activeBackgroundRunId,
+      ...(app.draft || {}),
+    });
+  } catch (error) {
+    show("error", error.message || "停止失败。");
+  } finally {
+    cancel.disabled = false;
   }
 };
 

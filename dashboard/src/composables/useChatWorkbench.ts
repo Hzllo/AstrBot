@@ -261,7 +261,7 @@ export function useChatWorkbench(
               id: change.change_id,
               pending: !tab && !canOpen && change.current === true,
             });
-            if (fresh && change.saved) notifyWorkbenchSaved();
+            if (fresh && change.saved) notifyWorkbenchSaved(change.app_id);
             if (tab?.page && (fresh || resume)) {
               tab.workbenchChange = change;
               tab.part.title = tab.page.title = page.title;

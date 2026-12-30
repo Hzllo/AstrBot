@@ -854,7 +854,7 @@ class MCPClient:
         self,
         tool_name: str,
         arguments: dict,
-        read_timeout_seconds: timedelta,
+        read_timeout_seconds: timedelta | None,
     ) -> mcp.types.CallToolResult:
         """Call MCP tool with automatic reconnection on failure, max 2 retries.
 
@@ -998,8 +998,11 @@ class MCPTool(FunctionTool, Generic[TContext]):
     async def call(
         self, context: ContextWrapper[TContext], **kwargs
     ) -> mcp.types.CallToolResult:
+        timeout = getattr(context, "tool_call_timeout", None)
         return await self.mcp_client.call_tool_with_reconnect(
             tool_name=self.mcp_tool.name,
             arguments=kwargs,
-            read_timeout_seconds=timedelta(seconds=context.tool_call_timeout),
+            read_timeout_seconds=(
+                timedelta(seconds=timeout) if timeout is not None else None
+            ),
         )

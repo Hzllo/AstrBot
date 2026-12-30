@@ -6,7 +6,6 @@ import hashlib
 import json
 import math
 import secrets
-import time
 
 from jsonschema import Draft202012Validator, SchemaError, ValidationError
 
@@ -15,7 +14,6 @@ from .store import ITEM_ID, AppError, AppStore, Draft
 
 MAX_STEPS = 20
 MAX_ITEMS = 500
-RUN_TTL = 3600
 
 
 def digest(value: object) -> str:
@@ -260,12 +258,6 @@ class FlowRunner:
         draft: Draft | None = None,
         turn=None,
     ) -> dict:
-        now = time.monotonic()
-        self.runs = {
-            key: run for key, run in self.runs.items() if now - run["created"] < RUN_TTL
-        }
-        if len(self.runs) >= 100:
-            raise AppError("运行记录已满，请稍后再执行。")
         app = (
             draft.manifest if draft else await asyncio.to_thread(self.store.get, app_id)
         )
@@ -277,7 +269,6 @@ class FlowRunner:
             "app_id": app_id,
             "user": user,
             "draft": draft,
-            "created": now,
             "definition": digest({"app": app, "scripts": sources}),
             "run_id": secrets.token_hex(16),
             "steps": steps,
@@ -314,7 +305,6 @@ class FlowRunner:
             or not isinstance(cursor, str)
             or not state["cursor"]
             or not secrets.compare_digest(state["cursor"], cursor)
-            or time.monotonic() - state["created"] >= RUN_TTL
         ):
             raise AppError("运行凭据无效或已消费，待核对，请勿重试。")
         if state["waiting"] and not isinstance(confirm, bool):

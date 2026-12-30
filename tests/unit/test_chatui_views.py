@@ -518,11 +518,26 @@ def test_create_and_update_contract_and_button_isolation(views):
 
 @pytest.mark.parametrize(
     "data",
-    [{"value": float("nan")}, {"value": object()}, {"large": "x" * (1024 * 1024)}],
+    [{"value": float("nan")}, {"value": object()}],
 )
 def test_view_data_rejects_invalid_values(data):
     with pytest.raises((ValueError, TypeError)):
         interactive_ui.ViewResult(name="results", data=data, text="Result")
+
+
+def test_view_and_action_data_are_not_size_limited():
+    view_data = {"large": "x" * (1024 * 1024)}
+    view = interactive_ui.ViewResult(name="results", data=view_data, text="Result")
+    assert len(view.data["large"]) == 1024 * 1024
+
+    action_data = {"large": "x" * (64 * 1024 + 1)}
+    action = ViewActionRequest(
+        action_id="demo:select",
+        interaction_id="click-1",
+        expected_revision=1,
+        data=action_data,
+    )
+    assert len(action.data["large"]) == 64 * 1024 + 1
 
 
 def test_view_data_is_copied():

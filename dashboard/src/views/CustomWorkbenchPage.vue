@@ -15,7 +15,7 @@
     <!-- shortcut: cap resident streams to leave HTTP/1.1 connections for dashboard APIs -->
     <PluginViewFrame
       v-for="id in openedAppIds"
-      :key="id"
+      :key="`${id}:${frameVersions[id] || 0}`"
       v-show="id === appId"
       class="custom-workbench-page__frame"
       plugin-id="haulbot_workbench"
@@ -72,9 +72,11 @@ import { describeCron } from '@/utils/cronText.mjs';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import {
   deleteCustomWorkbenchApp,
+  lastSavedWorkbenchAppId,
   renameCustomWorkbenchApp,
   useCustomWorkbenchApps,
   type CustomWorkbenchApp,
+  workbenchSaveCount,
 } from '@/composables/useCustomWorkbenchApps';
 import { askForConfirmation, useConfirmDialog } from '@/utils/confirmDialog';
 
@@ -88,6 +90,7 @@ const loaded = ref(false);
 const appId = computed(() => String(route.params.appId || ''));
 const currentApp = computed(() => apps.value.find((app) => app.id === appId.value) || null);
 const openedAppIds = ref<string[]>([]);
+const frameVersions = ref<Record<string, number>>({});
 const MAX_RESIDENT_WORKBENCHES = 5;
 const renameOpen = ref(false);
 const renameValue = ref('');
@@ -126,6 +129,14 @@ async function remove(app: CustomWorkbenchApp) {
 }
 
 watch([appId, apps], rememberCurrentApp, { immediate: true });
+watch(workbenchSaveCount, () => {
+  const savedId = lastSavedWorkbenchAppId.value;
+  if (!savedId || !openedAppIds.value.includes(savedId)) return;
+  frameVersions.value = {
+    ...frameVersions.value,
+    [savedId]: (frameVersions.value[savedId] || 0) + 1,
+  };
+});
 
 onMounted(async () => {
   await refresh();

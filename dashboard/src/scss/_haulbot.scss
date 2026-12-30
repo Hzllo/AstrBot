@@ -114,7 +114,7 @@
     padding: 16px 20px;
     background: var(--haulbot-glass-card);
     border: 1px solid var(--haulbot-glass-border);
-    border-radius: var(--astrbot-radius-card);
+    border-radius: var(--astrbot-radius-card) !important;
   }
 
   .plugin-view-state {

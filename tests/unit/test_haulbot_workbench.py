@@ -14,9 +14,7 @@ import pytest_asyncio
 # Keep the same module instance across Core plugin reloads during the suite.
 from astrbot.builtin_stars.haulbot_workbench import runner
 from astrbot.builtin_stars.haulbot_workbench.main import (
-    BACKGROUND_EVENT_QUEUE_SIZE,
     LOCAL_ONLY,
-    MAX_BACKGROUND_RUNS,
     Main,
     _BackgroundSubscriber,
 )
@@ -401,6 +399,53 @@ def test_appending_data_keeps_history(tmp_path):
     ]
 
 
+def test_history_can_select_recent_records_and_windows(tmp_path):
+    store = AppStore(tmp_path)
+    app = store.save(
+        normalize_manifest(name="x", scripts={}, buttons=[], tools=[], schedule=None),
+        "<p>x</p>",
+        {},
+    )
+    store.append_data(app["id"], {"n": 1}, "2026-12-15")
+    store.append_data(app["id"], {"n": 2}, "2026-12-16")
+    store.append_data(app["id"], {"n": 3}, "2026-12-17")
+    latest = store.history(app["id"], None, limit=1)
+    assert [record["value"]["n"] for record in latest] == [3]
+    before = store.history(app["id"], None, before=latest[0]["at"], limit=1)
+    assert [record["value"]["n"] for record in before] == [2]
+
+
+def test_page_storage_is_scoped_by_app_and_user(tmp_path):
+    store = AppStore(tmp_path)
+    app = store.save(
+        normalize_manifest(name="x", scripts={}, buttons=[], tools=[], schedule=None),
+        "<p>x</p>",
+        {},
+    )
+    store.write_storage(app["id"], "alice", "filter", {"status": "open"})
+    assert store.read_storage(app["id"], "alice", "filter") == {
+        "found": True,
+        "value": {"status": "open"},
+    }
+    assert store.read_storage(app["id"], "bob", "filter") == {
+        "found": False,
+        "value": None,
+    }
+    store.remove_storage(app["id"], "alice", "filter")
+    assert store.read_storage(app["id"], "alice", "filter")["found"] is False
+
+
+@pytest.mark.asyncio
+async def test_tool_call_timeout_returns_a_plugin_error(monkeypatch):
+    async def never_returns(event):
+        await asyncio.sleep(1)
+
+    monkeypatch.setattr(runner, "TOOL_CALL_TIMEOUT", 0.01)
+    tool = SimpleNamespace(handler=never_returns, mcp_client=None, name="slow")
+    with pytest.raises(AppError, match="10 分钟"):
+        await runner._invoke_tool_with_timeout(tool, SimpleNamespace(), {}, False)
+
+
 @pytest.mark.asyncio
 async def test_buttons_run_only_registered_scripts_and_writes_need_confirmation(
     plugin,
@@ -575,19 +620,19 @@ async def test_scripts_get_only_runtime_environment(plugin, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_script_output_is_capped_while_reading(plugin, monkeypatch):
-    monkeypatch.setattr(runner, "MAX_OUTPUT", 10)
+async def test_script_output_is_not_capped_while_reading(plugin):
+    size = 1024 * 1024 + 1
     app_id = json.loads(
         await save(
             plugin,
-            scripts={"big.py": "print('x' * 100000)\nprint('tail')\n"},
+            scripts={"big.py": f"print('x' * {size})\n"},
             buttons=[],
             tools=[],
             schedule=None,
         )
     )["app_id"]
     result = await plugin.runner.run_script(app_id, "big.py")
-    assert result["ok"] and result["output"] == "x" * 10
+    assert result["ok"] and len(result["output"]) == size
 
 
 @pytest.mark.asyncio
@@ -681,7 +726,7 @@ async def test_dashboard_api_accepts_only_the_login_session(plugin, monkeypatch)
     assert (await invoke(plugin.get_current, "other"))["html"] == "<p>A</p>"
     result = await invoke(plugin.run_action, "other", button=button["id"])
     assert result["output"] == {"orders": 12}
-    assert [r["value"] for r in result["data"]] == [{"orders": 12}] * 2
+    assert [r["value"] for r in result["data"]] == [{"orders": 12}]
     for invalid in ({"session_id": "other"}, {"draft_id": "missing"}):
         params = {
             "session_id": "session",
@@ -1704,7 +1749,8 @@ async def test_local_refresh_distinguishes_no_new_data_from_empty_list(plugin):
             assert result["output"] == output
         if added:
             records.append(output)
-        assert [item["value"] for item in result["data"]] == records
+        expected = records[-1:]
+        assert [item["value"] for item in result["data"]] == expected
 
 
 @pytest.mark.asyncio
@@ -2055,6 +2101,7 @@ async def test_background_event_queue_keeps_terminal_events(plugin):
         subscriber,
         {"type": "progress", "run_id": "new", "status": "running"},
     )
+    assert subscriber.queue.get_nowait()["run_id"] == "old"
     assert subscriber.queue.get_nowait()["run_id"] == "new"
 
     plugin._background_runs = {str(index): {} for index in range(500)}
@@ -2063,7 +2110,7 @@ async def test_background_event_queue_keeps_terminal_events(plugin):
             subscriber,
             {"type": "run", "run_id": str(index), "status": "success"},
         )
-    assert len(subscriber.critical) <= MAX_BACKGROUND_RUNS
+    assert len(subscriber.critical) == 500
 
 
 @pytest.mark.asyncio
@@ -2124,55 +2171,10 @@ async def test_background_action_returns_before_work_and_sse_snapshot_keeps_resu
     with bind_request_context(stream_request):
         stream = await plugin.events(app_id)
     assert (
-        next(iter(plugin._background_subscribers[app_id, "local"])).queue.maxsize
-        == BACKGROUND_EVENT_QUEUE_SIZE
+        next(iter(plugin._background_subscribers[app_id, "local"])).queue.maxsize == 0
     )
     chunk = await anext(stream.body_iterator)
     snapshot = json.loads(chunk.removeprefix("data: ").strip())
     assert snapshot["type"] == "snapshot"
     assert snapshot["data"] and snapshot["runs"][0]["run_id"] == run_id
     await stream.body_iterator.aclose()
-
-
-@pytest.mark.asyncio
-async def test_background_action_rejects_excess_active_runs(plugin, monkeypatch):
-    from starlette.requests import Request
-
-    from astrbot.api.web import PluginRequest, bind_request_context
-
-    monkeypatch.setattr(
-        "astrbot.dashboard.api.chat._feishu_turn", AsyncMock(return_value=None)
-    )
-    app_id = json.loads(await save(plugin))["app_id"]
-    monkeypatch.setattr(
-        "astrbot.builtin_stars.haulbot_workbench.main.MAX_ACTIVE_BACKGROUND_RUNS", 1
-    )
-    plugin._background_runs = {
-        "active-run": {"app_id": app_id, "owner": "local", "status": "running"}
-    }
-    plugin._background_tasks = {"active-run": object()}
-
-    async def receive():
-        return {
-            "type": "http.request",
-            "body": b'{"button":"refresh","background":true}',
-        }
-
-    request = PluginRequest(
-        Request(
-            {
-                "type": "http",
-                "method": "POST",
-                "path": "/test",
-                "headers": [(b"content-type", b"application/json")],
-                "query_string": b"",
-            },
-            receive,
-        ),
-        username="local",
-        auth_via="jwt",
-    )
-    with bind_request_context(request):
-        response = await plugin.run_action(app_id)
-    assert response.status_code == 400
-    assert "后台运行任务过多" in response.body.decode()

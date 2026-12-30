@@ -2,11 +2,13 @@
 
 import ast
 import asyncio
+import hashlib
 import importlib.util
 import json
 import re
 import shutil
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,13 +21,6 @@ APP_ID = re.compile(r"^[a-f0-9]{32}$")
 SCRIPT_FILE = re.compile(r"^[A-Za-z0-9_-]{1,64}\.py$")
 ITEM_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 TOOL_NAME = re.compile(r"^[A-Za-z0-9_.:/-]{1,128}$")
-MAX_HTML = 1024 * 1024
-MAX_SCRIPT = 256 * 1024
-MAX_SCRIPTS = 20
-MAX_BUTTONS = 30
-MAX_TOOLS = 30
-MAX_NAME = 60
-MAX_RECORD = 256 * 1024
 
 
 class AppError(ValueError):
@@ -80,8 +75,8 @@ def _now() -> str:
 
 def _name(value: object) -> str:
     name = str(value or "").strip()
-    if not name or len(name) > MAX_NAME:
-        raise AppError(f"应用名称不能为空，且不超过 {MAX_NAME} 个字。")
+    if not name:
+        raise AppError("应用名称不能为空。")
     return name
 
 
@@ -103,16 +98,14 @@ def normalize_manifest(
     Raises:
         AppError: If any part is invalid.
     """
-    if not isinstance(scripts, dict) or len(scripts) > MAX_SCRIPTS:
-        raise AppError(f"脚本需是“文件名: 内容”的对象，最多 {MAX_SCRIPTS} 个。")
+    if not isinstance(scripts, dict):
+        raise AppError("脚本需是“文件名: 内容”的对象。")
     for file, source in scripts.items():
         if not SCRIPT_FILE.match(str(file)) or not isinstance(source, str):
             raise AppError("脚本文件名只能用字母、数字、下划线或横线，扩展名为 .py。")
-        if len(source.encode()) > MAX_SCRIPT:
-            raise AppError(f"脚本 {file} 超过 256 KB。")
     check_scripts(scripts)
-    if not isinstance(buttons, list) or len(buttons) > MAX_BUTTONS:
-        raise AppError(f"按钮需是列表，最多 {MAX_BUTTONS} 个。")
+    if not isinstance(buttons, list):
+        raise AppError("按钮需是列表。")
     normalized_buttons = []
     for button in buttons:
         if not isinstance(button, dict):
@@ -127,16 +120,16 @@ def normalize_manifest(
         normalized_buttons.append(
             {
                 "id": button_id,
-                "label": str(button.get("label") or button_id)[:40],
+                "label": str(button.get("label") or button_id),
                 "script": script,
                 "write": write,
-                "confirm": confirm[:200],
+                "confirm": confirm,
             }
         )
     if len({button["id"] for button in normalized_buttons}) != len(normalized_buttons):
         raise AppError("按钮 id 不能重复。")
-    if not isinstance(tools, list) or len(tools) > MAX_TOOLS:
-        raise AppError(f"工具需是列表，最多 {MAX_TOOLS} 个。")
+    if not isinstance(tools, list):
+        raise AppError("工具需是列表。")
     normalized_tools = {}
     for tool in tools:
         tool_name = str(tool.get("name") if isinstance(tool, dict) else tool or "")
@@ -210,11 +203,49 @@ class AppStore:
             },
         )
 
-    def history(self, app_id: str, draft: Draft | None) -> list[dict]:
+    @staticmethod
+    def _select_records(
+        records: list[dict],
+        *,
+        limit: int | None = None,
+        before: str | None = None,
+        after: str | None = None,
+    ) -> list[dict]:
+        if after:
+            records = [record for record in records if record.get("at", "") > after]
+        if before:
+            records = [record for record in records if record.get("at", "") < before]
+        if limit is not None:
+            if limit <= 0:
+                return []
+            records = records[-limit:]
+        return records
+
+    def history(
+        self,
+        app_id: str,
+        draft: Draft | None,
+        *,
+        limit: int | None = None,
+        before: str | None = None,
+        after: str | None = None,
+    ) -> list[dict]:
         if not draft:
-            return self.read_data(app_id)
-        saved = self.read_data(app_id) if "created_at" in draft.manifest else []
-        return saved + draft.records
+            return self.read_data(app_id, limit=limit, before=before, after=after)
+        saved = (
+            self.read_data(app_id, limit=limit, before=before, after=after)
+            if "created_at" in draft.manifest
+            else []
+        )
+        pending = self._select_records(
+            draft.records,
+            before=before,
+            after=after,
+        )
+        return self._select_records(
+            saved + pending,
+            limit=limit,
+        )
 
     def _dir(self, app_id: str) -> Path:
         if not APP_ID.match(str(app_id)):
@@ -238,8 +269,6 @@ class AppStore:
         """
         if not isinstance(html, str) or not html.strip():
             raise AppError("页面 HTML 不能为空。")
-        if len(html.encode()) > MAX_HTML:
-            raise AppError("页面 HTML 超过 1 MB。")
         if app_id:
             path = self._dir(app_id)
             previous = self.get(app_id)
@@ -303,17 +332,82 @@ class AppStore:
             raise AppError(f"脚本 {file} 不在应用清单中。")
         return self._dir(app_id) / "scripts" / file
 
-    def read_data(self, app_id: str) -> list[dict]:
+    def read_data(
+        self,
+        app_id: str,
+        *,
+        limit: int | None = None,
+        before: str | None = None,
+        after: str | None = None,
+    ) -> list[dict]:
+        if limit is not None and limit <= 0:
+            return []
         path = self._dir(app_id) / "data.jsonl"
         if not path.is_file():
             return []
-        records = []
-        for line in path.read_text("utf-8").splitlines():
-            try:
-                records.append(json.loads(line))
-            except ValueError:
-                continue
-        return records
+        records = deque(maxlen=limit if limit and limit > 0 else None)
+        with path.open(encoding="utf-8") as file:
+            for line in file:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if after and record.get("at", "") <= after:
+                    continue
+                if before and record.get("at", "") >= before:
+                    continue
+                records.append(record)
+        return list(records)
+
+    def _storage_path(self, app_id: str, owner: str) -> Path:
+        owner_id = hashlib.sha256(owner.encode("utf-8")).hexdigest()
+        directory = self._dir(app_id) / "storage"
+        directory.mkdir(exist_ok=True)
+        return directory / f"{owner_id}.json"
+
+    def read_storage(self, app_id: str, owner: str, key: str) -> dict:
+        path = self._storage_path(app_id, owner)
+        if not path.is_file():
+            return {"found": False, "value": None}
+        try:
+            values = json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError) as exc:
+            raise AppError("工作台存储无法读取。") from exc
+        if not isinstance(values, dict):
+            raise AppError("工作台存储格式无效。")
+        return {"found": key in values, "value": values.get(key)}
+
+    def write_storage(self, app_id: str, owner: str, key: str, value: object) -> None:
+        path = self._storage_path(app_id, owner)
+        try:
+            values = json.loads(path.read_text("utf-8")) if path.is_file() else {}
+            if not isinstance(values, dict):
+                raise ValueError("storage is not an object")
+            values[key] = value
+            encoded = json.dumps(values, allow_nan=False, ensure_ascii=False)
+        except (OSError, TypeError, ValueError) as exc:
+            raise AppError("工作台存储内容不是合法 JSON。") from exc
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(encoded, encoding="utf-8")
+        temporary.replace(path)
+
+    def remove_storage(self, app_id: str, owner: str, key: str) -> None:
+        path = self._storage_path(app_id, owner)
+        if not path.is_file():
+            return
+        try:
+            values = json.loads(path.read_text("utf-8"))
+            if not isinstance(values, dict):
+                raise ValueError("storage is not an object")
+            values.pop(key, None)
+            temporary = path.with_suffix(".tmp")
+            temporary.write_text(
+                json.dumps(values, allow_nan=False, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            temporary.replace(path)
+        except (OSError, TypeError, ValueError) as exc:
+            raise AppError("工作台存储无法更新。") from exc
 
     @staticmethod
     def data_record(value: object, date: str | None = None) -> dict:
@@ -322,9 +416,7 @@ class AppStore:
             "at": _now(),
             "value": value,
         }
-        line = json.dumps(record, ensure_ascii=False)
-        if len(line.encode()) > MAX_RECORD:
-            raise AppError("单条数据超过 256 KB。")
+        json.dumps(record, allow_nan=False, ensure_ascii=False)
         return record
 
     def append_records(self, app_id: str, records: list[dict]) -> None:
