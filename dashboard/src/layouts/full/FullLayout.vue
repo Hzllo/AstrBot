@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterView, useRoute } from "vue-router";
-import { ref, onMounted, onBeforeUnmount, computed, defineAsyncComponent, watch } from "vue";
+import { ref, onMounted, onBeforeUnmount, computed, defineAsyncComponent, provide, watch } from "vue";
 import VerticalSidebarVue from "./vertical-sidebar/VerticalSidebar.vue";
 import VerticalHeaderVue from "./vertical-header/VerticalHeader.vue";
 import { useCustomizerStore } from "@/stores/customizer";
@@ -15,23 +15,21 @@ import {
 } from "@/utils/platformUtils";
 import { useDisplay } from "vuetify";
 import { useI18n } from "@/i18n/composables";
+import { workbenchBrowserKey, type BrowserNavigation } from "@/utils/chatViews";
 
 const Chat = defineAsyncComponent(() => import("@/components/chat/Chat.vue"));
-const CustomWorkbenchPage = defineAsyncComponent(() => import("@/views/CustomWorkbenchPage.vue"));
+const PluginViewFrame = defineAsyncComponent(() => import("@/components/plugins/PluginViewFrame.vue"));
 const ReadmeDialog = defineAsyncComponent(() => import("@/components/shared/ReadmeDialog.vue"));
 
 const FIRST_NOTICE_SEEN_KEY = "astrbot:first_notice_seen:v1";
 
-defineOptions({ name: "FullLayout" });
-
 const customizer = useCustomizerStore();
 const commonStore = useCommonStore();
 const mobileDrawer = useMobileDrawerStore();
-const { locale } = useI18n();
+const { locale, t } = useI18n();
 const route = useRoute();
 const routerLoadingStore = useRouterLoadingStore();
 const isCurrentChatRoute = computed(() => Boolean(route.meta.chatWorkspace));
-const isCustomWorkbenchRoute = computed(() => route.path.startsWith("/custom-workbench"));
 const isOnboardingRoute = computed(() => route.meta.chatWorkspace === "onboarding");
 const isPluginViewRoute = computed(
   () => route.path.startsWith("/plugin-view/") || route.path.startsWith("/plugin-page/"),
@@ -50,9 +48,8 @@ const isFullScreenRoute = computed(
   () => isCurrentChatRoute.value || isPluginViewRoute.value,
 );
 const shouldMountChat = ref(isCurrentChatRoute.value);
-const shouldMountCustomWorkbench = ref(isCustomWorkbenchRoute.value);
 
-const { smAndDown } = useDisplay();
+const { smAndDown, width } = useDisplay();
 const showSidebar = computed(
   () =>
     !isCurrentChatRoute.value ||
@@ -63,13 +60,18 @@ const hasFirstNotice = ref(false);
 const showFirstNoticeDialog = ref(false);
 let platformLogoTimer: number | undefined;
 
+// Chat provides its own resident tab. Standalone workbenches have no tab strip.
+const browserOpen = ref(false);
+const browserNavigation = ref<BrowserNavigation>();
+provide(workbenchBrowserKey, navigation => {
+  browserNavigation.value = navigation;
+  browserOpen.value = true;
+});
+
 watch(isCurrentChatRoute, (isChatRoute) => {
   if (isChatRoute) {
     shouldMountChat.value = true;
   }
-});
-watch(isCustomWorkbenchRoute, (isWorkbenchRoute) => {
-  if (isWorkbenchRoute) shouldMountCustomWorkbench.value = true;
 });
 
 // Temporary mobile drawers must never survive a route transition. Chat stays
@@ -77,7 +79,11 @@ watch(isCustomWorkbenchRoute, (isWorkbenchRoute) => {
 // switches and navigation initiated from inside ChatUI.
 watch(
   () => route.fullPath,
-  () => mobileDrawer.SET(false),
+  () => {
+    mobileDrawer.SET(false);
+    browserOpen.value = false;
+    browserNavigation.value = undefined;
+  },
   { immediate: true },
 );
 
@@ -203,15 +209,29 @@ onBeforeUnmount(() => {
                 <Chat :active="isCurrentChatRoute" />
               </div>
             </Transition>
-            <CustomWorkbenchPage
-              v-if="shouldMountCustomWorkbench"
-              v-show="isCustomWorkbenchRoute"
-              class="resident-custom-workbench"
-            />
-            <RouterView v-if="!isCurrentChatRoute && !isCustomWorkbenchRoute" />
+            <RouterView v-if="!isCurrentChatRoute" />
           </div>
         </v-container>
       </v-main>
+
+      <v-navigation-drawer
+        v-if="browserOpen"
+        v-model="browserOpen"
+        location="right"
+        temporary
+        :width="Math.min(width, 900)"
+      >
+        <template #prepend>
+          <v-btn icon="mdi-close" variant="text" :aria-label="t('core.common.close')" @click="browserOpen = false" />
+        </template>
+        <PluginViewFrame
+          plugin-id="haulbot_browser"
+          view-name="browser"
+          target="chat_workbench_with_launcher"
+          :browser-navigation="browserNavigation"
+          @browser-navigation-sent="browserNavigation = undefined"
+        />
+      </v-navigation-drawer>
 
       <ReadmeDialog
         v-if="hasFirstNotice"

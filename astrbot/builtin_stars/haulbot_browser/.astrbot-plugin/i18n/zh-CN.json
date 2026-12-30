@@ -1,0 +1,34 @@
+{
+  "metadata": {
+    "display_name": "浏览器",
+    "desc": "在工作台中和 AI 操作同一网页，可随时接管。"
+  },
+  "views": {
+    "browser": {
+      "title": "浏览器",
+      "description": "打开网页或接管 AI 正在操作的页面",
+      "back": "后退",
+      "forward": "前进",
+      "reload": "刷新",
+      "address": "输入网址",
+      "go": "前往",
+      "keyboard": "网页输入，按 Esc 返回地址栏",
+      "automatic": "允许 AI 操作",
+      "manual": "你已接管",
+      "takeover": "接管",
+      "release": "交还 AI",
+      "close": "关闭网页",
+      "start": "输入网址，或让 AI 打开网页。",
+      "loading": "正在加载网页…",
+      "missing": "需要安装 Chromium 才能在工作台中浏览网页。",
+      "install": "安装 Chromium",
+      "installing": "正在安装 Chromium…",
+      "disconnected": "浏览器连接已断开。",
+      "retry": "重新连接",
+      "RUNTIME_MISSING": "浏览器组件不可用，请检查 HaulBot 安装。",
+      "INSTALL_FAILED": "Chromium 安装失败，请检查网络后重试。",
+      "ACTION_FAILED": "网页操作失败，请核对当前页面。",
+      "workbenchOnly": "请从工作台打开浏览器后再继续。"
+    }
+  }
+}

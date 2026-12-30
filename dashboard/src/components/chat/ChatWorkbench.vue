@@ -143,6 +143,8 @@
           :view-name="tab.page.name"
           :instance="tab.page.instance || ''"
           :workbench-change="tab.workbenchChange"
+          :browser-navigation="tab.browserNavigation"
+          @browser-navigation-sent="tab.browserNavigation = undefined"
           target="chat_workbench_with_launcher"
           :session-id="sessionId"
           @metadata="!isCustomApp(tab) && Object.assign(tab.page, $event)"

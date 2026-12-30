@@ -49,6 +49,13 @@ uv run main.py
 
 Exposed an API server on `http://localhost:6185` by default.
 
+To use the browser workbench from source, use Node.js 24 and run
+`npm ci --prefix astrbot/builtin_stars/haulbot_browser --ignore-scripts --no-bin-links`.
+Desktop prepares these dependencies automatically. The plugin looks for the Chromium revision
+required by Playwright in its browser cache. It downloads Chromium only when the user selects
+**Install Chromium**. Chat profiles remain separate under the plugin's data directory.
+Run `node --test tests/test_haulbot_browser_*.mjs` to check the browser controls without launching Chromium.
+
 ### Dashboard(WebUI)
 
 ```

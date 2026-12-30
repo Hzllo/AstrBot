@@ -22,7 +22,7 @@ import { inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useTheme } from "vuetify";
 import { fetchWithAuth } from "@/api/http";
 import { useI18n, useModuleI18n } from "@/i18n/composables";
-import { viewActionKey, type ViewActionHandler } from "@/utils/chatViews";
+import { viewActionKey, workbenchBrowserKey, type ViewActionHandler } from "@/utils/chatViews";
 import { resolvePluginViewText } from "@/utils/pluginI18n";
 import type { MessagePart } from "@/composables/useMessages";
 import { createWorkbenchLinkHandler } from "@/utils/customWorkbenchLinks";
@@ -42,6 +42,7 @@ const { locale } = useI18n();
 const theme = useTheme();
 const { tm } = useModuleI18n("features/chat");
 const runAction = inject(viewActionKey, undefined);
+const openBrowser = inject(workbenchBrowserKey);
 const session =
   crypto.randomUUID?.() ||
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
@@ -118,10 +119,10 @@ async function receive(event: MessageEvent) {
     return;
   const message = event.data;
   if (message.kind === "workbench:open-link") {
-    if (!disposed && snapshot)
-      void workbenchLinks.open(event, frame.value, {
+    if (!disposed && snapshot && openBrowser)
+      workbenchLinks.open(event, frame.value, {
         pluginName: viewContext.pluginName, pageName: props.part.name, viewId: String(props.part.id),
-      });
+      }, openBrowser);
     return;
   }
   if (message.kind === "ready" && snapshot) {

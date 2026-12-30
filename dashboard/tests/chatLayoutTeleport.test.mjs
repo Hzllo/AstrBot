@@ -165,7 +165,7 @@ async function mountChatLayout(t, initialPath, mobile = false, messages = []) {
   const preferences = { global: {}, sessions: {} };
   const { useChatWorkbench } = evaluate(source('composables/useChatWorkbench.ts'), {
     vue: runtime,
-    '@/utils/chatViews': { workbenchKey: Symbol('unit-workbench') },
+    '@/utils/chatViews': { workbenchKey: Symbol('unit-workbench'), workbenchBrowserKey: Symbol() },
     '@/api/http': {},
     '@/composables/useCustomWorkbenchApps': {},
     '@/utils/chatPreferences': { chatPreferences: update => { update?.(preferences); return preferences; } },

@@ -27,6 +27,13 @@ export const workbenchChatKey: InjectionKey<(input: {
   sessionId: string | null;
 }) => Promise<{ sessionId: string | null }>> = Symbol("workbench-chat");
 
+export interface BrowserNavigation {
+  id: string;
+  url: string;
+}
+export const workbenchBrowserKey: InjectionKey<(navigation: BrowserNavigation) => void> =
+  Symbol("workbench-browser");
+
 export interface WorkbenchView {
   plugin_name: string;
   display_name: string;
@@ -40,6 +47,7 @@ export interface WorkbenchView {
 
 export interface WorkbenchTab {
   page?: WorkbenchView;
+  browserNavigation?: BrowserNavigation;
   workbenchChange?: { app_id: string; change_id: string; current?: boolean; saved?: boolean };
   launcher?: boolean;
   part: MessagePart;

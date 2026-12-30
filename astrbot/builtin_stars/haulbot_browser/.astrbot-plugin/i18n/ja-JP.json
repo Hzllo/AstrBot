@@ -1,0 +1,34 @@
+{
+  "metadata": {
+    "display_name": "ブラウザー",
+    "desc": "ワークベンチで AI と同じページを使い、いつでも操作を引き継げます。"
+  },
+  "views": {
+    "browser": {
+      "title": "ブラウザー",
+      "description": "ページを開くか、AI から操作を引き継ぎます",
+      "back": "戻る",
+      "forward": "進む",
+      "reload": "再読み込み",
+      "address": "URL を入力",
+      "go": "移動",
+      "keyboard": "ページ入力。Esc キーでアドレスバーに戻ります。",
+      "automatic": "AI が操作可能",
+      "manual": "手動操作中",
+      "takeover": "操作を引き継ぐ",
+      "release": "AI に戻す",
+      "close": "ページを閉じる",
+      "start": "URL を入力するか、AI にページを開くよう依頼してください。",
+      "loading": "ページを読み込み中…",
+      "missing": "ワークベンチでページを開くには Chromium が必要です。",
+      "install": "Chromium をインストール",
+      "installing": "Chromium をインストール中…",
+      "disconnected": "ブラウザーとの接続が切れました。",
+      "retry": "再接続",
+      "RUNTIME_MISSING": "ブラウザーのコンポーネントを利用できません。HaulBot のインストール状況を確認してください。",
+      "INSTALL_FAILED": "Chromium のインストールに失敗しました。ネットワーク接続を確認して再試行してください。",
+      "ACTION_FAILED": "ページの操作に失敗しました。現在のページを確認してください。",
+      "workbenchOnly": "続けるにはワークベンチからブラウザーを開いてください。"
+    }
+  }
+}

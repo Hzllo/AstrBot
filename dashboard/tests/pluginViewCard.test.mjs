@@ -113,6 +113,7 @@ for (const authorized of [true, false]) for (const workbench of [true, false]) {
         global: { current: ref({ dark: false, colors: {} }) },
       }),
       viewActionKey: Symbol(),
+      workbenchBrowserKey: Symbol(),
     });
     for (const path of [
       "../src/api/http.ts",

@@ -1,0 +1,8 @@
+{
+  "name": "haulbot-browser",
+  "private": true,
+  "dependencies": {
+    "@playwright/cli": "0.1.27",
+    "playwright": "1.67.0-alpha-2026-12-17"
+  }
+}

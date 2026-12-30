@@ -10,8 +10,8 @@ description: 查询鲲运海外操作、车辆派送和尾程仓管数据，按�
 ## 用 `kunyun_query` 只读查询
 
 1. 用 `action="catalog"` 查看当前账号可见页面。根据用户提到的业务、页面、单号类型和时间口径选择页面。如果可能指不同的业务对象，先澄清。
-2. 用 `action="describe"` 和 `filters={"action":"O11"}` 查看所选页面的筛选项、必填项、默认值、返回列和详情。详情码也可以查询。按中文标签识别含义，不能把返回列直接当筛选条件。
-3. 将页面或详情码作为 `action`，用 `filters` 传筛选项。只查询解决问题所需的页面和字段。用 `fields` 数组限制返回列。默认每页 20 条，`page` 从 1 开始，`page_size` 最多 50。
+2. 用 `action="describe"` 和 `filters={"action":"O11"}` 查看所选页面的筛选项、必填项、默认值和详情。详情码也可以查询。按中文标签识别含义，不能把返回数据字段直接当筛选条件。
+3. 将页面或详情码作为 `action`，用 `filters` 传筛选项。查询结果保留鲲运接口返回的完整行数据，包括备注和嵌套字段。默认每页 20 条，`page` 从 1 开始，`page_size` 最多 50。
 4. `id`、`key` 和 `text` 用字符串，`int` 用整数，`flag` 用 0 或 1。`ids`、`texts`、`ints` 传对应类型的数组。`warehouse` 先查 `warehouses`，用完整仓库名称或授权 ID。重名时核实 ID。
 5. `date` 用 YYYY-MM-DD。`period` 用两个起止日期，按北京时间整日查询，或传已换算好的起止毫秒。说明查询日界和时区。只含日期的值保留业务日期。
 
@@ -22,7 +22,7 @@ description: 查询鲲运海外操作、车辆派送和尾程仓管数据，按�
 - 基础资料与节点跟踪 `.detail`、派送计划 `.plans`、入库数据 `.inbound`、操作日志 `.logs` 均用 `filters={"id":"海外订单ID"}`。计划路由 `.plan_routes` 的 `ids` 数组取计划行的 `orderSourceId`，为空时取该行 `id`。
 - 费用明细的主记录 `.fees`、应收 `.receivables`、应付 `.payables` 均传海外订单 `id`。文件管理 `.files` 用 `orderId` 传同一 ID，只返回文件元数据。
 - 自动化过机数据用订单行的 `containerNo` 查询过机综合数据 `.sorting`、过机详情 `.scans`、板数据 `.pallets`、异常分拣记录 `.abnormal`。过机详情和异常分拣可用 `orderNumber` 限定系统 SO。用卡板行的 `id` 查 `.pallet_orders` 获取板内 SO 和箱数。整柜统计不能归到单票。
-- 备注和 `W15.detail` 的 `deliveryPlanList[]` 明细需用 `fields` 点选。查询时按 `describe` 给出的完整字段路径填写。
+- 备注和 `W15.detail` 的 `deliveryPlanList[]` 明细随接口原始结果返回，不需要额外点选字段。
 
 ## 用 `kunyun_write` 写入
 
