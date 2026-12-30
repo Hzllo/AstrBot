@@ -523,6 +523,8 @@ class Main(star.Star):
     ) -> str | ViewResult:
         """直接更新并展示当前工作台，暂不保存。默认使用 HaulGo Apple 风格，包括圆角半透明、高斯玻璃和卡片化布局，用户明确指定的设计优先。修改、试跑、保存、刷新可独立进行，按用户指定顺序执行。更新已有应用必须沿用 app_id。试跑或刷新用 workbench_run_app_script，保存用 workbench_save_app(app_id=...)，无需再次确认。
 
+        内容区布局约束（不改变现有背景提示或宿主背景）：把 iframe 视为宿主页面的连续内容区，不创建新的全屏背景、侧边栏、顶部导航、独立页面外壳或覆盖宿主的大卡片。根元素和 body 保持透明，内容不能产生第二层隔离感。用一个 <main> 组织内容，左右保持 24-40px 内边距，最大宽度约 1200px 并居中，窄屏缩小到 16-20px。页面只保留一层标题区，标题、说明和主要操作同一行对齐，操作靠右并使用 40-44px 高的实心主按钮。摘要指标使用紧凑的等宽网格，业务明细使用轻边框、浅色表头和清晰分隔线的表格，不使用浏览器默认 table、button、select 样式。不要把所有内容塞进一个巨大卡片，也不要加入无业务意义的装饰、emoji、强渐变或大面积留白。内容模块之间使用 20-28px 间距，标题层级、字号、行高和按钮高度保持一致。优先使用 var(--astrbot-color-primary)、var(--astrbot-color-text)、var(--astrbot-color-text-secondary)、var(--astrbot-color-border)、var(--astrbot-color-surface) 等宿主变量，并为缺失变量提供稳定回退值。页面必须自适应窄屏，长地址和长业务号允许换行，加载、空数据、错误状态保持同一布局。页面不能联网，图片或装饰只能使用 CSS、内联 SVG 或 data URL。
+
         Args:
             title(string): 工作台名称，更新时可省略。
             html(string): 页面 HTML，按钮用 data-haulbot-action 绑定，按 window.haulbot.onData 收到的历史最新 value 渲染。
@@ -572,6 +574,8 @@ class Main(star.Star):
         workflows=None,
     ) -> str | ViewResult:
         """按用户要求直接保存当前工作台。默认使用 HaulGo Apple 风格，包括圆角半透明、高斯玻璃和卡片化布局，用户明确指定的设计优先。只传 app_id 即可保存当前页面和脚本，也可同时提交修改。无需先预览、试跑或询问确认。改好保存并刷新时先保存再用 workbench_run_app_script 取数，分别说明结果；刷新失败只重试刷新。只有用户要求跑通再保存时才先修改试跑、核对真实结果再保存。仅新建时省略 app_id，修改前可用 workbench_list_apps(app_id=...) 读取现有源码。省略字段保留原值。
+
+        内容区布局约束（不改变现有背景提示或宿主背景）：把 iframe 视为宿主页面的连续内容区，不创建新的全屏背景、侧边栏、顶部导航、独立页面外壳或覆盖宿主的大卡片。根元素和 body 保持透明，内容不能产生第二层隔离感。用一个 <main> 组织内容，左右保持 24-40px 内边距，最大宽度约 1200px 并居中，窄屏缩小到 16-20px。页面只保留一层标题区，标题、说明和主要操作同一行对齐，操作靠右并使用 40-44px 高的实心主按钮。摘要指标使用紧凑的等宽网格，业务明细使用轻边框、浅色表头和清晰分隔线的表格，不使用浏览器默认 table、button、select 样式。不要把所有内容塞进一个巨大卡片，也不要加入无业务意义的装饰、emoji、强渐变或大面积留白。内容模块之间使用 20-28px 间距，标题层级、字号、行高和按钮高度保持一致。优先使用 var(--astrbot-color-primary)、var(--astrbot-color-text)、var(--astrbot-color-text-secondary)、var(--astrbot-color-border)、var(--astrbot-color-surface) 等宿主变量，并为缺失变量提供稳定回退值。页面必须自适应窄屏，长地址和长业务号允许换行，加载、空数据、错误状态保持同一布局。页面不能联网，图片或装饰只能使用 CSS、内联 SVG 或 data URL。
 
         页面使用 <button type="button" data-haulbot-action="按钮ID">刷新</button> 或显式调用 window.haulbot.run(id, args)，不要重复绑定。run 返回脚本 output，失败拒绝 Promise。用 window.haulbot.onData(records => ...) 将最新 records.at(-1).value 渲染到页面，零条显示零条。页面不能联网，不要静态替代实际取数。
 
