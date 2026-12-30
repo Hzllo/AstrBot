@@ -35,6 +35,9 @@ for (const scenario of ["missing end", "complete", "aborted", "another run"]) {
     const bot = { content: { type: "bot", message: [] } };
     const connections = {};
     const reloads = [];
+    const workbench = scenario === "complete"
+      ? { plugin_name: "haulbot_workbench", view_name: "app", instance: "a".repeat(32) } : undefined;
+    let body;
     const context = vm.createContext({
       AbortController,
       activeConnections: connections,
@@ -43,7 +46,10 @@ for (const scenario of ["missing end", "complete", "aborted", "another run"]) {
       locale: { value: "en-US" },
       chatApi: { sendStreamUrl: () => "/chat/send" },
       buildChatRequestFlags: () => ({}),
-      fetchWithAuth: async () => ({ ok: true, body: {} }),
+      fetchWithAuth: async (_url, options) => {
+        body = JSON.parse(options.body);
+        return { ok: true, body: {} };
+      },
       readSseStream: async (_body, onPayload) => {
         if (scenario === "complete") onPayload({ type: "end" });
         if (scenario === "aborted") connections.message.abort.abort();
@@ -67,7 +73,11 @@ for (const scenario of ["missing end", "complete", "aborted", "another run"]) {
       true,
       "",
       "",
+      false,
+      null,
+      workbench,
     );
+    assert.deepEqual(body.workbench_context, workbench);
     await new Promise(setImmediate);
     assert.equal(connections.message, undefined);
     assert.deepEqual(

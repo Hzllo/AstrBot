@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import aiohttp
 import pytest
 import pytest_asyncio
+from mcp.types import CallToolResult, TextContent
 
 # Keep the same module instance across Core plugin reloads during the suite.
 from astrbot.builtin_stars.haulbot_workbench import runner
@@ -113,6 +114,326 @@ async def save(plugin, local=True, **changes):
     return result["text"] if isinstance(result, dict) else result
 
 
+def tool_failure(result):
+    assert isinstance(result, CallToolResult) and result.isError
+    failure = json.loads(result.content[0].text)
+    assert failure["ok"] is False and failure["error"]
+    return failure
+
+
+@pytest.mark.asyncio
+async def test_incremental_preview_save_and_explicit_deletion(plugin):
+    app_id = json.loads(await save(plugin))["app_id"]
+    previous = plugin.store.current(app_id)
+    preview = await plugin.workbench_preview_app(
+        event(True),
+        app_id=app_id,
+        html="<p>Page 2</p>",
+        scripts=json.dumps({"collect.py": REPORT, "extra.py": "pass"}),
+    )
+    assert not preview["data"]["saved"]
+    current = json.loads(await plugin.workbench_list_apps(event(True), app_id))
+    assert current["scripts"] == {
+        "collect.py": REPORT,
+        "report.py": REPORT,
+        "extra.py": "pass",
+    }
+    assert plugin.store.current(app_id).sources == previous.sources
+    saved = await plugin.workbench_save_app(
+        event(True), app_id=app_id, scripts={"extra.py": "print(42)"}
+    )
+    info = json.loads(saved["text"])
+    assert info["ok"] and info["saved"] and info["changes"]["html"]
+    assert info["changes"]["updated_scripts"] == ["collect.py", "extra.py"]
+    updated = AppStore(plugin.store.root).current(app_id)
+    assert updated.html == "<p>Page 2</p>"
+    assert updated.sources["report.py"] == previous.sources["report.py"]
+    for key in ("buttons", "tools", "schedule", "name"):
+        assert updated.manifest[key] == previous.manifest[key]
+    result = await plugin.workbench_save_app(
+        event(True), app_id=app_id, scripts={}, delete_scripts='["extra.py"]'
+    )
+    assert json.loads(result["text"])["changes"]["deleted_scripts"] == ["extra.py"]
+    assert plugin.store.current(app_id).sources == {
+        "collect.py": REPORT,
+        "report.py": REPORT,
+    }
+    assert not (plugin.store.app_dir(app_id) / "scripts" / "extra.py").exists()
+
+
+@pytest.mark.asyncio
+async def test_invalid_script_edits_return_failures_without_mutating_the_draft(plugin):
+    app_id = json.loads(await save(plugin))["app_id"]
+    await plugin.workbench_preview_app(event(True), app_id=app_id, html="<p>Draft</p>")
+    before = await plugin.workbench_list_apps(event(True), app_id)
+    for change, hint in (
+        ({"delete_scripts": ["report.py"]}, "book"),
+        ({"buttons": [], "delete_scripts": ["collect.py"]}, "定时"),
+        ({"delete_scripts": ["../x.py"]}, "文件名"),
+        ({"delete_scripts": [1]}, "文件名"),
+        ({"delete_scripts": {}}, "列表"),
+        ({"delete_scripts": ["report.py"], "scripts": {"report.py": "pass"}}, "同时"),
+        ({"scripts": []}, "对象"),
+        ({"scripts": {"Collect.py": "pass"}}, "大小写"),
+    ):
+        failed = tool_failure(
+            await plugin.workbench_save_app(event(True), app_id=app_id, **change)
+        )
+        assert failed["saved"] is False and hint in failed["error"]
+        assert await plugin.workbench_list_apps(event(True), app_id) == before
+    result = await plugin.workbench_save_app(
+        event(True),
+        app_id=app_id,
+        buttons=[],
+        schedule={},
+        delete_scripts=["report.py", "collect.py"],
+    )
+    assert result["data"]["saved"] and plugin.store.current(app_id).sources == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("app_id", [[], ["id"], {}, {"id": "x"}, 123, None, "invalid"])
+async def test_bad_app_ids_never_create_an_app_or_leak_internal_errors(plugin, app_id):
+    user = event(True)
+    for tool, fields in (
+        (plugin.workbench_preview_app, {"title": "Duplicate", "html": "<p>test</p>"}),
+        (plugin.workbench_save_app, {"name": "Duplicate", "html": "<p>test</p>"}),
+        (plugin.workbench_run_app_script, {"script": "main.py"}),
+        (plugin.workbench_list_apps, {}),
+    ):
+        failure = tool_failure(await tool(user, app_id=app_id, **fields))
+        assert "app_id" in failure["error"]
+    assert not plugin.store.drafts and not plugin.store.all()
+
+
+@pytest.mark.asyncio
+async def test_case_only_rename_and_repair_after_missing_file(plugin):
+    app_id = json.loads(await save(plugin))["app_id"]
+    renamed = await plugin.workbench_save_app(
+        event(True),
+        app_id=app_id,
+        buttons=[],
+        scripts={"Report.py": REPORT},
+        delete_scripts=["report.py"],
+    )
+    assert renamed["data"]["saved"]
+    await plugin.workbench_preview_app(event(True), app_id=app_id, html="<p>fixed</p>")
+    plugin.store.script_path(app_id, "Report.py").unlink()
+    repaired = await plugin.workbench_save_app(event(True), app_id=app_id)
+    assert repaired["data"]["saved"]
+    assert plugin.store.current(app_id).sources == {
+        "Report.py": REPORT,
+        "collect.py": COLLECT,
+    }
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/Users/fixture user/private.txt",
+        "/home/fixture/private.txt",
+        r"C:\Users\fixture\private.txt",
+    ],
+)
+def test_script_error_omits_absolute_paths_in_exception_details(path):
+    stderr = f'  File "/tmp/scripts/query.py", line 7\nFileNotFoundError: {path!r}'
+    message = runner._script_error(stderr.encode(), 1)
+    assert "query.py" in message and "7" in message and "FileNotFoundError" in message
+    assert "fixture" not in message and "private.txt" not in message
+
+
+@pytest.mark.asyncio
+async def test_script_errors_report_the_failing_source_line_without_raw_traceback(
+    plugin,
+):
+    view = await plugin.workbench_save_app(
+        event(True),
+        "Error",
+        "<div></div>",
+        scripts={
+            "fail.py": "import sys\nprint('private trace', file=sys.stderr)\nraise RuntimeError('Cookie: fixture-value')"
+        },
+        buttons=[{"id": "read", "script": "fail.py"}],
+    )
+    app_id = view["data"]["app_id"]
+    failure = tool_failure(
+        await plugin.workbench_run_app_script(event(True), app_id, "fail.py")
+    )
+    result = await plugin.press_button(app_id, "read", {}, confirmed=False)
+    for message in (failure["error"], result["error"]):
+        assert (
+            "fail.py" in message and "第 3 行" in message and "RuntimeError" in message
+        )
+        assert not any(
+            value in message
+            for value in [
+                "private trace",
+                "fixture-value",
+                "Traceback",
+                str(plugin.store.root),
+            ]
+        )
+
+
+@pytest.mark.asyncio
+async def test_write_with_invalid_json_requires_checking_the_receipt(plugin):
+    view = await plugin.workbench_save_app(
+        event(True),
+        "Send",
+        "<div></div>",
+        scripts={
+            "send.py": "import haulbot_app\nhaulbot_app.call_tool('feishu_send_message', text='test', chat_id='local')\nprint('sent')"
+        },
+        buttons=[
+            {
+                "id": "send",
+                "script": "send.py",
+                "write": True,
+                "confirm": "Send test",
+                "strict_json": True,
+            }
+        ],
+        tools=[{"name": "feishu_send_message", "write": True}],
+    )
+    result = await plugin.press_button(
+        view["data"]["app_id"], "send", {}, confirmed=True
+    )
+    assert len(plugin.tools.calls) == 1
+    assert not result["ok"] and result["write_uncertain"] and "核对" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_json_output_is_checked_only_when_requested(plugin):
+    view = await plugin.workbench_save_app(
+        event(True),
+        name="Structured",
+        html="<output/>",
+        scripts={"read.py": "print({'key': 1})"},
+        buttons=[{"id": "records", "script": "read.py", "strict_json": True}],
+    )
+    app_id = view["data"]["app_id"]
+    result = await plugin.press_button(app_id, "records", {}, confirmed=False)
+    assert not result["ok"] and "JSON" in result["error"]
+    run = plugin.workbench_run_app_script
+    failed = tool_failure(await run(event(True), app_id, "read.py", strict_json=True))
+    assert "JSON" in failed["error"] and "read.py" in failed["error"]
+    assert plugin.store.read_data(app_id) == []
+    await plugin.workbench_save_app(
+        event(True), app_id=app_id, scripts={"read.py": "pass"}
+    )
+    assert (
+        "JSON"
+        in tool_failure(await run(event(True), app_id, "read.py", strict_json=True))[
+            "error"
+        ]
+    )
+    await plugin.workbench_save_app(
+        event(True), app_id=app_id, scripts={"read.py": "print('[]')"}
+    )
+    assert (
+        json.loads(
+            (await run(event(True), app_id, "read.py", strict_json=True))["text"]
+        )["output"]
+        == []
+    )
+    await plugin.workbench_save_app(
+        event(True), app_id=app_id, scripts={"read.py": "print('text')"}, buttons=[]
+    )
+    assert (
+        json.loads((await run(event(True), app_id, "read.py"))["text"])["output"]
+        == "text"
+    )
+
+
+@pytest.mark.asyncio
+async def test_active_workbench_is_temporary_validated_metadata_only(plugin):
+    from astrbot.api.provider import ProviderRequest
+    from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
+
+    web = WebChatAdapter({"id": "webchat"}, {}, asyncio.Queue())
+    saved = await plugin.workbench_save_app(
+        event(True),
+        name="Saved",
+        html="private HTML",
+        scripts={"read.py": "print('private script')"},
+    )
+    app_id = saved["data"]["app_id"]
+    await plugin.workbench_preview_app(event(True), title="Draft", app_id=app_id)
+    selection = {
+        "plugin_name": "haulbot_workbench",
+        "view_name": "app",
+        "instance": app_id,
+    }
+
+    async def context(local=True, session="session", **overrides):
+        payload = {
+            "_chatui_origin": local,
+            "_workbench_context": {**selection, **overrides},
+            "message": [{"type": "plain", "text": "修改当前工作台"}],
+        }
+        user = web.create_event(await web.convert_message(("user", session, payload)))
+        req = ProviderRequest(prompt=user.get_message_str())
+        await plugin.workbench_context(user, req)
+        assert not req.system_prompt and req.prompt == "修改当前工作台"
+        if not req.extra_user_content_parts:
+            return ""
+        (part,) = req.extra_user_content_parts
+        assert part._no_save and "private" not in part.text
+        return part.text
+
+    active = await context()
+    assert "Draft" in active and app_id in active and "草稿" in active
+    assert "Saved" in await context(session="different")
+    assert not await context(local=False)
+    assert not await context(plugin_name="unrelated")
+    assert not await context(view_name="other")
+    assert not await context(instance="../invalid")
+    assert not await context(instance="a" * 32)
+    await plugin.delete(app_id)
+    assert not await context()
+
+
+@pytest.mark.asyncio
+async def test_tool_errors_only_reach_the_current_workbench_session(plugin):
+    app_id = json.loads(await save(plugin))["app_id"]
+    plugin._ensure_background_state()
+    current, other, stranger = (
+        _BackgroundSubscriber(name) for name in ("session", "other", "session")
+    )
+    plugin._background_subscribers[app_id, "user"] = {current, other}
+    plugin._background_subscribers[app_id, "stranger"] = {stranger}
+    tool_failure(await plugin.workbench_save_app(event(False), app_id=app_id))
+    assert current.queue.empty()
+    for operation, call in (
+        ("preview", plugin.workbench_preview_app(event(True), app_id=app_id, html=" ")),
+        (
+            "save",
+            plugin.workbench_save_app(
+                event(True), app_id=app_id, scripts={"report.py": "if ("}
+            ),
+        ),
+        ("run", plugin.workbench_run_app_script(event(True), app_id, "missing.py")),
+    ):
+        failure = tool_failure(await call)
+        assert current.queue.get_nowait() == {"type": "tool_error", **failure}
+        assert failure["operation"] == operation and failure["app_id"] == app_id
+        assert other.queue.empty() and stranger.queue.empty()
+    plugin.context.cron_manager.add_basic_job = AsyncMock(
+        side_effect=RuntimeError("private detail")
+    )
+    failed = tool_failure(
+        await plugin.workbench_save_app(
+            event(True), app_id=app_id, html="<b>updated</b>"
+        )
+    )
+    assert (
+        failed["saved"]
+        and "定时" in failed["error"]
+        and "private detail" not in failed["error"]
+    )
+    assert plugin.store.html(app_id) == "<b>updated</b>"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("history", ["webchat", "bot", "webchat_thread"])
 async def test_inbox_answer_updates_the_original_workbench_draft(
@@ -200,7 +521,10 @@ async def test_inbox_answer_updates_the_original_workbench_draft(
     await wake_main_agent(
         ctx, umo=scope.umo, source="cron", action_scope=scope, user_prompt="Daily"
     )
-    assert await plugin.workbench_list_apps(queue.get_nowait()) == LOCAL_ONLY
+    assert (
+        tool_failure(await plugin.workbench_list_apps(queue.get_nowait()))["error"]
+        == LOCAL_ONLY
+    )
     item = await ctx.attention.report(
         scope, title="Report", content="Which data?", status="needs_you"
     )
@@ -283,11 +607,17 @@ async def test_inbox_answer_updates_the_original_workbench_draft(
 
 @pytest.mark.asyncio
 async def test_only_local_user_chat_can_create_and_save_apps(plugin):
-    assert await plugin.workbench_preview_app(event(False), "日报", "<b>x</b>") == (
-        LOCAL_ONLY
+    assert (
+        tool_failure(
+            await plugin.workbench_preview_app(event(False), "日报", "<b>x</b>")
+        )["error"]
+        == LOCAL_ONLY
     )
-    assert await save(plugin, local=False) == LOCAL_ONLY
-    assert await plugin.workbench_list_apps(event(False)) == LOCAL_ONLY
+    assert tool_failure(await save(plugin, local=False))["error"] == LOCAL_ONLY
+    assert (
+        tool_failure(await plugin.workbench_list_apps(event(False)))["error"]
+        == LOCAL_ONLY
+    )
     assert plugin.store.all() == []
     preview = await plugin.workbench_preview_app(event(True), "日报", "<b>x</b>")
     assert (
@@ -376,7 +706,8 @@ async def test_save_returns_script_problems_to_the_model(plugin):
         plugin,
         scripts={"collect.py": COLLECT, "report.py": "import yaml_x_missing\n"},
     )
-    assert "report.py 第 1 行" in result and "yaml_x_missing" in result
+    message = tool_failure(result)["error"]
+    assert "report.py 第 1 行" in message and "yaml_x_missing" in message
     assert plugin.store.all() == []
 
 
@@ -578,8 +909,8 @@ async def test_write_tools_run_only_from_a_confirmed_write_button_or_schedule(pl
     result = await plugin.press_button(app_id, "peek", {}, confirmed=True)
     assert not result["ok"] and "写操作按钮确认" in result["error"]
     # Neither can the chat model's run tool.
-    result = json.loads(
-        (await plugin.workbench_run_app_script(event(True), app_id, "send.py"))["text"]
+    result = tool_failure(
+        await plugin.workbench_run_app_script(event(True), app_id, "send.py")
     )
     assert not result["ok"] and "写操作按钮确认" in result["error"]
     assert plugin.tools.calls == []
@@ -675,6 +1006,7 @@ async def test_dashboard_api_accepts_only_the_login_session(plugin, monkeypatch)
             (plugin.get_app, {"app_id": app_id}, b"{}"),
             (plugin.save_current, {"app_id": app_id}, b"{}"),
             (plugin.get_current, {"app_id": app_id}, b"{}"),
+            (plugin.page_error, {"app_id": app_id}, b"{}"),
             (plugin.rename_app, {"app_id": app_id}, b'{"name": "x"}'),
             (plugin.delete_app, {"app_id": app_id}, b"{}"),
             (
@@ -714,7 +1046,35 @@ async def test_dashboard_api_accepts_only_the_login_session(plugin, monkeypatch)
         assert response.status_code == 200
         return json.loads(response.body)["data"]
 
+    missing = await call(
+        plugin.get_app, "jwt", "user", query=b"session_id=session", app_id=new_id
+    )
+    assert missing.status_code == 400
+    current = json.loads(await plugin.workbench_list_apps(event(True), new_id))
+    assert current["html"] == "<p>A</p>"
     draft = await invoke(plugin.get_current)
+    error = {
+        "page_id": draft["page_id"],
+        "kind": "error",
+        "line": 2,
+        "column": 8,
+        "message": "SyntaxError: Unexpected token\nprivate trace",
+        "stack": "private stack",
+    }
+    assert (await invoke(plugin.page_error, "other", **error))["accepted"] is False
+    assert (await invoke(plugin.page_error, **error))["accepted"] is True
+    details = json.loads(await plugin.workbench_list_apps(event(True), new_id))
+    assert details["page_error"] == {
+        "kind": "error",
+        "line": 2,
+        "column": 8,
+        "message": "SyntaxError: Unexpected token",
+    }
+    await invoke(plugin.get_current)
+    assert not (await invoke(plugin.page_error, **error))["accepted"]
+    assert not json.loads(await plugin.workbench_list_apps(event(True), new_id)).get(
+        "page_error"
+    )
     (button,) = draft["app"]["buttons"]
     assert draft["draft"] and not button["write"]
     assert (await invoke(plugin.run_action, button=button["id"]))["ok"]
@@ -748,9 +1108,134 @@ async def test_dashboard_api_accepts_only_the_login_session(plugin, monkeypatch)
     assert unchanged["unchanged"] and not unchanged["saved"]
     saved = await invoke(plugin.get_app)
     assert saved["html"] == "<p>A</p>" and saved["data"][0]["value"] == {"orders": 12}
+    assert (
+        await invoke(
+            plugin.page_error,
+            page_id=saved["page_id"],
+            kind="onData",
+            message="invalid",
+        )
+    )["accepted"]
+    # Reopening the saved page hides the old draft until that draft is opened again.
+    active = json.loads(await plugin.workbench_list_apps(event(True), new_id))
+    assert active["page_error"]["message"] == "invalid"
+    assert active["html"] == "<p>A</p>" and active["scripts"]["r.py"] == REPORT
+    run = await plugin.workbench_run_app_script(event(True), new_id, "r.py")
+    assert not run["data"]["current"] and json.loads(run["text"])["output"] == {
+        "orders": 12
+    }
+    other = event(True)
+    other.get_session_id = lambda: "other"
+    await plugin.workbench_save_app(other, app_id=new_id, html="<p>C</p>")
+    current = json.loads(await plugin.workbench_list_apps(event(True), new_id))
+    assert current["html"] == "<p>C</p>" and not current["page_error"]
+    assert current["scripts"]["r.py"] == REPORT
     assert (await invoke(plugin.get_current))["html"] == "<p>B</p>"
+    assert (
+        json.loads(await plugin.workbench_list_apps(event(True), new_id))["html"]
+        == "<p>B</p>"
+    )
     assert (await invoke(plugin.save_current))["saved"]
-    assert (await invoke(plugin.get_app))["html"] == "<p>B</p>"
+    saved = await invoke(plugin.get_app)
+    assert saved["html"] == "<p>B</p>"
+    assert (
+        await invoke(
+            plugin.page_error,
+            page_id=saved["page_id"],
+            kind="onData",
+            message="Bearer placeholder",
+        )
+    )["accepted"]
+    details = json.loads(await plugin.workbench_list_apps(event(True), new_id))
+    assert "placeholder" not in details["page_error"]["message"]
+    for key in (
+        "token",
+        "cookie",
+        "API-Key",
+        "password",
+        "authorization",
+        "access_token",
+    ):
+        diagnostic = json.dumps({key: "fixture-value"})
+        assert (
+            await invoke(
+                plugin.page_error,
+                page_id=saved["page_id"],
+                kind="error",
+                message=diagnostic,
+            )
+        )["accepted"]
+        details = json.loads(await plugin.workbench_list_apps(event(True), new_id))
+        assert "fixture-value" not in details["page_error"]["message"]
+    assert not json.loads(await plugin.workbench_list_apps(other, new_id)).get(
+        "page_error"
+    )
+    await plugin.workbench_save_app(event(True), app_id=new_id, html="<p>fixed</p>")
+    assert not (
+        await invoke(
+            plugin.page_error, page_id=saved["page_id"], kind="error", message="late"
+        )
+    )["accepted"]
+    assert not json.loads(await plugin.workbench_list_apps(event(True), new_id)).get(
+        "page_error"
+    )
+    view = await plugin.workbench_preview_app(
+        event(True),
+        app_id=new_id,
+        schedule={"script": "r.py", "cron": "0 12 * * *"},
+    )
+    plugin.context.cron_manager.add_basic_job = AsyncMock(
+        side_effect=OSError("private detail")
+    )
+    partial = await invoke(plugin.save_current)
+    assert (
+        partial["saved"]
+        and "定时" in partial["error"]
+        and "private detail" not in partial["error"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_slow_page_fetch_cannot_replace_a_newer_diagnostic(plugin, monkeypatch):
+    import threading
+
+    from starlette.requests import Request
+
+    from astrbot.api.web import PluginRequest, bind_request_context
+
+    app_id = json.loads(await save(plugin))["app_id"]
+    entered, resume = threading.Event(), threading.Event()
+    original = plugin.store.read_data
+
+    def read(*args, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            assert resume.wait(5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(plugin.store, "read_data", read)
+    request = PluginRequest(
+        Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "headers": [],
+                "path": "/apps",
+                "query_string": b"session_id=session",
+            }
+        ),
+        username="user",
+        auth_via="jwt",
+    )
+    with bind_request_context(request):
+        first = asyncio.create_task(plugin.get_app(app_id))
+        try:
+            assert await asyncio.to_thread(entered.wait, 5)
+            newer = json.loads((await plugin.get_app(app_id)).body)["data"]
+        finally:
+            resume.set()
+            await first
+    assert plugin.store.pages["user", "session", app_id]["id"] == newer["page_id"]
 
 
 @pytest.mark.asyncio
@@ -1381,7 +1866,7 @@ async def test_flow_save_rejects_invalid_or_recursive_references(plugin, mutatio
             "$ref": "https://invalid.example/schema",
         }
     result = await plugin.workbench_save_app(event(True), **arguments)
-    assert isinstance(result, str)
+    assert not tool_failure(result)["saved"]
     assert len(plugin.store.all()) == 4
 
 
@@ -1455,6 +1940,30 @@ async def test_flow_rejects_wrong_or_invalid_input_key_before_write_confirmation
     assert not any(step["status"] == "confirm" for step in result["events"])
     failed = next(item for item in result["items"] if item["item_key"] == "1")
     assert "参数关联键" in failed["reason"]
+
+
+@pytest.mark.asyncio
+async def test_only_explicit_workflow_update_can_rebind_a_changed_target(plugin):
+    flow = await flow_setup(plugin)
+    save_app = plugin.workbench_save_app
+    initial = plugin.store.get(flow.id)["workflows"]
+    await save_app(event(True), app_id=flow.a, scripts={"action.py": QUERY + "\n"})
+    await save_app(event(True), app_id=flow.id, html="<p>New page</p>")
+    assert plugin.store.get(flow.id)["workflows"] == initial
+    stopped = await finish_flow(plugin, flow)
+    assert (
+        not flow.calls and flow.a in stopped["reason"] and "action" in stopped["reason"]
+    )
+    failed = tool_failure(
+        await save_app(event(True), app_id=flow.id, delete_scripts=["prepare_B.py"])
+    )
+    assert "prepare_B.py" in failed["error"]
+    failed = tool_failure(await save_app(event(True), app_id=flow.id, buttons=[]))
+    assert "run" in failed["error"]
+    await save_app(event(True), app_id=flow.id, workflows=flow.arguments["workflows"])
+    assert plugin.store.get(flow.id)["workflows"] != initial
+    await finish_flow(plugin, flow, confirm=False)
+    assert flow.calls and not any(call[0] == "C" for call in flow.calls)
 
 
 @pytest.mark.asyncio
@@ -1673,7 +2182,7 @@ print(json.dumps([dict(zip(table["fields"], row, strict=True)) for row in table[
         "instance_id"
     ] and "rows=[]" in plugin.store.html(app_id)
     failed = await plugin.workbench_run_app_script(event(True), app_id, "r.py")
-    assert SESSION_REQUIRED in failed["data"]["error"] and not failed["data"]["ok"]
+    assert SESSION_REQUIRED in tool_failure(failed)["error"]
     worker.request.assert_not_awaited()
     assert plugin.store.read_data(app_id) == []
 
@@ -1714,7 +2223,7 @@ print(json.dumps([dict(zip(table["fields"], row, strict=True)) for row in table[
     assert worker.request.await_count == 2
     service._identity_generation += 1
     revoked = await plugin.workbench_run_app_script(user, app_id, "r.py")
-    assert SESSION_REQUIRED in revoked["data"]["error"]
+    assert SESSION_REQUIRED in tool_failure(revoked)["error"]
     assert worker.request.await_count == 2
     assert not plugin.runner._calls
 
@@ -1816,10 +2325,8 @@ async def test_preview_script_failure_uses_original_saved_update_flow(plugin):
         buttons=[{"id": "refresh", "script": "collect.py"}],
         schedule=None,
     )
-    failed = json.loads(
-        (await plugin.workbench_run_app_script(event(True), app_id, "collect.py"))[
-            "text"
-        ]
+    failed = tool_failure(
+        await plugin.workbench_run_app_script(event(True), app_id, "collect.py")
     )
     assert failed["ok"] is False
     assert plugin.store.read_data(app_id) == []
@@ -1867,8 +2374,24 @@ async def test_saved_json_helper_keeps_unrelated_structured_result_support(
 
 
 @pytest.mark.asyncio
+async def test_local_tool_result_failure_cannot_be_saved_as_data(plugin):
+    plugin.tools.tools["feishu_read_messages"].handler = AsyncMock(
+        return_value=CallToolResult(
+            isError=True, content=[TextContent(type="text", text="query failed")]
+        )
+    )
+    app_id = json.loads(await save(plugin))["app_id"]
+    failure = tool_failure(
+        await plugin.workbench_run_app_script(event(True), app_id, "collect.py")
+    )
+    assert "query failed" in failure["error"]
+    assert not plugin.store.read_data(app_id)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "source_kind", ["native_json_text", "mcp_json_text", "mcp_structured"]
+    "source_kind",
+    ["native_json_text", "local_structured", "mcp_json_text", "mcp_structured"],
 )
 async def test_declared_saved_action_keeps_json_tool_output_and_persisted_records(
     plugin, source_kind
@@ -1879,19 +2402,26 @@ async def test_declared_saved_action_keeps_json_tool_output_and_persisted_record
         tool = SimpleNamespace(handler=handler, mcp_client=None)
     else:
         handler = AsyncMock(
-            return_value=SimpleNamespace(
+            return_value=CallToolResult(
                 isError=False,
-                structuredContent=expected if source_kind == "mcp_structured" else None,
+                structuredContent=expected
+                if source_kind.endswith("_structured")
+                else None,
                 content=[
-                    SimpleNamespace(
+                    TextContent(
+                        type="text",
                         text="chat text"
-                        if source_kind == "mcp_structured"
-                        else json.dumps(expected)
+                        if source_kind.endswith("_structured")
+                        else json.dumps(expected),
                     )
                 ],
             )
         )
-        tool = SimpleNamespace(mcp_client=object(), call=handler)
+        tool = (
+            SimpleNamespace(mcp_client=object(), call=handler)
+            if source_kind.startswith("mcp_")
+            else SimpleNamespace(handler=handler)
+        )
     plugin.tools.tools["query"] = tool
     html = """<button type="button" data-haulbot-action="read">Load</button>
 <output id="value">Initial authorized snapshot</output>
@@ -1924,7 +2454,7 @@ print(json.dumps(value))
     assert reopened.get(app_id)["buttons"][0]["id"] == "read"
     assert reopened.read_data(app_id) == result["data"]
     handler.assert_awaited_once()
-    if source_kind == "mcp_structured":
+    if source_kind.endswith("_structured"):
         await plugin.workbench_save_app(
             event(True),
             app_id=app_id,
@@ -1935,7 +2465,7 @@ print(json.dumps(value))
         handler.return_value.isError = True
         failed = await plugin.press_button(app_id, "read", {}, confirmed=False)
         assert not failed["ok"] and "chat text" in failed["error"]
-        handler.return_value = SimpleNamespace(structuredContent=expected)
+        handler.return_value = CallToolResult(content=[], structuredContent=expected)
         structured_only = await plugin.press_button(app_id, "read", {}, confirmed=False)
         assert structured_only["output"] == expected
 

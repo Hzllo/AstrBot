@@ -27,6 +27,23 @@ class AppError(ValueError):
     """A request about an app that is invalid or not allowed; safe to show."""
 
 
+def merge_scripts(previous: dict[str, str], updates: object, deletions: object) -> dict:
+    if not isinstance(updates, dict):
+        raise AppError("scripts 需是文件名到源码的对象。")
+    if not isinstance(deletions, list):
+        raise AppError("delete_scripts 需是脚本文件名列表。")
+    sources = previous | updates
+    for name in deletions:
+        if not isinstance(name, str) or not SCRIPT_FILE.fullmatch(name):
+            raise AppError("delete_scripts 中的脚本文件名无效。")
+        if name in updates:
+            raise AppError(f"不能同时更新和删除 {name}。")
+        if name not in sources:
+            raise AppError(f"要删除的脚本 {name} 不在当前清单中。")
+        del sources[name]
+    return sources
+
+
 def check_scripts(scripts: dict[str, str]) -> None:
     """Reject scripts with syntax errors or imports HaulBot's Python cannot resolve.
 
@@ -100,9 +117,17 @@ def normalize_manifest(
     """
     if not isinstance(scripts, dict):
         raise AppError("脚本需是“文件名: 内容”的对象。")
+    filenames = {}
     for file, source in scripts.items():
-        if not SCRIPT_FILE.match(str(file)) or not isinstance(source, str):
+        if not isinstance(file, str) or not SCRIPT_FILE.fullmatch(file):
             raise AppError("脚本文件名只能用字母、数字、下划线或横线，扩展名为 .py。")
+        if previous := filenames.get(file.lower()):
+            raise AppError(
+                f"脚本 {file} 和 {previous} 仅大小写不同，请改名或显式删除旧文件。"
+            )
+        filenames[file.lower()] = file
+        if not isinstance(source, str):
+            raise AppError(f"{file} 的源码需是字符串，删除脚本请用 delete_scripts。")
     check_scripts(scripts)
     if not isinstance(buttons, list):
         raise AppError("按钮需是列表。")
@@ -111,8 +136,16 @@ def normalize_manifest(
         if not isinstance(button, dict):
             raise AppError("每个按钮需包含 id、label、script。")
         button_id, script = str(button.get("id") or ""), str(button.get("script") or "")
-        if not ITEM_ID.match(button_id) or script not in scripts:
-            raise AppError(f"按钮 {button_id or '?'} 需有合法 id，并指向已登记的脚本。")
+        if not ITEM_ID.fullmatch(button_id):
+            raise AppError(
+                f"按钮 id {button_id or '?'} 只能用 1 到 64 位字母、数字、下划线或横线。"
+            )
+        if script not in scripts:
+            raise AppError(
+                f"按钮 {button_id} 引用的脚本 {script or '?'} 不在清单中。请补充脚本或更新 buttons。"
+            )
+        if not isinstance(button.get("strict_json", False), bool):
+            raise AppError(f"按钮 {button_id} 的 strict_json 需是布尔值。")
         write = button.get("write") is True
         confirm = str(button.get("confirm") or "").strip()
         if write and not confirm:
@@ -124,6 +157,7 @@ def normalize_manifest(
                 "script": script,
                 "write": write,
                 "confirm": confirm,
+                **({"strict_json": True} if button.get("strict_json") else {}),
             }
         )
     if len({button["id"] for button in normalized_buttons}) != len(normalized_buttons):
@@ -140,9 +174,14 @@ def normalize_manifest(
             "write": isinstance(tool, dict) and tool.get("write") is True,
         }
     normalized_schedule = None
+    if schedule is not None and not isinstance(schedule, dict):
+        raise AppError("定时更新设置需是对象，取消定时请传空对象。")
     if schedule:
-        if not isinstance(schedule, dict) or schedule.get("script") not in scripts:
-            raise AppError("定时更新需指定已登记的脚本。")
+        script = str(schedule.get("script") or "")
+        if script not in scripts:
+            raise AppError(
+                f"定时更新引用的脚本 {script or '?'} 不在清单中。请补充脚本或更新 schedule。"
+            )
         cron = str(schedule.get("cron") or "").strip()
         if not cron or len(cron) > 100:
             raise AppError("定时更新需填写 cron 表达式，如 0 18 * * *。")
@@ -180,6 +219,25 @@ class Draft:
     scope: ChatScope | None = None
     schedule_binding: dict[str, str] | None = None
     draft_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    active: bool = True
+
+    def changes_since(self, previous: "Draft | None") -> dict:
+        sources = previous.sources if previous else {}
+        manifest = previous.manifest if previous else {}
+        return {
+            "html": previous is None or previous.html != self.html,
+            "updated_scripts": sorted(
+                name
+                for name, source in self.sources.items()
+                if sources.get(name) != source
+            ),
+            "deleted_scripts": sorted(sources.keys() - self.sources.keys()),
+            "fields": [
+                key
+                for key in ("name", "buttons", "tools", "schedule", "workflows")
+                if manifest.get(key) != self.manifest.get(key)
+            ],
+        }
 
 
 class AppStore:
@@ -189,19 +247,25 @@ class AppStore:
         self.root = root
         self.lock = asyncio.Lock()
         self.drafts: dict[tuple[ChatScope, str], Draft] = {}
+        self.pages: dict[tuple[str, str, str], dict] = {}
+
+    def active_draft(self, scope: ChatScope, app_id: str) -> Draft | None:
+        draft = self.drafts.get((scope, app_id))
+        return draft if draft and draft.active else None
 
     def current(self, app_id: str, scope: ChatScope | None = None) -> Draft:
-        if scope and (scope, app_id) in self.drafts:
-            return self.drafts[scope, app_id]
+        if scope and (draft := self.active_draft(scope, app_id)):
+            return draft
         record = self.get(app_id)
-        return Draft(
-            record,
-            self.html(app_id),
-            {
-                name: (self._dir(app_id) / "scripts" / name).read_text("utf-8")
-                for name in record["scripts"]
-            },
-        )
+        directory = self._dir(app_id)
+        sources = {}
+        for name in record["scripts"]:
+            try:
+                sources[name] = (directory / "scripts" / name).read_text("utf-8")
+            except FileNotFoundError:
+                # A failed write may leave the manifest ahead of the files being repaired.
+                continue
+        return Draft(record, self.html(app_id), sources)
 
     @staticmethod
     def _select_records(

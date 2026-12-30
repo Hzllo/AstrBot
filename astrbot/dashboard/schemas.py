@@ -470,7 +470,17 @@ class PypiIndexTestRequest(BaseModel):
     index_url: str | None = None
 
 
+class ChatWorkbenchContext(BaseModel):
+    """A selection hint only. The owning plugin resolves and validates the instance."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    plugin_name: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,128}$")
+    view_name: str = Field(pattern=r"^[A-Za-z0-9_.-]{1,128}$")
+    instance: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
+
+
 class OpenApiChatRequest(OpenModel):
+    workbench_context: ChatWorkbenchContext | None = None
     locale: str | None = None
     message: Any = None
     session_id: str | None = None

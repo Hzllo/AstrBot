@@ -2063,6 +2063,7 @@ export interface MemoryRetrievalItem {
   abstract?: string; score?: number;
 }
 
+export type { ChatWorkbenchContext } from './generated/openapi-v1';
 export type { InboxDecisionRequest, InboxItemView, ReminderView, SessionPermissionRequest };
 export type PermissionMode = SessionPermissionRequest['mode'];
 

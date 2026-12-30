@@ -313,6 +313,11 @@ async def test_handle_chat_message_scopes_events_to_request_by_default(journal):
         service.config["platform"] = [{"id": "team", "type": "feishu_employee"}]
     session = service.create_session("alice")
     session_id = "multiplexed-chat-session"
+    selection = {
+        "plugin_name": "haulbot_workbench",
+        "view_name": "app",
+        "instance": "a" * 32,
+    }
     message_id = "request-1"
     sent: list[dict] = []
     service.platform_history_mgr.insert = AsyncMock(
@@ -334,6 +339,7 @@ async def test_handle_chat_message_scopes_events_to_request_by_default(journal):
                 "session_id": session_id,
                 "message_id": message_id,
                 "message": [{"type": "plain", "text": "hello"}],
+                "workbench_context": selection,
             },
             send_json,
         )
@@ -342,6 +348,7 @@ async def test_handle_chat_message_scopes_events_to_request_by_default(journal):
     try:
         input_queue = webchat_queue_mgr.get_or_create_queue(session_id)
         _, _, request = await asyncio.wait_for(input_queue.get(), timeout=1)
+        assert request["_workbench_context"] == selection
 
         await webchat_queue_mgr.put_back_queue(
             request["message_id"],

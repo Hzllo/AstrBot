@@ -70,6 +70,7 @@ test('a new question cancels the voice context and stops submissions before clea
     useChatVoice: options => options, props: { active: true }, currSessionId: ref('here'),
     activeWorkspace: ref('chat'), selectedProjectId: ref(''), selectedProject: ref(null),
     activeDraftSessionId: 'here', needsReply, draft, stagedFiles, sending,
+    workbenchVisible: ref(false),
     canOperate: ref(true), canSend: ref(true), getAuthSession: () => 'owner',
     permission: { mode: 'full', ready: true, canSend: async () => true },
     attention: { canSend: async () => false },
@@ -88,6 +89,27 @@ test('a new question cancels the voice context and stops submissions before clea
   assert.equal(sending.value, false);
   assert.equal(draft.value, 'keep this draft');
   assert.deepEqual(stagedFiles.value, ['keep.txt']);
+});
+
+test('sending captures the visible selection before asynchronous permission checks', async () => {
+  const script = parse(readFileSync(new URL('../src/components/chat/Chat.vue', import.meta.url), 'utf8')).descriptor.scriptSetup.content;
+  const send = script.match(/async function sendCurrentMessage[\s\S]*?\n\}/)[0];
+  const activeContext = ref({ instance: 'first' }), sent = [];
+  const context = {
+    canOperate: ref(true), sending: ref(false), getAuthSession: () => 'owner', activeContext,
+    workbenchVisible: ref(true), activeDraftSessionId: 'here', currSessionId: ref('here'),
+    selectedProjectId: ref(''), selectedProject: ref(null), props: {}, transportMode: ref('sse'),
+    permission: { mode: 'full', ready: true, async canSend() { activeContext.value = { instance: 'second' }; return true; } },
+    crypto: { randomUUID: () => 'message' }, getSelectedProviderSelection() {}, writeSessionProviderSelection() {},
+    createLocalExchange: () => ({}), updateTitleFromText() {}, scrollToBottom() {}, focusChatInput() {},
+    enableStreaming: ref(true), enableReasoning: ref(true), sendMessageStream: input => sent.push(input),
+  };
+  const sendText = vm.runInNewContext(ts.transpile(send + '\nsendCurrentMessage;', { target: ts.ScriptTarget.ES2022 }), context);
+  await sendText('update this');
+  context.workbenchVisible.value = false;
+  await sendText('a separate request');
+  assert.equal(sent[0].workbenchContext.instance, 'first');
+  assert.equal(sent[1].workbenchContext, undefined);
 });
 
 function watchInbox(t, context) {
@@ -257,7 +279,10 @@ test('after reading earlier group messages, each send appears once even when the
   await messages.loadEarlierMessages('group');
   for (const turn of ['first', 'second', 'stop', 'disconnect', 'again']) {
     const send = { sessionId: 'group', messageId: turn, parts: [{ type: 'plain', text: '帮我确认一下' }] };
-    messages.sendMessageStream({ ...send, ...messages.createLocalExchange(send), transport: 'websocket' });
+    const workbenchContext = turn === 'first'
+      ? { plugin_name: 'haulbot_workbench', view_name: 'app', instance: 'a'.repeat(32) } : undefined;
+    messages.sendMessageStream({ ...send, ...messages.createLocalExchange(send), transport: 'websocket', workbenchContext });
+    assert.deepEqual(socket.request.workbench_context, workbenchContext);
     await nextTick();
     socket.receive('session_id', null, { turn_id: turn });
     if (turn !== 'second') socket.receive('run_started', { run_id: 'run-' + turn });

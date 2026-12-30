@@ -7834,6 +7834,30 @@
         },
         "additionalProperties": false
       },
+      "ChatWorkbenchContext": {
+        "type": "object",
+        "description": "Active workbench selection at send time. Only the local dashboard login may provide this hint. It grants no permissions.",
+        "required": [
+          "plugin_name",
+          "view_name",
+          "instance"
+        ],
+        "properties": {
+          "plugin_name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]{1,128}$"
+          },
+          "view_name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]{1,128}$"
+          },
+          "instance": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
+          }
+        },
+        "additionalProperties": false
+      },
       "ChatRequest": {
         "type": "object",
         "required": [
@@ -7854,6 +7878,9 @@
           "conversation_id": {
             "type": "string",
             "description": "Deprecated alias for session_id."
+          },
+          "workbench_context": {
+            "$ref": "#/components/schemas/ChatWorkbenchContext"
           },
           "message": {
             "oneOf": [

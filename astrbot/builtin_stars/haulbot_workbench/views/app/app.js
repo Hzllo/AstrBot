@@ -4,6 +4,7 @@ import { parseApp, parseButtonResult, continueRun } from "./protocol.js";
 // sandboxed iframe without same-origin access and reaches app data through the
 // messages handled here.
 const bridge = window.AstrBotPluginView;
+const t = key => bridge.t("views.app." + key);
 const frame = document.getElementById("page");
 const notice = document.getElementById("notice");
 const CHANNEL = "haulbot-app";
@@ -12,6 +13,7 @@ let instance = null;
 let loadSequence = 0;
 const uncertainActions = new Set();
 let generation = 0;
+let htmlOffset = 0;
 let linkSequence = 0;
 let lastLink = 0;
 let linkToken = "";
@@ -22,10 +24,12 @@ const backgroundWaiters = new Map();
 let activeBackgroundRunId = null;
 const confirmingRuns = new Map();
 const queuedConfirmations = new Map();
+let translatedNotice = null;
 
 function show(kind, text) {
+  translatedNotice = typeof text === "function" ? text : null;
   notice.className = text ? kind : "";
-  notice.textContent = text || "";
+  notice.textContent = translatedNotice ? translatedNotice() : text || "";
 }
 
 function json(value) {
@@ -117,6 +121,17 @@ function render(html, data, theme) {
   const runtime = `<script>(() => {
   // Hide the per-render click token before any generated page script runs.
   document.currentScript?.remove();
+  function report(kind, error, line, column) {
+    const location = typeof error?.stack === "string" && error.stack.match(/about:srcdoc:(\\d+):(\\d+)/);
+    const message = String(error?.message || error || "Error").split(/[\\r\\n]/, 1)[0].slice(0, 512);
+    parent.postMessage({ channel: "${CHANNEL}", generation: ${generation}, type: "page-error",
+      kind, message, line: line || Number(location?.[1]), column: column || Number(location?.[2]) }, "*");
+  }
+  window.addEventListener("error", event => report("error", event.message, event.lineno, event.colno));
+  window.addEventListener("unhandledrejection", event => report("unhandledrejection", event.reason));
+  function notify(callback, data) {
+    Promise.resolve().then(() => callback(data)).catch(error => report("onData", error));
+  }
   const applyTheme = (${installTheme.toString()})(${json(theme || { dark: false, colors: {} })});
   let linkId = 0;
   function openLink(event, anchor) {
@@ -193,7 +208,7 @@ function render(html, data, theme) {
     onData(callback) {
       if (listeners.includes(callback)) return;
       listeners.push(callback);
-      if (initialized) Promise.resolve().then(() => callback(window.haulbot.data)).catch(console.error);
+      if (initialized) notify(callback, window.haulbot.data);
     },
     readData(options) {
       return requestHost("read-data", { options: options || {} });
@@ -237,7 +252,7 @@ function render(html, data, theme) {
   let initialized = false;
   document.addEventListener("DOMContentLoaded", () => {
     initialized = true;
-    for (const callback of listeners) Promise.resolve().then(() => callback(window.haulbot.data)).catch(console.error);
+    for (const callback of listeners) notify(callback, window.haulbot.data);
   }, { once: true });
   window.addEventListener("message", (event) => {
     const message = event.data || {};
@@ -246,7 +261,7 @@ function render(html, data, theme) {
       applyTheme(message.theme);
     } else if (message.type === "data") {
       window.haulbot.data = message.data;
-      for (const callback of listeners) Promise.resolve().then(() => callback(message.data)).catch(console.error);
+      for (const callback of listeners) notify(callback, message.data);
     } else if (message.type === "run-started") {
       activeRunId = message.run_id || null;
     } else if (message.type === "focus" && message.id === seq && pending.has(message.id)) {
@@ -267,7 +282,9 @@ function render(html, data, theme) {
     :root :is(button, input[type=submit], input[type=button]):not(:disabled) { background-color: var(--astrbot-color-primary); color: var(--astrbot-color-on-primary); }
     ::placeholder { color: var(--astrbot-color-text-secondary); }
   </style>`;
-  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8">${base}${runtime}</head><body>${html}</body></html>`;
+  const prefix = `<!doctype html><html><head><meta charset="utf-8">${base}${runtime}</head><body>\n`;
+  htmlOffset = prefix.split("\n").length - 1;
+  frame.srcdoc = `${prefix}${html}</body></html>`;
 }
 
 function reply(message) {
@@ -348,7 +365,17 @@ function receiveBackgroundRun(run, appId, updateData = true) {
 
 function receiveBackgroundEvent(payload, appId) {
   if (!payload || typeof payload !== "object") return;
-  if (payload.type === "snapshot") {
+  if (payload.type === "tool_error") {
+    if (payload.operation === "save") {
+      if (payload.saved) {
+        notifySaved(appId);
+        void load(appId, payload, app.sessionId);
+        return;
+      }
+      setSaveState("saveFailed");
+    }
+    show("error", payload.error);
+  } else if (payload.type === "snapshot") {
     if (Array.isArray(payload.data)) reply({ type: "data", data: payload.data });
     const runs = payload.runs || [];
     for (const run of runs) receiveBackgroundRun(run, appId, false);
@@ -362,15 +389,22 @@ function receiveBackgroundEvent(payload, appId) {
   }
 }
 
+function pageParams(sessionId, draft) {
+  return draft || (sessionId ? { session_id: sessionId } : undefined);
+}
+
+function watchBackgroundEvents(appId, sequence) {
+  return subscribeBackgroundEvents(appId, sequence).catch(() => reconnectBackgroundEvents(appId, sequence));
+}
+
 async function subscribeBackgroundEvents(appId, sequence) {
+  if (sequence !== loadSequence) return;
   if (eventSubscription) {
     await bridge.unsubscribeSSE(eventSubscription);
+    if (sequence !== loadSequence) return;
     eventSubscription = null;
   }
-  const params = app?.draft ? {
-    session_id: app.draft.session_id,
-    draft_id: app.draft.draft_id,
-  } : undefined;
+  const params = pageParams(app?.sessionId, app?.draft);
   const subscription = await bridge.subscribeSSE(
     `apps/${appId}/events`,
     {
@@ -398,7 +432,7 @@ function reconnectBackgroundEvents(appId, sequence) {
   eventSubscription = null;
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null;
-    void subscribeBackgroundEvents(appId, sequence).catch(() => reconnectBackgroundEvents(appId, sequence));
+    void watchBackgroundEvents(appId, sequence);
   }, 500);
 }
 
@@ -605,6 +639,7 @@ async function runButton(message) {
         onStep: renderRun,
       });
     }
+    if (result.write_uncertain) throw new Error(result.error);
   } catch (error) {
     if (mayHaveWritten) {
       uncertainActions.add(actionKey);
@@ -625,9 +660,54 @@ async function runButton(message) {
   return result.output;
 }
 
+function reportPageError(message) {
+  if (!app || app.id !== instance || !["error", "unhandledrejection", "onData"].includes(message.kind) ||
+      typeof message.message !== "string") return;
+  const error = {
+    kind: message.kind,
+    message: message.message.split(/[\r\n]/, 1)[0]
+      .replace(/(?<![\w:/])(?:[a-zA-Z]:[\\/]|\\\\|\/)(?=[^\s/'"])[^'"\r\n]+/g, "***")
+      .replace(/(?:\bbearer\s+|(?:cookie|authorization|token|password|secret|api[_-]?key|credential|session[_-]?id|密码|密钥)["']?\s*[:=]|\bsk-[\w-]{16,}).*/i, "***")
+      .slice(0, 300),
+  };
+  if (Number.isSafeInteger(message.line) && message.line > htmlOffset) {
+    error.line = message.line - htmlOffset;
+    if (Number.isSafeInteger(message.column) && message.column > 0) error.column = message.column;
+  }
+  const key = JSON.stringify(error);
+  const page = app;
+  if (page.lastError?.key === key) return show("error", page.lastError.describe);
+  let undelivered = !page.pageId || page.reportCount >= 5;
+  const describe = () => [
+    `${t("pageError")} (${error.kind})`,
+    error.line && t("line").replace("{n}", error.line),
+    error.column && t("column").replace("{n}", error.column),
+    error.message,
+    undelivered && t("notReported"),
+  ].filter(Boolean).join(" ");
+  show("error", describe);
+  page.lastError = { key, describe };
+  if (undelivered) return;
+  page.reportCount++;
+  const failed = () => {
+    undelivered = true;
+    if (translatedNotice === describe) show("error", describe);
+  };
+  // The server stores one diagnostic, so an older request must never finish last.
+  page.reporting = page.reporting.then(async () => {
+    if (page !== app) return;
+    const result = await bridge.apiPost(`apps/${page.id}/page-error`, {
+      page_id: page.pageId, session_id: page.sessionId, ...error,
+    });
+    if (!result?.accepted) failed();
+  }).catch(failed);
+  return page.reporting;
+}
+
 window.addEventListener("message", async (event) => {
   const message = event.data || {};
   if (event.source !== frame.contentWindow || message.channel !== CHANNEL || message.generation !== generation) return;
+  if (message.type === "page-error") return reportPageError(message);
   if (message.type === "open-link") {
     if (message.token !== linkToken || event.origin !== "null" || !navigator.userActivation?.isActive ||
         !Number.isSafeInteger(message.id) || message.id <= lastLink || typeof message.href !== "string") return;
@@ -699,6 +779,15 @@ const setCancelVisible = (visible) => {
 };
 const saveState = document.getElementById("save-state");
 const save = document.getElementById("save");
+function setSaveState(key, detail) {
+  saveState.dataset.state = detail ? "" : key;
+  saveState.textContent = detail || t(key);
+}
+
+function notifySaved(appId) {
+  parent.postMessage({ channel: "astrbot-plugin-page", kind: "workbench:saved",
+    token: bridge.getContext().workbenchLinkToken, app_id: appId }, "*");
+}
 
 execute.onclick = async () => {
   const pageGeneration = generation;
@@ -726,38 +815,51 @@ if (cancel) cancel.onclick = async () => {
 
 save.onclick = async () => {
   const page = app;
-  saveState.textContent = "保存中…";
+  if (!page) return;
+  setSaveState("saving");
+  let result;
   try {
-    const result = await bridge.apiPost(`apps/${page.id}/save`, page.draft || {});
+    result = await bridge.apiPost(`apps/${page.id}/save`, page.draft || {});
     if (result?.unchanged === true) {
-      if (app === page) saveState.textContent = "没有需要保存的改动";
+      if (app === page) setSaveState("unchanged");
       return;
     }
-    if (result?.saved !== true) throw new Error("保存失败。");
-    if (app === page) {
-      page.draft = null;
-      saveState.textContent = "已保存";
-      await subscribeBackgroundEvents(page.id, loadSequence);
-    }
-    parent.postMessage({ channel: "astrbot-plugin-page", kind: "workbench:saved",
-      token: bridge.getContext().workbenchLinkToken, app_id: page.id }, "*");
+    if (result?.saved !== true) throw new Error(t("saveFailed"));
   } catch (error) {
-    if (app === page) saveState.textContent = error.message || "保存失败。";
+    if (app === page) setSaveState("saveFailed", error.message);
+    return;
   }
+  notifySaved(page.id);
+  if (app !== page) return;
+  page.draft = null;
+  setSaveState("saved");
+  if (result.error) show("error", result.error);
+  await watchBackgroundEvents(page.id, loadSequence);
 };
 
 async function load(appId, change = {}, sessionId) {
   const sequence = ++loadSequence;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
   instance = appId;
+  app = null;
+  document.getElementById("toolbar").hidden = true;
   try {
     const draft = change.current ? { session_id: sessionId, draft_id: change.draft_id } : null;
-    const payload = await bridge.apiGet(`apps/${appId}${draft ? "/current" : ""}`, draft);
+    const params = pageParams(sessionId, draft);
+    const payload = await bridge.apiGet(`apps/${appId}${draft ? "/current" : ""}`, params);
     if (sequence !== loadSequence) return;
     const result = parseApp(appId, payload);
     app = result.app;
+    app.sessionId = sessionId;
+    app.pageId = payload.page_id;
+    app.reportCount = 0;
+    app.reporting = Promise.resolve();
     app.draft = payload.draft === true ? draft : null;
     document.getElementById("toolbar").hidden = false;
-    saveState.textContent = app.draft ? "未保存" : "已保存";
+    setSaveState(app.draft ? "draft" : "saved");
     selection.replaceChildren();
     for (const button of app.buttons) {
       const option = element("option", "", button.label);
@@ -767,9 +869,10 @@ async function load(appId, change = {}, sessionId) {
     selection.hidden = app.buttons.length < 2;
     execute.hidden = !app.buttons.length;
     const status = change.has_new_data === false ? "本次没有新数据" : "运行完成";
-    show(change.ok === false ? "error" : "info", change.error || (change.ok ? status : ""));
+    const ran = change.ok && typeof change.saved !== "boolean";
+    show(change.ok === false ? "error" : "info", change.error || (ran ? status : ""));
     render(result.html, result.data, hostTheme());
-    await subscribeBackgroundEvents(appId, sequence);
+    await watchBackgroundEvents(appId, sequence);
   } catch (error) {
     if (sequence === loadSequence) show("error", error.message || "应用加载失败。");
   }
@@ -778,7 +881,11 @@ async function load(appId, change = {}, sessionId) {
 const context = await bridge.ready();
 const updateTheme = () => reply({ type: "theme", theme: hostTheme() });
 frame.addEventListener("load", updateTheme);
-bridge.onContext(updateTheme);
+bridge.onContext(() => {
+  updateTheme();
+  if (translatedNotice) notice.textContent = translatedNotice();
+  if (saveState.dataset.state) setSaveState(saveState.dataset.state);
+});
 if (context.view) {
   bridge.view.subscribe(({ data }) => {
     if (data?.app_id) return;

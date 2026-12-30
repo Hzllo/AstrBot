@@ -57,6 +57,7 @@ from astrbot.core.utils.media_utils import (
     detect_image_mime_type_async,
 )
 from astrbot.core.utils.upload import UploadTooLargeError, save_upload_stream
+from astrbot.dashboard.schemas import ChatWorkbenchContext
 from astrbot.dashboard.services.chunked_upload_service import (
     ChunkedUploadError,
     ChunkedUploadService,
@@ -1634,6 +1635,18 @@ class ChatService:
         flags = resolve_webchat_request_flags(post_data)
         platform_history_id = post_data.get("_platform_history_id") or "webchat"
         thread_selected_text = post_data.get("_thread_selected_text")
+        workbench_context = None
+        if (
+            chatui_origin
+            and platform_history_id == "webchat"
+            and post_data.get("workbench_context") is not None
+        ):
+            try:
+                workbench_context = ChatWorkbenchContext.model_validate(
+                    post_data["workbench_context"]
+                ).model_dump()
+            except ValueError as exc:
+                raise ChatServiceError("Invalid workbench_context") from exc
 
         if not session_id:
             raise ChatServiceError("session_id is empty")
@@ -1796,6 +1809,7 @@ class ChatService:
                             "_api_key_allow_admin_role"
                         ),
                         "_chatui_origin": chatui_origin,
+                        "_workbench_context": workbench_context,
                         "_feishu_turn": feishu_turn,
                         "_bot_umo": bot_umo,
                         "_employee_chat": employee_chat,

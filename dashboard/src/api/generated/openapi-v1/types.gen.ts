@@ -162,6 +162,7 @@ export type ChatRequest = {
      * Deprecated alias for session_id.
      */
     conversation_id?: string;
+    workbench_context?: ChatWorkbenchContext;
     message: (string | Array<MessagePart>);
     config_id?: string;
     config_name?: string;
@@ -229,6 +230,15 @@ export type ChatUploadInitRequest = {
 
 export type ChatUploadSessionRequest = {
     upload_id: string;
+};
+
+/**
+ * Active workbench selection at send time. Only the local dashboard login may provide this hint. It grants no permissions.
+ */
+export type ChatWorkbenchContext = {
+    plugin_name: string;
+    view_name: string;
+    instance: string;
 };
 
 export type CommandPatchRequest = {

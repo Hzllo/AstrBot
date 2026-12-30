@@ -166,6 +166,14 @@ export function useChatWorkbench(
     { deep: true },
   );
   const state = computed(() => sessions[sessionId.value]);
+  const activeContext = computed(() => {
+    const current = state.value;
+    if (!current?.open) return;
+    const page = current.tabs.find(tab => tab.part.id === current.activeId)?.page;
+    if (page?.plugin_name !== "haulbot_workbench" || page.name !== "app" ||
+        !page.instance || !/^[a-f0-9]{32}$/.test(page.instance)) return;
+    return { plugin_name: page.plugin_name, view_name: page.name, instance: page.instance };
+  });
 
   function currentSession() {
     sessions[sessionId.value] ||= {
@@ -307,5 +315,5 @@ export function useChatWorkbench(
     if (!current.tabs.length) current.open = false;
   }
 
-  return { state, closeTab, openPage };
+  return { state, activeContext, closeTab, openPage };
 }

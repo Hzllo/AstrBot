@@ -110,17 +110,14 @@ class FlowRunner:
         )
         return app, button, definition, sources
 
-    def normalize(
-        self, manifest: dict, scripts: dict, workflows: object, app_id: str
-    ) -> dict:
+    def normalize(self, workflows: dict, app_id: str) -> dict:
         """Resolve references and read/write properties before use."""
-        if not isinstance(workflows, dict) or len(workflows) > 30:
+        if len(workflows) > 30:
             raise AppError("workflows 需是以按钮 id 为键的对象。")
         normalized = {}
-        buttons = {button["id"]: button for button in manifest["buttons"]}
         for button_id, workflow in workflows.items():
-            if button_id not in buttons or not isinstance(workflow, dict):
-                raise AppError("流程必须绑定已声明的页面按钮。")
+            if not isinstance(workflow, dict):
+                raise AppError(f"流程 {button_id} 需是对象。")
             steps = workflow.get("steps")
             if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
                 raise AppError(f"流程需包含 1 到 {MAX_STEPS} 步。")
@@ -140,9 +137,8 @@ class FlowRunner:
                 if target_id == app_id:
                     raise AppError("流程不能引用自身应用。")
                 _app, target, definition, _sources = self._target(target_id, action_id)
-                prepare = step.get("prepare_script")
-                if prepare not in scripts:
-                    raise AppError("规则脚本不在 D 自有脚本清单中。")
+                if not isinstance(step.get("prepare_script"), str):
+                    raise AppError(f"步骤 {alias} 需声明 prepare_script。")
                 for key in ("input_mapping", "rules", "join_key"):
                     if not isinstance(step.get(key), str) or not step[key].strip():
                         raise AppError(f"步骤必须声明 {key}。")
@@ -221,6 +217,23 @@ class FlowRunner:
             normalized[button_id] = {"steps": result}
         return normalized
 
+    @staticmethod
+    def check_bindings(manifest: dict) -> None:
+        buttons = {button["id"] for button in manifest["buttons"]}
+        for button_id, workflow in manifest["workflows"].items():
+            if button_id not in buttons:
+                raise AppError(
+                    f"流程 {button_id} 缺少同名按钮，请更新 buttons 或 workflows。"
+                )
+            for step in workflow["steps"]:
+                script = step["prepare_script"]
+                if script not in manifest["scripts"]:
+                    raise AppError(
+                        f"流程 {button_id} 的步骤 {step['alias']} 缺少规则脚本 {script}。请补充脚本或更新 workflows。"
+                    )
+                if manifest["schedule"] and manifest["schedule"]["script"] == script:
+                    raise AppError(f"流程规则脚本 {script} 不能作为定时任务运行。")
+
     def _verify(self, state: dict) -> tuple[dict, dict]:
         draft = state["draft"]
         app = draft.manifest if draft else self.store.get(state["app_id"])
@@ -234,14 +247,24 @@ class FlowRunner:
             raise AppError("D 定义已变化，需重新保存确认。")
         targets = {}
         for step in state["steps"]:
-            _app, button, definition, target_sources = self._target(
-                step["app_id"], step["action_id"]
+            reference = (
+                f"步骤 {step['alias']} 引用 {step['app_id']}/{step['action_id']}"
             )
+            try:
+                _app, button, definition, target_sources = self._target(
+                    step["app_id"], step["action_id"]
+                )
+            except AppError as exc:
+                raise AppError(
+                    f"{reference} 失败：{exc} 请检查并更新 workflows。"
+                ) from exc
             if (
                 definition != step["definition_hash"]
                 or button["write"] != step["write"]
             ):
-                raise AppError("引用动作定义或权限已变化，需重新保存确认 D。")
+                raise AppError(
+                    f"{reference} 的定义或权限已变化，请核对后更新 workflows 并重新保存确认。"
+                )
             targets[step["alias"]] = {
                 "script": button["script"],
                 "sources": target_sources,
