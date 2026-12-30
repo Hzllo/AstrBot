@@ -188,6 +188,7 @@
         show-settings
         :is-recording="isRecording"
         :recording-mode="recordingMode"
+        :voice-enabled="sttProviders.length > 0"
         :voice-busy="voiceBusy"
         :audio-levels="audioLevels"
         @start-recording="startRecording"

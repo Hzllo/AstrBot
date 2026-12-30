@@ -1653,7 +1653,8 @@ onUnmounted(() => {
 }
 
 .settings-section__content :deep(.storage-cleanup-panel--attached .storage-cleanup-card) {
-    margin-top: -1px;
+    margin-top: 0;
+    border-top: 0;
     border-top-left-radius: 0;
     border-top-right-radius: 0;
 }

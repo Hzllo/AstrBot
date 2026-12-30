@@ -384,6 +384,7 @@
           minimal
           :show-settings="false"
           :show-provider-selector="false"
+          :voice-enabled="false"
           :is-recording="false"
           :is-running="isChatRunning"
           :session-id="currSessionId || null"
