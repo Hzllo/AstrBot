@@ -335,7 +335,6 @@ class InboxItemView(BaseModel):
     status: Literal[
         "needs_you",
         "working",
-        "waiting",
         "done",
         "failed",
         "canceled",

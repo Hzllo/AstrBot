@@ -73,7 +73,7 @@ test("dismissal and refresh do not answer or repeat a question, but the next ver
   const { inboxGroup } = load("stores/attention", api);
   for (const [status, expected] of Object.entries({
     unknown: "needs_you", failed: "done", archived: "done",
-    done: "done", expired: "canceled", working: "working", waiting: "waiting",
+    done: "done", expired: "canceled", working: "working",
   })) assert.equal(inboxGroup({ ...question, status }), expected);
   center.reset(null);
   assert.equal(storage.size, 0);

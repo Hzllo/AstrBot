@@ -7,7 +7,7 @@ import {
 } from "@/api/v1";
 
 type Tab = "inbox" | "reminders";
-export type InboxGroup = "needs_you" | "working" | "waiting" | "done" | "canceled";
+export type InboxGroup = "needs_you" | "working" | "done" | "canceled";
 
 export interface ChatInbox {
   pending: InboxItemView[];

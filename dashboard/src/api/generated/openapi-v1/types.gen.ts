@@ -387,7 +387,7 @@ export type InboxItemView = {
     target: (string | null);
     operation_label: (string | null);
     kind: 'task' | 'approval';
-    status: 'needs_you' | 'working' | 'waiting' | 'done' | 'failed' | 'canceled' | 'expired' | 'unknown' | 'archived';
+    status: 'needs_you' | 'working' | 'done' | 'failed' | 'canceled' | 'expired' | 'unknown' | 'archived';
     version: number;
     session_id: string;
     thread_id?: (string | null);
@@ -403,7 +403,7 @@ export type InboxItemView = {
 
 export type kind = 'task' | 'approval';
 
-export type status2 = 'needs_you' | 'working' | 'waiting' | 'done' | 'failed' | 'canceled' | 'expired' | 'unknown' | 'archived';
+export type status2 = 'needs_you' | 'working' | 'done' | 'failed' | 'canceled' | 'expired' | 'unknown' | 'archived';
 
 export type InboxResponse = {
     status: "ok";

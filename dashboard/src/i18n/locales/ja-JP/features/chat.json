@@ -47,7 +47,6 @@
     "recipient": "送信先",
     "needs_you": "要対応",
     "working": "対応中",
-    "waiting": "返答待ち",
     "done": "終了",
     "succeeded": "実行成功",
     "failed": "実行失敗",

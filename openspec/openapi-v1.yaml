@@ -8369,7 +8369,6 @@ components:
           enum:
           - needs_you
           - working
-          - waiting
           - done
           - failed
           - canceled

@@ -47,7 +47,6 @@
     "recipient": "To",
     "needs_you": "Needs you",
     "working": "In progress",
-    "waiting": "Waiting for others",
     "done": "Finished",
     "succeeded": "Succeeded",
     "failed": "Failed",

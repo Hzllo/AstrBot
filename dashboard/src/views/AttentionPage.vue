@@ -12,7 +12,7 @@ const { tm } = useModuleI18n("features/chat");
 const theme = useTheme();
 const center = useAttentionStore();
 const status = computed(() => center.state[props.tab]);
-const groups: InboxGroup[] = ["needs_you", "working", "waiting", "done", "canceled"];
+const groups: InboxGroup[] = ["needs_you", "working", "done", "canceled"];
 const shown = computed(() => center.items.filter(item => inboxGroup(item) === center.group));
 
 function refresh() {
