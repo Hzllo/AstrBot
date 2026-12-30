@@ -254,7 +254,7 @@
             </v-list-item>
           </StyledMenu>
           <v-btn
-            v-if="recordingMode !== 'audio'"
+            v-if="props.voiceEnabled && recordingMode !== 'audio'"
             icon
             variant="text"
             class="input-icon-btn"
@@ -342,7 +342,7 @@
             <span>{{ props.tokenUsage?.tooltip }}</span>
           </v-tooltip>
           <v-btn
-            v-if="!minimal && recordingMode !== 'transcribe'"
+            v-if="!minimal && props.voiceEnabled && recordingMode !== 'transcribe'"
             @click="
               recordingMode === 'audio'
                 ? emit('cancelRecording')
@@ -498,6 +498,7 @@ interface Props {
   minimal?: boolean;
   isRecording: boolean;
   recordingMode?: "transcribe" | "audio" | null;
+  voiceEnabled?: boolean;
   voiceBusy?: boolean;
   audioLevels?: number[];
   isRunning: boolean;
@@ -526,6 +527,7 @@ const props = withDefaults(defineProps<Props>(), {
   minimal: false,
   tokenUsage: null,
   recordingMode: null,
+  voiceEnabled: true,
   voiceBusy: false,
   audioLevels: () => [],
 });

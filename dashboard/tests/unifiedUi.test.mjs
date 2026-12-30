@@ -42,6 +42,19 @@ test('login marks only its blank container as a native drag target', () => {
   assert.equal((template.content.match(/data-tauri-drag-region/g) || []).length, 1);
 });
 
+test('login keeps the account card focused and attaches cache cleanup without a doubled border', () => {
+  const login = parse(read('../src/views/authentication/auth/LoginPage.vue')).descriptor;
+  const account = parse(read('../src/views/authentication/authForms/stages/AuthStageAccount.vue')).descriptor;
+  const settings = componentRules('../src/views/Settings.vue');
+  assert.doesNotMatch(login.template.content, /logo\.subtitle/);
+  assert.match(login.template.content, /authLoginRef\?\.stage === 'totp' \|\| authLoginRef\?\.stage === 'recovery'/);
+  assert.doesNotMatch(account.template.content, /tms\.hint|defaultHint/);
+  const cleanup = settings.find(rule => rule.selector.includes('.storage-cleanup-panel--attached') &&
+    declaration(rule, 'border-top'));
+  assert.equal(declaration(cleanup, 'border-top').value, '0');
+  assert.equal(declaration(cleanup, 'margin-top').value, '0');
+});
+
 test('assistant entry labels use their scoped translations in both create states', () => {
   const nav = JSON.parse(read('../src/i18n/locales/zh-CN/core/navigation.json'));
   const platform = JSON.parse(read('../src/i18n/locales/zh-CN/features/platform.json'));
