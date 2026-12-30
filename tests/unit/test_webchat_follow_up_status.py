@@ -12,6 +12,7 @@ from astrbot.core.message.message_event_result import (
     ResultContentType,
 )
 from astrbot.core.pipeline.context import PipelineContext
+from astrbot.core.pipeline.process_stage.follow_up import try_capture_follow_up
 from astrbot.core.pipeline.respond.stage import RespondStage
 from astrbot.core.pipeline.result_decorate.stage import ResultDecorateStage
 from astrbot.core.platform.astrbot_message import AstrBotMessage, MessageMember
@@ -44,6 +45,23 @@ def _event(message_id: str) -> WebChatMessageEvent:
         PlatformMetadata(name="webchat", description="webchat", id="webchat"),
         "webchat!alice!session-1",
     )
+
+
+@pytest.mark.asyncio
+async def test_steering_does_not_reuse_a_different_workbench_context():
+    initial = _event("opened")
+    initial.set_extra("workbench_context", {"instance": "first"})
+    active = Mock()
+    active.input.event = initial
+    active.steer.return_value = None
+    follow_up = _event("new")
+    assert try_capture_follow_up(follow_up, active) is None
+    follow_up.set_extra("workbench_context", {"instance": "second"})
+    assert try_capture_follow_up(follow_up, active) is None
+    active.steer.assert_not_called()
+    follow_up.set_extra("workbench_context", {"instance": "first"})
+    try_capture_follow_up(follow_up, active)
+    active.steer.assert_called_once()
 
 
 @pytest.mark.asyncio

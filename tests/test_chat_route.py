@@ -450,6 +450,81 @@ async def test_legacy_chat_stream_keeps_existing_event_shape(chat_service_instan
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("local", "history", "forward"),
+    [(True, "webchat", True), (False, "webchat", False), (True, "other", False)],
+)
+async def test_workbench_context_stays_on_the_authenticated_chat_input(
+    chat_service_instance, local, history, forward
+):
+    from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
+
+    service = chat_service_instance
+    session_id = "workbench-context"
+    selection = {
+        "plugin_name": "haulbot_workbench",
+        "view_name": "app",
+        "instance": "b" * 32,
+    }
+    stream = await service.build_chat_stream(
+        "alice",
+        {
+            "message": "hello",
+            "session_id": session_id,
+            "workbench_context": selection,
+            "_workbench_context": {**selection, "instance": "f" * 32},
+            "_platform_history_id": history,
+        },
+        chatui_origin=local,
+    )
+    run = next(iter(service.chat_runs.values()))
+    try:
+        queue = chat_service.webchat_queue_mgr.get_or_create_queue(session_id)
+        item = await asyncio.wait_for(queue.get(), 1)
+        expected = selection if forward else None
+        assert item[2].get("_workbench_context") == expected
+        if not local:
+            item[2]["_workbench_context"] = selection
+        web = WebChatAdapter({"id": "webchat"}, {}, asyncio.Queue())
+        event = web.create_event(await web.convert_message(item))
+        assert event.get_extra("workbench_context") == expected
+        assert event.get_message_str() == "hello"
+        assert "workbench_context" not in str(
+            service.platform_history_mgr.insert.await_args
+        )
+    finally:
+        await stream.aclose()
+        if run.task and not run.task.done():
+            run.task.cancel()
+            await asyncio.gather(run.task, return_exceptions=True)
+        chat_service.webchat_queue_mgr.remove_queues(session_id)
+
+
+@pytest.mark.asyncio
+async def test_chat_rejects_arbitrary_workbench_content_before_starting_a_run(
+    chat_service_instance,
+):
+    service = chat_service_instance
+    request = {"message": "hello", "session_id": "existing-session"}
+    for invalid in (
+        "app",
+        {
+            "plugin_name": "plugin",
+            "view_name": "app",
+            "instance": "id",
+            "html": "untrusted",
+        },
+        {"plugin_name": "plugin", "view_name": "app", "instance": "invalid\ntext"},
+    ):
+        with pytest.raises(ChatServiceError, match="workbench_context"):
+            await service.build_chat_stream(
+                "alice", {**request, "workbench_context": invalid}, chatui_origin=True
+            )
+    assert not service.chat_runs
+    service.platform_history_mgr.insert.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_chat_stream_forwards_normalized_request_flags(chat_service_instance):
     """Test chat requests pass normalized flags to the WebChat adapter queue."""
     service = chat_service_instance

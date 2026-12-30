@@ -1390,7 +1390,7 @@ const isEmptyChat = computed(
     !loadingMessages.value &&
     !activeMessages.value.length,
 );
-const { state: workbench, closeTab: closeWorkbenchTab, openPage: openWorkbenchPage } = useChatWorkbench(currSessionId, toRef(chatHeader, "workbenchWidth"));
+const { state: workbench, activeContext, closeTab: closeWorkbenchTab, openPage: openWorkbenchPage } = useChatWorkbench(currSessionId, toRef(chatHeader, "workbenchWidth"));
 const workbenchVisible = computed(() =>
   Boolean(
     workbench.value?.open &&
@@ -2106,6 +2106,7 @@ async function sendCurrentMessage(viewText?: string) {
     return;
   }
   if (viewText === undefined && (!canSend.value || needsReply.value)) return;
+  const workbenchContext = workbenchVisible.value ? activeContext.value : undefined;
   const login = getAuthSession();
   const initialMode = permission.mode;
 
@@ -2171,6 +2172,7 @@ async function sendCurrentMessage(viewText?: string) {
     sendMessageStream({
       sessionId,
       messageId,
+      workbenchContext,
       parts: outgoingParts,
       transport: transportMode.value,
       enableStreaming: enableStreaming.value,

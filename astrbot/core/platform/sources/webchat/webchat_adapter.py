@@ -313,6 +313,10 @@ class WebChatAdapter(Platform):
                 message_event.set_extra(
                     CHATUI_ORIGIN_EXTRA, payload.get("_chatui_origin") is True
                 )
+                if payload.get("_chatui_origin") is True and isinstance(
+                    selection := payload.get("_workbench_context"), dict
+                ):
+                    message_event.set_extra("workbench_context", selection)
                 turn = payload.get("_feishu_turn")
                 if (
                     turn is not None

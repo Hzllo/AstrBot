@@ -585,6 +585,7 @@ class LiveChatService:
                         for key in (
                             "selected_provider",
                             "selected_model",
+                            "workbench_context",
                             "selected_stt_provider",
                             "selected_tts_provider",
                             "persona_prompt",

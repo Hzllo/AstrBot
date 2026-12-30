@@ -4,6 +4,9 @@ import test from "node:test";
 import vm from "node:vm";
 
 const viewDir = new URL("../../astrbot/builtin_stars/haulbot_workbench/views/app/", import.meta.url);
+const translations = Object.fromEntries(["zh-CN", "en-US", "ja-JP", "ru-RU"].map(locale => [
+  locale, JSON.parse(readFileSync(new URL(`../../.astrbot-plugin/i18n/${locale}.json`, viewDir))).views.app,
+]));
 const source = readFileSync(new URL("protocol.js", viewDir), "utf8");
 const { parseApp, parseButtonResult, continueRun } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
@@ -309,6 +312,17 @@ test("1120 lost ordinary writes block only that app action and never resend", as
   assert.equal(posts, 3);
 });
 
+test("a confirmed write with an unreadable JSON receipt cannot be repeated", async () => {
+  let calls = 0;
+  const action = actionUnit({ id: "app", buttons: [{ id: "send", write: true }] }, async () => {
+    calls++;
+    return { ok: false, write_uncertain: true, error: "invalid JSON" };
+  });
+  await assert.rejects(action.runButton({ button: "send" }), /状态未知/);
+  await assert.rejects(action.runButton({ button: "send" }), /状态未知/);
+  assert.equal(calls, 1);
+});
+
 test("1120 workflow metadata comes from the host and startup cannot write", async () => {
   const workflows = { run: { steps: [{ write: true }] } };
   const saved = parseApp("D", {
@@ -568,6 +582,7 @@ function sandboxRuntime() {
   });
   return {
     window, sent, document, activation, navigated,
+    fireWindow(type, fields) { windowEvents.get(type)(fields); },
     initialize() { documentEvents.get("DOMContentLoaded")(); },
     get scriptRemoved() { return scriptRemoved; },
     click(href, fields = {}) {
@@ -971,36 +986,158 @@ async function workbenchShell(context, initial = {}, onPost) {
   const { nodes } = presentation();
   nodes.set("notice", new Node());
   const page = nodes.get("page"), renders = [], api = [], actions = [], queries = [];
-  let subscribe, sync;
+  let subscribe, receive, stream, params;
+  const listeners = [];
+  const timers = [];
+  const sync = async next => {
+    context = next;
+    await Promise.all(listeners.map(listener => listener(context)));
+  };
   page.addEventListener = () => {};
   page.contentWindow = { postMessage() {} };
   Object.defineProperty(page, "srcdoc", { set(value) { renders.push(value); } });
   const bridge = {
     ready: async () => context, getContext: () => context,
-    onContext(callback) { sync = callback; callback(context); },
+    t: key => translations[context.locale || "zh-CN"][key.split(".").at(-1)],
+    onContext(callback) { listeners.push(callback); callback(context); },
     view: {
       subscribe(callback) { subscribe = callback; callback(initial); },
       action(...args) { actions.push(args); throw Error("Preview must not send actions"); },
     },
     async apiGet(path, query) { api.push(path); queries.push(query); return initial; },
     async apiPost(...args) { api.push(args); if (onPost) return onPost(...args); throw Error("Unexpected business call"); },
-    async subscribeSSE() { return {}; },
+    async subscribeSSE(path, callbacks, query) { stream = callbacks; params = query; return {}; },
     async unsubscribeSSE() {},
   };
   const source = readFileSync(new URL("app.js", viewDir), "utf8").replace(/^import[^\n]+\n/, "");
   await vm.runInNewContext(`(async () => { ${source} })()`, {
-    window: { AstrBotPluginView: bridge, addEventListener() {} }, parent: { postMessage: message => actions.push(message) },
+    window: { AstrBotPluginView: bridge, addEventListener(type, handler) { if (type === "message") receive = handler; } },
+    parent: { postMessage: message => actions.push(message) },
     document: {
       getElementById: id => nodes.get(id),
       createElement: tag => new Node(tag),
       documentElement: { dataset: { theme: "light" }, style: { getPropertyValue: () => "" } },
     },
     crypto: { randomUUID: () => "test-token" },
+    setTimeout(callback) { return timers.push(callback); },
+    clearTimeout(id) { timers[id - 1] = null; },
     parseApp, parseButtonResult, continueRun,
   });
   await Promise.resolve();
-  return { nodes, renders, api, actions, queries, sync, publish: snapshot => subscribe(snapshot) };
+  return {
+    nodes, renders, api, actions, queries, sync, bridge, timers, publish: snapshot => subscribe(snapshot),
+    message: (data, source = page.contentWindow) => receive({ source, data }),
+    event: parsed => stream.onMessage({ parsed }), get params() { return params; },
+  };
 }
+
+test("the sandbox reports exceptions, rejected promises and failed data renders without their stacks", async () => {
+  const runtime = sandboxRuntime();
+  runtime.fireWindow("error", { message: "SyntaxError", lineno: 10, colno: 6 });
+  runtime.fireWindow("unhandledrejection", { reason: new Error("async failure") });
+  runtime.window.haulbot.onData(() => { throw Error("bad field"); });
+  runtime.initialize();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(runtime.sent.map(item => item.kind), ["error", "unhandledrejection", "onData"]);
+  assert.ok(runtime.sent.every(item => item.type === "page-error" && item.generation === 1 && !item.stack));
+  assert.equal(runtime.sent[0].line, 10);
+  assert.equal(runtime.sent[2].message, "bad field");
+});
+
+test("page errors use HTML coordinates, stay on the current render and clear on reload", async () => {
+  const context = { sessionId: "chat", instance: "id" };
+  const shell = await workbenchShell(context, { app: { buttons: [] }, page_id: "current", html: "FIRST_LINE" }, () => ({}));
+  const line = shell.renders[0].split("FIRST_LINE")[0].split("\n").length;
+  const error = {
+    channel: "haulbot-app", type: "page-error", generation: 1, kind: "error",
+    line, column: 9, message: "SyntaxError: invalid\nsecret trace",
+  };
+  await shell.message(error, {});
+  await shell.message({ ...error, generation: 0 });
+  assert.equal(shell.api.length, 1);
+  await shell.message(error);
+  shell.nodes.get("notice").textContent = "已完成";
+  await shell.message(error);
+  assert.equal(shell.api.length, 2);
+  assert.equal(shell.api[1][0], "apps/id/page-error");
+  assert.deepEqual({ ...shell.api[1][1] }, {
+    session_id: "chat", page_id: "current", kind: "error", message: "SyntaxError: invalid", line: 1, column: 9,
+  });
+  assert.match(shell.nodes.get("notice").textContent, /第 1 行.*SyntaxError/);
+  assert.equal(shell.nodes.get("save-state").textContent, "已保存");
+  for (const locale of Object.keys(translations)) {
+    await shell.sync({ ...context, locale });
+    assert.deepEqual(Object.keys(translations[locale]), Object.keys(translations["zh-CN"]));
+    assert.ok(shell.nodes.get("notice").textContent.includes(translations[locale].pageError));
+    assert.equal(shell.nodes.get("save-state").textContent, translations[locale].saved);
+  }
+  assert.equal(shell.renders.length, 1);
+  await shell.sync({ ...context, workbenchChange: { app_id: "id", change_id: "new", ok: true, saved: true } });
+  assert.equal(shell.nodes.get("notice").textContent, "");
+  await shell.message(error);
+  assert.equal(shell.api.length, 3);
+});
+
+test("only consecutive page errors are combined and the latest one reaches the agent in order", async () => {
+  const error = { channel: "haulbot-app", type: "page-error", kind: "onData", generation: 1 };
+  const shell = await workbenchShell({ instance: "id", sessionId: "chat" }, {
+    app: { buttons: [] }, html: "Ready", page_id: "current",
+  }, () => ({ accepted: true }));
+  for (const message of ["A", "A", "B", "A", "C", "D", "E"]) {
+    await shell.message({ ...error, message });
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(shell.api.slice(1).map(([, body]) => body.message), ["A", "B", "A", "C", "D"]);
+  assert.match(shell.nodes.get("notice").textContent, / E .*未能.*Agent/);
+  const unbound = await workbenchShell({ instance: "id" }, { app: { buttons: [] }, html: "Ready" });
+  await unbound.message({ ...error, message: "disconnected" });
+  assert.match(unbound.nodes.get("notice").textContent, /disconnected.*未能.*Agent/);
+  assert.equal(unbound.api.length, 1);
+});
+
+test("the shell redacts quoted credentials and warns when the report cannot reach the agent", async () => {
+  const shell = await workbenchShell({ instance: "id", sessionId: "chat" }, {
+    app: { buttons: [] }, html: "Ready", page_id: "current",
+  }, () => { throw Error("internal detail"); });
+  for (const key of ["token", "cookie", "api_key", "password", "authorization"]) {
+    await shell.message({ channel: "haulbot-app", type: "page-error", kind: "error", generation: 1,
+      message: key + " failed '/home/fixture-value/path' " + JSON.stringify({ [key]: "fixture-value" }) });
+    await new Promise(resolve => setImmediate(resolve));
+    const notice = shell.nodes.get("notice").textContent;
+    assert.doesNotMatch(notice, /fixture-value|internal detail/);
+    assert.match(notice, /未能.*Agent/);
+    assert.doesNotMatch(shell.api.at(-1)[1].message, /fixture-value/);
+  }
+});
+
+test("a written app reloads the saved buttons when a subsequent schedule update fails", async () => {
+  const context = { instance: "id", sessionId: "chat",
+    workbenchChange: { app_id: "id", change_id: "first", current: true, draft_id: "draft" } };
+  const data = { app: { buttons: [] }, html: "OLD", draft: true };
+  const shell = await workbenchShell(context, data);
+  data.html = "SAVED";
+  data.app.buttons = [{ id: "new", label: "new" }];
+  data.draft = false;
+  shell.event({ type: "tool_error", operation: "save", saved: true, error: "schedule failed" });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(shell.renders.at(-1), /SAVED/);
+  assert.equal(shell.nodes.get("execute").hidden, false);
+  assert.equal(shell.nodes.get("save-state").textContent, "已保存");
+  assert.equal(shell.nodes.get("notice").textContent, "schedule failed");
+});
+
+test("tool errors update the open workbench status without executing actions or altering drafts", async () => {
+  const shell = await workbenchShell({ instance: "id", sessionId: "chat" }, { app: { buttons: [] }, html: "<p>Ready</p>" });
+  assert.equal(shell.params.session_id, "chat");
+  shell.event({ type: "tool_error", operation: "run", error: "run failed" });
+  assert.equal(shell.nodes.get("notice").textContent, "run failed");
+  assert.equal(shell.nodes.get("save-state").textContent, "已保存");
+  shell.event({ type: "tool_error", operation: "save", saved: false, error: "missing script" });
+  assert.equal(shell.nodes.get("notice").textContent, "missing script");
+  assert.equal(shell.nodes.get("save-state").textContent, "保存失败");
+  assert.equal(shell.renders.length, 1);
+  assert.equal(shell.api.length, 1);
+});
 
 test("preview subscription replaces the same page HTML without trial, save or business actions", async () => {
   const first = { revision: 1, data: { title: "First", html: "<p>Actual query result A</p>" } };
@@ -1069,6 +1206,46 @@ test("a rejected draft and an unchanged save never notify the host of a save", a
     assert.equal(shell.nodes.get("save-state").textContent, draft ? "当前草稿已失效，未保存。" : "没有需要保存的改动");
     assert.deepEqual(shell.actions, []);
   }
+});
+
+test("manual save keeps post-save errors visible and drops the consumed draft", async () => {
+  const shell = await workbenchShell({ instance: "id", sessionId: "chat", workbenchChange: {
+    app_id: "id", current: true, change_id: "new", draft_id: "draft",
+  } }, { app: { buttons: [] }, html: "local", draft: true }, () => ({ saved: true, error: "schedule failed" }));
+  await shell.nodes.get("save").onclick();
+  assert.equal(shell.nodes.get("save-state").textContent, "已保存");
+  assert.equal(shell.nodes.get("notice").textContent, "schedule failed");
+  assert.equal(shell.params.draft_id, undefined);
+  assert.equal(shell.actions[0].kind, "workbench:saved");
+});
+
+test("losing the event stream after saving must reconnect without changing the save result", async () => {
+  const shell = await workbenchShell({ instance: "id", sessionId: "chat", workbenchChange: {
+    app_id: "id", current: true, change_id: "new", draft_id: "draft",
+  } }, { app: { buttons: [] }, html: "local", draft: true }, () => ({ saved: true, error: "schedule failed" }));
+  shell.bridge.subscribeSSE = async () => { throw Error("stream unavailable"); };
+  await shell.nodes.get("save").onclick();
+  assert.equal(shell.nodes.get("save-state").textContent, "已保存");
+  assert.equal(shell.nodes.get("notice").textContent, "schedule failed");
+  assert.equal(shell.actions[0].kind, "workbench:saved");
+  assert.equal(shell.timers.length, 1);
+});
+
+test("an old reconnect timer cannot block retries on the next render", async () => {
+  const shell = await workbenchShell({ instance: "first", sessionId: "chat" }, {
+    app: { buttons: [] }, html: "local",
+  });
+  const attempts = [];
+  shell.bridge.subscribeSSE = async path => {
+    attempts.push(path);
+    if (attempts.length < 3) throw Error("offline");
+    return {};
+  };
+  await shell.sync({ instance: "second", sessionId: "chat" });
+  await shell.sync({ instance: "third", sessionId: "chat" });
+  for (const timer of shell.timers.slice()) timer?.();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(attempts, ["apps/second/events", "apps/third/events", "apps/third/events"]);
 });
 
 test("the same app in another chat runs without the previous draft", async () => {

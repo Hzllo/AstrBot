@@ -159,6 +159,33 @@ function setup(storage = new Map(), username = "alice", api = {}) {
   };
 }
 
+test("only the open active instance supplies a snapshot for the current conversation", t => {
+  const workbench = setup();
+  t.after(workbench.stop);
+  const page = { plugin_name: "haulbot_workbench", name: "app", title: "untrusted title", instance: "a".repeat(32) };
+  workbench.openPage(page);
+  const first = workbench.activeContext.value;
+  assert.deepEqual({ ...first }, { plugin_name: page.plugin_name, view_name: "app", instance: page.instance });
+  const tab = workbench.openPage({ ...page, instance: "b".repeat(32) });
+  assert.equal(first.instance, page.instance);
+  assert.equal(workbench.activeContext.value.instance, "b".repeat(32));
+  workbench.closeTab(tab.part.id);
+  assert.equal(workbench.activeContext.value.instance, page.instance);
+  workbench.state.value.open = false;
+  assert.equal(workbench.activeContext.value, undefined);
+  workbench.state.value.open = true;
+  workbench.session.value = "two";
+  assert.equal(workbench.activeContext.value, undefined);
+  workbench.openPage();
+  assert.equal(workbench.activeContext.value, undefined);
+  workbench.openBrowser();
+  assert.equal(workbench.activeContext.value, undefined);
+  workbench.openPage({ ...page, instance: "bad/id" });
+  assert.equal(workbench.activeContext.value, undefined);
+  workbench.openPage({ ...page, plugin_name: "another_plugin", instance: "路径/2026" });
+  assert.equal(workbench.activeContext.value, undefined);
+});
+
 const browserCard = { type: "view", name: "browser", id: "view-1", target: "chat_workbench_with_launcher" };
 function browserSnapshot(fields = {}) {
   return { ok: true, json: async () => ({ data: {

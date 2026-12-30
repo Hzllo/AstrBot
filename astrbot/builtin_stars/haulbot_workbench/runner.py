@@ -10,6 +10,7 @@ import hmac
 import inspect
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from aiohttp import web
+from mcp.types import CallToolResult, TextContent
 
 from astrbot import logger
 from astrbot.core.attention import ActionScope, Attention, fingerprint
@@ -31,6 +33,7 @@ from astrbot.core.operation_approval import (
 )
 from astrbot.core.platform.astr_message_event import CHATUI_ORIGIN_EXTRA, _FeishuTurn
 from astrbot.core.resource_settings import tool_ref
+from astrbot.core.utils.error_redaction import redact_sensitive_text
 
 from .store import SCRIPT_FILE, AppError, AppStore, Draft
 
@@ -112,6 +115,38 @@ WINDOWS_ENV_KEYS = (
     "PATHEXT",
     "COMSPEC",
 )
+
+
+def diagnostic_text(message: str, limit: int = 1000) -> str:
+    """Keep credentials and unbounded payloads out of the shell and model context."""
+    message = re.sub(
+        r"""(?<![\w:/])(?:[a-zA-Z]:[\\/]|\\\\|/)(?=[^\s/'"])[^'"\r\n]+""",
+        "[已隐藏]",
+        message,
+    )
+    message = re.sub(
+        r"""(?is)(?:\bbearer\s+|(?:cookie|authorization|token|password|secret|api[_-]?key|credential|session[_-]?id|密码|密钥)["']?\s*[:=]).*""",
+        "[已隐藏]",
+        message,
+    )
+    return redact_sensitive_text(message)[:limit]
+
+
+def _script_error(stderr: bytes, exit_code: int) -> str:
+    """Extract the last user script location without echoing code or absolute paths."""
+    text = stderr.decode("utf-8", "replace").strip()
+    frames = list(
+        re.finditer(r'File "[^"\n]*[/\\]scripts[/\\]([\w-]+\.py)", line (\d+)', text)
+    )
+    location = ""
+    if frames:
+        last = frames[-1]
+        location = f"{last[1]} 第 {last[2]} 行："
+        text = text[last.end() :].partition("\n")[2]
+    detail = next(
+        (line for line in text.splitlines() if line and not line[0].isspace()), ""
+    )
+    return location + (diagnostic_text(detail) or f"脚本退出码 {exit_code}")
 
 
 def script_environment() -> dict[str, str]:
@@ -240,29 +275,37 @@ async def _invoke_tool_with_timeout(tool, event, args, structured):
         raise AppError("工具调用超过 10 分钟仍未返回，已停止等待。") from exc
 
 
-async def _invoke_tool(tool, event: AppToolEvent, args: dict, structured: bool):
+def _tool_output(result: object, structured: bool) -> object:
+    if not isinstance(result, CallToolResult):
+        return result
+    texts = [part.text for part in result.content if isinstance(part, TextContent)]
+    content = "\n".join(texts)
+    if result.isError:
+        raise AppError(content or "工具返回执行错误。")
+    if result.structuredContent is not None and (structured or not texts):
+        return result.structuredContent
+    return content
+
+
+async def _invoke_tool(
+    tool, event: AppToolEvent, args: dict, structured: bool
+) -> object:
     if getattr(tool, "mcp_client", None) is not None:
         result = await tool.call(SimpleNamespace(tool_call_timeout=None), **args)
-        parts = getattr(result, "content", None) or []
-        texts = [
-            part.text for part in parts if isinstance(getattr(part, "text", None), str)
-        ]
-        content = "\n".join(texts)
-        if getattr(result, "isError", False):
-            raise AppError(content or "工具返回执行错误。")
-        value = getattr(result, "structuredContent", None)
-        if value is not None and (structured or not texts):
-            return value
-        return content
+        return _tool_output(result, structured)
     if not tool.handler:
         raise AppError(f"工具 {tool.name} 不能在脚本中调用。")
     result = tool.handler(event, **args)
     if inspect.isasyncgen(result):
-        values = [value async for value in result if value is not None]
-        result = values[0] if len(values) == 1 else values or None
-    elif inspect.isawaitable(result):
+        values = [
+            _tool_output(value, structured)
+            async for value in result
+            if value is not None
+        ]
+        return values[0] if len(values) == 1 else values or None
+    if inspect.isawaitable(result):
         result = await result
-    return result
+    return _tool_output(result, structured)
 
 
 class AppRunner:
@@ -446,7 +489,7 @@ class AppRunner:
         Args:
             allow_write: Whether the run may call write tools; only a confirmed
                 write button or a confirmed schedule passes True.
-            strict_json: Reject non-JSON or non-finite output for flow actions.
+            strict_json: Require a final line of valid, finite JSON from this run.
             prepare: Deny host tools/history and avoid recording rule output.
             sources: Verified sources of all registered scripts, pinned for a flow.
 
@@ -546,27 +589,29 @@ class AppRunner:
             if temporary is not None:
                 await asyncio.to_thread(temporary.cleanup)
         if run_error:
-            return {"ok": False, "output": None, "error": run_error}
+            return {"ok": False, "output": None, "error": diagnostic_text(run_error)}
         text = stdout.decode("utf-8", "replace").strip()
         if process.returncode != 0:
-            tail = stderr.decode("utf-8", "replace").strip()
             return {
                 "ok": False,
                 "output": None,
-                "error": tail or f"脚本退出码 {process.returncode}",
+                "error": _script_error(stderr, process.returncode),
             }
         output = None
         last_line = text.splitlines()[-1] if text else ""
         try:
-            output = json.loads(last_line) if last_line else None
+            output = json.loads(last_line) if last_line or strict_json else None
+            json.dumps(output, allow_nan=False)
+        except (ValueError, RecursionError):
             if strict_json:
-                json.dumps(output, allow_nan=False)
-        except ValueError:
-            if strict_json:
+                reason = "脚本最后一行需输出合法 JSON，请用 print(json.dumps(result, allow_nan=False))。"
+                if allow_write:
+                    reason = "写入回执未知，请核对后再操作。" + reason
                 return {
                     "ok": False,
                     "output": None,
-                    "error": "脚本本次未显式返回合法 JSON。",
+                    "error": reason,
+                    "write_uncertain": allow_write,
                 }
             output = last_line
         # A script that appended its own records is not recorded twice.

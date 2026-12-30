@@ -1,0 +1,15 @@
+{
+  "views": {
+    "app": {
+      "pageError": "页面错误",
+      "line": "第 {n} 行",
+      "column": "第 {n} 列",
+      "notReported": "未能将这条错误发送给 Agent。",
+      "saveFailed": "保存失败",
+      "saved": "已保存",
+      "draft": "未保存",
+      "saving": "保存中…",
+      "unchanged": "没有需要保存的改动"
+    }
+  }
+}

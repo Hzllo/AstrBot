@@ -163,6 +163,11 @@ def try_capture_follow_up(
     """
     if turn is None or event.get_extra("agent_stop_requested"):
         return None
+    # Steering reuses the active request and skips the new input's plugin hooks.
+    if event.get_extra("workbench_context") != turn.input.event.get_extra(
+        "workbench_context"
+    ):
+        return None
     receipt = turn.steer(
         AgentInput(
             event=event,

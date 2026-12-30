@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, provide, reactive, ref, type Ref } from "vue";
 import { useI18n } from "@/i18n/composables";
-import { chatApi, fileApi } from "@/api/v1";
+import { chatApi, fileApi, type ChatWorkbenchContext } from "@/api/v1";
 import { operationTitle } from "@/components/chat/inboxPresentation";
 import { applyDashboardRenewal, fetchWithAuth } from "@/api/http";
 import type { Session } from "@/composables/useSessions";
@@ -181,6 +181,7 @@ interface ActiveConnection {
 
 interface SendMessageStreamOptions {
   sessionId: string;
+  workbenchContext?: ChatWorkbenchContext;
   messageId: string;
   parts: MessagePart[];
   transport: TransportMode;
@@ -626,6 +627,7 @@ export function useMessages(options: UseMessagesOptions) {
 
   function sendMessageStream({
     sessionId,
+    workbenchContext,
     messageId,
     parts,
     transport,
@@ -649,6 +651,7 @@ export function useMessages(options: UseMessagesOptions) {
         enableReasoning,
         selectedProvider,
         selectedModel,
+        workbenchContext,
       );
       return;
     }
@@ -664,6 +667,7 @@ export function useMessages(options: UseMessagesOptions) {
       selectedModel,
       skipUserHistory,
       turnId,
+      workbenchContext,
     );
   }
 
@@ -988,6 +992,7 @@ export function useMessages(options: UseMessagesOptions) {
     selectedModel: string,
     skipUserHistory = false,
     turnId: string | null = null,
+    workbenchContext?: ChatWorkbenchContext,
   ) {
     const abort = new AbortController();
     const connection: ActiveConnection = {
@@ -1014,6 +1019,7 @@ export function useMessages(options: UseMessagesOptions) {
         locale: locale.value,
         selected_provider: selectedProvider,
         selected_model: selectedModel,
+        workbench_context: workbenchContext,
         _skip_user_history: skipUserHistory,
         _turn_id: turnId || undefined,
       }),
@@ -1146,6 +1152,7 @@ export function useMessages(options: UseMessagesOptions) {
     enableReasoning: boolean,
     selectedProvider: string,
     selectedModel: string,
+    workbenchContext?: ChatWorkbenchContext,
   ) {
     const ws = getOrCreateChatWebSocket(sessionId);
 
@@ -1173,6 +1180,7 @@ export function useMessages(options: UseMessagesOptions) {
       locale: locale.value,
       selected_provider: selectedProvider,
       selected_model: selectedModel,
+      workbench_context: workbenchContext,
     });
   }
 

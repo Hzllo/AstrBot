@@ -61,6 +61,7 @@ export function parseButtonResult(result) {
   }
   return {
     ok: result.ok,
+    write_uncertain: result.write_uncertain === true,
     output: result.output ?? null,
     has_new_data: result.has_new_data ?? (result.output != null),
     error: String(result.error || ""),
