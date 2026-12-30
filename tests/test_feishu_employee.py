@@ -2667,7 +2667,7 @@ async def test_reply_follows_a_verified_quote_and_pages_only_its_own_conversatio
         ({"limit": 51}, 0),
         ({"chat_id": "oc_another"}, 0),
         ({"older": True}, 0),
-        ({"limit": 1}, 3),
+        ({"limit": 1}, 4),
     ],
 )
 async def test_inbound_history_bounds_and_no_cross_chat_redirect(
@@ -2685,6 +2685,18 @@ async def test_inbound_history_bounds_and_no_cross_chat_redirect(
         reply_context, event, {"1": {"condition": "订单", "action": "auto"}}
     )
     assert decision == "ask" and adapter.worker.request.await_count == calls
+
+
+@pytest.mark.asyncio
+async def test_reply_context_caps_history_at_200_messages(adapter):
+    event = adapter.create_inbound_event(inbound(parent_id=""))
+    event.discussion.remaining = 1_000_000
+    items = [
+        {"message_id": f"m{index}", "text": "x"}
+        for index in range(250)
+    ]
+    event.discussion._include(items)
+    assert len(event.discussion.items) == 200
 
 
 def test_inbound_reply_tools_require_trusted_implementations_and_read_only_annotations():

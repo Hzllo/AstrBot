@@ -188,8 +188,9 @@ function pollingMessage(messageId, createdAt, peerId = "ou_friend") {
   };
 }
 
-function groupMessage(id, time, chat = "oc_group", sender = "ou_friend") {
+function groupMessage(id, time, chat = "oc_group", sender = "ou_friend", senderType = "user") {
   return { ...pollingMessage(id, time, sender), chat_id: chat, chat_type: "group",
+    sender: { id: sender, sender_type: senderType },
     mentions: [{ id: "ou_owner", name: "Employee" }] };
 }
 
@@ -366,6 +367,20 @@ test("unmentioned messages require a smart route's own group", async t => {
   });
   assert.equal(receipt.message_id, "om_reply");
   assert.equal(s.calls.filter(args => args.includes("+messages-reply")).length, 1);
+});
+
+test("external Feishu bot messages use the same inbound path as user messages", async t => {
+  const s = await groupSession(t, "oc_group");
+  s.messages = [
+    groupMessage("om_bot", s.now + 1000, "oc_group", "cli_other", "bot"),
+    { ...groupMessage("om_system", s.now + 2000, "oc_group", "system", "system") },
+  ];
+  await s.tick(30000);
+  await s.tick(0);
+  const incoming = s.events.filter(e => e.event === "inbound").map(e => e.data);
+  assert.deepEqual(incoming.map(message => message.message_id), ["om_bot"]);
+  assert.equal(incoming[0].sender_type, "bot");
+  assert.equal(s.worker.state.inboundStatus("om_system"), "completed");
 });
 
 test("unmentioned intake starts at opt-in, stays separate from mentions and stops on removal", async t => {

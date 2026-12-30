@@ -1348,6 +1348,7 @@ export class FeishuWorker {
         message_type: detail.msg_type,
         content: detail.body.content,
         sender_id: detail.sender.id,
+        sender_type: detail.sender.sender_type,
         sender_name: detail.sender.name || row.sender?.name || "",
         create_time: detail.create_time,
         self_id: this.account.open_id,
@@ -1386,7 +1387,7 @@ export class FeishuWorker {
       if (
         !["p2p", "group"].includes(message.chat_type) ||
         !["text", "post", "image", "file"].includes(message.message_type) ||
-        detail.sender.sender_type !== "user"
+        !["user", "bot"].includes(message.sender_type)
       ) {
         this.state.add({ ...source, message_id: row.message_id }, "completed");
         continue;

@@ -130,34 +130,30 @@ async def test_group_rule_reaches_only_its_messages_and_survives_restart(
 
 
 @pytest.mark.parametrize(
-    "classification",
+    "classification, needs_review",
     [
-        {"matches": {}, "uncertain": False},
-        {"matches": {"missing": "你好"}, "uncertain": False},
-        {"matches": {}, "uncertain": True},
-        {},
+        ({"matches": {}, "uncertain": False}, False),
+        ({"matches": {"missing": "你好"}, "uncertain": False}, True),
+        ({"matches": {}, "uncertain": True}, True),
+        ({}, True),
     ],
 )
-async def test_unmatched_group_chatter_creates_no_history_draft_or_inbox(
-    employee, adapter, reply_context, classification
+async def test_unmentioned_uncertainty_goes_to_owner_but_no_match_stays_silent(
+    employee, adapter, reply_context, classification, needs_review
 ):
     await set_group_rule(employee, adapter)
     reply_context.llm_generate.return_value = model_result(**classification)
-    task = asyncio.create_task(adapter.handle_inbound(plain()))
-    event = await asyncio.wait_for(adapter._event_queue.get(), 2)
-    try:
-        assert not await event.prepare_reply(reply_context)
+    event = adapter.create_inbound_event(plain())
+    assert await event.prepare_reply(reply_context) is needs_review
+    if needs_review:
+        assert event.policy.decision == "ask"
+        event.set_extra("final_reply", "")
+        assert await event.finish_reply() == "pending_reply"
+        assert await reply_context.attention.store.inbox("owner")
+    else:
         assert event.policy is None
-    finally:
-        event.resolve_processing_receipt()
-        await task
-    reply_context.conversations.append_message.assert_not_awaited()
-    assert not await reply_context.attention.store.inbox("owner")
-    assert [c.args[0] for c in adapter.worker.request.await_args_list] == [
-        "routes.configure",
-        "complete",
-    ]
-    assert adapter.worker.request.await_args.args[1]["outcome"] == "completed"
+        reply_context.conversations.append_message.assert_not_awaited()
+        assert not await reply_context.attention.store.inbox("owner")
 
 
 async def test_removing_last_exception_cancels_a_draft_and_restores_mentions(
@@ -257,19 +253,31 @@ async def test_each_rule_owns_its_scope_when_another_is_changed_or_deleted(
     assert list(saved) == [key] and saved[key]["include_unmentioned"] is False
 
 
-async def test_unmentioned_history_approval_is_silent(employee, adapter, reply_context):
+async def test_unmentioned_history_can_be_read_with_the_existing_approval_gate(
+    employee, adapter, reply_context
+):
+    from tests.fixtures.helpers import pending_approval
+
     await set_group_rule(employee, adapter)
-    reply_context.llm_generate.return_value = model_result(read={"limit": 10})
+    reply_context.llm_generate.side_effect = [
+        model_result(read={"limit": 10}),
+        model_result(matches={}, uncertain=False),
+    ]
+    adapter.worker.request.return_value = {"items": []}
     event = adapter.create_inbound_event(plain())
     scope = ActionScope(
         "owner", event.unified_msg_origin, "", reply_context.attention.login
     )
     await reply_context.attention.set_mode(scope, "ask", 0)
-    assert not await asyncio.wait_for(event.prepare_reply(reply_context), 2)
-    assert event.policy is None
-    assert not await reply_context.attention.store.inbox("owner")
-    assert [c.args[0] for c in adapter.worker.request.await_args_list] == [
-        "routes.configure"
+    task = asyncio.create_task(event.prepare_reply(reply_context))
+    approval = await pending_approval(reply_context.attention)
+    assert approval.umo == event.unified_msg_origin
+    await reply_context.attention.decide("owner", approval.id, 1, True)
+    assert await asyncio.wait_for(task, 2)
+    assert event.policy.decision == "ask"
+    assert [call.args[0] for call in adapter.worker.request.await_args_list] == [
+        "routes.configure",
+        "reply.context",
     ]
 
 

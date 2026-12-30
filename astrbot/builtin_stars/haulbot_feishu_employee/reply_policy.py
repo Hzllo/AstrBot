@@ -323,6 +323,8 @@ async def manage_rule(
 class ReplyContext:
     """Bounded reads from the verified inbound. The model never supplies a destination or cursor."""
 
+    MAX_ITEMS = 200
+
     def __init__(self, event: "EmployeeMessageEvent") -> None:
         self.event = event
         self.items: dict[str, dict] = {}
@@ -340,6 +342,8 @@ class ReplyContext:
     ) -> list[dict]:
         added = []
         for row in items:
+            if len(self.items) >= self.MAX_ITEMS:
+                break
             key = row.get("message_id")
             text = row.get("text", "")
             if (
@@ -371,12 +375,12 @@ class ReplyContext:
         return added
 
     async def read(self, request: dict) -> dict:
-        """Read at most three pages in total across classification and drafting."""
+        """Read at most four pages and 200 messages across classification and drafting."""
         event = self.event
         if self.deadline is None:
             self.deadline = monotonic() + 35
         if (
-            self.pages >= 3
+            self.pages >= 4
             or self.remaining < 200
             or monotonic() >= self.deadline
             or not isinstance(request, dict)
@@ -433,7 +437,12 @@ class ReplyContext:
             rows = [row for row in rows if row.get("day") == day]
         return {
             "items": self._include(rows, keyword=keyword, sender=sender),
-            "has_more": bool(self.cursor and self.pages < 3 and self.remaining >= 200),
+            "has_more": bool(
+                self.cursor
+                and self.pages < 4
+                and len(self.items) < self.MAX_ITEMS
+                and self.remaining >= 200
+            ),
         }
 
 
@@ -493,7 +502,7 @@ async def _match_rules(
     discussion = event.discussion
     initial = len(discussion.items)
     async with asyncio.timeout(45):
-        for _ in range(4):
+        for _ in range(5):
             result = await classify(
                 context,
                 event.unified_msg_origin,
@@ -511,15 +520,12 @@ async def _match_rules(
                 quote=event.quote_text,
                 history=list(discussion.items.values()),
                 has_more=bool(discussion.cursor),
-                reads_left=0 if event.unmentioned else 3 - discussion.pages,
+                reads_left=4 - discussion.pages,
             )
             if "read" not in result:
                 if discussion.pages and len(discussion.items) == initial:
                     return {}
                 return result
-            # A candidate must match before it can ask the owner for anything.
-            if event.unmentioned:
-                return {}
             scope = await context.attention.bind(event)
             if not scope or scope.login is not event.login:
                 raise ActionDenied("The employee account changed.")
@@ -539,11 +545,12 @@ async def choose_reply(
 ) -> tuple[str, str]:
     """Map unambiguous matches to stored actions. The model never chooses an action."""
     text = event.plain_question
-    uncertain = (
+    no_match = (
         ("off", "") if event.unmentioned else ("ask", "没有明确适用的规则，请你决定。")
     )
+    uncertain = ("ask", "无法确认这条消息是否适用规则，请你决定。")
     if not text or len(text) > 2000 or PRIVATE_CONTENT.search(text):
-        return uncertain
+        return no_match
     matched = []
     conditions = {key: r["condition"] for key, r in current.items()}
     if conditions:
@@ -568,7 +575,7 @@ async def choose_reply(
             return uncertain
         matched.extend(current[key] for key in matches)
     if not matched:
-        return uncertain
+        return no_match
     actions = {r["action"] for r in matched}
     if len(actions) != 1:
         return "ask", "多条回复规则相互冲突，请你决定。"
