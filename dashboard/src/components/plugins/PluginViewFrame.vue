@@ -9,9 +9,10 @@ import { usePluginI18n } from "@/utils/pluginI18n";
 import { createWorkbenchLinkHandler } from "@/utils/customWorkbenchLinks";
 import { notifyWorkbenchSaved } from "@/composables/useCustomWorkbenchApps";
 
-import { workbenchChatKey } from "@/utils/chatViews";
+import { workbenchBrowserKey, workbenchChatKey } from "@/utils/chatViews";
 
 const workbenchChat = inject(workbenchChatKey, undefined);
+const openBrowser = inject(workbenchBrowserKey);
 const BRIDGE_CHANNEL = "astrbot-plugin-page";
 
 const props = defineProps({
@@ -22,8 +23,9 @@ const props = defineProps({
   // Saved item this view shows, for views opened once per item.
   instance: { type: String, default: "" },
   workbenchChange: { type: Object, default: null },
+  browserNavigation: { type: Object, default: null },
 });
-const emit = defineEmits(["metadata"]);
+const emit = defineEmits(["metadata", "browser-navigation-sent"]);
 const { tm } = useModuleI18n("features/extension");
 const {
   locale,
@@ -377,6 +379,11 @@ const sendIframeContext = () => {
   if (!plugin.value || !page.value) {
     return;
   }
+  // Keep a link pending until the browser's bridge is listening.
+  const navigation = props.browserNavigation && iframeMessageOrigin &&
+    props.target === "chat_workbench_with_launcher" &&
+    plugin.value.name === "haulbot_browser" && page.value.name === "browser"
+    ? props.browserNavigation : null;
   postToIframe({
     kind: "context",
     context: {
@@ -390,11 +397,13 @@ const sendIframeContext = () => {
       sessionId: props.sessionId || null,
       instance: props.instance || null,
       ...(props.workbenchChange ? { workbenchChange: toPostMessageData(props.workbenchChange) } : {}),
+      ...(navigation ? { browserNavigation: toPostMessageData(navigation) } : {}),
       workbenchLinkToken: workbenchLinks.token,
       isDark: theme.global.current.value.dark,
       themeColors: { ...theme.global.current.value.colors },
     },
   });
+  if (navigation) emit("browser-navigation-sent");
 };
 
 const handleBridgeRequest = async (message) => {
@@ -580,10 +589,10 @@ const handleWindowMessage = (event) => {
   }
 
   if (message.kind === "workbench:open-link") {
-    if (!loading.value && !errorMessage.value && plugin.value && page.value)
-      void workbenchLinks.open(event, iframeRef.value, {
+    if (!loading.value && !errorMessage.value && plugin.value && page.value && openBrowser)
+      workbenchLinks.open(event, iframeRef.value, {
         pluginName: pluginName.value, pageName: pageName.value, instance: props.instance,
-      });
+      }, openBrowser);
     return;
   }
 
@@ -686,6 +695,9 @@ onBeforeUnmount(() => {
 watch([pluginName, pageName], loadPluginView, { immediate: true });
 watch(() => props.sessionId, sendIframeContext);
 watch(() => props.workbenchChange, sendIframeContext);
+watch(() => props.browserNavigation, navigation => {
+  if (navigation) sendIframeContext();
+});
 watch(() => props.instance, () => {
   workbenchLinks = createWorkbenchLinkHandler();
   sendIframeContext();

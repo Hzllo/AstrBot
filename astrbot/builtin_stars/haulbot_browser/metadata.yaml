@@ -1,0 +1,11 @@
+name: haulbot_browser
+display_name: 浏览器
+desc: 在当前会话的工作台中打开网页，和 AI 共用同一页面。
+author: HAULGO LOGISTICS
+version: 1.0.0
+astrbot_version: ">=4.30.0-beta.2"
+views:
+  - name: browser
+    target: chat_workbench_with_launcher
+    title: 浏览器
+    description: 打开网页，查看 AI 的操作或手动接管。

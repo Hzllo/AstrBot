@@ -1,6 +1,8 @@
 import { computed, provide, reactive, ref, watch, type Ref } from "vue";
 import {
   workbenchKey,
+  workbenchBrowserKey,
+  type BrowserNavigation,
   type WorkbenchView,
   type WorkbenchTab,
 } from "@/utils/chatViews";
@@ -10,16 +12,18 @@ import { getStoredDashboardUsername } from "@/utils/chatConfigBinding";
 import { fetchWithAuth } from "@/api/http";
 import { notifyWorkbenchSaved } from "@/composables/useCustomWorkbenchApps";
 
-// Chat messages omit the plugin owner. Only the authenticated snapshot can
-// identify a launcher app and supply its transient change to the resident page.
-async function getAppChange(id: string): Promise<WorkbenchTab["workbenchChange"]> {
+// Only the authenticated snapshot identifies which plugin owns a chat view.
+async function getLauncherResult(
+  id: string, name: string,
+): Promise<"browser" | WorkbenchTab["workbenchChange"]> {
   try {
     const response = await fetchWithAuth(`/api/v1/chat/views/${encodeURIComponent(id)}`);
     if (!response.ok) return;
     const { data: view } = await response.json();
-    if (view?.context?.pluginName === "haulbot_workbench" &&
-        view.name === "app" && view.target === "chat_workbench_with_launcher" &&
-        view.id === id && typeof view.data?.app_id === "string" && view.data.app_id.trim() &&
+    if (view?.id !== id || view.name !== name || view.target !== "chat_workbench_with_launcher") return;
+    if (name === "browser" && view.context?.pluginName === "haulbot_browser") return "browser";
+    if (name === "app" && view.context?.pluginName === "haulbot_workbench" &&
+        typeof view.data?.app_id === "string" && view.data.app_id.trim() &&
         typeof view.data.change_id === "string" && view.data.change_id)
       return view.data;
   } catch {
@@ -176,8 +180,9 @@ export function useChatWorkbench(
   function openPage(page?: WorkbenchView, workbenchChange?: WorkbenchTab["workbenchChange"]) {
     const current = currentSession();
     const id = page ? workbenchPageId(page) : "workbench:new";
-    if (!current.tabs.some((tab) => String(tab.part.id) === id)) {
-      const tab: WorkbenchTab = {
+    let tab = current.tabs.find((item) => String(item.part.id) === id);
+    if (!tab) {
+      tab = {
         part: { type: "view", id, title: page?.title || "" },
         page,
         workbenchChange,
@@ -190,20 +195,37 @@ export function useChatWorkbench(
     }
     current.activeId = id;
     current.open = true;
+    return tab;
   }
 
+  function openBrowser(navigation?: BrowserNavigation) {
+    const tab = openPage({
+      plugin_name: "haulbot_browser", name: "browser", title: "", display_name: "", description: "",
+    });
+    if (navigation) tab.browserNavigation = navigation;
+  }
+
+  provide(workbenchBrowserKey, openBrowser);
   const lastChanges = new Map<string, { id: string; pending: boolean }>();
   provide(workbenchKey, {
     async open(part, action, automatic) {
       if (!sessionId.value) return;
       const current = currentSession();
       const id = String(part.id);
-      if (part.name === "app" && part.target === "chat_workbench_with_launcher" &&
-          (automatic !== "history" || part.workbenchLive || current.tabs.some(tab => tab.part.id === id))) {
+      if (part.target === "chat_workbench_with_launcher" && (
+        (part.name === "app" && (automatic !== "history" || part.workbenchLive || current.tabs.some(tab => tab.part.id === id))) ||
+        (part.name === "browser" && automatic !== "history" && (!automatic || !current.seen.has(id)))
+      )) {
         const active = current.activeId;
         const wasOpen = current.open;
-        const change = await getAppChange(id);
+        const change = await getLauncherResult(id, part.name);
         if (current !== state.value || owner !== getStoredDashboardUsername()) return;
+        if (change === "browser") {
+          if (automatic && current.seen.has(id)) return;
+          current.seen.add(id);
+          openBrowser();
+          return;
+        }
         if (change) {
           const page = {
             plugin_name: "haulbot_workbench", name: "app", instance: change.app_id,

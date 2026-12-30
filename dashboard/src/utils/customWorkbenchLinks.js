@@ -1,3 +1,5 @@
+let navigationId = 0;
+
 // Only the built-in workbench shell can forward a link from its nested page.
 export function createWorkbenchLinkHandler() {
   const token = crypto.randomUUID?.() ||
@@ -5,7 +7,7 @@ export function createWorkbenchLinkHandler() {
       byte.toString(16).padStart(2, "0"),
     ).join("");
   let lastId = 0;
-  return { token, async open(event, frame, view) {
+  return { token, open(event, frame, view, openBrowser) {
     const message = event.data;
     if (!frame || event.source !== frame.contentWindow ||
         (event.origin !== "null" && event.origin !== window.location.origin) ||
@@ -21,16 +23,6 @@ export function createWorkbenchLinkHandler() {
     try { url = new URL(message.href); } catch { return; }
     if (url.protocol !== "http:" && url.protocol !== "https:") return;
     lastId = message.id;
-    try {
-      if (window.astrbotDesktop?.openExternalUrl) {
-        const result = await window.astrbotDesktop.openExternalUrl(message.href);
-        if (result?.ok === false) throw new Error(result.reason || "External link failed.");
-      } else {
-        window.open(message.href, "_blank", "noopener,noreferrer");
-      }
-    } catch (error) {
-      // Never retry an OS open whose outcome may already be successful.
-      console.warn("[workbench] Failed to open external link.", error);
-    }
+    openBrowser({ id: String(++navigationId), url: message.href });
   } };
 }

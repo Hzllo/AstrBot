@@ -106,6 +106,8 @@ function setup(storage = new Map(), username = "alice", api = {}) {
     true,
   );
   let host;
+  let openBrowser;
+  const workbenchBrowserKey = Symbol();
   const context = vm.createContext({
     ...api,
     exports: {},
@@ -114,6 +116,7 @@ function setup(storage = new Map(), username = "alice", api = {}) {
     ref,
     watch,
     workbenchKey: Symbol(),
+    workbenchBrowserKey,
     getStoredDashboardUsername: () => username,
     chatPreferences: (update) => {
       const prefs = JSON.parse(
@@ -125,8 +128,9 @@ function setup(storage = new Map(), username = "alice", api = {}) {
       }
       return prefs;
     },
-    provide: (_key, value) => {
-      host = value;
+    provide: (key, value) => {
+      if (key === workbenchBrowserKey) openBrowser = value;
+      else host = value;
     },
   });
   vm.runInContext(
@@ -149,10 +153,108 @@ function setup(storage = new Map(), username = "alice", api = {}) {
     session,
     width,
     host,
+    openBrowser,
     storage,
     stop: () => scope.stop(),
   };
 }
+
+const browserCard = { type: "view", name: "browser", id: "view-1", target: "chat_workbench_with_launcher" };
+function browserSnapshot(fields = {}) {
+  return { ok: true, json: async () => ({ data: {
+    ...browserCard, context: { pluginName: "haulbot_browser" }, ...fields,
+  } }) };
+}
+
+test("verified browser results focus the resident page once per live message and reopen on click", async t => {
+  const requests = [];
+  const app = setup(undefined, undefined, { fetchWithAuth: async url => {
+    requests.push(url);
+    return browserSnapshot({ id: url.split("/").at(-1) });
+  } });
+  t.after(app.stop);
+  const pageId = "page:haulbot_browser:browser";
+  const old = { ...browserCard, id: "history" };
+  await app.host.open(old, undefined, "history");
+  assert.equal(app.state.value.open, false);
+  assert.deepEqual(requests, []);
+  await app.host.open(browserCard, undefined, "live");
+  assert.deepEqual(requests, ["/api/v1/chat/views/view-1"]);
+  const browser = app.state.value.tabs[0];
+  assert.equal(browser.page?.plugin_name, "haulbot_browser");
+  assert.equal(browser.page.name, "browser");
+  assert.equal(app.state.value.activeId, pageId);
+  app.openPage({ plugin_name: "orders", name: "another" });
+  app.state.value.open = false;
+  await app.host.open(browserCard, undefined, "live");
+  assert.equal(app.state.value.open, false);
+  await app.host.open({ ...browserCard, id: "view-2" }, undefined, "live");
+  assert.equal(app.state.value.activeId, pageId);
+  assert.equal(app.state.value.open, true);
+  assert.equal(app.state.value.tabs.length, 2);
+  assert.equal(app.state.value.tabs[0], browser);
+  app.closeTab(pageId);
+  await app.host.open(browserCard, undefined, "history");
+  assert.equal(app.state.value.tabs.length, 1);
+  await app.host.open(old);
+  assert.equal(app.state.value.activeId, pageId);
+  assert.equal(app.state.value.tabs[1].browserNavigation, undefined);
+});
+
+test("a browser title or an unrelated snapshot cannot promote another plugin to the browser", async t => {
+  for (const snapshot of [browserSnapshot({ context: { pluginName: "other" } }),
+    browserSnapshot({ name: "other" }), browserSnapshot({ target: "chat_message" }),
+    browserSnapshot({ id: "other" }), { ok: false }]) {
+    const app = setup(undefined, undefined, { fetchWithAuth: async () => snapshot });
+    t.after(app.stop);
+    const action = () => {};
+    await app.host.open(browserCard, action, "live");
+    assert.equal(app.state.value.tabs[0].page, undefined);
+    assert.equal(app.state.value.tabs[0].action, action);
+  }
+});
+
+test("a browser result arriving after a session switch cannot open either session", async t => {
+  let done;
+  const app = setup(undefined, undefined, { fetchWithAuth: () => new Promise(resolve => { done = resolve; }) });
+  t.after(app.stop);
+  const opening = app.host.open(browserCard, undefined, "live");
+  app.session.value = "two";
+  done(browserSnapshot());
+  await opening;
+  assert.equal(app.state.value, undefined);
+  app.session.value = "one";
+  assert.equal(app.state.value.tabs.length, 0);
+});
+
+test("workbench links share one resident browser per conversation, including new chat, without persisting URLs", async t => {
+  const app = setup(undefined, undefined, { fetchWithAuth: async () => browserSnapshot() });
+  t.after(app.stop);
+  await app.host.open(browserCard, undefined, "live");
+  for (const session of ["one", ""]) {
+    app.session.value = session;
+    const first = { id: "link-1", url: "https://workbench.example/order?id=1" };
+    const second = { id: "link-2", url: "https://workbench.example/order?id=2" };
+    app.openBrowser(first);
+    const tab = app.state.value.tabs[0];
+    assert.equal(tab.page?.plugin_name, "haulbot_browser");
+    assert.equal(tab.browserNavigation.url, first.url);
+    app.state.value.open = false;
+    app.openBrowser(second);
+    assert.equal(app.state.value.open, true);
+    assert.equal(app.state.value.tabs.length, 1);
+    assert.equal(app.state.value.tabs[0], tab);
+    assert.deepEqual(tab.browserNavigation, second);
+  }
+  await nextTick();
+  assert.ok(!app.storage.get("alice").includes("workbench.example"));
+  const restored = setup(app.storage);
+  t.after(restored.stop);
+  for (const session of ["one", ""]) {
+    restored.session.value = session;
+    assert.equal(restored.state.value.tabs[0].browserNavigation, undefined);
+  }
+});
 
 const appPage = { plugin_name: "haulbot_workbench", name: "app", title: "Orders", instance: "orders" };
 const appCard = { type: "view", name: "app", id: "card-one", title: "Orders", target: "chat_workbench_with_launcher" };

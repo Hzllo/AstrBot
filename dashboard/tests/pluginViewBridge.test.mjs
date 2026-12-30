@@ -354,6 +354,39 @@ test("saved app hosts send instance without view and unwrap API responses only o
 });
 
 
+test("only the ready resident browser receives and consumes the transient workbench link", async () => {
+  const host = await readFile(new URL("../src/components/plugins/PluginViewFrame.vue", import.meta.url), "utf8");
+  const messages = [];
+  const navigation = { id: "link", url: "https://orders.example/1" };
+  const context = vm.createContext({
+    plugin: { value: { name: "other" } }, page: { value: { name: "browser" } },
+    props: { target: "chat_workbench_with_launcher", sessionId: "", browserNavigation: navigation },
+    iframeMessageOrigin: "null", pluginDisplayName: plugin => plugin.name,
+    localizedPageTitle: { value: "Browser" }, locale: { value: "en-US" },
+    toPostMessageData: value => value, workbenchLinks: { token: "link-token" },
+    theme: { global: { current: { value: { dark: false, colors: {} } } } },
+    postToIframe: message => messages.push(message),
+    emit: name => {
+      assert.equal(name, "browser-navigation-sent");
+      context.props.browserNavigation = undefined;
+    },
+  });
+  const send = vm.runInContext(host.slice(host.indexOf("const sendIframeContext ="),
+    host.indexOf("const handleBridgeRequest =")) + "\nsendIframeContext", context);
+  send();
+  assert.equal(messages.at(-1).context.browserNavigation, undefined);
+  context.plugin.value.name = "haulbot_browser";
+  context.iframeMessageOrigin = null;
+  send();
+  assert.equal(messages.at(-1).context.browserNavigation, undefined);
+  context.iframeMessageOrigin = "null";
+  send();
+  assert.deepEqual(messages.at(-1).context.browserNavigation, navigation);
+  assert.equal(messages.at(-1).context.sessionId, null);
+  send();
+  assert.equal(messages.at(-1).context.browserNavigation, undefined);
+});
+
 test("saved notifications are scoped to the connected built-in frame, current token and app", async () => {
   const host = await readFile(new URL("../src/components/plugins/PluginViewFrame.vue", import.meta.url), "utf8");
   const frame = { contentWindow: {}, isConnected: true };

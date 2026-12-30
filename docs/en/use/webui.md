@@ -398,6 +398,8 @@ Modify the `password` in the `dashboard` configuration in the data/cmd_config.js
 
 The workbench button at the right of the ChatUI header opens a reading and visualization area. Click **+** in its tab bar to open **New workbench**, then choose a registered plugin view. A context-usage view can follow the active session; tools and plugin messages can also open file previews directly.
 
+The built-in browser workbench reuses one page in the current conversation. Ask the AI to open and operate an HTTP or HTTPS page, or click **Take over** in the sidebar to operate it yourself and **Return to AI** when finished. Workbench links open inside HaulBot by default. If no compatible Chromium is available, click **Install Chromium** in the workbench. The pending page opens after installation completes. Chromium is not bundled with the installer.
+
 Tabs sit in the main header. Drag the left divider to resize, expand for full-screen reading, or hide and reopen using the same header control. All tabs, including resident plugin views and New workbench, belong to their chat session. Switching sessions restores its tabs, selected view, and open/hidden state. This is a new entry point and does not replace standalone plugin pages in the extensions sidebar.
 
 See [Workbench page](../dev/star/guides/plugin-views/workbench.md) for plugin development.
