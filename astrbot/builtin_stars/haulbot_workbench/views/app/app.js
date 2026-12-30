@@ -15,6 +15,12 @@ let generation = 0;
 let linkSequence = 0;
 let lastLink = 0;
 let linkToken = "";
+let eventSubscription = null;
+let reconnectTimer = null;
+const backgroundRuns = new Map();
+const backgroundWaiters = new Map();
+const confirmingRuns = new Map();
+const queuedConfirmations = new Map();
 
 function show(kind, text) {
   notice.className = text ? kind : "";
@@ -242,6 +248,125 @@ function reply(message) {
   frame.contentWindow?.postMessage({ channel: CHANNEL, generation, ...message }, "*");
 }
 
+function waitForBackgroundRun(runId) {
+  const current = backgroundRuns.get(runId);
+  if (current && ["success", "error", "cancelled"].includes(current.status)) {
+    return Promise.resolve(current.result);
+  }
+  return new Promise((resolve, reject) => {
+    backgroundWaiters.set(runId, { resolve, reject });
+  });
+}
+
+async function confirmBackgroundRun(run, appId, draft = app?.draft) {
+  if (!run.result?.next) return;
+  const cursor = run.result.next.cursor;
+  if (confirmingRuns.has(run.run_id)) {
+    if (confirmingRuns.get(run.run_id) === cursor) return;
+    queuedConfirmations.set(run.run_id, run);
+    return;
+  }
+  confirmingRuns.set(run.run_id, cursor);
+  try {
+    const next = run.result.next;
+    const confirmed = await confirmAction(
+      next.confirm || "请确认实际写操作及参数。",
+      `${next.label}（${next.app_id} / ${next.action_id}）`,
+      next.input,
+    );
+    await bridge.apiPost(`apps/${appId}/actions`, {
+      background: true,
+      run_id: run.run_id,
+      cursor: next.cursor,
+      confirm: confirmed === true,
+      ...(draft || {}),
+    });
+  } catch (error) {
+    uncertainActions.add(`${appId}/${run.result.next.action_id}`);
+    show("error", error.message || "后台运行确认失败。");
+  } finally {
+    confirmingRuns.delete(run.run_id);
+    const queued = queuedConfirmations.get(run.run_id);
+    if (queued?.result?.next?.cursor === cursor) {
+      queuedConfirmations.delete(run.run_id);
+    } else if (queued) {
+      queuedConfirmations.delete(run.run_id);
+      void confirmBackgroundRun(queued, appId, draft);
+    }
+  }
+}
+
+function receiveBackgroundRun(run, appId, updateData = true) {
+  if (!run?.run_id) return;
+  backgroundRuns.set(run.run_id, run);
+  if (updateData && Array.isArray(run.data)) reply({ type: "data", data: run.data });
+  if (run.result?.kind === "workbench_flow") renderRun(run.result);
+  if (run.status === "confirm") void confirmBackgroundRun(run, appId);
+  if (["success", "error", "cancelled"].includes(run.status)) {
+    const waiter = backgroundWaiters.get(run.run_id);
+    if (waiter) {
+      backgroundWaiters.delete(run.run_id);
+      waiter.resolve(run.result);
+    }
+  }
+}
+
+function receiveBackgroundEvent(payload, appId) {
+  if (!payload || typeof payload !== "object") return;
+  if (payload.type === "snapshot") {
+    if (Array.isArray(payload.data)) reply({ type: "data", data: payload.data });
+    const runs = payload.runs || [];
+    for (const run of runs) receiveBackgroundRun(run, appId, false);
+    const live = runs.filter((run) => ["running", "confirm"].includes(run.status)).at(-1);
+    if (Array.isArray(live?.data)) reply({ type: "data", data: live.data });
+  } else if (payload.type === "run") {
+    if (Array.isArray(payload.data)) reply({ type: "data", data: payload.data });
+    receiveBackgroundRun(payload, appId);
+  } else if (payload.type === "progress" && Array.isArray(payload.data)) {
+    reply({ type: "data", data: payload.data });
+  }
+}
+
+async function subscribeBackgroundEvents(appId, sequence) {
+  if (eventSubscription) {
+    await bridge.unsubscribeSSE(eventSubscription);
+    eventSubscription = null;
+  }
+  const params = app?.draft ? {
+    session_id: app.draft.session_id,
+    draft_id: app.draft.draft_id,
+  } : undefined;
+  const subscription = await bridge.subscribeSSE(
+    `apps/${appId}/events`,
+    {
+      onMessage(event) {
+        if (sequence !== loadSequence) return;
+        let payload = event.parsed;
+        if (payload === undefined && typeof event.raw === "string") {
+          try { payload = JSON.parse(event.raw); } catch { return; }
+        }
+        receiveBackgroundEvent(payload, appId);
+      },
+      onError() {
+        if (sequence === loadSequence) reconnectBackgroundEvents(appId, sequence);
+      },
+      onClose() { if (sequence === loadSequence) reconnectBackgroundEvents(appId, sequence); },
+    },
+    params,
+  );
+  if (sequence === loadSequence) eventSubscription = subscription;
+  else await bridge.unsubscribeSSE(subscription);
+}
+
+function reconnectBackgroundEvents(appId, sequence) {
+  if (sequence !== loadSequence || reconnectTimer) return;
+  eventSubscription = null;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    void subscribeBackgroundEvents(appId, sequence).catch(() => reconnectBackgroundEvents(appId, sequence));
+  }, 500);
+}
+
 function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -422,9 +547,11 @@ async function runButton(message) {
   let result;
   try {
     result = parseButtonResult(
-      await post({ button: button.id, args, confirmed: button.write }),
+      await post({ button: button.id, args, confirmed: button.write, background: true }),
     );
-    if (result.kind === "workbench_flow") {
+    if (result.kind === "background_run") {
+      result = await waitForBackgroundRun(result.run_id);
+    } else if (result.kind === "workbench_flow") {
       result = await continueRun(result, {
         post,
         confirm: ({ next }) => confirmAction(next.confirm || "请确认实际写操作及参数。",
@@ -509,6 +636,7 @@ save.onclick = async () => {
     if (app === page) {
       page.draft = null;
       saveState.textContent = "已保存";
+      await subscribeBackgroundEvents(page.id, loadSequence);
     }
     parent.postMessage({ channel: "astrbot-plugin-page", kind: "workbench:saved",
       token: bridge.getContext().workbenchLinkToken, app_id: page.id }, "*");
@@ -540,6 +668,7 @@ async function load(appId, change = {}, sessionId) {
     const status = change.has_new_data === false ? "本次没有新数据" : "运行完成";
     show(change.ok === false ? "error" : "info", change.error || (change.ok ? status : ""));
     render(result.html, result.data, hostTheme());
+    await subscribeBackgroundEvents(appId, sequence);
   } catch (error) {
     if (sequence === loadSequence) show("error", error.message || "应用加载失败。");
   }

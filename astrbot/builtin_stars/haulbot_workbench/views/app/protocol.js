@@ -17,6 +17,9 @@ export function parseApp(appId, result) {
 }
 
 export function parseButtonResult(result) {
+  if (result?.accepted === true && typeof result.run_id === "string" && result.run_id) {
+    return { kind: "background_run", ok: true, run_id: result.run_id, status: result.status || "running" };
+  }
   if (result?.kind === "workbench_flow") {
     const required = ["step", "item_key", "input", "output", "error", "reason", "next"];
     if (typeof result.ok !== "boolean" || typeof result.run_id !== "string" || !result.run_id ||

@@ -2,13 +2,14 @@
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from uuid import uuid4
 
 from astrbot.api import logger, star
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.interactive_ui import ViewResult
-from astrbot.api.web import error_response, json_response, request
+from astrbot.api.web import error_response, json_response, request, stream_response
 from astrbot.core.attention import ActionScope, fingerprint
 from astrbot.core.operation_approval import guarded_operation, preview
 from astrbot.core.platform.astr_message_event import is_local_chat_event
@@ -21,6 +22,16 @@ from .store import MAX_HTML, AppError, AppStore, ChatScope, Draft, normalize_man
 
 PLUGIN = "haulbot_workbench"
 LOCAL_ONLY = "自定义工作台只能在本机用户聊天中创建和使用。"
+BACKGROUND_RUN_TTL = 3600
+MAX_BACKGROUND_RUNS = 100
+MAX_ACTIVE_BACKGROUND_RUNS = 20
+BACKGROUND_EVENT_QUEUE_SIZE = 1
+
+
+class _BackgroundSubscriber:
+    def __init__(self):
+        self.queue = asyncio.Queue(maxsize=BACKGROUND_EVENT_QUEUE_SIZE)
+        self.critical: dict[str, dict] = {}
 
 
 def _json_arg(value, default):
@@ -60,6 +71,11 @@ class Main(star.Star):
             self.context.get_llm_tool_manager(),
             getattr(self.context, "attention", None),
         )
+        self._background_runs: dict[str, dict] = {}
+        self._background_tasks: dict[str, asyncio.Task] = {}
+        self._background_subscribers: dict[
+            tuple[str, str], set[_BackgroundSubscriber]
+        ] = {}
         for route, handler, methods, desc in (
             ("apps", self.list_apps, ["GET"], "List custom workbench apps"),
             ("apps/<app_id>", self.get_app, ["GET"], "Get a custom workbench app"),
@@ -77,6 +93,12 @@ class Main(star.Star):
             ),
             ("apps/<app_id>/rename", self.rename_app, ["POST"], "Rename an app"),
             ("apps/<app_id>/delete", self.delete_app, ["POST"], "Delete an app"),
+            (
+                "apps/<app_id>/events",
+                self.events,
+                ["GET"],
+                "Stream app data and background run events",
+            ),
             ("apps/<app_id>/actions", self.run_action, ["POST"], "Run an app button"),
         ):
             self.context.register_web_api(f"/{PLUGIN}/{route}", handler, methods, desc)
@@ -87,9 +109,221 @@ class Main(star.Star):
                 )
 
     async def terminate(self):
+        tasks = list(getattr(self, "_background_tasks", {}).values())
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         if hasattr(self, "_flow_runner"):
             self._flow_runner.runs.clear()
         await self.runner.close()
+
+    def _background_state(self, app_id: str, owner: str) -> list[dict]:
+        self._prune_background_runs()
+        return [
+            {
+                "run_id": run_id,
+                "status": state["status"],
+                "result": state.get("result"),
+                "data": state.get("progress_data", []),
+            }
+            for run_id, state in self._background_runs.items()
+            if state["app_id"] == app_id and state["owner"] == owner
+        ]
+
+    def _prune_background_runs(self) -> None:
+        now = time.monotonic()
+        expired = [
+            run_id
+            for run_id, state in self._background_runs.items()
+            if run_id not in self._background_tasks
+            and now - state.get("updated", state.get("created", now))
+            >= BACKGROUND_RUN_TTL
+        ]
+        for run_id in expired:
+            self._background_runs.pop(run_id, None)
+        if len(self._background_runs) <= MAX_BACKGROUND_RUNS:
+            return
+        removable = sorted(
+            (
+                (state.get("updated", state.get("created", now)), run_id)
+                for run_id, state in self._background_runs.items()
+                if run_id not in self._background_tasks
+            )
+        )
+        for _, run_id in removable[: len(self._background_runs) - MAX_BACKGROUND_RUNS]:
+            self._background_runs.pop(run_id, None)
+
+    def _active_background_runs(self, owner: str) -> int:
+        return sum(
+            state.get("owner") == owner
+            for run_id, state in self._background_runs.items()
+            if run_id in self._background_tasks
+        )
+
+    def _queue_background_event(
+        self, subscriber: _BackgroundSubscriber, event: dict
+    ) -> None:
+        for run_id in tuple(subscriber.critical):
+            if run_id not in self._background_runs:
+                subscriber.critical.pop(run_id, None)
+        critical = event.get("type") == "run" and event.get("status") in {
+            "confirm",
+            "success",
+            "error",
+            "cancelled",
+        }
+        queue = subscriber.queue
+        if critical:
+            if event["run_id"] not in subscriber.critical:
+                while len(subscriber.critical) >= MAX_BACKGROUND_RUNS:
+                    subscriber.critical.pop(next(iter(subscriber.critical)))
+            subscriber.critical[event["run_id"]] = event
+            if queue.empty():
+                queue.put_nowait(None)
+            return
+        if not queue.full():
+            queue.put_nowait(event)
+            return
+        current = queue.get_nowait()
+        if current is None:
+            queue.put_nowait(None)
+        else:
+            queue.put_nowait(event)
+
+    async def _publish_background(self, run_id: str, result: dict, status: str) -> None:
+        state = self._background_runs[run_id]
+        state.update(status=status, result=result, updated=time.monotonic())
+        event = {
+            "type": "run",
+            "run_id": run_id,
+            "status": status,
+            "result": result,
+            "data": await asyncio.to_thread(
+                self.store.history, state["app_id"], state.get("draft")
+            ),
+        }
+        for queue in tuple(
+            self._background_subscribers.get((state["app_id"], state["owner"]), ())
+        ):
+            self._queue_background_event(queue, event)
+
+    async def _publish_background_progress(self, run_id: str, record: dict) -> None:
+        state = self._background_runs[run_id]
+        state.setdefault("progress_data", []).append(record)
+        event = {
+            "type": "progress",
+            "run_id": run_id,
+            "status": "running",
+            "record": record,
+            "data": state["progress_data"],
+        }
+        for queue in tuple(
+            self._background_subscribers.get((state["app_id"], state["owner"]), ())
+        ):
+            self._queue_background_event(queue, event)
+
+    async def _background_run(
+        self,
+        run_id: str,
+        app_id: str,
+        button_id: str,
+        args: dict,
+        *,
+        confirmed: bool,
+        user: str,
+        draft: Draft | None,
+        turn,
+    ) -> None:
+        try:
+            self._background_runs[run_id]["progress_data"] = await asyncio.to_thread(
+                self.store.history, app_id, draft
+            )
+
+            async def on_record(record):
+                await self._publish_background_progress(run_id, record)
+
+            result = await self.press_button(
+                app_id,
+                button_id,
+                args,
+                confirmed=confirmed,
+                user=user,
+                draft=draft,
+                turn=turn,
+                on_record=on_record,
+            )
+            if result.get("kind") == "workbench_flow":
+                self._background_runs[run_id]["flow_run_id"] = result["run_id"]
+                await self._advance_background_flow(run_id, app_id, user, turn, result)
+            else:
+                await self._publish_background(
+                    run_id, result, "success" if result.get("ok") else "error"
+                )
+        except asyncio.CancelledError:
+            if run_id in self._background_runs:
+                await self._publish_background(
+                    run_id,
+                    {"ok": False, "error": "后台运行已停止。", "data": []},
+                    "cancelled",
+                )
+            raise
+        except AppError as exc:
+            error = str(exc)
+        except Exception:
+            logger.exception("Workbench background task failed: run=%s", run_id)
+            error = "后台运行失败，请稍后重试。"
+        else:
+            return
+        if run_id not in self._background_runs:
+            return
+        result = {
+            "ok": False,
+            "error": error,
+            "data": await asyncio.to_thread(
+                self.store.history, app_id, self._background_runs[run_id].get("draft")
+            ),
+        }
+        await self._publish_background(run_id, result, "error")
+
+    def _ensure_background_state(self) -> None:
+        if not hasattr(self, "_background_runs"):
+            self._background_runs = {}
+            self._background_tasks = {}
+            self._background_subscribers = {}
+
+    async def _advance_background_flow(
+        self, run_id: str, app_id: str, user: str, turn, result: dict
+    ) -> None:
+        while result.get("next") is not None:
+            if result["next"]["type"] == "confirm":
+                await self._publish_background(run_id, result, "confirm")
+                return
+            result = await self._flows().resume(
+                app_id,
+                result["run_id"],
+                result["next"]["cursor"],
+                user,
+                None,
+                turn=turn,
+            )
+            await self._publish_background(run_id, result, "running")
+        await self._publish_background(
+            run_id, result, "success" if result.get("ok") else "error"
+        )
+
+    def _schedule_background(self, run_id: str, coroutine) -> None:
+        task = asyncio.create_task(coroutine)
+        self._background_tasks[run_id] = task
+
+        def done(completed: asyncio.Task) -> None:
+            self._background_tasks.pop(run_id, None)
+            if not completed.cancelled() and completed.exception():
+                logger.exception(
+                    "Workbench background task failed", exc_info=completed.exception()
+                )
+
+        task.add_done_callback(done)
 
     def _flows(self) -> FlowRunner:
         if not hasattr(self, "_flow_runner"):
@@ -542,6 +776,54 @@ class Main(star.Star):
         except AppError as exc:
             return error_response(str(exc), status_code=400)
 
+    async def events(self, app_id: str):
+        """Stream the current app data and background run changes."""
+        try:
+            self._authenticated()
+            owner = request.username
+            draft = self._page_draft(app_id, request.query)
+            if not draft:
+                await asyncio.to_thread(self.store.get, app_id)
+        except PermissionError as exc:
+            return error_response(str(exc), status_code=403)
+        except (AppError, FileNotFoundError) as exc:
+            return error_response(str(exc), status_code=404)
+
+        self._ensure_background_state()
+        subscriber = _BackgroundSubscriber()
+        subscription = (app_id, owner)
+        self._background_subscribers.setdefault(subscription, set()).add(subscriber)
+
+        async def stream():
+            try:
+                snapshot = {
+                    "type": "snapshot",
+                    "data": await asyncio.to_thread(self.store.history, app_id, draft),
+                    "runs": self._background_state(app_id, owner),
+                }
+                yield f"data: {json.dumps(snapshot, ensure_ascii=False)}\n\n"
+                while True:
+                    if subscriber.critical:
+                        events = tuple(subscriber.critical.values())
+                        subscriber.critical.clear()
+                        for event in events:
+                            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+                        continue
+                    event = await subscriber.queue.get()
+                    if event is not None:
+                        yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            finally:
+                subscribers = self._background_subscribers.get(subscription)
+                if subscribers:
+                    subscribers.discard(subscriber)
+                    if not subscribers:
+                        self._background_subscribers.pop(subscription, None)
+
+        return stream_response(
+            stream(),
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     async def list_apps(self):
         async def action():
             return [
@@ -637,6 +919,13 @@ class Main(star.Star):
         if record.get("cron_job_id"):
             await self.context.cron_manager.delete_job(record["cron_job_id"])
         self.runner.revoke_app(app_id)
+        self._ensure_background_state()
+        for run_id, state in list(self._background_runs.items()):
+            if state["app_id"] != app_id:
+                continue
+            if task := self._background_tasks.get(run_id):
+                task.cancel()
+            self._background_runs.pop(run_id, None)
         return await asyncio.to_thread(self.store.delete, app_id)
 
     async def run_action(self, app_id: str):
@@ -653,17 +942,45 @@ class Main(star.Star):
                 if draft
                 else request.username
             )
+            self._ensure_background_state()
+            background = body.get("background") is True
             if "run_id" in body or "cursor" in body:
                 if set(body) - {
                     "run_id",
                     "cursor",
                     "confirm",
+                    "background",
                     "draft_id",
                     "session_id",
                 }:
                     raise AppError(
                         "续跑只能提交运行凭据和确认决定，不能替换动作或参数。"
                     )
+                if background:
+                    run_id = str(body.get("run_id") or "")
+                    state = self._background_runs.get(run_id)
+                    if (
+                        not state
+                        or state["app_id"] != app_id
+                        or state["owner"] != request.username
+                        or state["status"] != "confirm"
+                        or not state.get("result")
+                        or state["result"].get("next", {}).get("cursor")
+                        != body.get("cursor")
+                    ):
+                        raise AppError("后台运行凭据无效或已消费。")
+                    state["status"] = "running"
+                    self._schedule_background(
+                        run_id,
+                        self._resume_background_flow(
+                            run_id,
+                            app_id,
+                            state["user"],
+                            turn,
+                            body.get("confirm"),
+                        ),
+                    )
+                    return {"accepted": True, "run_id": run_id, "status": "running"}
                 result = await self._flows().resume(
                     app_id,
                     body.get("run_id"),
@@ -676,6 +993,38 @@ class Main(star.Star):
                     **result,
                     "data": await asyncio.to_thread(self.store.history, app_id, draft),
                 }
+            if background:
+                self._prune_background_runs()
+                if (
+                    self._active_background_runs(request.username)
+                    >= MAX_ACTIVE_BACKGROUND_RUNS
+                ):
+                    raise AppError("后台运行任务过多，请等待已有任务完成。")
+                run_id = uuid4().hex
+                self._background_runs[run_id] = {
+                    "app_id": app_id,
+                    "user": user,
+                    "owner": request.username,
+                    "draft": draft,
+                    "status": "running",
+                    "result": None,
+                    "created": time.monotonic(),
+                    "updated": time.monotonic(),
+                }
+                self._schedule_background(
+                    run_id,
+                    self._background_run(
+                        run_id,
+                        app_id,
+                        str(body.get("button") or ""),
+                        body.get("args") or {},
+                        confirmed=body.get("confirmed") is True,
+                        user=user,
+                        draft=draft,
+                        turn=turn,
+                    ),
+                )
+                return {"accepted": True, "run_id": run_id, "status": "running"}
             return await self.press_button(
                 app_id,
                 str(body.get("button") or ""),
@@ -688,6 +1037,46 @@ class Main(star.Star):
 
         return await self._respond(action)
 
+    async def _resume_background_flow(
+        self, run_id: str, app_id: str, user: str, turn, confirm: object
+    ) -> None:
+        state = self._background_runs[run_id]
+        result = state["result"]
+        try:
+            result = await self._flows().resume(
+                app_id,
+                result["run_id"],
+                result["next"]["cursor"],
+                user,
+                confirm,
+                turn=turn,
+            )
+            await self._advance_background_flow(
+                run_id,
+                app_id,
+                user,
+                turn,
+                result,
+            )
+        except AppError as exc:
+            error = str(exc)
+        except Exception:
+            logger.exception("Workbench background flow failed: run=%s", run_id)
+            error = "后台运行失败，请稍后重试。"
+        if run_id not in self._background_runs:
+            return
+        await self._publish_background(
+            run_id,
+            {
+                "ok": False,
+                "error": error,
+                "data": await asyncio.to_thread(
+                    self.store.history, app_id, state.get("draft")
+                ),
+            },
+            "error",
+        )
+
     async def press_button(
         self,
         app_id: str,
@@ -698,6 +1087,7 @@ class Main(star.Star):
         user: str = "local",
         draft: Draft | None = None,
         turn=None,
+        on_record=None,
     ) -> dict:
         """Run the script of a page button registered in the app's manifest.
 
@@ -719,7 +1109,12 @@ class Main(star.Star):
             raise AppError("按钮参数需是对象。")
         if button_id in manifest.get("workflows", {}):
             result = await self._flows().start(
-                app_id, button_id, args, user, draft=draft, turn=turn
+                app_id,
+                button_id,
+                args,
+                user,
+                draft=draft,
+                turn=turn,
             )
             return {
                 **result,
@@ -735,6 +1130,7 @@ class Main(star.Star):
             allow_write=button["write"] and confirmed,
             draft=draft,
             turn=turn,
+            on_record=on_record,
         )
         if not result["ok"]:
             logger.info(

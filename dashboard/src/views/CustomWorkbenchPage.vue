@@ -12,17 +12,19 @@
       </div>
     </header>
 
+    <!-- shortcut: cap resident streams to leave HTTP/1.1 connections for dashboard APIs -->
     <PluginViewFrame
-      v-if="currentApp"
-      :key="currentApp.id"
+      v-for="id in openedAppIds"
+      :key="id"
+      v-show="id === appId"
       class="custom-workbench-page__frame"
       plugin-id="haulbot_workbench"
       view-name="app"
       target="chat_workbench_with_launcher"
-      :instance="currentApp.id"
+      :instance="id"
     />
-    <v-alert v-else-if="appId && loaded" type="warning" variant="tonal">{{ tm('missing') }}</v-alert>
-    <template v-else>
+    <v-alert v-if="!currentApp && appId && loaded" type="warning" variant="tonal">{{ tm('missing') }}</v-alert>
+    <template v-else-if="!currentApp">
       <p class="text-body-1 text-medium-emphasis mb-4">{{ tm('description') }}</p>
       <p v-if="loaded && !apps.length" class="text-body-2 text-medium-emphasis">{{ tm('empty') }}</p>
       <v-list v-else lines="two">
@@ -61,7 +63,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+defineOptions({ name: 'CustomWorkbenchPage' });
+
+import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import PluginViewFrame from '@/components/plugins/PluginViewFrame.vue';
 import { describeCron } from '@/utils/cronText.mjs';
@@ -83,10 +87,19 @@ const { apps, refresh } = useCustomWorkbenchApps();
 const loaded = ref(false);
 const appId = computed(() => String(route.params.appId || ''));
 const currentApp = computed(() => apps.value.find((app) => app.id === appId.value) || null);
+const openedAppIds = ref<string[]>([]);
+const MAX_RESIDENT_WORKBENCHES = 5;
 const renameOpen = ref(false);
 const renameValue = ref('');
 const renaming = ref<CustomWorkbenchApp | null>(null);
 const error = ref('');
+
+function rememberCurrentApp() {
+  if (!currentApp.value) return;
+  const currentId = currentApp.value.id;
+  const ids = openedAppIds.value.filter((id) => id !== currentId);
+  openedAppIds.value = [...ids, currentId].slice(-MAX_RESIDENT_WORKBENCHES);
+}
 
 function openRename(app: CustomWorkbenchApp) {
   renaming.value = app;
@@ -108,8 +121,11 @@ async function saveRename() {
 async function remove(app: CustomWorkbenchApp) {
   if (!(await askForConfirmation(tm('deleteConfirm', { name: app.name }), confirmDialog))) return;
   await deleteCustomWorkbenchApp(app.id);
+  openedAppIds.value = openedAppIds.value.filter((id) => id !== app.id);
   if (appId.value === app.id) await router.push('/custom-workbench');
 }
+
+watch([appId, apps], rememberCurrentApp, { immediate: true });
 
 onMounted(async () => {
   await refresh();

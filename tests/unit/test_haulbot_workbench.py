@@ -13,7 +13,13 @@ import pytest_asyncio
 
 # Keep the same module instance across Core plugin reloads during the suite.
 from astrbot.builtin_stars.haulbot_workbench import runner
-from astrbot.builtin_stars.haulbot_workbench.main import LOCAL_ONLY, Main
+from astrbot.builtin_stars.haulbot_workbench.main import (
+    BACKGROUND_EVENT_QUEUE_SIZE,
+    LOCAL_ONLY,
+    MAX_BACKGROUND_RUNS,
+    Main,
+    _BackgroundSubscriber,
+)
 from astrbot.builtin_stars.haulbot_workbench.store import (
     AppError,
     AppStore,
@@ -1778,3 +1784,227 @@ async def test_scheduled_app_can_only_remind_its_bound_owner(plugin, database, m
     approvals = await attention.store.inbox("owner")
     assert [i.status for i in approvals] == (["done"] if mode == "ask" else [])
     assert not await attention.store.reminders("other", attention.today())
+
+
+@pytest.mark.asyncio
+async def test_background_run_publishes_completed_data_for_late_subscribers(plugin):
+    app_id = json.loads(await save(plugin))["app_id"]
+    plugin._background_runs = {}
+    plugin._background_tasks = {}
+    plugin._background_subscribers = {(app_id, "local"): set()}
+    subscriber = _BackgroundSubscriber()
+    plugin._background_subscribers[app_id, "local"].add(subscriber)
+    run_id = "background-run"
+    plugin._background_runs[run_id] = {
+        "app_id": app_id,
+        "user": "local",
+        "owner": "local",
+        "status": "running",
+        "result": None,
+    }
+
+    await plugin._background_run(
+        run_id,
+        app_id,
+        "refresh",
+        {},
+        confirmed=False,
+        user="local",
+        draft=None,
+        turn=None,
+    )
+
+    event = await asyncio.wait_for(subscriber.queue.get(), 1)
+    if event["type"] == "progress":
+        event = subscriber.critical.pop("background-run")
+    assert event["type"] == "run"
+    assert event["status"] == "success"
+    assert event["result"]["ok"] is True
+    assert len(event["data"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_background_run_hides_unexpected_error_details(plugin, monkeypatch):
+    app_id = json.loads(await save(plugin))["app_id"]
+    plugin._background_runs = {
+        "background-run": {
+            "app_id": app_id,
+            "user": "local",
+            "owner": "local",
+            "status": "running",
+            "result": None,
+        }
+    }
+    plugin._background_tasks = {}
+    plugin._background_subscribers = {(app_id, "local"): set()}
+    monkeypatch.setattr(
+        plugin,
+        "press_button",
+        AsyncMock(side_effect=RuntimeError("/private/path/secret")),
+    )
+
+    await plugin._background_run(
+        "background-run",
+        app_id,
+        "refresh",
+        {},
+        confirmed=False,
+        user="local",
+        draft=None,
+        turn=None,
+    )
+
+    result = plugin._background_runs["background-run"]["result"]
+    assert result["error"] == "后台运行失败，请稍后重试。"
+    assert "/private/path" not in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_background_event_queue_keeps_terminal_events(plugin):
+    plugin._background_runs = {"a": {}, "b": {}}
+    subscriber = _BackgroundSubscriber()
+    terminal = {"type": "run", "run_id": "a", "status": "success", "data": []}
+    subscriber.critical["a"] = terminal
+
+    plugin._queue_background_event(
+        subscriber,
+        {"type": "progress", "run_id": "b", "status": "running", "data": []},
+    )
+
+    assert subscriber.queue.get_nowait()["run_id"] == "b"
+    assert subscriber.critical["a"] is terminal
+    plugin._queue_background_event(
+        subscriber,
+        {"type": "run", "run_id": "b", "status": "success", "data": []},
+    )
+    assert subscriber.critical["b"]["run_id"] == "b"
+    assert subscriber.queue.get_nowait() is None
+
+    subscriber.queue.put_nowait(
+        {"type": "progress", "run_id": "old", "status": "running"}
+    )
+    plugin._queue_background_event(
+        subscriber,
+        {"type": "progress", "run_id": "new", "status": "running"},
+    )
+    assert subscriber.queue.get_nowait()["run_id"] == "new"
+
+    plugin._background_runs = {str(index): {} for index in range(500)}
+    for index in range(500):
+        plugin._queue_background_event(
+            subscriber,
+            {"type": "run", "run_id": str(index), "status": "success"},
+        )
+    assert len(subscriber.critical) <= MAX_BACKGROUND_RUNS
+
+
+@pytest.mark.asyncio
+async def test_background_action_returns_before_work_and_sse_snapshot_keeps_result(
+    plugin, monkeypatch
+):
+    from starlette.requests import Request
+
+    from astrbot.api.web import PluginRequest, bind_request_context
+
+    monkeypatch.setattr(
+        "astrbot.dashboard.api.chat._feishu_turn", AsyncMock(return_value=None)
+    )
+    app_id = json.loads(await save(plugin))["app_id"]
+
+    async def receive():
+        return {
+            "type": "http.request",
+            "body": b'{"button":"refresh","background":true}',
+        }
+
+    req = PluginRequest(
+        Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/test",
+                "headers": [(b"content-type", b"application/json")],
+                "query_string": b"",
+            },
+            receive,
+        ),
+        username="local",
+        auth_via="jwt",
+    )
+    with bind_request_context(req):
+        response = await plugin.run_action(app_id)
+    payload = json.loads(response.body)
+    assert payload["data"]["accepted"] is True
+    run_id = payload["data"]["run_id"]
+    await asyncio.wait_for(plugin._background_tasks[run_id], 5)
+    assert plugin._background_runs[run_id]["status"] == "success"
+
+    stream_request = PluginRequest(
+        Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": "/test",
+                "headers": [],
+                "query_string": b"",
+            },
+            receive,
+        ),
+        username="local",
+        auth_via="jwt",
+    )
+    with bind_request_context(stream_request):
+        stream = await plugin.events(app_id)
+    assert (
+        next(iter(plugin._background_subscribers[app_id, "local"])).queue.maxsize
+        == BACKGROUND_EVENT_QUEUE_SIZE
+    )
+    chunk = await anext(stream.body_iterator)
+    snapshot = json.loads(chunk.removeprefix("data: ").strip())
+    assert snapshot["type"] == "snapshot"
+    assert snapshot["data"] and snapshot["runs"][0]["run_id"] == run_id
+    await stream.body_iterator.aclose()
+
+
+@pytest.mark.asyncio
+async def test_background_action_rejects_excess_active_runs(plugin, monkeypatch):
+    from starlette.requests import Request
+
+    from astrbot.api.web import PluginRequest, bind_request_context
+
+    monkeypatch.setattr(
+        "astrbot.dashboard.api.chat._feishu_turn", AsyncMock(return_value=None)
+    )
+    app_id = json.loads(await save(plugin))["app_id"]
+    monkeypatch.setattr(
+        "astrbot.builtin_stars.haulbot_workbench.main.MAX_ACTIVE_BACKGROUND_RUNS", 1
+    )
+    plugin._background_runs = {
+        "active-run": {"app_id": app_id, "owner": "local", "status": "running"}
+    }
+    plugin._background_tasks = {"active-run": object()}
+
+    async def receive():
+        return {
+            "type": "http.request",
+            "body": b'{"button":"refresh","background":true}',
+        }
+
+    request = PluginRequest(
+        Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/test",
+                "headers": [(b"content-type", b"application/json")],
+                "query_string": b"",
+            },
+            receive,
+        ),
+        username="local",
+        auth_via="jwt",
+    )
+    with bind_request_context(request):
+        response = await plugin.run_action(app_id)
+    assert response.status_code == 400
+    assert "后台运行任务过多" in response.body.decode()
