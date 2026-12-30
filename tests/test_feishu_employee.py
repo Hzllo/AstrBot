@@ -638,7 +638,8 @@ async def test_worker_eof_fails_pending_without_retry(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_plugin_lifecycle_registers_and_resumes_only_after_host_start():
+async def test_plugin_lifecycle_registers_and_resumes_only_after_host_start(database):
+    from astrbot.core.attention import Attention
     from astrbot.core.platform.register import platform_cls_map
 
     configs = [
@@ -659,7 +660,9 @@ async def test_plugin_lifecycle_registers_and_resumes_only_after_host_start():
         suspend_platform=AsyncMock(),
     )
     apis = []
-    context = SimpleNamespace(platform_manager=manager, registered_web_apis=apis)
+    context = SimpleNamespace(
+        platform_manager=manager, registered_web_apis=apis, attention=Attention(database, {})
+    )
     context.register_web_api = lambda *args: apis.append(args)
     plugin = Main(context)
     try:

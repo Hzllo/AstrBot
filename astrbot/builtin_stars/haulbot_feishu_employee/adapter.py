@@ -10,7 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote
 from uuid import uuid4
 
@@ -49,6 +49,7 @@ from .media import prepare_attachment
 from .reply_policy import (
     PRIVATE_CONTENT,
     ReplyContext,
+    RuleRecord,
     chat_owner,
     choose_reply,
     classify,
@@ -93,7 +94,7 @@ SCHEMA = {
     "group_targets": {
         "type": "list",
         "description": "回复的群聊",
-        "hint": "搜索群名并选择，仅处理这些群里明确提及员工的消息。",
+        "hint": "默认只响应群内真实 @ 本人的消息。智能判断下可为指定群明确设置无需 @ 的规则。",
     },
     "private_targets": {
         "type": "list",
@@ -171,11 +172,18 @@ class ReplyPolicy:
     origin: str
     decision: str
     reason: str
-    rules: dict
+    rules: dict[str, RuleRecord]
 
 
 class EmployeeMessageEvent(AstrMessageEvent):
-    def __init__(self, message, adapter, target):
+    def __init__(
+        self,
+        message: AstrBotMessage,
+        adapter: "FeishuEmployeeAdapter",
+        target: dict[str, str],
+        *,
+        unmentioned: bool,
+    ):
         super().__init__(
             message.message_str, message, adapter.meta(), message.session_id
         )
@@ -185,6 +193,9 @@ class EmployeeMessageEvent(AstrMessageEvent):
             self.unified_msg_origin, target["inbound_id"]
         )
         raw = message.raw_message
+        self.unmentioned = unmentioned
+        if unmentioned:
+            self.is_wake = self.is_at_or_wake_command = True
         self.login = None
         self.discussion = ReplyContext(self)
         self.quote_text = next(
@@ -241,6 +252,21 @@ class EmployeeMessageEvent(AstrMessageEvent):
         account = adapter.employee_status.get("account") or {}
         target_id = self.target["peer_id"] or self.target["chat_id"]
         self.context = context
+        review = self.message_obj.raw_message.get("review")
+        decision, reason, current = mode, "", {}
+        if mode == "smart" and login and (not review or self.unmentioned):
+            self.rule_scope = rule_scope(
+                login.owner, adapter.meta().id, account, target_id
+            )
+            current = await rules(
+                attention.store.db, self.rule_scope, unmentioned_only=self.unmentioned
+            )
+            if not review:
+                decision, reason = await choose_reply(context, self, current)
+        if self.unmentioned:
+            if not current or decision == "off" or not login.current():
+                return False
+            adapter.set_retrieval_query(self)
         history = context.conversations
         self.cid = await history.get_curr_conversation_id(origin)
         conversation = (
@@ -250,10 +276,10 @@ class EmployeeMessageEvent(AstrMessageEvent):
         )
         if not conversation or conversation.umo != origin:
             self.cid = await history.new_conversation(origin)
-        if self.message_obj.raw_message.get("review"):
+        if review:
             if login and mode == "smart":
                 self.policy = ReplyPolicy(
-                    origin, "ask", "群聊有新补充，请重新确认。", {}
+                    origin, "ask", "群聊有新补充，请重新确认。", current
                 )
             return False
         await history.append_message(
@@ -261,12 +287,6 @@ class EmployeeMessageEvent(AstrMessageEvent):
             cid=self.cid,
             message_id=self.incoming_event_id,
         )
-        decision, reason, current = mode, "", {}
-        if mode == "smart" and login:
-            scope = rule_scope(login.owner, adapter.meta().id, account, target_id)
-            current = await rules(attention.store.db, scope)
-            decision, reason = await choose_reply(context, self, current)
-            self.rule_scope = scope
         if mode == "off" or decision == "off" or not login:
             return False
         if not login.current():
@@ -291,9 +311,14 @@ class EmployeeMessageEvent(AstrMessageEvent):
         adapter.session_target(self.session)
         if (
             adapter.route["reply_mode"] == "smart"
-            and decision == "auto"
-            and await rules(attention.store.db, self.rule_scope) != policy.rules
+            and (decision == "auto" or self.unmentioned)
+            and await rules(
+                attention.store.db, self.rule_scope, unmentioned_only=self.unmentioned
+            )
+            != policy.rules
         ):
+            if self.unmentioned:
+                return "cancelled"
             decision, reason = "ask", "回复规则已变更，请你确认。"
         if adapter.route["reply_mode"] == "smart" and (
             self.get_extra("inbox_question") or self.discussion.failed
@@ -456,7 +481,7 @@ class FeishuEmployeeAdapter(Platform):
         if not allowed:
             raise ValueError("This conversation is outside the bot's reply scope.")
 
-    def create_inbound_event(self, data):
+    def create_inbound_event(self, data: dict[str, Any]) -> EmployeeMessageEvent | None:
         account = self.employee_status.get("account") or {}
         if (
             not account.get("open_id")
@@ -470,12 +495,22 @@ class FeishuEmployeeAdapter(Platform):
         self._check_target(
             data.get("chat_id"), data.get("chat_type"), data.get("peer_id")
         )
+        mentions = data.get("mentions") or []
+        unmentioned = (
+            data.get("chat_type") == "group"
+            and data.get("mentions") == []
+            and data.get("message_type") == "text"
+            and not data.get("attachments")
+            and self.route["reply_mode"] == "smart"
+            and (data["bot_id"], data["chat_id"]) in self.connection.unmentioned_groups
+        )
         if (
             (
                 data.get("chat_type") == "group"
+                and not unmentioned
                 and not any(
                     isinstance(m, dict) and m.get("id") == account["open_id"]
-                    for m in data.get("mentions") or []
+                    for m in mentions
                 )
             )
             or (
@@ -488,12 +523,15 @@ class FeishuEmployeeAdapter(Platform):
             or data.get("chat_type") not in {"p2p", "group"}
         ):
             raise ValueError("Invalid Feishu inbound identity or message.")
+        if unmentioned and not self.connection.accepts_unmentioned(
+            data["bot_id"], data["chat_id"]
+        ):
+            return None
         text = message_text(data.get("content", ""), data.get("message_type", "text"))
         if data.get("preceding"):
             text = "\n".join(
                 [*(message_text(part, "text") for part in data["preceding"]), text]
             )
-        mentions = data.get("mentions") or []
         components = [
             At(qq=str(item["id"]), name=str(item.get("name", "")))
             for item in mentions
@@ -582,21 +620,26 @@ class FeishuEmployeeAdapter(Platform):
             "reply_to": message.message_id,
             "inbound_id": message.message_id,
         }
-        event = EmployeeMessageEvent(message, self, target)
+        event = EmployeeMessageEvent(message, self, target, unmentioned=unmentioned)
         event.set_extra("_session_resolved", True)
-        event.set_extra(
-            RETRIEVAL_QUERY_EXTRA,
-            self._retrieval_query(
-                message.session_id,
-                group_name,
-                f"{message.sender.nickname or '对方'}: {text.strip()}",
-            ),
-        )
+        if not event.unmentioned:
+            self.set_retrieval_query(event)
         event.set_extra("feishu_parent_id", str(data.get("parent_id") or ""))
         event.set_extra("feishu_root_id", str(data.get("root_id") or ""))
         for path in paths:
             event.track_temporary_local_file(path)
         return event
+
+    def set_retrieval_query(self, event: EmployeeMessageEvent) -> None:
+        message = event.message_obj
+        event.set_extra(
+            RETRIEVAL_QUERY_EXTRA,
+            self._retrieval_query(
+                message.session_id,
+                str(message.raw_message.get("chat_name") or ""),
+                f"{message.sender.nickname or '对方'}: {message.message_str}",
+            ),
+        )
 
     def _remember(self, session_id: str, line: str) -> deque[str]:
         recent = self._recent.setdefault(session_id, deque(maxlen=RECENT_LINES))
@@ -626,14 +669,14 @@ class FeishuEmployeeAdapter(Platform):
         outcome, error = "completed", ""
         decision, pages = "filtered", 0
         try:
-            event = self.create_inbound_event(data)
-            receipt = event.request_processing_receipt()
-            self.commit_event(event)
-            await receipt
-            if event.policy:
-                decision = event.policy.decision
-                pages = event.discussion.pages
-                outcome = await event.finish_reply()
+            if event := self.create_inbound_event(data):
+                receipt = event.request_processing_receipt()
+                self.commit_event(event)
+                await receipt
+                if event.policy:
+                    decision = event.policy.decision
+                    pages = event.discussion.pages
+                    outcome = await event.finish_reply()
         except asyncio.CancelledError:
             outcome = "cancelled"
         except Exception as exc:

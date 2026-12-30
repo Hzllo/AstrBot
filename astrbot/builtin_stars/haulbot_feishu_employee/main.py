@@ -13,7 +13,7 @@ from astrbot.api.provider import ProviderRequest
 from astrbot.api.web import error_response, json_response, request
 from astrbot.core.agent.message import TextPart
 from astrbot.core.agent.tool import ToolExecResult
-from astrbot.core.attention import ActionDenied
+from astrbot.core.attention import ActionDenied, owner_chat_login
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.operation_approval import unconfirmed_delivery
 from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
@@ -52,12 +52,7 @@ UNCERTAIN_SEND_CODES = {"PROCESS_TIMEOUT", "DELIVERY_UNCERTAIN"}
 
 def _local_answer(event: AstrMessageEvent) -> bool:
     """A local task resumes on its original platform, which can be a bot."""
-    return (
-        isinstance(event, AgentWakeupEvent)
-        and event.source == "inbox"
-        and event.get_extra("inbox_exchange") is not None
-        and is_local_chat_umo(event.unified_msg_origin)
-    )
+    return isinstance(event, AgentWakeupEvent) and owner_chat_login(event) is not None
 
 
 def _bound_session(event: AstrMessageEvent) -> MessageSession | None:
@@ -81,6 +76,7 @@ def _bound_session(event: AstrMessageEvent) -> MessageSession | None:
 class Main(star.Star):
     async def initialize(self):
         self.connection = EmployeeConnection(self.context.platform_manager)
+        await self.connection.refresh_rule_routes(self.context.attention)
         register_adapter(self.connection)
         set_shared_app_provider(self.connection.native_app_credentials)
         self.context.register_web_api(
@@ -149,7 +145,7 @@ class Main(star.Star):
         Applies only to this platform, whatever the profile's identifier and
         group-name switches are, so other Bots keep their configured prompts.
         """
-        if is_user_chat(event):
+        if is_user_chat(event) or _local_answer(event):
             if event.session.platform_id in self.connection.adapters:
                 req.system_prompt += (
                     "\n用 feishu_search_targets 查询本机器人负责的群或联系人。"
@@ -308,8 +304,9 @@ class Main(star.Star):
         condition: str = "",
         action: str = "",
         rule_id: str = "",
+        include_unmentioned: bool = False,
     ) -> str:
-        """仅本人在本机聊天中明确要求时，管理一个已配置群或私聊的长期回复规则。一次性指令不保存。多项规则分开设置。
+        """管理本人明确要求的长期回复规则。一次只设置一个已配置会话的一条规则。按回执说明生效范围，群聊默认需 @本人，智能判断下本人可明确指定无需 @。
 
         Args:
             operation(string): list 查看，set 新增或修改，delete 删除。
@@ -317,6 +314,7 @@ class Main(star.Star):
             condition(string): 一项长期规则的适用条件及回复要求，例如有人问运单状态时查询系统后回复。
             action(string): auto 自动回复，off 不回复，ask 先问本人。
             rule_id(string): 修改或删除时填写 list 返回的规则 ID。
+            include_unmentioned(boolean): 仅 set 时本人明确要求该群未 @ 本人的普通消息也适用才填 true。默认 false。
         """
         try:
             result = await manage_rule(
@@ -328,6 +326,7 @@ class Main(star.Star):
                 condition,
                 action,
                 rule_id,
+                include_unmentioned,
             )
         except (ActionDenied, ValueError, WorkerError, OSError) as exc:
             return f"error: {exc}"

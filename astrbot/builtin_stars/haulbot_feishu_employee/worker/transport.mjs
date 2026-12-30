@@ -167,6 +167,15 @@ function validateRoutes(routes) {
         "INVALID_CONFIG",
         "Choose at least one target for each enabled employee bot",
       );
+    const { unmentioned_group_ids = [] } = route;
+    if (
+      !Array.isArray(unmentioned_group_ids) ||
+      unmentioned_group_ids.length > result.group_chat_ids.length ||
+      new Set(unmentioned_group_ids).size !== unmentioned_group_ids.length ||
+      unmentioned_group_ids.some(id => reply_mode !== "smart" || !result.group_chat_ids.includes(id))
+    )
+      throw fail("INVALID_CONFIG", "Only assigned smart groups can receive unmentioned messages");
+    result.unmentioned_group_ids = [...unmentioned_group_ids];
     return result;
   });
   if (targets.size > 200)
@@ -437,10 +446,13 @@ export class FeishuWorker {
           previous[id]?.bot_id === route.bot_id && previous[id].reply_mode === route.reply_mode
             ? previous[id]
             : { bot_id: route.bot_id, reply_mode: route.reply_mode, activated_at: Date.now() };
+        // Opting in must not replay old chatter or reset the existing mention cursor.
+        if (route.unmentioned_group_ids.includes(id)) activations[id].unmentioned_at ??= Date.now();
+        else delete activations[id].unmentioned_at;
       }
     }
     this.state.configureRoutes(activations, (message) =>
-      this.owns(message, activations),
+      this.owns(message, activations) && this.acceptsGroupMessage(message, activations),
     );
     for (const key of this.pollDelays.keys())
       if (key && activations[key]?.activated_at !== this.routeActivations?.[key]?.activated_at)
@@ -662,6 +674,14 @@ export class FeishuWorker {
         route.bot_id === message.bot_id &&
         route.activated_at === message.activation_at,
     );
+  }
+
+  acceptsGroupMessage(message, activations) {
+    // Route changes also recheck outbound records, which have no mention list.
+    if (message.chat_type !== "group" || !message.mentions) return true;
+    if (message.mentions.length) return message.mentions.some(m => m.id === message.self_id);
+    const since = this.routeFor(message, activations)?.unmentioned_at;
+    return message.message_type === "text" && since != null && messageTime(message) >= since;
   }
 
   // One person's or group's display name by ID, for naming recorded sessions.
@@ -1406,10 +1426,9 @@ export class FeishuWorker {
         this.state.add(message, "answered");
         continue;
       }
-      const unmentioned = message.chat_type === "group" &&
-        !message.mentions.some(mention => mention.id === this.account.open_id);
-      if (unmentioned || (humanTakeoverStatus(takeover).active && !takeoverReplaysHeldMessages(takeover))) {
-        if (unmentioned) counts.unmentioned++;
+      const skipped = !this.acceptsGroupMessage(message);
+      if (skipped || (humanTakeoverStatus(takeover).active && !takeoverReplaysHeldMessages(takeover))) {
+        if (skipped) counts.unmentioned++;
         else counts.manual++;
         this.state.add(message, "completed");
         continue;
@@ -1435,7 +1454,7 @@ export class FeishuWorker {
         }
       }
       if (
-        !this.owns(message) ||
+        !this.owns(message) || !this.acceptsGroupMessage(message) ||
         !this.running ||
         generation !== this.generation
       ) {
@@ -1446,7 +1465,7 @@ export class FeishuWorker {
         );
         continue;
       }
-      const short = chatType === "group" && message.message_type === "text" &&
+      const short = chatType === "group" && message.mentions.length && message.message_type === "text" &&
         !message.parent_id && !humanTakeoverStatus(takeover).active &&
         message.content.length <= 500 && message.mentions.every(m => m.id === message.self_id);
       if (short && earlier && earlier.chat_id === message.chat_id &&

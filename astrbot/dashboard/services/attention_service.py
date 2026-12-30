@@ -17,6 +17,7 @@ from astrbot.core.platform.message_session import (
 from astrbot.core.platform.sources.webchat.message_parts_helper import (
     build_webchat_message_parts,
 )
+from astrbot.core.umo_alias import is_local_chat_umo
 from astrbot.dashboard.responses import ApiError
 
 from .chat_service import (
@@ -289,10 +290,21 @@ class AttentionService:
                 )
             )
         else:
+            context = item.task_context
+            if context and decision.answer and is_local_chat_umo(item.umo):
+                # A progress report or a wait can replace this question before the next answer.
+                context = {
+                    **context,
+                    "clarifications": [
+                        *context.get("clarifications", ()),
+                        decision.answer,
+                    ],
+                }
             updated = await self.store.change(
                 item,
                 status="working",
                 answer=decision.answer,
+                task_context=context,
                 suggestions=[],
                 recommendation=None,
             )
@@ -305,6 +317,7 @@ class AttentionService:
                 source="inbox",
                 source_id=item.id,
                 role=self.login.chat_role,
+                owner_username=self.username,
                 action_scope=scope,
                 working_item=updated,
                 user_prompt=prompt,
@@ -316,6 +329,7 @@ class AttentionService:
                     updated,
                     status="needs_you",
                     answer=None,
+                    task_context=item.task_context,
                     suggestions=item.suggestions,
                     recommendation=item.recommendation,
                 )

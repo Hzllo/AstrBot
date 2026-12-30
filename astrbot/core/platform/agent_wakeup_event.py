@@ -7,7 +7,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Literal
 
-from astrbot.core.message.components import ActionRow, InteractiveView, Plain
+from astrbot.core.message.components import Plain
 from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.astr_message_event import (
     AstrMessageEvent,
@@ -118,9 +118,17 @@ class AgentWakeupEvent(AstrMessageEvent):
     @property
     def inbox_item(self) -> InboxItem | None:
         """The revision currently claimed by this card's wakeup."""
-        if self.source == "inbox":
+        if self.source == "inbox" and not (
+            self._processing_receipt and self._processing_receipt.done()
+        ):
             return self.get_extra("working_items", {}).get(self.source_id)
         return None
+
+    @property
+    def inbox_request(self) -> InboxItem | None:
+        """The owner's original card, preserved across progress revisions."""
+        turn = self.get_extra("inbox_turn")
+        return turn.answer if turn else self.inbox_item
 
     async def stage_inbox_output(
         self, message: MessageChain, target_umo: str | None = None
@@ -137,9 +145,7 @@ class AgentWakeupEvent(AstrMessageEvent):
             "agent_stats",
         ):
             return True
-        if message.type not in (None, "tool_direct_result") or any(
-            isinstance(part, (ActionRow, InteractiveView)) for part in message.chain
-        ):
+        if message.type not in (None, "tool_direct_result"):
             return False
         await self.context_obj.attention.capture_reply(self, message, from_tool=True)
         return True

@@ -340,6 +340,98 @@ test("a scheduled check and polling serialize, merge short consecutive mentions 
   assert.equal(s.worker.state.inboundStatus("om_chatter"), "completed");
 });
 
+test("unmentioned messages require a smart route's own group", async t => {
+  const s = await pollingSession(t);
+  const route = { ...defaultRoutes[0], unmentioned_group_ids: ["oc_allowed"] };
+  for (const change of [
+    { reply_mode: "auto" }, { reply_mode: "off" },
+    { unmentioned_group_ids: "oc_allowed" },
+    { unmentioned_group_ids: ["oc_other"] },
+    { unmentioned_group_ids: ["ou_friend"] },
+    { unmentioned_group_ids: ["oc_allowed", "oc_allowed"] },
+  ]) {
+    await assert.rejects(
+      s.worker.dispatch("routes.configure", { routes: [{ ...route, ...change }] }),
+      { code: "INVALID_CONFIG" },
+    );
+  }
+  await s.worker.configure({ ...s.worker.config, routes: [route] });
+  await s.worker.start();
+  s.messages = [{ ...groupMessage("om_plain", s.now + 1000, "oc_allowed"), mentions: [] }];
+  await s.tick(30000);
+  assert.equal(s.worker.state.inboundStatus("om_plain"), "dispatched");
+  const receipt = await s.worker.dispatch("send", {
+    bot_id: "bot_test", chat_id: "oc_allowed", thread_id: "", kind: "text",
+    reply_to: "om_plain", inbound_id: "om_plain", text: "answer", idempotency_key: "test",
+  });
+  assert.equal(receipt.message_id, "om_reply");
+  assert.equal(s.calls.filter(args => args.includes("+messages-reply")).length, 1);
+});
+
+test("unmentioned intake starts at opt-in, stays separate from mentions and stops on removal", async t => {
+  const s = await groupSession(t, "oc_group", "oc_other");
+  const route = s.worker.config.routes[0];
+  const select = ids => s.worker.dispatch("routes.configure", {
+    routes: [{ ...route, unmentioned_group_ids: ids }],
+  });
+  const plain = (id, time, chat) => ({ ...groupMessage(id, s.now + time, chat), mentions: [] });
+  const complete = message_id => s.worker.dispatch("complete", {
+    bot_id: "bot_group", message_id, outcome: "completed",
+  });
+  const incoming = () => s.events.filter(e => e.event === "inbound").map(e => e.data);
+  await s.tick(5000);
+  await select(["oc_group"]);
+  s.messages = [
+    plain("om_old", 1000), groupMessage("om_first", s.now + 4500),
+    plain("om_plain", 5100), groupMessage("om_last", s.now + 5200),
+    plain("om_other", 5300, "oc_other"),
+    { ...plain("om_file", 5400), msg_type: "file" },
+    { ...plain("om_addressed", 5500), mentions: [{ id: "ou_else" }] },
+    plain("om_pending", 5600),
+  ];
+  await s.tick(5000);
+  await select(["oc_group"]);
+  await s.tick(20000);
+  assert.deepEqual(incoming().map(m => m.message_id), ["om_first"]);
+  await complete("om_first");
+  assert.equal(incoming()[1]?.message_id, "om_plain");
+  assert.deepEqual(incoming()[1].mentions, []);
+  await complete("om_plain");
+  assert.equal(incoming()[2]?.message_id, "om_last");
+  assert.ok(incoming().every(m => !m.preceding));
+  assert.equal(s.worker.state.inboundStatus("om_pending"), "pending");
+  await select([]);
+  assert.equal(s.worker.state.inboundStatus("om_pending"), "cancelled");
+  await complete("om_last");
+  s.messages.push(plain("om_revoked", 31000), groupMessage("om_after", s.now + 32000));
+  await s.tick(30000);
+  assert.deepEqual(incoming().map(m => m.message_id), ["om_first", "om_plain", "om_last", "om_after"]);
+  for (const id of ["om_old", "om_file", "om_addressed", "om_other", "om_revoked"])
+    assert.equal(s.worker.state.inboundStatus(id), "completed");
+});
+
+for (const change of ["owner reply", "rule removal"]) {
+  test("unmentioned reply stops at the final check on " + change, async t => {
+    const s = await groupSession(t, "oc_group");
+    const route = s.worker.config.routes[0];
+    s.worker.configureRoutes({ routes: [{ ...route, unmentioned_group_ids: ["oc_group"] }] });
+    s.messages = [{ ...groupMessage("om_plain", s.now + 1000), mentions: [] }];
+    await s.tick(30000);
+    assert.equal(s.worker.state.inboundStatus("om_plain"), "dispatched");
+    if (change === "owner reply") {
+      s.messages.push({ ...groupMessage("om_owner", Date.now() + 1000, "oc_group", "ou_owner"),
+        mentions: [], parent_id: "om_plain" });
+    } else {
+      s.onHistory = () => { s.worker.configureRoutes({ routes: [route] }); };
+    }
+    await assert.rejects(s.worker.dispatch("send", {
+      bot_id: "bot_group", chat_id: "oc_group", thread_id: "", kind: "text",
+      reply_to: "om_plain", inbound_id: "om_plain", text: "answer", idempotency_key: "test",
+    }), { code: change === "owner reply" ? "HUMAN_TAKEOVER" : "DELIVERY_CANCELLED" });
+    assert.ok(!s.calls.some(args => args.includes("+messages-reply")));
+  });
+}
+
 test("an owner reading a group can distinguish same-name senders for a mention", async t => {
   const s = await groupSession(t, "oc_group");
   s.messages = [

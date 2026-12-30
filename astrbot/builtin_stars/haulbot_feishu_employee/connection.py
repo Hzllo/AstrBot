@@ -23,6 +23,7 @@ from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 from .worker_client import WorkerClient, WorkerError
 
 if TYPE_CHECKING:
+    from astrbot.core.attention import Attention
     from astrbot.core.pipeline.waking_check.stage import _ExternalAdminTurn
     from astrbot.core.platform.astr_message_event import AstrMessageEvent, _FeishuTurn
 
@@ -216,6 +217,8 @@ class EmployeeConnection:
         self.employee_status = safe_status({})
         self.worker: WorkerClient | None = None
         self.adapters: dict[str, object] = {}
+        self._attention: Attention | None = None
+        self.unmentioned_groups: dict[tuple[str, str], set[str]] = {}
         self._detached: set[str] = set()
         self._shutting_down = False
         self._worker_task: asyncio.Task | None = None
@@ -314,6 +317,35 @@ class EmployeeConnection:
                 "The employee connection is unavailable. Reload the plugin."
             )
 
+    async def refresh_rule_routes(self, attention: "Attention") -> None:
+        """Derive the worker's intake groups from persisted rules before login."""
+        from .reply_policy import RULE_SCOPE
+
+        async with self._routes_lock:
+            self._attention = attention
+            rows = await attention.store.db.get_preferences(scope=RULE_SCOPE)
+            groups: dict[tuple[str, str], set[str]] = {}
+            for row in rows:
+                if group := row.value.get("unmentioned_group"):
+                    key = group["bot_id"], group["chat_id"]
+                    groups.setdefault(key, set()).add(row.scope_id)
+            self.unmentioned_groups = groups
+            if self.worker:
+                await self.worker.request(
+                    "routes.configure", {"routes": self._active_routes()}
+                )
+
+    def accepts_unmentioned(self, bot_id: str, chat_id: str) -> bool:
+        """Keep other logins' candidates out of Core, including its event log."""
+        from .reply_policy import rule_scope
+
+        if not self._attention or not (login := self._attention.current_login()):
+            return False
+        scope = rule_scope(
+            login.owner, bot_id, self.employee_status["account"], chat_id
+        )
+        return scope in self.unmentioned_groups.get((bot_id, chat_id), ())
+
     def _active_routes(self):
         """Keep saved route ownership until its adapters finish startup.
 
@@ -333,6 +365,14 @@ class EmployeeConnection:
             if bot_id in self._detached:
                 continue
             route = bot_route(config, require_targets=False)
+            if route["reply_mode"] == "smart":
+                groups = [
+                    chat
+                    for chat in route["group_chat_ids"]
+                    if (bot_id, chat) in self.unmentioned_groups
+                ]
+                if groups:
+                    route["unmentioned_group_ids"] = groups
             if route["group_chat_ids"] or route["private_user_ids"]:
                 routes.append(route)
         return routes

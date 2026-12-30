@@ -11,6 +11,7 @@ from sqlmodel import col, desc, select, update
 
 from .po import (
     InboxItem,
+    InteractiveViewRecord,
     PlatformMessageHistory,
     PlatformSession,
     SessionPermission,
@@ -234,16 +235,35 @@ class AttentionStore:
                 await self._change(session, item, **fields, answer=None)
             # Order pairs by answer time even when a later turn finishes first.
             created_at = datetime.fromtimestamp(answered_at, UTC)
-            for role, message in (("user", parts), ("bot", reply)):
-                session.add(
-                    PlatformMessageHistory(
-                        created_at=created_at,
-                        platform_id=platform,
-                        user_id=target,
-                        content={"type": role, "message": message},
-                        sender_id=chat.creator if role == "user" else "bot",
-                        sender_name=chat.creator if role == "user" else "bot",
+
+            def history(
+                role: str, sender: str, message: list[dict]
+            ) -> PlatformMessageHistory:
+                return PlatformMessageHistory(
+                    created_at=created_at,
+                    platform_id=platform,
+                    user_id=target,
+                    content={"type": role, "message": message},
+                    sender_id=sender,
+                    sender_name=sender,
+                )
+
+            response = history("bot", "bot", reply)
+            session.add_all([history("user", chat.creator, parts), response])
+            views = [part["id"] for part in reply if part["type"] == "view"]
+            if views:
+                await session.flush()
+                await session.execute(
+                    update(InteractiveViewRecord)
+                    .where(
+                        col(InteractiveViewRecord.id).in_(views),
+                        col(InteractiveViewRecord.message_id).is_(None),
+                        InteractiveViewRecord.owner == chat.creator,
+                        InteractiveViewRecord.platform_id == "webchat",
+                        InteractiveViewRecord.session_id == target,
+                        InteractiveViewRecord.history_platform_id == platform,
                     )
+                    .values(message_id=str(response.id))
                 )
 
     async def create(self, item: InboxItem) -> None:

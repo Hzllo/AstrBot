@@ -186,6 +186,17 @@ def resolve_view_spec(
     raise ViewError("VIEW_UNAVAILABLE", "The view or its version is unavailable.")
 
 
+def view_scope(event: AstrMessageEvent) -> tuple[str, str, str, str]:
+    """Resolve the owner, conversation, view adapter and history namespace."""
+    platform = event.get_extra("view_platform_id", event.get_platform_id())
+    return (
+        event.get_sender_id(),
+        event.get_extra("view_session_id", event.get_session_id()),
+        platform,
+        event.get_extra("view_history_platform_id", platform),
+    )
+
+
 async def emit_view(event: AstrMessageEvent, module: str, result: ViewResult) -> None:
     """Send a new or revised instance from a tool or message handler.
 
@@ -197,16 +208,16 @@ async def emit_view(event: AstrMessageEvent, module: str, result: ViewResult) ->
     _, spec = resolve_view_spec(module, result.name)
     if not event.platform_meta.support_ui_interaction:
         return
-    platform_id = event.get_platform_id()
+    owner, session_id, platform_id, history_platform_id = view_scope(event)
     record = await asyncio.to_thread(
         view_store.create,
         module,
         spec,
         result,
-        owner=event.get_sender_id(),
-        session_id=event.get_extra("view_session_id", event.get_session_id()),
+        owner=owner,
+        session_id=session_id,
         platform_id=platform_id,
-        history_platform_id=event.get_extra("view_history_platform_id", platform_id),
+        history_platform_id=history_platform_id,
         run_id=str(event.message_obj.message_id),
     )
     await event.send(

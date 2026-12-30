@@ -21,7 +21,7 @@ from astrbot.core.astr_agent_runtime.main_session import (
     MainAgentInput,
     MainAgentSession,
 )
-from astrbot.core.attention import ActionScope, Attention
+from astrbot.core.attention import ActionScope, Attention, owner_chat_instruction
 from astrbot.core.config.default import DEFAULT_CONFIG
 from astrbot.core.conversation_mgr import ConversationManager
 from astrbot.core.core_lifecycle import AstrBotCoreLifecycle
@@ -264,6 +264,10 @@ async def test_chat_and_card_use_the_same_login_for_tool_permissions(
         answer = await chat.answer(budget, "2026")
     await waking.process(answer)
     assert answer.role == source.role
+    assert answer.get_sender_id() == source.get_sender_id()
+    assert answer.get_extra("view_session_id") == source.get_extra("view_session_id")
+    assert answer.get_extra("feishu_turn") is None
+    assert not answer.get_extra(CHATUI_ORIGIN_EXTRA)
     await chat.send(
         "",
         LLMResponse(
@@ -455,8 +459,73 @@ async def test_owner_request_survives_a_restart_and_another_card_question(
     )
     (updated,) = await store.inbox("owner")
     assert updated.id == item.id and updated.status == "needs_you"
-    assert updated.task_context == item.task_context
+    assert updated.task_context == {**item.task_context, "clarifications": ["Lin"]}
     assert event.inbox_item is None
+
+
+async def test_failed_resume_does_not_authorize_the_next_answer(chat, monkeypatch):
+    from astrbot.dashboard.responses import ApiError
+
+    attention = chat.context.attention
+    item = await attention.report(
+        chat.scope,
+        title="Rule",
+        content="Which group?",
+        status="needs_you",
+        task_context={"instruction": "Save a reply rule.", "requires_delivery": False},
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(chat.queue, "put", AsyncMock(side_effect=RuntimeError("Offline")))
+        with pytest.raises(ApiError):
+            await chat.answer(item, "North warehouse, even without a mention.")
+    (restored,) = await attention.store.inbox("owner")
+    assert restored.task_context == item.task_context
+    event = await chat.answer(restored, "South warehouse")
+    try:
+        assert owner_chat_instruction(event).splitlines() == [
+            "Save a reply rule.",
+            "South warehouse",
+        ]
+    finally:
+        event.resolve_processing_receipt()
+        await asyncio.gather(*attention.running)
+
+
+async def test_waiting_task_keeps_owner_clarifications_for_its_next_question(chat):
+    attention = chat.context.attention
+    item = await attention.report(
+        chat.scope,
+        title="Rule",
+        content="Which group?",
+        status="needs_you",
+        task_context={"instruction": "Save a reply rule.", "requires_delivery": False},
+    )
+    answer = await chat.answer(item, "North warehouse")
+    await chat.send(
+        "",
+        report_call(
+            title="Rule",
+            content="Awaiting confirmation.",
+            status="waiting",
+            follow_up=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+        ),
+        reply("Awaiting confirmation."),
+        event=answer,
+    )
+    (waiting,) = await attention.store.inbox("owner")
+    assert waiting.id == item.id and waiting.status == "waiting"
+    await attention.store.change(waiting, follow_up=time.time() - 1)
+    (due,) = await attention.store.inbox("owner")
+    event = await chat.answer(due, "Yes")
+    try:
+        assert owner_chat_instruction(event).splitlines() == [
+            "Save a reply rule.",
+            "North warehouse",
+            "Yes",
+        ]
+    finally:
+        event.resolve_processing_receipt()
+        await asyncio.gather(*attention.running)
 
 
 @pytest.mark.parametrize(
@@ -585,6 +654,7 @@ async def test_card_answer_keeps_the_task_id_and_attachment_only_answer_finishes
         updated,
         attachments=[{"attachment_id": upload.attachment_id, "filename": doc.name}],
     )
+    assert not owner_chat_instruction(event)
     text = "Audit finished. All 12 records match."
     assert (
         await chat.send(
@@ -1910,6 +1980,54 @@ async def test_card_keeps_plugin_output_and_an_explicit_result_together(
     assert [p["type"] for p in parts[1:]] == (
         ["file"] if delivery in ("context", "event", "mixed") else []
     )
+
+
+async def test_card_keeps_both_button_rows_when_final_text_repeats_tool_output(
+    chat, database
+):
+    from astrbot.core.message.components import ActionRow, Button
+
+    def message(label):
+        button = Button(
+            id=label, label=label, action=Button.UrlAction(url="https://example.org")
+        )
+        return MessageChain([Plain("Ready."), ActionRow(buttons=[button])])
+
+    async def show_report(event):
+        await event.send(message("Report"))
+        return "Saved"
+
+    chat.context.get_llm_tool_manager.return_value.func_list.append(
+        FunctionTool(
+            name="show_report",
+            description="Show report.",
+            parameters={"type": "object", "properties": {}},
+            handler=show_report,
+            handler_module_path=__name__,
+        )
+    )
+    item = await chat.context.attention.report(
+        chat.scope, title="Report", content="Which month?", status="needs_you"
+    )
+    await chat.send(
+        "",
+        report_call(title=item.title, status="done", content="Saved."),
+        LLMResponse(
+            role="assistant",
+            tools_call_name=["show_report"],
+            tools_call_args=[{}],
+            tools_call_ids=["report-link"],
+        ),
+        LLMResponse(role="assistant", result_chain=message("Details")),
+        event=await chat.answer(item, "June"),
+    )
+    chat.context.send_message.assert_not_awaited()
+    result, _ = await database.get_platform_message_history("webchat", "room")
+    text, first, second = result.content["message"]
+    assert text == {"type": "plain", "text": "Ready."}
+    assert first["type"] == second["type"] == "actionrow"
+    assert first["buttons"][0]["label"] == "Report"
+    assert second["buttons"][0]["label"] == "Details"
 
 
 @pytest.mark.parametrize("last", ["tool", "final", "removed"])

@@ -21,6 +21,7 @@ from astrbot.core.platform.message_session import (
     build_thread_unified_msg_origin,
     build_webchat_unified_msg_origin,
 )
+from astrbot.core.umo_alias import is_local_chat_umo
 from astrbot.core.utils.astrbot_path import get_astrbot_data_path
 from astrbot.core.utils.asyncio_utils import finish_owned
 
@@ -121,6 +122,78 @@ class ActionScope:
             raise ActionDenied("The operation is no longer active.")
 
 
+def inbox_login(event: AstrMessageEvent) -> _FeishuTurn | None:
+    """Return the owner of the working task claimed for this exact conversation."""
+    from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
+    from astrbot.core.platform.astr_message_event import _FeishuTurn
+
+    if not isinstance(event, AgentWakeupEvent) or not (item := event.inbox_item):
+        return None
+    scope = event.get_extra("action_scope")
+    if (
+        not isinstance(scope, ActionScope)
+        or not isinstance(scope.login, _FeishuTurn)
+        or item.id != event.source_id
+        or item.owner != scope.owner
+        or item.umo != scope.umo
+        or item.umo != event.unified_msg_origin
+        or not item.session_id
+        or item.session_id != scope.session_id
+        or item.kind != "task"
+        or item.status != "working"
+        or item.delivery is not None
+    ):
+        return None
+    scope.check()
+    return scope.login
+
+
+def owner_chat_login(event: AstrMessageEvent) -> _FeishuTurn | None:
+    """Recognize direct owner input and answers to the owner's local chat tasks."""
+    from astrbot.core.platform.astr_message_event import AstrMessageEvent, _FeishuTurn
+
+    if not isinstance(event, AstrMessageEvent):
+        return None
+    try:
+        if event.get_extra("inbox_exchange") and is_local_chat_umo(
+            event.unified_msg_origin
+        ):
+            return inbox_login(event)
+        login = event.get_extra("feishu_turn")
+        if not isinstance(login, _FeishuTurn) or not login.owns_chat_input(event):
+            return None
+        scope = event.get_extra("action_scope")
+        if scope is not None:
+            if (
+                not isinstance(scope, ActionScope)
+                or scope.login is not login
+                or scope.umo != event.unified_msg_origin
+            ):
+                return None
+            scope.check()
+        return login
+    except ActionDenied:
+        return None
+
+
+def owner_chat_instruction(event: AstrMessageEvent) -> str:
+    """Use only the owner's words, never the generated question or tool arguments."""
+    from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
+
+    if not owner_chat_login(event):
+        return ""
+    if isinstance(event, AgentWakeupEvent):
+        item = event.inbox_request
+        if not item or not item.answer:
+            return ""
+        if not (context := item.task_context):
+            return item.answer.strip()
+        return "\n".join(
+            [context["instruction"], *context.get("clarifications", ())]
+        ).strip()
+    return event.message_obj.message_str.strip()
+
+
 @dataclass
 class Pending:
     scope: ActionScope
@@ -148,7 +221,9 @@ class InboxExchange:
     """One local card answer and the output owned by its processing receipt."""
 
     answer: list[dict]
-    output: dict[str | OutputComponent, dict] = field(default_factory=dict)
+    output: dict[str | OutputComponent | tuple[str, str], dict] = field(
+        default_factory=dict
+    )
     reply: list[dict] | None = None
     result: tuple[InboxItem, InboxReport] | None = None
     copies: dict[str, Path] = field(default_factory=dict)
@@ -165,13 +240,23 @@ class InboxExchange:
         """Copy visible media before the tool or pipeline removes temporary files."""
         from astrbot.core.agent.output import PathMedia
         from astrbot.core.agent_output_content import content_from_chain
-        from astrbot.core.message.components import File, Image, Plain, Record, Video
+        from astrbot.core.message.components import (
+            ActionRow,
+            File,
+            Image,
+            InteractiveView,
+            Plain,
+            Record,
+            Video,
+        )
+        from astrbot.core.message.interactive_ui import view_scope
         from astrbot.core.platform.sources.webchat.message_parts_helper import (
             message_chain_to_storage_message_parts,
         )
         from astrbot.core.utils.media_utils import file_uri_to_path
 
         scope = event.get_extra("action_scope")
+        _, session, _, history = view_scope(event)
         staged = self.output
 
         async def save(path: str, kind: str, mime: str) -> Attachment | None:
@@ -184,6 +269,16 @@ class InboxExchange:
             # A committed copy must be tracked before cancellation reaches cleanup.
             return await finish_owned(asyncio.create_task(register()))
 
+        async def storage_part(single: MessageChain) -> dict:
+            (part,) = await message_chain_to_storage_message_parts(
+                single,
+                session_id=session,
+                history_platform_id=history,
+                insert_attachment=save,
+                attachments_dir=Path(get_astrbot_data_path()) / "attachments",
+            )
+            return part
+
         parts = []
         seen = set()
         failed = False
@@ -195,6 +290,14 @@ class InboxExchange:
                 else:
                     staged.pop(component.text, None)
                     parts.append(part)
+                continue
+            if isinstance(component, (InteractiveView, ActionRow)):
+                scope.check()
+                part = await storage_part(chain.derive([component]))
+                if isinstance(component, InteractiveView):
+                    staged[("view", component.view_id)] = part
+                else:
+                    staged[("row", fingerprint(part))] = part
                 continue
             if not isinstance(component, (Image, File, Record, Video)):
                 continue
@@ -216,12 +319,7 @@ class InboxExchange:
                     if path is None or not await asyncio.to_thread(path.is_file):
                         parts.append(previous)
                         continue
-                (part,) = await message_chain_to_storage_message_parts(
-                    single,
-                    session_id=scope.session_id,
-                    insert_attachment=save,
-                    attachments_dir=Path(get_astrbot_data_path()) / "attachments",
-                )
+                part = await storage_part(single)
             except Exception as exc:
                 # Keep the visible text without confirming a partial delivery.
                 failed = True

@@ -9,27 +9,37 @@ from contextlib import asynccontextmanager
 from datetime import date
 from time import monotonic
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 from astrbot.core.agent.tool import FunctionTool, ToolSet
-from astrbot.core.attention import ActionDenied, ActionScope, checked_text, fingerprint
+from astrbot.core.attention import (
+    ActionDenied,
+    ActionScope,
+    checked_text,
+    fingerprint,
+    inbox_login,
+    owner_chat_instruction,
+    owner_chat_login,
+)
 from astrbot.core.cron.execution import CronExecution
 from astrbot.core.operation_approval import guarded_operation, plugin_level, preview
 from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent
 from astrbot.core.platform.astr_message_event import (
     AstrMessageEvent,
     _FeishuTurn,
-    is_user_chat,
 )
 from astrbot.core.resource_settings import resolve_tools, tool_ref
 from astrbot.core.star.agent_capabilities import filter_tools
+from astrbot.core.umo_alias import is_local_chat_umo
 
 from .worker_client import WorkerError
 
 if TYPE_CHECKING:
+    from astrbot.core.db import BaseDatabase
     from astrbot.core.star.context import Context
 
     from .adapter import EmployeeMessageEvent
+    from .connection import EmployeeConnection
 
 RULE_SCOPE = "feishu_reply"
 # A message may contain an ordinary public link, never a signed download or inline media.
@@ -39,6 +49,21 @@ PRIVATE_CONTENT = re.compile(
     r"|\[(?:image|file|audio|video) upload failed, sending link\]|<(?:img|at)\b",
     re.I,
 )
+
+
+class RuleRecord(TypedDict):
+    condition: str
+    action: str
+    unmentioned_group: NotRequired[dict[str, str]]
+
+
+class RuleResult(TypedDict):
+    target: str
+    reply_mode: str
+    rules: NotRequired[dict[str, dict[str, str | bool]]]
+    include_unmentioned: NotRequired[bool]
+    operation: NotRequired[str]
+    rule_id: NotRequired[str]
 
 
 def inbound_reply_tool(tool: FunctionTool, *, allow_recall: bool = False) -> bool:
@@ -70,38 +95,18 @@ def inbound_reply_tool(tool: FunctionTool, *, allow_recall: bool = False) -> boo
     }
 
 
-def local_owner(event):
-    turn = event.get_extra("feishu_turn")
-    if not isinstance(turn, _FeishuTurn) or not turn.owns_chat_input(event):
-        raise ActionDenied("请在本机登录后，在聊天中设置规则或发送消息。")
-    return turn
-
-
 def chat_owner(event: AstrMessageEvent) -> _FeishuTurn:
-    """Bound owner tasks may read and send only in their original session, never manage rules."""
+    """Verify the caller separately from the chat this operation may access."""
     if not isinstance(event, AgentWakeupEvent):
-        return local_owner(event)
+        if login := owner_chat_login(event):
+            return login
+        raise ActionDenied("请本人在本机聊天中操作。")
     execution = event.get_extra("cron_execution")
     scope = event.get_extra("action_scope")
     if event.source == "inbox":
-        item = event.inbox_item
-        if (
-            not isinstance(scope, ActionScope)
-            or not isinstance(scope.login, _FeishuTurn)
-            or item is None
-            or item.id != event.source_id
-            or item.owner != scope.owner
-            or item.umo != scope.umo
-            or item.umo != event.unified_msg_origin
-            or not item.session_id
-            or item.session_id != scope.session_id
-            or item.kind != "task"
-            or item.status != "working"
-            or item.delivery is not None
-        ):
-            raise ActionDenied("无法确认原事项、本人身份或当前会话。")
-        scope.check()
-        return scope.login
+        if login := inbox_login(event):
+            return login
+        raise ActionDenied("无法确认原事项、本人身份或当前会话。")
     if (
         event.source != "cron"
         or not isinstance(execution, CronExecution)
@@ -139,36 +144,58 @@ async def classify(context, umo, instruction, **data):
         return {}
 
 
-def rule_scope(owner, bot_id, account, target):
+def rule_scope(owner: str, bot_id: str, account: dict[str, str], target: str) -> str:
     return fingerprint(owner, bot_id, account["tenant_key"], account["open_id"], target)
 
 
-async def rules(db, scope):
+async def rules(
+    db: "BaseDatabase", scope: str, *, unmentioned_only: bool = False
+) -> dict[str, RuleRecord]:
     rows = await db.get_preferences(scope=RULE_SCOPE, scope_id=scope)
-    return {row.key: row.value for row in rows}
+    return {
+        row.key: row.value
+        for row in rows
+        if not unmentioned_only or row.value.get("unmentioned_group")
+    }
 
 
-async def save_rule(db, scope, condition, action):
+async def save_rule(
+    db: "BaseDatabase",
+    scope: str,
+    condition: str,
+    action: str,
+    *,
+    unmentioned_group: dict[str, str] | None = None,
+) -> str:
     key = fingerprint(condition)[:16]
-    await db.insert_preference_or_update(
-        RULE_SCOPE,
-        scope,
-        key,
-        {"condition": condition, "action": action},
-    )
+    rule: RuleRecord = {"condition": condition, "action": action}
+    if unmentioned_group:
+        rule["unmentioned_group"] = unmentioned_group
+    await db.insert_preference_or_update(RULE_SCOPE, scope, key, rule)
     return key
 
 
 async def manage_rule(
-    context, event, connection, operation, target, condition, action, rule_id
-):
-    login = local_owner(event)
+    context: "Context",
+    event: AstrMessageEvent,
+    connection: "EmployeeConnection",
+    operation: str,
+    target: str,
+    condition: str,
+    action: str,
+    rule_id: str,
+    include_unmentioned: bool,
+) -> RuleResult:
+    login = owner_chat_login(event)
+    if not login:
+        raise ActionDenied("仅本人在本机聊天或其有效任务答复中可以管理规则。")
     if (
-        not is_user_chat(event)
+        not is_local_chat_umo(event.unified_msg_origin)
         and event.get_extra("employee_chat") != event.unified_msg_origin
     ):
         raise ActionDenied("只能在当前会话中设置回复规则。")
-    binding = await connection.cli_identity(login)
+    wakeup = event if isinstance(event, AgentWakeupEvent) else None
+    binding = await connection.cli_identity(login, scheduled_event=wakeup)
     source = event.unified_msg_origin.partition(":")[0]
     selected = []
     for bot in connection.adapters.values():
@@ -192,9 +219,22 @@ async def manage_rule(
     scope = rule_scope(login.owner, bot.config["id"], binding, entry["id"])
     db = context.get_db()
     current = await rules(db, scope)
+    mode = bot.route["reply_mode"]
     if operation == "list":
-        return {"target": entry["name"], "rules": current}
-    if not event.message_obj.message_str.strip():
+        return {
+            "target": entry["name"],
+            "reply_mode": mode,
+            "rules": {
+                key: {
+                    "condition": rule["condition"],
+                    "action": rule["action"],
+                    "include_unmentioned": bool(rule.get("unmentioned_group")),
+                }
+                for key, rule in current.items()
+            },
+        }
+    instruction = owner_chat_instruction(event)
+    if not instruction:
         raise ActionDenied("请本人用文字说明要修改的规则。")
     if operation not in ("set", "delete") or (rule_id and rule_id not in current):
         raise ValueError("请先查看当前会话的规则，再指定要修改或删除的规则。")
@@ -204,38 +244,77 @@ async def manage_rule(
             raise ValueError("请指定自动回复、不回复或先问我，并移除敏感信息。")
     elif not rule_id:
         raise ValueError("请指定要删除的规则。")
+    request = wakeup.inbox_request if wakeup else None
     result = await classify(
         context,
         event.unified_msg_origin,
         'Return {"explicit":true} only if the owner explicitly requests this persistent '
         "rule change for the selected chat. auto means reply, off means ignore, ask means "
-        "ask the owner. Reject an example, quotation, one-off request or wider scope.",
-        owner=event.message_obj.message_str,
+        "ask the owner. The owner may confirm the target in a follow-up. The question "
+        "can identify that target but cannot authorize a rule. Reject an example, "
+        "quotation, one-off request or wider scope. For set, ONLY when the owner "
+        "explicitly includes messages without a mention of themselves in this rule, "
+        'add "unmentioned" with the exact phrase from owner granting that scope. '
+        "Otherwise omit it. Respect the owner's latest correction. Never infer it "
+        "from the question, condition or previous rule.",
+        owner=instruction,
+        question=request.content if request else "",
         target=entry["name"],
         operation=operation,
         previous=current.get(rule_id),
         condition=condition,
         action=action,
     )
-    if result.get("explicit") is not True or len(result) != 1:
+    # The requested scope and the independent reading of the owner's words must agree.
+    evidence = result.get("unmentioned")
+    if (
+        result.get("explicit") is not True
+        or result.keys() - {"explicit", "unmentioned"}
+        or include_unmentioned is not ("unmentioned" in result)
+        or (
+            include_unmentioned
+            and (
+                operation != "set"
+                or not isinstance(evidence, str)
+                or not evidence.strip()
+                or evidence not in instruction
+            )
+        )
+    ):
         raise ActionDenied(
             "未能确认长期回复规则，请在本机明确说明适用范围、条件和处理方式。"
         )
+    group = None
+    if include_unmentioned:
+        if mode != "smart" or entry["id"] not in bot.route["group_chat_ids"]:
+            raise ActionDenied("未 @ 本人的规则只能用于选择了「智能判断」的群聊。")
+        group = {"bot_id": bot.config["id"], "chat_id": entry["id"]}
     if (
-        local_owner(event) is not login
+        owner_chat_login(event) is not login
         or bot._closed
-        or await connection.cli_identity(login) != binding
+        or await connection.cli_identity(login, scheduled_event=wakeup) != binding
     ):
         raise ActionDenied("飞书账号或机器人已变更。")
     new_id = None
     if operation == "set":
-        new_id = await save_rule(db, scope, condition, action)
+        new_id = await save_rule(db, scope, condition, action, unmentioned_group=group)
         if event.get_extra("employee_review"):
             event.set_extra("saved_rule", {"condition": condition, "action": action})
     if rule_id and rule_id != new_id:
         await db.remove_preference(RULE_SCOPE, scope, rule_id)
+    if group or any(
+        current.get(key, {}).get("unmentioned_group") for key in (rule_id, new_id)
+    ):
+        try:
+            await connection.refresh_rule_routes(context.attention)
+        except (WorkerError, OSError) as exc:
+            raise ActionDenied(
+                "规则已写入，飞书收件范围未同步，请检查连接后重试。"
+            ) from exc
     return {
         "target": entry["name"],
+        "reply_mode": mode,
+        "include_unmentioned": bool(group),
         "operation": operation,
         "rule_id": new_id or rule_id,
     }
@@ -432,12 +511,15 @@ async def _match_rules(
                 quote=event.quote_text,
                 history=list(discussion.items.values()),
                 has_more=bool(discussion.cursor),
-                reads_left=3 - discussion.pages,
+                reads_left=0 if event.unmentioned else 3 - discussion.pages,
             )
             if "read" not in result:
                 if discussion.pages and len(discussion.items) == initial:
                     return {}
                 return result
+            # A candidate must match before it can ask the owner for anything.
+            if event.unmentioned:
+                return {}
             scope = await context.attention.bind(event)
             if not scope or scope.login is not event.login:
                 raise ActionDenied("The employee account changed.")
@@ -453,11 +535,13 @@ async def _match_rules(
 
 
 async def choose_reply(
-    context: "Context", event: "EmployeeMessageEvent", current: dict[str, dict]
+    context: "Context", event: "EmployeeMessageEvent", current: dict[str, RuleRecord]
 ) -> tuple[str, str]:
     """Map unambiguous matches to stored actions. The model never chooses an action."""
     text = event.plain_question
-    uncertain = ("ask", "没有明确适用的规则，请你决定。")
+    uncertain = (
+        ("off", "") if event.unmentioned else ("ask", "没有明确适用的规则，请你决定。")
+    )
     if not text or len(text) > 2000 or PRIVATE_CONTENT.search(text):
         return uncertain
     matched = []
@@ -466,6 +550,8 @@ async def choose_reply(
         try:
             result = await _match_rules(context, event, conditions)
         except (ValueError, TimeoutError, WorkerError, OSError):
+            if event.unmentioned:
+                return uncertain
             return "ask", "未能确认关联消息，请你核对后决定。"
         matches = result.get("matches")
         if (

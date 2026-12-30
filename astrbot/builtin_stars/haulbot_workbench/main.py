@@ -9,9 +9,10 @@ from astrbot.api import logger, star
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.interactive_ui import ViewResult
 from astrbot.api.web import error_response, json_response, request
-from astrbot.core.attention import ActionScope, fingerprint
+from astrbot.core.attention import ActionScope, fingerprint, owner_chat_login
+from astrbot.core.message.interactive_ui import view_scope
 from astrbot.core.operation_approval import guarded_operation, preview
-from astrbot.core.platform.astr_message_event import is_local_chat_event
+from astrbot.core.platform.astr_message_event import _FeishuTurn, is_local_chat_event
 from astrbot.core.utils.astrbot_path import get_astrbot_plugin_data_path
 from astrbot.core.workspace import API_KEY_USERNAME_PREFIX
 
@@ -42,14 +43,12 @@ def _page_buttons(manifest: dict) -> list[dict]:
     ]
 
 
-def _chat_scope(event: AstrMessageEvent) -> ChatScope:
-    platform = event.get_platform_id()
-    return (
-        event.get_sender_id(),
-        event.get_extra("view_session_id", event.get_session_id()),
-        platform,
-        event.get_extra("view_history_platform_id", platform),
-    )
+def _require_local_chat(event: AstrMessageEvent) -> _FeishuTurn | None:
+    if is_local_chat_event(event):
+        return event.get_extra("feishu_turn")
+    if login := owner_chat_login(event):
+        return login
+    raise AppError(LOCAL_ONLY)
 
 
 class Main(star.Star):
@@ -171,7 +170,7 @@ class Main(star.Star):
 
     def _view(self, event: AstrMessageEvent, manifest: dict, **result) -> ViewResult:
         app_id = manifest["id"]
-        scope = _chat_scope(event)
+        scope = view_scope(event)
         draft = self.store.drafts.get((scope, app_id))
         data = {
             "app_id": app_id,
@@ -299,12 +298,11 @@ class Main(star.Star):
             schedule(object): 定时设置，保存后生效，省略保留。
             workflows(object): 原动作引用流程，格式同 workbench_save_app，省略保留。
         """
-        if not is_local_chat_event(event):
-            return LOCAL_ONLY
         try:
+            _require_local_chat(event)
             async with self.store.lock:
                 draft = await self._edit(
-                    _chat_scope(event),
+                    view_scope(event),
                     app_id,
                     title,
                     html,
@@ -357,12 +355,11 @@ class Main(star.Star):
             app_id(string): 更新已有应用时填写其 ID。
             workflows(object): 按按钮 id 索引的流程，如 {"run":{"steps":[{"alias":"A","app_id":"已保存应用ID","action_id":"query","prepare_script":"prepare.py","input_mapping":"args.filters -> input.filters","output_schema":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},"join_key":"id","rules":"过滤无效项","receipt_field":"","ai":null}]}}。
         """
-        if not is_local_chat_event(event):
-            return LOCAL_ONLY
         try:
+            _require_local_chat(event)
             async with self.store.lock:
                 draft = await self._edit(
-                    _chat_scope(event),
+                    view_scope(event),
                     app_id,
                     name,
                     html,
@@ -394,13 +391,12 @@ class Main(star.Star):
             script(string): 脚本文件名。
             args(object): 传给脚本的参数。
         """
-        if not is_local_chat_event(event):
-            return LOCAL_ONLY
         try:
+            turn = _require_local_chat(event)
             arguments = _json_arg(args, {})
             if not isinstance(arguments, dict):
                 raise AppError("脚本参数需是对象。")
-            draft = self.store.drafts.get((_chat_scope(event), app_id))
+            draft = self.store.drafts.get((view_scope(event), app_id))
             manifest = (
                 draft.manifest
                 if draft
@@ -411,7 +407,7 @@ class Main(star.Star):
                 script,
                 arguments,
                 draft=draft,
-                turn=event.get_extra("feishu_turn"),
+                turn=turn,
                 scope=event.get_extra("action_scope"),
             )
             return self._view(event, manifest, script=script, **result)
@@ -427,25 +423,22 @@ class Main(star.Star):
         Args:
             app_id(string): 要读取的工作台 ID，列出全部时省略。
         """
-        if not is_local_chat_event(event):
-            return LOCAL_ONLY
-        if app_id:
-            try:
-                current = await asyncio.to_thread(
-                    self.store.current, app_id, _chat_scope(event)
+        try:
+            _require_local_chat(event)
+            scope = view_scope(event)
+            if app_id:
+                current = await asyncio.to_thread(self.store.current, app_id, scope)
+                return json.dumps(
+                    {
+                        "manifest": current.manifest,
+                        "html": current.html,
+                        "scripts": current.sources,
+                    },
+                    ensure_ascii=False,
                 )
-            except AppError as exc:
-                return str(exc)
-            return json.dumps(
-                {
-                    "manifest": current.manifest,
-                    "html": current.html,
-                    "scripts": current.sources,
-                },
-                ensure_ascii=False,
-            )
+        except AppError as exc:
+            return str(exc)
         apps = {app["id"]: app for app in await asyncio.to_thread(self.store.all)}
-        scope = _chat_scope(event)
         apps.update(
             {
                 key: draft.manifest

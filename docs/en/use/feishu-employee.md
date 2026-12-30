@@ -21,7 +21,7 @@ Authorization requests `offline_access`, `search:message`, `im:message`, `im:res
 
 Your phone may report successful authorization even when only some permissions were granted. All permissions listed above are required before this integration can send or receive messages. A verified employee can search groups or people when the respective search permission is granted; that alone does not enable automatic replies. If the page lists missing permissions, such as sending as the employee (`im:message.send_as_user`), click **Scan to authorize again** to grant them. If Feishu requires administrator approval, ask your organization administrator to approve access, then authorize again. Search errors remain visible and keep your selected targets.
 
-Natural direct messages from selected people and real employee mentions in selected groups enter the corresponding bot's normal message pipeline. Configured wake rules, access control, rate limits and content checks still apply. Manual employee messages pause automatic replies; the application's own echoes do not invoke the Agent again. Invalid authorization, permissions or an account mismatch stop transport with an error; delivery never silently switches to a bot identity.
+The bot handles direct messages from selected contacts. By default, messages in selected groups must mention your Feishu account. Configured wake rules, access control, rate limits and content checks still apply. Manual employee messages pause automatic replies; the application's own echoes do not invoke the Agent again. Invalid authorization, permissions or an account mismatch stop transport with an error; delivery never silently switches to a bot identity.
 
 **This bot's default configuration** selects its model, persona, knowledge base and tools. **Choose a configuration for a specific conversation** is an optional override, for example when two groups handled by the same bot need different profiles. Leave it empty when the bot uses one profile throughout. It does not select automatic reply targets or enable replies.
 
@@ -33,15 +33,19 @@ Save **Reply options** separately for each bot. Keep HaulBot signed in and the e
 
 | Option | Behavior for incoming messages in scope |
 | --- | --- |
-| Smart (default) | Apply rules you set in local chat. Unclear, conflicting and unmatched cases appear in **Inbox → Needs you**. |
+| Smart (default) | Apply your rules to direct messages and group messages that mention you. Unclear, conflicting and unmatched cases appear in **Inbox → Needs you**. |
 | No replies | Keep incoming messages without generating a reply or an inbox request. You can still send manually. |
 | Automatic | Reply to the original conversation without asking you each time. While drafting, the assistant can only use authorized read-only queries. |
 
 In the local conversation, try “From now on, reply automatically about opening hours in this group and ask me first about prices.” You can also ask to list, change or delete rules. A one-time send instruction creates no rule.
 
-For a follow-up such as “What about this order?”, the assistant starts with the quoted message and recent messages in the same chat or thread. It can request more context by date, sender or keyword and choose how many messages to read, up to three pages of 50. Private ChatUI instructions and unsent drafts stay out of the chat history used for replies. Smart mode asks you to decide when the reference remains ambiguous. Incoming messages cannot authorize business changes or computer access.
+Only **Smart** mode supports a standing rule that waives the mention requirement for a specific group. In **User chat**, name an assigned group and say exactly when and how to respond. For example, “From now on, in North Warehouse, automatically answer questions about opening hours even when nobody mentions me.” If the assistant asks you to confirm the group, answer the original task card.
 
-Find the same message under **Inbox → Needs you** or above the message box in its chat. Pending replies have no approval deadline. If Smart mode finds a relevant update before sending, it withdraws the old suggestion and keeps the item open for you to review and answer. A verified manual reply in Feishu closes the item on the next sync.
+The conversation model checks new plain text messages in that group that mention nobody against your exceptions. The bot skips messages that mention only other people. If the incoming text, quoted message and recent conversation do not establish a match, the bot skips the message without requesting approval to read more history or creating an Inbox item. Existing rules keep their original scope. Deleting the last exception for that group restores the mention requirement.
+
+For follow-ups in direct messages and group messages that mention you, the assistant starts with the quoted message and recent messages in the same chat or thread. It can request more context by date, sender or keyword and choose how many messages to read, up to three pages of 50. Private ChatUI instructions and unsent drafts stay out of the chat history used for replies. Smart mode asks you to decide when the reference remains ambiguous. Incoming messages cannot authorize business changes or computer access.
+
+Find the same message under **Inbox → Needs you** or above the message box in its chat. Pending replies have no approval deadline. **Send suggestion** and **Don’t reply** handle only the current message. In **Tell AI what to do**, you can explicitly ask the assistant to set a standing rule for the current conversation. If Smart mode finds a relevant update before sending, it withdraws the old suggestion and keeps the item open for you to review and answer. A verified manual reply in Feishu closes the item on the next sync.
 
 - AI can offer several next steps and explain a recommendation. Picking one submits its text to AI.
 - Choose **Tell AI what to do** to add context, change the approach, ask for research or request a reply. Use **Upload File**, paste an image or drop files such as PDFs and spreadsheets, then select **Submit to AI**. Attaching files alone never authorizes sending or changes to standing rules.

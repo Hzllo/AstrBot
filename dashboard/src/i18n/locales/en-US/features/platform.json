@@ -307,7 +307,7 @@
     "discardAndConnect": "Discard and connect Feishu",
     "title": "Shared Feishu employee account",
     "description": "All Feishu employee bots on this computer share one employee authorization. First setup may show two QR codes in sequence; scan with Feishu and confirm, without application credentials.",
-    "setupDescription": "Choose the scope for this bot. Groups respond to real mentions of the employee. Selecting a person handles only direct messages with them, without handling their group messages.",
+    "setupDescription": "By default, group messages must mention your Feishu account. Selecting a contact covers direct messages only.",
     "replyOptions": "Reply options",
     "replyModes": {
       "smart": "Smart",
@@ -315,7 +315,7 @@
       "auto": "Automatic"
     },
     "replyHints": {
-      "smart": "Use rules you set in chat. You decide in Inbox when the rules are unclear.",
+      "smart": "Review direct messages and mentions that need your input in Inbox. Text with no mentions must match a group exception.",
       "off": "Receive messages without replying or creating pending replies. You can still send manually.",
       "auto": "Reply to eligible messages without asking for confirmation."
     },
@@ -338,7 +338,7 @@
     "targets": {
       "group": {
         "label": "Groups to handle",
-        "hint": "Search by group name or choose from joined groups. Only real employee mentions trigger replies.",
+        "hint": "Search or pick a group you’ve joined. In Smart mode, use User chat to set a rule for when that group can omit mentions.",
         "permission": "Group read permission is needed to search. Authorize again on Connect Feishu.",
         "retry": "Retry group search",
         "more": "Load more groups"

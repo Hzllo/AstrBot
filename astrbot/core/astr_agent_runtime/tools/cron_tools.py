@@ -10,7 +10,7 @@ from astrbot.core.agent.run_context import ContextWrapper
 from astrbot.core.agent.runtime import get_agent_permissions
 from astrbot.core.agent.tool import FunctionTool, ToolExecResult
 from astrbot.core.astr_agent_runtime.context import AstrAgentContext
-from astrbot.core.attention import ActionScope
+from astrbot.core.attention import ActionScope, owner_chat_instruction, owner_chat_login
 from astrbot.core.cron.manager import CronJobSchedulingError
 from astrbot.core.platform.message_type import MessageType
 
@@ -135,14 +135,11 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
         delivery = kwargs.get("expected_delivery")
         if delivery is not None and delivery not in ("message", "mention_all"):
             return "error: invalid expected_delivery."
-        owner_instruction = ""
-        if (
-            isinstance(scope, ActionScope)
-            and callable(getattr(scope.login, "owns_chat_input", None))
-            and scope.login.owns_chat_input(event) is True
-            and scope.umo == event.unified_msg_origin
-        ):
-            owner_instruction = event.message_obj.message_str.strip()
+        owner_instruction = (
+            owner_chat_instruction(event)
+            if isinstance(scope, ActionScope) and action != "list"
+            else ""
+        )
         if action == "create":
             cron_expression = kwargs.get("cron_expression")
             run_at = kwargs.get("run_at")
@@ -361,13 +358,14 @@ class FutureTaskTool(FunctionTool[AstrAgentContext]):
             return f"Updated future task {job.job_id} ({job.name})."
 
         if action == "list":
+            owner_input = (
+                isinstance(scope, ActionScope) and owner_chat_login(event) is not None
+            )
             all_jobs = [
                 j
                 for j in await cron_mgr.list_jobs()
                 if _owned_schedule(j, scope)
-                and (
-                    owner_instruction or not (j.payload or {}).get("_owner_instruction")
-                )
+                and (owner_input or not (j.payload or {}).get("_owner_instruction"))
             ]
             is_group = event.get_message_type() == MessageType.GROUP_MESSAGE
             jobs = [

@@ -110,6 +110,174 @@ async def save(plugin, local=True, **changes):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("history", ["webchat", "bot", "webchat_thread"])
+async def test_inbox_answer_updates_the_original_workbench_draft(
+    plugin, database, monkeypatch, history
+):
+    import time
+
+    from astrbot.builtin_stars.haulbot_workbench import main
+    from astrbot.core.agent_wakeup import wake_main_agent
+    from astrbot.core.attention import Attention
+    from astrbot.core.message import interactive_ui as ui
+    from astrbot.core.message.message_event_result import MessageChain
+    from astrbot.core.platform.astr_message_event import _FeishuTurn
+    from astrbot.core.platform.platform_metadata import PlatformMetadata
+    from astrbot.core.platform.sources.webchat.webchat_adapter import WebChatAdapter
+    from astrbot.core.star.star import StarMetadata, star_map
+    from astrbot.dashboard.schemas import InboxDecisionRequest
+    from astrbot.dashboard.services.attention_service import AttentionService
+    from astrbot.dashboard.services.chat_service import ChatService
+    from tests.fixtures.helpers import pending_approval
+
+    config = {"platform": [{"id": "bot", "type": "feishu_employee"}]}
+    queue = asyncio.Queue()
+    web = WebChatAdapter({"id": "webchat"}, {}, queue)
+    bot = SimpleNamespace(meta=lambda: PlatformMetadata("feishu_employee", "", "bot"))
+    ctx = plugin.context
+    ctx.get_event_queue = lambda: queue
+    ctx.get_platform_inst = {"webchat": web, "bot": bot}.get
+    ctx.get_config = lambda **_: config
+    ctx.get_db = lambda: database
+    ctx.send_message = AsyncMock(return_value=False)
+    ctx.attention = plugin.runner.attention = Attention(database, config)
+    login = _FeishuTurn(
+        SimpleNamespace(_identity_generation=1, _feishu_session=None),
+        ("user", "test", time.time() + 600),
+        1,
+        owner="owner",
+    )
+    ctx.attention.login = login
+    chat = ChatService(
+        database,
+        SimpleNamespace(
+            star_context=ctx,
+            plugin_manager=SimpleNamespace(context=ctx),
+            astrbot_config=config,
+            conversation_manager=None,
+            platform_message_history_manager=None,
+            umop_config_router=None,
+        ),
+    )
+    service = AttentionService(chat, "user", login)
+
+    session = "room"
+    await database.create_platform_session(
+        "user", platform_id="bot" if history == "bot" else "webchat", session_id=session
+    )
+    if history == "webchat_thread":
+        thread = await database.create_webchat_thread(
+            creator="user",
+            parent_session_id=session,
+            parent_message_id=1,
+            base_event_id="base",
+            selected_text="Report",
+        )
+        session = thread.thread_id
+    scope = await service.session_scope(session)
+    await ctx.attention.set_mode(scope, "ask", 0)
+    payload = {
+        "_chatui_origin": True,
+        "_feishu_turn": login,
+        "_platform_history_id": history,
+        "message_id": "initial",
+        "_bot_umo": scope.umo if history == "bot" else None,
+    }
+    direct = web.create_event(await web.convert_message(("user", session, payload)))
+    draft = await plugin.workbench_preview_app(
+        direct,
+        "Report",
+        "<p>Draft</p>",
+        scripts={"read.py": COLLECT},
+        tools=["feishu_read_messages"],
+    )
+    app_id = draft.data["app_id"]
+
+    await wake_main_agent(
+        ctx, umo=scope.umo, source="cron", action_scope=scope, user_prompt="Daily"
+    )
+    assert await plugin.workbench_list_apps(queue.get_nowait()) == LOCAL_ONLY
+    item = await ctx.attention.report(
+        scope, title="Report", content="Which data?", status="needs_you"
+    )
+    await service.decide(
+        item.id,
+        InboxDecisionRequest(action="answer", version=item.version, answer="Today"),
+    )
+    answer = queue.get_nowait()
+    try:
+        apps = await plugin.workbench_list_apps(answer)
+        assert apps != LOCAL_ONLY
+        assert [app["id"] for app in json.loads(apps)] == [app_id]
+        page = await plugin.workbench_preview_app(
+            answer, app_id=app_id, html="<p>Today</p>"
+        )
+        assert page.instance_id == draft.instance_id
+        assert page.data["draft_id"] == draft.data["draft_id"]
+        assert (
+            json.loads(await plugin.workbench_list_apps(direct, app_id))["html"]
+            == "<p>Today</p>"
+        )
+
+        read = plugin.tools.tools["feishu_read_messages"]
+        read.name = "feishu_read_messages"
+        read.handler = AsyncMock(return_value="messages")
+        async with asyncio.TaskGroup() as tasks:
+            task = tasks.create_task(
+                plugin.workbench_run_app_script(answer, app_id, "read.py")
+            )
+            approval = await pending_approval(ctx.attention)
+            assert approval.umo == scope.umo
+            read.handler.assert_not_awaited()
+            await service.decide(
+                approval.id,
+                InboxDecisionRequest(action="approve", version=approval.version),
+            )
+        run = task.result()
+        assert run.data["ok"] and run.instance_id == draft.instance_id
+        nested = read.handler.await_args.args[0]
+        assert nested.get_extra("feishu_turn") is login
+        assert nested.get_extra("action_scope").policy_key == scope.policy_key
+
+        saved = await plugin.workbench_save_app(answer, app_id=app_id)
+        assert saved.data["saved"] and saved.instance_id == draft.instance_id
+        assert plugin.store.html(app_id) == "<p>Today</p>"
+        monkeypatch.setitem(
+            star_map,
+            Main.__module__,
+            StarMetadata(
+                name=main.PLUGIN,
+                module=main,
+                star_cls=plugin,
+                reserved=True,
+                views=[ui.ViewSpec(name="app", target="chat_workbench_with_launcher")],
+            ),
+        )
+        monkeypatch.setattr(ui, "view_store", ui.ViewStore(Path(database.db_path)))
+        await ui.emit_view(answer, Main.__module__, page)
+        await ui.emit_view(answer, Main.__module__, saved)
+        await ctx.attention.capture_reply(answer, MessageChain().message("Saved"))
+    finally:
+        answer.resolve_processing_receipt()
+        await asyncio.gather(*ctx.attention.running)
+
+    ctx.send_message.assert_not_awaited()
+    record, *_ = await chat.get_chat_view("user", saved.instance_id)
+    assert record["message_id"] and record["session_id"] == session
+    assert record["history_platform_id"] == history
+    assert record["data"] == saved.data
+    message = await database.get_platform_message_history_by_id(
+        int(record["message_id"])
+    )
+    text, view = message.content["message"]
+    assert text == {"type": "plain", "text": "Saved"}
+    assert view["type"] == "view" and view["id"] == saved.instance_id
+    assert view["revision"] == record["revision"] == 2
+    with pytest.raises(ui.ViewError):
+        await chat.get_chat_view("other", saved.instance_id)
+
+
+@pytest.mark.asyncio
 async def test_only_local_user_chat_can_create_and_save_apps(plugin):
     assert await plugin.workbench_preview_app(event(False), "日报", "<b>x</b>") == (
         LOCAL_ONLY

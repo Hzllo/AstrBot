@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from astrbot.core.attention import ActionDenied, InboxExchange
 from astrbot.core.platform.agent_wakeup_event import AgentWakeupEvent, WakeupSource
+from astrbot.core.platform.astrbot_message import MessageMember
 from astrbot.core.platform.message_session import (
     MessageSession,
     build_webchat_unified_msg_origin,
@@ -37,6 +38,7 @@ async def wake_main_agent(
     source_event: "AstrMessageEvent | None" = None,
     action_scope: "ActionScope | None" = None,
     working_item: "InboxItem | None" = None,
+    owner_username: str | None = None,
     attachments: list[dict] | None = None,
     cron_execution: "CronExecution | None" = None,
 ) -> None:
@@ -55,6 +57,7 @@ async def wake_main_agent(
         source_event: Original caller identity and restrictions for background work.
         action_scope: Host-bound account and permission limit for a scheduled turn or inbox answer.
         working_item: Claimed inbox item whose progress belongs to this turn.
+        owner_username: Verified dashboard sender for a local task answer.
         attachments: Already resolved chat attachments for the new input.
         cron_execution: Host-owned execution record for a due schedule.
 
@@ -150,6 +153,20 @@ async def wake_main_agent(
             strip_message_parts_path_fields,
         )
 
+        if owner_username:
+            event.message_obj.sender = MessageMember(owner_username, owner_username)
+        event.platform_meta = replace(metadata, support_ui_interaction=True)
+        event.set_extra("view_platform_id", "webchat")
+        event.set_extra(
+            "view_session_id",
+            umo.rpartition("!")[2]
+            if action_scope.parent_umo
+            else action_scope.session_id,
+        )
+        event.set_extra(
+            "view_history_platform_id",
+            "webchat_thread" if action_scope.parent_umo else session.platform_id,
+        )
         parts = strip_message_parts_path_fields(attachments or [])
         if working_item.answer:
             parts.insert(0, {"type": "plain", "text": working_item.answer})

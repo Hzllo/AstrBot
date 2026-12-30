@@ -1,7 +1,7 @@
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from deprecated import deprecated
 from sqlalchemy import BigInteger, CheckConstraint, Column, DateTime, Index, desc, text
@@ -850,6 +850,7 @@ class InboxTaskContext(TypedDict):
 
     instruction: str
     requires_delivery: bool | None
+    clarifications: NotRequired[list[str]]
 
 
 class InboxItem(SQLModel, table=True):
