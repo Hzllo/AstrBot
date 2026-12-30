@@ -17,9 +17,12 @@ import { useDisplay } from "vuetify";
 import { useI18n } from "@/i18n/composables";
 
 const Chat = defineAsyncComponent(() => import("@/components/chat/Chat.vue"));
+const CustomWorkbenchPage = defineAsyncComponent(() => import("@/views/CustomWorkbenchPage.vue"));
 const ReadmeDialog = defineAsyncComponent(() => import("@/components/shared/ReadmeDialog.vue"));
 
 const FIRST_NOTICE_SEEN_KEY = "astrbot:first_notice_seen:v1";
+
+defineOptions({ name: "FullLayout" });
 
 const customizer = useCustomizerStore();
 const commonStore = useCommonStore();
@@ -28,6 +31,7 @@ const { locale } = useI18n();
 const route = useRoute();
 const routerLoadingStore = useRouterLoadingStore();
 const isCurrentChatRoute = computed(() => Boolean(route.meta.chatWorkspace));
+const isCustomWorkbenchRoute = computed(() => route.path.startsWith("/custom-workbench"));
 const isOnboardingRoute = computed(() => route.meta.chatWorkspace === "onboarding");
 const isPluginViewRoute = computed(
   () => route.path.startsWith("/plugin-view/") || route.path.startsWith("/plugin-page/"),
@@ -46,6 +50,7 @@ const isFullScreenRoute = computed(
   () => isCurrentChatRoute.value || isPluginViewRoute.value,
 );
 const shouldMountChat = ref(isCurrentChatRoute.value);
+const shouldMountCustomWorkbench = ref(isCustomWorkbenchRoute.value);
 
 const { smAndDown } = useDisplay();
 const showSidebar = computed(
@@ -62,6 +67,9 @@ watch(isCurrentChatRoute, (isChatRoute) => {
   if (isChatRoute) {
     shouldMountChat.value = true;
   }
+});
+watch(isCustomWorkbenchRoute, (isWorkbenchRoute) => {
+  if (isWorkbenchRoute) shouldMountCustomWorkbench.value = true;
 });
 
 // Temporary mobile drawers must never survive a route transition. Chat stays
@@ -195,7 +203,12 @@ onBeforeUnmount(() => {
                 <Chat :active="isCurrentChatRoute" />
               </div>
             </Transition>
-            <RouterView v-if="!isCurrentChatRoute" />
+            <CustomWorkbenchPage
+              v-if="shouldMountCustomWorkbench"
+              v-show="isCustomWorkbenchRoute"
+              class="resident-custom-workbench"
+            />
+            <RouterView v-if="!isCurrentChatRoute && !isCustomWorkbenchRoute" />
           </div>
         </v-container>
       </v-main>

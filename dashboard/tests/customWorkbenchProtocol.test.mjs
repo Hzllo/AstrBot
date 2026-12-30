@@ -48,12 +48,20 @@ test("button results keep ok, output and refreshed data from the bridge result",
   assert.throws(() => parseButtonResult(bridgeResult(actionBody).data), /结果无效/);
 });
 
+test("background action acknowledgements retain their run identity", () => {
+  const parsed = parseButtonResult({ accepted: true, run_id: "background-1", status: "running" });
+  assert.deepEqual(parsed, { kind: "background_run", ok: true, run_id: "background-1", status: "running" });
+  assert.throws(() => parseButtonResult({ accepted: true }), /结果无效/);
+});
+
 test("the view shell uses the shared parsers for both bridge calls", () => {
   const app = readFileSync(new URL("app.js", viewDir), "utf8");
   assert.match(app, /parseApp\(appId, payload/);
   assert.match(app, /parseButtonResult\(\s*await post/);
   assert.doesNotMatch(app, /response\?\.data \?\? response/);
   assert.match(app, /return result\.output/);
+  assert.match(app, /subscribeSSE\(/);
+  assert.match(app, /background: true/);
   const runButton = app.slice(app.indexOf("async function runButton("), app.indexOf('window.addEventListener("message", async'));
   assert.doesNotMatch(runButton, /return result;|\.\.\.message|\.\.\.result/);
 });
@@ -967,6 +975,8 @@ async function workbenchShell(context, initial = {}, onPost) {
     },
     async apiGet(path, query) { api.push(path); queries.push(query); return initial; },
     async apiPost(...args) { api.push(args); if (onPost) return onPost(...args); throw Error("Unexpected business call"); },
+    async subscribeSSE() { return {}; },
+    async unsubscribeSSE() {},
   };
   const source = readFileSync(new URL("app.js", viewDir), "utf8").replace(/^import[^\n]+\n/, "");
   await vm.runInNewContext(`(async () => { ${source} })()`, {

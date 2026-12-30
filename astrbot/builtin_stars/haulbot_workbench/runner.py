@@ -287,6 +287,7 @@ class AppRunner:
         self.tokens: dict[str, tuple[str, str]] = {}
         self._calls: dict[str, tuple[Draft | None, _FeishuTurn | None]] = {}
         self._pending_records: dict[str, list[dict]] = {}
+        self._record_callbacks: dict[str, Callable[[dict], Awaitable[None]]] = {}
         self._run_errors: dict[str, str] = {}
         self._pending_bytes: dict[str, int] = {}
         self._write_runs: set[str] = set()
@@ -399,6 +400,8 @@ class AppRunner:
                     self._run_errors.setdefault(run_id, message)
                     raise AppError(message)
                 self._pending_records[run_id].append(record)
+                if callback := self._record_callbacks.get(run_id):
+                    await callback(record)
                 return record
             return await asyncio.to_thread(
                 self.store.append_data, app_id, body.get("value"), body.get("date")
@@ -427,6 +430,7 @@ class AppRunner:
         draft: Draft | None = None,
         turn: _FeishuTurn | None = None,
         scope: ActionScope | None = None,
+        on_record: Callable[[dict], Awaitable[None]] | None = None,
     ) -> dict:
         """Run one registered script of an app; its JSON output is appended as data.
 
@@ -464,6 +468,8 @@ class AppRunner:
         token, run_id = secrets.token_urlsafe(32), secrets.token_hex(8)
         self.tokens[token] = (app_id, run_id)
         self._calls[run_id] = (draft, turn)
+        if on_record:
+            self._record_callbacks[run_id] = on_record
         if scope:
             self._scopes[run_id] = replace(scope, run_ended=asyncio.Event())
         if allow_write:
@@ -536,6 +542,7 @@ class AppRunner:
         finally:
             self.tokens.pop(token, None)
             self._calls.pop(run_id, None)
+            self._record_callbacks.pop(run_id, None)
             if bound := self._scopes.pop(run_id, None):
                 bound.run_ended.set()
             self._write_runs.discard(run_id)
