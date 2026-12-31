@@ -677,7 +677,7 @@ function reportPageError(message) {
   const key = JSON.stringify(error);
   const page = app;
   if (page.lastError?.key === key) return show("error", page.lastError.describe);
-  let undelivered = !page.pageId || page.reportCount >= 5;
+  let undelivered = !page.pageId;
   const describe = () => [
     `${t("pageError")} (${error.kind})`,
     error.line && t("line").replace("{n}", error.line),
@@ -688,7 +688,6 @@ function reportPageError(message) {
   show("error", describe);
   page.lastError = { key, describe };
   if (undelivered) return;
-  page.reportCount++;
   const failed = () => {
     undelivered = true;
     if (translatedNotice === describe) show("error", describe);
@@ -855,7 +854,6 @@ async function load(appId, change = {}, sessionId) {
     app = result.app;
     app.sessionId = sessionId;
     app.pageId = payload.page_id;
-    app.reportCount = 0;
     app.reporting = Promise.resolve();
     app.draft = payload.draft === true ? draft : null;
     document.getElementById("toolbar").hidden = false;

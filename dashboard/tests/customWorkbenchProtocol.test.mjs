@@ -1083,12 +1083,12 @@ test("only consecutive page errors are combined and the latest one reaches the a
   const shell = await workbenchShell({ instance: "id", sessionId: "chat" }, {
     app: { buttons: [] }, html: "Ready", page_id: "current",
   }, () => ({ accepted: true }));
-  for (const message of ["A", "A", "B", "A", "C", "D", "E"]) {
+  for (const message of ["A", "A", "B", "A", "C", "D", "E", "F"]) {
     await shell.message({ ...error, message });
   }
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(shell.api.slice(1).map(([, body]) => body.message), ["A", "B", "A", "C", "D"]);
-  assert.match(shell.nodes.get("notice").textContent, / E .*未能.*Agent/);
+  assert.deepEqual(shell.api.slice(1).map(([, body]) => body.message), ["A", "B", "A", "C", "D", "E", "F"]);
+  assert.match(shell.nodes.get("notice").textContent, / F$/);
   const unbound = await workbenchShell({ instance: "id" }, { app: { buttons: [] }, html: "Ready" });
   await unbound.message({ ...error, message: "disconnected" });
   assert.match(unbound.nodes.get("notice").textContent, /disconnected.*未能.*Agent/);
