@@ -297,7 +297,7 @@
   "employee": {
     "pageDescription": "For use with Feishu employee bots",
     "backToBots": "Back to bot management",
-    "sharedReauthorizationHint": "Authorizing again pauses shared message processing for all Feishu employee bots on this computer and cancels all inbound tasks.",
+    "sharedReauthorizationHint": "Reconnecting Feishu pauses shared message processing for all Feishu employee bots on this computer and cancels all inbound tasks.",
     "botSettingsHint": "Enable bots and choose the groups or people they handle in bot settings.",
     "leaveHint": "Leaving this page stops page status updates; it does not revoke or cancel employee authorization.",
     "openConnection": "Go to Connect Feishu",
@@ -323,6 +323,11 @@
     "connectToChoose": "Authorize the employee on Connect Feishu, then select groups or people by name. No bot needs to be saved first.",
     "connect": "Connect Feishu",
     "authorize": "Scan to authorize again",
+    "reconnect": "Reconnect Feishu",
+    "reconnectTitle": "Reconnect Feishu?",
+    "reconnectConfirm": "This starts from the first verification code. Shared Feishu employee connections on this computer will pause temporarily and active inbound tasks will be canceled. Existing configuration, persona, knowledge bases and long-term memories will not be deleted. Continue?",
+    "reconnectAction": "Continue reconnecting",
+    "cancel": "Cancel",
     "refresh": "Refresh status",
     "openAuthorization": "Open authorization in browser",
     "userCode": "Authorization code",
@@ -339,14 +344,14 @@
       "group": {
         "label": "Groups to handle",
         "hint": "Search by group name or choose from joined groups. Only real employee mentions trigger replies.",
-        "permission": "Group read permission is needed to search. Authorize again on Connect Feishu.",
+        "permission": "Group read permission is needed to search. Reconnect Feishu on the Connect Feishu page.",
         "retry": "Retry group search",
         "more": "Load more groups"
       },
       "user": {
         "label": "People for direct messages",
         "hint": "Type a name and select from the results. This handles only direct messages with the selected people.",
-        "permission": "People search permission is needed. Authorize again on Connect Feishu.",
+        "permission": "People search permission is needed. Reconnect Feishu on the Connect Feishu page.",
         "retry": "Retry people search",
         "more": "Load more people"
       }

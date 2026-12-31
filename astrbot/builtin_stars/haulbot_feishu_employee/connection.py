@@ -230,6 +230,7 @@ class EmployeeConnection:
         self._registration_poll_at = 0.0
         self._registration_interval = 0
         self._pending_app: dict | None = None
+        self._replace_pending_app = False
         self._notifications: set[asyncio.Task] = set()
         self._closed = False
 
@@ -726,6 +727,7 @@ class EmployeeConnection:
         self._closed = True
         self._registration = None
         self._pending_app = None
+        self._replace_pending_app = False
         self._authorization = None
         for task in tuple(self._notifications):
             task.cancel()
@@ -752,6 +754,20 @@ class EmployeeConnection:
                 ),
             }
         return safe_status({**self.employee_status, "authorization": authorization})
+
+    async def _stop_employee_processing(self) -> None:
+        """Stop the shared worker and cancel inbound tasks before reauthorization."""
+        if self.employee_status["status"] != "running":
+            return
+        self.employee_status = safe_status(await self.worker.request("stop"))
+        tasks = [
+            task
+            for adapter in self.adapters.values()
+            for task in tuple(adapter._inbound_tasks)
+        ]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def auth_status(self):
         """Advance the active QR step and report the employee connection.
@@ -834,17 +850,27 @@ class EmployeeConnection:
                     "app_id": result["app_id"],
                     "app_secret": result["app_secret"],
                 }
+                if self._replace_pending_app:
+                    self._pending_app["replace"] = True
                 self.worker.secrets = (*self.worker.secrets, result["app_secret"])
             if self._pending_app:
+                pending_app = self._pending_app
                 try:
                     self.employee_status = safe_status(
-                        await self.worker.request("app.configure", self._pending_app)
+                        await self.worker.request("app.configure", pending_app)
                     )
                 except WorkerError:
                     try:
-                        self.employee_status = safe_status(
-                            await self.worker.request("auth.status")
-                        )
+                        status = await self.worker.request("auth.status")
+                        self.employee_status = safe_status(status)
+                        if pending_app.get("replace") and status.get(
+                            "app_id"
+                        ) != pending_app.get("app_id"):
+                            self.employee_status.update(
+                                app_ready=False,
+                                status="error",
+                                last_error="Unable to finish the connection. Retry to continue.",
+                            )
                     except WorkerError:
                         pass
                 if not self.employee_status["app_ready"]:
@@ -855,6 +881,7 @@ class EmployeeConnection:
                     return self._authorization_status()
                 await asyncio.to_thread(self._save_native_app, self._pending_app)
                 self._pending_app = None
+                self._replace_pending_app = False
                 begin_employee_auth = True
             else:
                 worker_status = safe_status(await self.worker.request("auth.status"))
@@ -888,8 +915,17 @@ class EmployeeConnection:
             return await self.auth_start()
         return result
 
-    async def auth_start(self, *, owner=None):
+    async def auth_start(
+        self,
+        *,
+        owner: "_FeishuTurn | _ExternalAdminTurn | None" = None,
+        restart: bool = False,
+    ) -> dict:
         """Start or reuse QR onboarding for this installation's employee.
+
+        Args:
+            owner: Optional dashboard owner turn used for employee identity checks.
+            restart: Whether to discard unfinished authorization and start at application registration.
 
         Returns:
             Safe connection state and a public QR code, or a safe error state.
@@ -903,9 +939,14 @@ class EmployeeConnection:
         async with self._authorization_lock:
             if self._closed:
                 raise WorkerError("Feishu employee connection was closed.")
+            restart = restart is True
             extra_scopes = None
             now = time.monotonic()
-            if self._registration and now < self._authorization_deadline:
+            if (
+                self._registration
+                and now < self._authorization_deadline
+                and not restart
+            ):
                 return self._authorization_status()
             self.employee_status = safe_status(await self.worker.request("auth.status"))
             if (
@@ -916,16 +957,35 @@ class EmployeeConnection:
                 and not self._pending_app
             ):
                 await self.cli_identity(owner)
-                extra_scopes = ["docx:document:readonly", "wiki:node:retrieve"]
+                if not restart:
+                    extra_scopes = ["docx:document:readonly", "wiki:node:retrieve"]
             if (
                 self._authorization
                 and now < self._authorization_deadline
                 and self.employee_status["status"] == "authorizing"
+                and not restart
             ):
                 return self._authorization_status()
             self._registration = None
             self._authorization = None
-            if not self.employee_status["app_ready"] and not self._pending_app:
+            self._authorization_deadline = 0.0
+            self._registration_poll_at = 0.0
+            if restart:
+                self._pending_app = None
+                self._replace_pending_app = True
+                await self._stop_employee_processing()
+                self.employee_status = safe_status(
+                    {
+                        **self.employee_status,
+                        "status": "unauthorized",
+                        "app_ready": False,
+                        "scope": [],
+                        "missing_scopes": [],
+                    }
+                )
+            if (
+                restart or not self.employee_status["app_ready"]
+            ) and not self._pending_app:
                 try:
                     registration = await request_app_registration(
                         DEFAULT_FEISHU_OPEN_DOMAIN
@@ -973,18 +1033,7 @@ class EmployeeConnection:
                 self.employee_status.update(status="authorizing", last_error="")
                 return self._authorization_status()
             if not self._pending_app:
-                if self.employee_status["status"] == "running":
-                    self.employee_status = safe_status(
-                        await self.worker.request("stop")
-                    )
-                    tasks = [
-                        task
-                        for adapter in self.adapters.values()
-                        for task in tuple(adapter._inbound_tasks)
-                    ]
-                    for task in tasks:
-                        task.cancel()
-                    await asyncio.gather(*tasks, return_exceptions=True)
+                await self._stop_employee_processing()
                 try:
                     if owner is not None and not owner.current():
                         raise WorkerError(

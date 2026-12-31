@@ -661,6 +661,9 @@ class Main(star.Star):
 
     async def authorize(self):
         try:
+            connection = self._account()
+            payload = await request.json({})
+            restart = isinstance(payload, dict) and payload.get("restart") is True
             owner = None
             if request.auth_via == "jwt":
                 from astrbot.dashboard.api.auth import _decode_dashboard_session
@@ -670,7 +673,10 @@ class Main(star.Star):
                     _decode_dashboard_session(host_request)
                 )
             return json_response(
-                {"status": "ok", "data": await self._account().auth_start(owner=owner)}
+                {
+                    "status": "ok",
+                    "data": await connection.auth_start(owner=owner, restart=restart),
+                }
             )
         except (ValueError, WorkerError, TimeoutError) as exc:
             return error_response(str(exc), status_code=400)

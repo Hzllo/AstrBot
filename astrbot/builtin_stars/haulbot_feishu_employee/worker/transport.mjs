@@ -517,11 +517,16 @@ export class FeishuWorker {
         "Valid application QR credentials are required",
       );
     const configuredApp = this.state.get("configured_app_id");
-    if (configuredApp && configuredApp !== params.app_id)
+    const replace = params.replace === true;
+    if (configuredApp && configuredApp !== params.app_id && !replace)
       throw fail(
         "ACCOUNT_CHANGED",
         "This instance already has a configured App ID; use its existing application",
       );
+    if (configuredApp && configuredApp !== params.app_id) {
+      // Explicit reconnect is the only supported application identity replacement.
+      this.state.set("configured_app_id", null);
+    }
     this.bindingVersion = randomUUID();
     this.initializingApp = true;
     try {

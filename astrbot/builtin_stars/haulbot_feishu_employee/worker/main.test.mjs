@@ -1467,6 +1467,18 @@ test("a saved application remains ready and cannot be replaced when the post-sav
   assert.equal(authorization.ok, true);
 });
 
+test("an explicit reconnect can replace the saved application identity", async (t) => {
+  const s = await session(t);
+  await s.ready();
+  const replaced = await s.configureApp({
+    app_id: "cli_0000000000000000",
+    replace: true,
+  });
+  assert.equal(replaced.ok, true);
+  assert.equal(replaced.result.app_ready, true);
+  assert.equal((await s.request("auth.status")).result.app_id, "cli_0000000000000000");
+});
+
 test("worker binds the actual employee and denies an unapproved chat", async (t) => {
   const s = await session(t);
   assert.equal((await s.ready()).ok, true);

@@ -182,7 +182,10 @@ def test_employee_reply_modes_belong_to_the_bot():
     for mode in ("smart", "off", "auto"):
         config = bot_config("A", group="oc_group1", reply_mode=mode)
         other = bot_config("B", group="oc_group2", reply_mode="off")
-        assert connection_module.normalize_bot_config(config, [other])["reply_mode"] == mode
+        assert (
+            connection_module.normalize_bot_config(config, [other])["reply_mode"]
+            == mode
+        )
         assert other["reply_mode"] == "off"
 
 
@@ -636,7 +639,11 @@ async def test_account_and_authorization_work_before_any_bot_is_saved(
 
         worker.request.side_effect = authorize
         with bind_request_context(
-            SimpleNamespace(username="dashboard-user", auth_via=None)
+            SimpleNamespace(
+                username="dashboard-user",
+                auth_via=None,
+                json=AsyncMock(return_value={}),
+            )
         ):
             response = await plugin.authorize()
         result = json.loads(response.body)
@@ -647,6 +654,204 @@ async def test_account_and_authorization_work_before_any_bot_is_saved(
         assert len(runtime.workers) == 1
         assert not runtime.started.is_set()
         runtime.registration.assert_not_awaited()
+    finally:
+        await connection.close()
+
+
+@pytest.mark.asyncio
+async def test_authorize_route_forwards_restart_request(runtime):
+    connection = EmployeeConnection(SimpleNamespace(platforms_config=[]))
+    plugin = Main(SimpleNamespace())
+    plugin.connection = connection
+    try:
+        await connection.ensure_started()
+        connection.auth_start = AsyncMock(
+            return_value={
+                "status": "authorizing",
+                "authorization": {"stage": "application"},
+            }
+        )
+        with bind_request_context(
+            SimpleNamespace(
+                username="dashboard-user",
+                auth_via=None,
+                json=AsyncMock(return_value={"restart": True}),
+            )
+        ):
+            response = await plugin.authorize()
+        assert json.loads(response.body)["status"] == "ok"
+        connection.auth_start.assert_awaited_once_with(owner=None, restart=True)
+    finally:
+        await connection.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status,missing_scopes",
+    [("running", []), ("unauthorized", ["im:message.send_as_user"])],
+)
+async def test_restart_authorization_always_starts_with_application_qr(
+    monkeypatch, status, missing_scopes
+):
+    from astrbot.core.platform.sources.lark.app_registration import LarkAppRegistration
+
+    state = {
+        "status": status,
+        "app_ready": True,
+        "account": {"open_id": "self", "tenant_key": "tenant", "name": "Employee"},
+        "missing_scopes": missing_scopes,
+    }
+    calls = []
+
+    async def worker_request(method, params=None, **kwargs):
+        calls.append(method)
+        return dict(state)
+
+    worker = SimpleNamespace(
+        request=worker_request,
+        secrets=(),
+        close=AsyncMock(),
+    )
+    connection = EmployeeConnection()
+    connection.worker = worker
+    connection.employee_status = safe_status(state)
+    connection.ensure_started = AsyncMock()
+    registration = LarkAppRegistration(
+        device_code="private-device-code",
+        user_code="application-code",
+        verification_uri="https://open.feishu.cn/page/cli",
+        verification_uri_complete="https://open.feishu.cn/page/cli?user_code=application-code",
+        expires_in=300,
+        interval=5,
+    )
+    begin = AsyncMock(return_value=registration)
+    monkeypatch.setattr(connection_module, "request_app_registration", begin)
+    try:
+        result = await connection.auth_start(restart=True)
+        assert result["status"] == "authorizing"
+        assert result["app_ready"] is False
+        assert result["authorization"]["stage"] == "application"
+        assert result["missing_scopes"] == []
+        begin.assert_awaited_once()
+        assert "auth.start" not in calls
+        if status == "running":
+            assert "stop" in calls
+    finally:
+        await connection.close()
+
+
+@pytest.mark.asyncio
+async def test_restart_application_registration_replaces_the_saved_app(
+    monkeypatch, tmp_path
+):
+    from astrbot.core.platform.sources.lark.app_registration import LarkAppRegistration
+
+    clock = SimpleNamespace(now=1000.0)
+    clock.monotonic = lambda: clock.now
+    monkeypatch.setattr(connection_module, "time", clock)
+    monkeypatch.setattr(
+        connection_module,
+        "get_astrbot_plugin_data_path",
+        lambda: str(tmp_path),
+    )
+    state = {
+        "status": "unauthorized",
+        "app_ready": True,
+        "account": {"open_id": "self", "tenant_key": "tenant", "name": "Employee"},
+    }
+    calls = []
+
+    async def worker_request(method, params=None, **kwargs):
+        calls.append((method, copy.deepcopy(params)))
+        return {**state, "app_id": "cli_0000000000000000"}
+
+    worker = SimpleNamespace(
+        request=worker_request,
+        secrets=(),
+        close=AsyncMock(),
+    )
+    connection = EmployeeConnection()
+    connection.worker = worker
+    connection.employee_status = safe_status(state)
+    connection.ensure_started = AsyncMock()
+    registration = LarkAppRegistration(
+        device_code="private-device-code",
+        user_code="application-code",
+        verification_uri="https://open.feishu.cn/page/cli",
+        verification_uri_complete="https://open.feishu.cn/page/cli?user_code=application-code",
+        expires_in=300,
+        interval=5,
+    )
+    monkeypatch.setattr(
+        connection_module,
+        "request_app_registration",
+        AsyncMock(return_value=registration),
+    )
+    monkeypatch.setattr(
+        connection_module,
+        "poll_app_registration_once",
+        AsyncMock(
+            return_value={
+                "status": "created",
+                "app_id": "cli_0000000000000000",
+                "app_secret": "new-secret",
+                "tenant_brand": "feishu",
+            }
+        ),
+    )
+    try:
+        await connection.auth_start(restart=True)
+        clock.now += 5
+        await connection.auth_status()
+        configure = next(params for method, params in calls if method == "app.configure")
+        assert configure == {
+            "app_id": "cli_0000000000000000",
+            "app_secret": "new-secret",
+            "replace": True,
+        }
+    finally:
+        await connection.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_restart_does_not_accept_the_previous_application(
+    monkeypatch, tmp_path
+):
+    state = {
+        "status": "unauthorized",
+        "app_ready": True,
+        "account": {"open_id": "self", "tenant_key": "tenant", "name": "Employee"},
+        "app_id": "cli_abcdefabcdefabcd",
+    }
+
+    async def worker_request(method, params=None, **kwargs):
+        if method == "app.configure":
+            raise WorkerError("application replacement failed")
+        return dict(state)
+
+    monkeypatch.setattr(
+        connection_module,
+        "get_astrbot_plugin_data_path",
+        lambda: str(tmp_path),
+    )
+    connection = EmployeeConnection()
+    connection.worker = SimpleNamespace(
+        request=worker_request,
+        secrets=(),
+        close=AsyncMock(),
+    )
+    connection.employee_status = safe_status(state)
+    connection.ensure_started = AsyncMock()
+    connection._pending_app = {
+        "app_id": "cli_1234567890abcdef",
+        "app_secret": "new-secret",
+        "replace": True,
+    }
+    try:
+        result = await connection.auth_status()
+        assert result["status"] == "error"
+        assert result["app_ready"] is False
+        assert connection._pending_app is not None
     finally:
         await connection.close()
 
