@@ -1,6 +1,6 @@
 # Virtual-person initialization
 
-This flow creates a work knowledge base, a persona that speaks like the owner and personal memories from the bound Feishu employee's authorized materials. It is part of HaulBot's long-term memory capability, below the quick guide on Overview. It reuses the existing employee connection, configured chat providers, knowledge bases, personas and the remote memory service (Memory Brain) of the signed-in TMS account.
+This flow creates a work knowledge base, a persona that speaks like the owner and personal memories from the bound Feishu employee's authorized materials. It runs from **Skill Center → Connect Feishu**. It reuses the existing employee connection, configured chat providers, knowledge bases, personas and the remote memory service (Memory Brain) of the signed-in TMS account.
 
 ## User contract
 
@@ -9,7 +9,8 @@ This flow creates a work knowledge base, a persona that speaks like the owner an
 - Select a chat provider directly from configured providers. There is no initialization Bot or extra configuration profile. Once the Feishu account and provider are ready, initialization starts and applies automatically in the background.
 - The generated resources use the fixed names **我的人格** and **我的知识库** in the Chinese locale, and are bound to the `default` configuration profile. The default profile automatically selects the generated persona and merges the personal and official knowledge bases with existing selections. Other profiles and session overrides stay unchanged. Tools, skills and model settings are never changed.
 - Keep original normalized materials in the task archive. The work knowledge base receives synthesized topic documents, not one document per chat message.
-- In the ordinary flow, review the resulting persona, knowledge and memory candidates before saving. No output is written before approval.
+- The connection page automatically approves the initial draft. An explicit review through the API can still select a persona prompt and memory facts before saving.
+- **Initialize again** sends `missing_only=true` to the same task endpoint. Check actual resources, looking up the tracked knowledge base by ID before name so that a rename survives. An empty `missing_outputs` list only refreshes the default profile, even without a model. Otherwise collect once, synthesize and apply only the missing resources, and keep the existing ones in the default selection. This task never delivers memories. A new library gets its own document IDs because documents from a deleted library may still exist.
 - **Generate and save collected data** approves extraction and saving from the existing snapshot without another review and updates the same default profile. Stop after in-flight collection pages are checkpointed; do not extend collection while new live messages arrive.
 - A few exhausted extraction or synthesis units produce a visible partial result. Keep the remaining successful work; never invent citations or silently replace a failed extraction with raw-message indexing.
 
@@ -111,7 +112,7 @@ Metadata deletion followed by a vector-store failure is not completion. Conditio
 
 ## Earlier data
 
-Earlier data is not carried forward. A stored data version runs one cleanup per installation: it deletes every stored task, the source archives, the employee worker's initialization transcripts and the removed local memory runtime directory, and logs only the removed directories. Owner ledgers stay so the next round replaces the same persona and knowledge base in place; their delivered-fact list and application claim are cleared. A later task whose recipe fingerprint differs from the current one is deleted with its archive at startup instead of being adapted. A round whose model is no longer available cannot be retried; the owner starts a new initialization. Starting one discards the same employee's idle ready draft whose model is offline, with its archive; running work, another employee's task and a draft whose model is still enabled keep blocking a new round as before.
+Earlier data is not carried forward. A stored data version runs one cleanup per installation: it deletes every stored task, the source archives, the employee worker's initialization transcripts and the removed local memory runtime directory, and logs only the removed directories. Owner ledgers stay so the next round replaces the same persona and knowledge base in place. Their delivered-fact list and application claim are cleared. A later task whose recipe fingerprint differs from the current one is deleted with its archive at startup instead of being adapted. A round whose model is no longer available cannot be retried. A new full initialization discards the same employee's idle ready draft whose model is offline, with its archive. A missing-only task can supersede an idle ready draft for the same employee while retaining the archive. Running work and another employee's ready draft still block a new task.
 
 ## Verification
 

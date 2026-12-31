@@ -12,10 +12,76 @@ async function card(t, data, locale = 'zh-CN', globals = {}) {
   return vueSetup('components/overview/VirtualPersonCard.vue', {
     ...state, createVirtualPersonState: () => model, virtualPersonApi: {},
     useTheme: () => ({ current: { value: { dark: false } } }),
+    useToast: () => ({}),
     useConfirmDialog: () => ({}), askForConfirmationDialog: async () => false,
     ...globals,
   }, locale);
 }
+
+test('the Feishu page shows just one repair action, disabled while initialization runs', async t => {
+  for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ru-RU']) {
+    const component = await card(t, status(task({ status: 'partial', can_apply: false })), locale, {
+      defineProps: () => ({ compact: true }),
+    });
+    const html = await renderUi(component);
+    assert.equal((html.match(/<button/g) || []).length, 1);
+    assert.ok(html.includes(component.messages.virtualPerson.startAgain));
+    assert.doesNotMatch(html, /disabled|<select|<form/);
+    component.binding.state.task.status = 'analyzing';
+    component.binding.state.task.stage = 'analyzing';
+    component.binding.state.task.progress.analysis = { completed: 3, failed: 0, total: 8 };
+    const running = await renderUi(component);
+    assert.match(running, /disabled/);
+    assert.ok(running.includes(component.messages.virtualPerson.repair.running));
+    assert.ok(running.includes(component.messages.virtualPerson.stages.analyzing));
+    assert.match(running, /3\/8/);
+    component.binding.state.error = 'load';
+    assert.ok((await renderUi(component)).includes(component.messages.virtualPerson.errors.load));
+  }
+});
+
+test('the repair result distinguishes restoring, rebinding and failed output or binding', async t => {
+  const notifications = [];
+  const component = await card(t, status(), 'zh-CN', {
+    defineProps: () => ({ compact: true }),
+    useToast: () => ({
+      success: text => notifications.push(['success', text]),
+      warning: text => notifications.push(['warning', text]),
+      error: text => notifications.push(['error', text]),
+    }),
+  });
+  const { binding } = component;
+  const done = task({ status: 'completed', missing_outputs: ['persona'], employee_profiles: ['default'] });
+  done.outputs.persona.status = done.outputs.knowledge_base.status = 'completed';
+  binding.model.reinitialize = async () => { binding.state.task = done; return true; };
+  await binding.reinitialize();
+  assert.deepEqual(notifications.pop(), ['success', '已补建我的人格，已应用到默认助手。']);
+  done.missing_outputs = [];
+  await binding.reinitialize();
+  assert.deepEqual(notifications.pop(), ['success', '人格和知识库已存在，已同步到默认助手。']);
+  done.employee_profiles = [];
+  await binding.reinitialize();
+  assert.deepEqual(notifications.pop(), ['error', binding.issueText('EMPLOYEE_BINDING_FAILED')]);
+  done.missing_outputs = ['knowledge_base'];
+  done.outputs.knowledge_base.status = 'failed';
+  done.status = 'partial';
+  await binding.reinitialize();
+  assert.deepEqual(notifications.pop(), ['error', '未能补建我的知识库。 未应用到默认助手。']);
+  done.missing_outputs = ['persona', 'knowledge_base'];
+  done.employee_profiles = ['default'];
+  await binding.reinitialize();
+  assert.deepEqual(notifications.pop(), ['error', '已补建我的人格，已应用到默认助手。 未能补建我的知识库。']);
+  done.outputs.knowledge_base.status = 'completed';
+  done.issues = [{ source: 'task', code: 'CATEGORIZATION_FAILED', count: 1 }];
+  await binding.reinitialize();
+  assert.deepEqual(notifications.pop(), ['warning', '已补建我的人格和我的知识库，已应用到默认助手。 部分资料未能处理。']);
+  done.employee_profiles = [];
+  await binding.reinitialize();
+  assert.deepEqual(notifications.pop(), ['error', '已补建我的人格和我的知识库。 未应用到默认助手。']);
+  binding.model.reinitialize = async () => undefined;
+  await binding.reinitialize();
+  assert.equal(notifications.length, 0);
+});
 
 test('a single model has no dropdown, and every memory readiness state still allows starting', async t => {
   for (const memoryState of ['ready', 'no_identity', 'unreachable']) {

@@ -66,7 +66,18 @@
     </div>
     <div v-if="!statusOnly" class="d-flex ga-2 flex-wrap">
       <v-btn
-        v-if="state.status !== 'authorizing'"
+        v-if="canReconnect && state.status !== 'authorizing'"
+        type="button"
+        variant="tonal"
+        color="primary"
+        :loading="busy"
+        :disabled="busy || reconnectPending"
+        @click="reconnect"
+      >
+        {{ tm("employee.reconnect") }}
+      </v-btn>
+      <v-btn
+        v-else-if="state.status !== 'authorizing'"
         type="button"
         variant="tonal"
         color="primary"
@@ -76,7 +87,7 @@
       >
         {{ tm(state.app_ready ? "employee.authorize" : "employee.connect") }}
       </v-btn>
-      <v-btn type="button" variant="text" :disabled="busy" @click="connect()">
+      <v-btn type="button" variant="text" :disabled="busy || reconnectPending" @click="connect()">
         {{ tm("employee.refresh") }}
       </v-btn>
       <v-btn
@@ -89,6 +100,7 @@
       >
         {{ tm("employee.openAuthorization") }}
       </v-btn>
+      <slot />
     </div>
   </section>
 </template>
@@ -98,6 +110,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { pluginExtensionApi } from "@/api/v1";
 import { useModuleI18n } from "@/i18n/composables";
 import { safeAuthorizationUrl } from "@/utils/platformTemplates.mjs";
+import { askForConfirmation, useConfirmDialog } from "@/utils/confirmDialog";
 import QrCodeViewer from "@/components/shared/QrCodeViewer.vue";
 
 const props = defineProps({ statusOnly: { type: Boolean, default: false } });
@@ -105,8 +118,11 @@ const emit = defineEmits(["status", "open-connection"]);
 const { tm } = useModuleI18n("features/platform");
 const state = ref({ status: "unauthorized" });
 const authorization = computed(() => state.value.authorization);
+const canReconnect = computed(() => Boolean(state.value.account?.open_id));
 const busy = ref(false);
+const reconnectPending = ref(false);
 const error = ref("");
+const confirmDialog = useConfirmDialog();
 const authorizationError = computed(() => {
   if (error.value) return error.value;
   const missingScopes = state.value.missing_scopes || [];
@@ -119,7 +135,13 @@ const authorizationError = computed(() => {
             : scope,
         )
         .join(", "),
-      action: tm(props.statusOnly ? "employee.openConnection" : "employee.authorize"),
+      action: tm(
+        props.statusOnly
+          ? "employee.openConnection"
+          : canReconnect.value
+          ? "employee.reconnect"
+          : "employee.authorize",
+      ),
     });
   return state.value.last_error;
 });
@@ -139,10 +161,10 @@ watch(authorization, (value) => {
   if (value.stage === "employee") employeeAuthorization.value = value;
 }, { immediate: true });
 
-async function connect(start = false, initial = false) {
+async function connect(start = false, initial = false, restart = false) {
   if (start && props.statusOnly) return;
   clearTimeout(timer);
-  if (busy.value) return;
+  if (busy.value || reconnectPending.value) return;
   if (start) {
     applicationAuthorization.value = null;
     employeeAuthorization.value = null;
@@ -151,7 +173,10 @@ async function connect(start = false, initial = false) {
   const current = generation;
   try {
     const response = start
-      ? await pluginExtensionApi.post("haulbot_feishu_employee/authorize")
+      ? await pluginExtensionApi.post(
+          "haulbot_feishu_employee/authorize",
+          restart ? { restart: true } : undefined,
+        )
       : await pluginExtensionApi.get("haulbot_feishu_employee/account");
     if (current !== generation) return;
     if (response.data.status !== "ok") throw new Error(response.data.message);
@@ -180,6 +205,31 @@ async function connect(start = false, initial = false) {
     !state.value.last_error
   )
     void connect(true);
+}
+
+async function reconnect() {
+  if (busy.value || reconnectPending.value || props.statusOnly) return;
+  reconnectPending.value = true;
+  const current = generation;
+  try {
+    if (
+      !(await askForConfirmation(
+        tm("employee.reconnectConfirm"),
+        confirmDialog,
+        {
+          title: tm("employee.reconnectTitle"),
+          cancelText: tm("employee.cancel"),
+          confirmText: tm("employee.reconnectAction"),
+        },
+      ))
+    )
+      return;
+    if (current !== generation) return;
+    reconnectPending.value = false;
+    await connect(true, false, true);
+  } finally {
+    reconnectPending.value = false;
+  }
 }
 
 watch(state, (value) => emit("status", value), { immediate: true });

@@ -6838,6 +6838,17 @@ components:
           $ref: '#/components/schemas/VirtualPersonProgress'
         outputs:
           $ref: '#/components/schemas/VirtualPersonOutputs'
+        missing_outputs:
+          anyOf:
+          - items:
+              enum:
+              - persona
+              - knowledge_base
+              type: string
+            type: array
+          - type: 'null'
+          description: Resources requested for repair. Empty for rebinding, null for full initialization.
+          title: Missing Outputs
         provider_name:
           anyOf:
           - type: string
@@ -6922,9 +6933,11 @@ components:
     VirtualPersonStartRequest:
       properties:
         provider_id:
-          type: string
-          maxLength: 128
-          minLength: 1
+          anyOf:
+          - type: string
+            maxLength: 128
+            minLength: 1
+          - type: 'null'
           title: Provider Id
         collection_range:
           type: string
@@ -6935,10 +6948,13 @@ components:
           - 1y
           title: Collection Range
           default: 3m
+        missing_only:
+          type: boolean
+          default: false
+          description: Only create missing persona and knowledge resources. Rebinding alone needs no model.
+          title: Missing Only
       additionalProperties: false
       type: object
-      required:
-      - provider_id
       title: VirtualPersonStartRequest
     VirtualPersonUseCollectedRequest:
       properties:

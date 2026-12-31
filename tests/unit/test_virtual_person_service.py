@@ -3964,6 +3964,184 @@ def employee_route(host, kind="GroupMessage"):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("has_persona", [False, True])
+@pytest.mark.parametrize("has_knowledge", [False, True])
+async def test_reinitialize_only_missing_resources_and_bind_default(
+    host, has_persona, has_knowledge
+):
+    remote = enable_memory(host)
+    remote.finish.set()
+    host.employee.pages["documents"] = [page()]
+    if has_persona:
+        await host.persona.create_persona("我的人格", "Keep my own wording.")
+    if has_knowledge:
+        original = await host.knowledge.create_kb(
+            "我的知识库", embedding_provider_id="haulbot_local_embedding"
+        )
+    if has_persona and has_knowledge:
+        host.core.provider_manager.provider_insts.clear()
+    task = await host.service.start("fixture", missing_only=True)
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["status"] == "completed", result
+    assert result["employee_profiles"] == ["default"]
+    assert host.reloads == [("default", {})]
+    profile = host.acm.default_conf
+    assert profile["agent"]["config"]["persona"]["persona_id"] == "我的人格"
+    assert profile["kb_names"] == ["handbook", "我的知识库", "官方知识库"]
+    assert not remote.calls and result["outputs"]["memory"]["status"] == "empty"
+    assert result["outputs"]["memory"]["error"] == "MEMORY_SKIPPED_REPAIR"
+    persona = await host.persona.get_persona("我的人格")
+    kb = await host.knowledge.get_kb_by_name("我的知识库")
+    if has_persona:
+        assert persona.system_prompt == "Keep my own wording."
+        assert not any(
+            c["system_prompt"].startswith(analysis_module.PERSONA_PROMPT)
+            for c in host.model.calls
+        )
+    else:
+        assert persona.system_prompt
+    if has_knowledge:
+        assert kb.kb.kb_id == original.kb.kb_id and not await kb.list_documents()
+        assert not any(
+            c["system_prompt"].startswith(analysis_module.CATEGORY_PROMPT)
+            for c in host.model.calls
+        )
+    else:
+        assert len(await kb.list_documents()) == 1
+    if has_persona and has_knowledge:
+        assert not host.employee.calls and not host.model.calls
+    else:
+        assert host.employee.calls.count(("messages", None)) == 1
+        assert not result["draft"]["facts"]
+
+
+@pytest.mark.asyncio
+async def test_reinitialize_rebuilds_deleted_resources_and_preserves_edits(host):
+    host.employee.pages["documents"] = [page()]
+    first = await applied(host)
+    kb_id = first["outputs"]["knowledge_base"]["id"]
+    await host.persona.update_persona("我的人格", "Keep this edit")
+    await host.knowledge.delete_kb(kb_id)
+    task = await host.service.start("fixture", missing_only=True)
+    rebuilt = await settled(
+        host.service, task["id"], ("completed", "partial", "failed")
+    )
+    assert rebuilt["missing_outputs"] == ["knowledge_base"]
+    assert rebuilt["status"] == "completed", rebuilt
+    kb = await host.knowledge.get_kb_by_name("我的知识库")
+    assert kb.kb.kb_id != kb_id and len(await kb.list_documents()) == 1
+    assert (
+        await host.persona.get_persona("我的人格")
+    ).system_prompt == "Keep this edit"
+
+    await host.knowledge.update_kb(kb.kb.kb_id, kb_name="Renamed")
+    await host.persona.delete_persona("我的人格")
+    host.acm.default_conf["kb_names"] = ["handbook"]
+    task = await host.service.start("fixture", missing_only=True)
+    repaired = await settled(
+        host.service, task["id"], ("completed", "partial", "failed")
+    )
+    assert repaired["missing_outputs"] == ["persona"]
+    assert repaired["status"] == "completed", repaired
+    assert (await host.persona.get_persona("我的人格")).system_prompt
+    assert host.acm.default_conf["kb_names"] == ["handbook", "Renamed", "官方知识库"]
+    assert not await host.knowledge.get_kb_by_name("我的知识库")
+
+    host.employee.calls.clear()
+    host.model.calls.clear()
+    host.acm.default_conf["agent"]["config"]["persona"]["persona_id"] = "default"
+    task = await host.service.start(None, missing_only=True)
+    assert task["missing_outputs"] == [] and task["employee_profiles"] == ["default"]
+    assert (
+        host.acm.default_conf["agent"]["config"]["persona"]["persona_id"] == "我的人格"
+    )
+    assert not host.employee.calls and not host.model.calls
+
+
+@pytest.mark.asyncio
+async def test_reinitialize_keeps_a_library_created_during_collection(host):
+    host.employee.block = asyncio.Event()
+    task = await host.service.start("fixture", missing_only=True)
+    library = await host.knowledge.create_kb(
+        "我的知识库", embedding_provider_id="haulbot_local_embedding"
+    )
+    host.employee.block.set()
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert not await library.list_documents()
+    assert result["outputs"]["knowledge_base"]["error"] == "KNOWLEDGE_BASE_CONFLICT"
+    assert result["outputs"]["persona"]["status"] == "completed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("removed", ["persona", "knowledge_base"])
+async def test_reinitialize_does_not_confirm_a_binding_removed_during_collection(
+    host, removed
+):
+    if removed == "persona":
+        await host.persona.create_persona("我的人格", "Existing")
+    else:
+        library = await host.knowledge.create_kb(
+            "我的知识库", embedding_provider_id="haulbot_local_embedding"
+        )
+    host.employee.block = asyncio.Event()
+    task = await host.service.start("fixture", missing_only=True)
+    if removed == "persona":
+        await host.persona.delete_persona("我的人格")
+    else:
+        await host.knowledge.delete_kb(library.kb.kb_id)
+    host.employee.block.set()
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert not result.get("employee_profiles")
+    assert any(i["code"] == "EMPLOYEE_BINDING_FAILED" for i in result["issues"])
+    assert not host.reloads
+
+
+@pytest.mark.asyncio
+async def test_reinitialize_after_automatic_application_found_an_existing_resource(
+    host,
+):
+    await host.persona.create_persona("我的人格", "Mine")
+    first = await host.service.start("fixture")
+    await settled(host.service, first["id"])
+    with pytest.raises(ApiError, match="Virtual-person"):
+        await host.service.apply(first["id"])
+    task = await host.service.start("fixture", missing_only=True)
+    result = await settled(host.service, task["id"], ("completed", "partial", "failed"))
+    assert result["missing_outputs"] == ["knowledge_base"]
+    assert result["employee_profiles"] == ["default"]
+    assert (await host.persona.get_persona("我的人格")).system_prompt == "Mine"
+    assert result["outputs"]["memory"]["status"] == "empty"
+    await host.service.cancel(first["id"])
+    assert (await host.service.retry(first["id"]))["stage"] == "TASK_SUPERSEDED"
+
+
+@pytest.mark.asyncio
+async def test_reinitialize_still_applies_existing_resources_without_materials(host):
+    original_pages = host.employee.pages
+    host.employee.pages = {source: [page()] for source in host.employee.pages}
+    await host.knowledge.create_kb(
+        "我的知识库", embedding_provider_id="haulbot_local_embedding"
+    )
+    task = await host.service.start("fixture", missing_only=True)
+    result = await settled(host.service, task["id"], ("failed", "partial"))
+    assert result["stage"] == "NO_MATERIALS"
+    assert result["employee_profiles"] == ["default"]
+    assert host.acm.default_conf["kb_names"] == ["handbook", "我的知识库", "官方知识库"]
+    assert result["outputs"]["persona"]["status"] != "completed"
+    assert not host.model.calls
+
+    host.employee.pages = original_pages
+    newer = await host.service.start("fixture", missing_only=True)
+    await settled(host.service, newer["id"], ("completed", "partial"))
+    host.acm.default_conf["kb_names"] = ["handbook"]
+    host.reloads.clear()
+    await host.service.retry(task["id"])
+    retired = await settled(host.service, task["id"], ("failed", "partial"))
+    assert retired["stage"] == "TASK_SUPERSEDED"
+    assert not host.reloads and host.acm.default_conf["kb_names"] == ["handbook"]
+
+
+@pytest.mark.asyncio
 async def test_default_profile_gets_updated_without_a_new_route(host):
     result = await applied(host)
     routed = employee_route(host)

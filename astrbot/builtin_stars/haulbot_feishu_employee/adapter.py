@@ -234,9 +234,7 @@ class EmployeeMessageEvent(AstrMessageEvent):
         self.policy: ReplyPolicy | None = None
 
     def allows_reply_tool(self, tool: "FunctionTool") -> bool:
-        return inbound_reply_tool(
-            tool, allow_recall=self.get_extra("reply_recall") is True
-        )
+        return inbound_reply_tool(tool)
 
     async def send(self, message: MessageChain) -> None:
         # Errors, progress, commands and tool output never constitute an employee reply.
@@ -300,7 +298,6 @@ class EmployeeMessageEvent(AstrMessageEvent):
         if not login.current():
             return False
         self.policy = ReplyPolicy(origin, decision, reason, current)
-        self.set_extra("reply_recall", mode == "auto")
         if mode == "smart":
             self.set_extra("inbox_question", {})
         if decision == "auto" and reason:

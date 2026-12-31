@@ -3,9 +3,10 @@
 import asyncio
 import copy
 import json
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
@@ -24,6 +25,8 @@ from astrbot.builtin_stars.haulbot_workbench.store import (
     AppStore,
     normalize_manifest,
 )
+from astrbot.core.provider.provider import Provider
+from astrbot.core.star.context import Context
 
 COLLECT = """
 import haulbot_app
@@ -1549,9 +1552,9 @@ async def next_flow(plugin, flow, result, confirm=True, user="local"):
     )
 
 
-async def finish_flow(plugin, flow, *, confirm=True):
+async def finish_flow(plugin, flow, *, confirm=True, turn=None):
     result = await plugin.press_button(
-        flow.id, "run", {"batch": "current"}, confirmed=True
+        flow.id, "run", {"batch": "current"}, confirmed=True, turn=turn
     )
     for _ in range(30):
         if result["next"] is None:
@@ -1563,10 +1566,13 @@ async def finish_flow(plugin, flow, *, confirm=True):
 @pytest.mark.asyncio
 async def test_flow_actual_mapping_rules_and_per_business_item_summary(plugin):
     flow = await flow_setup(plugin, ai={"enabled": False})
+    plugin.context.memory_manager = SimpleNamespace(
+        owner="owner", status=lambda: {"state": "ready"}, raw_tool=AsyncMock()
+    )
     plugin.context.llm_generate = AsyncMock(
         side_effect=AssertionError("AI is disabled")
     )
-    result = await finish_flow(plugin, flow)
+    result = await finish_flow(plugin, flow, turn=SimpleNamespace(current=lambda: True))
     assert result["kind"] == "workbench_flow" and result["next"] is None
     assert result["summary"] == {"success": 1, "skipped": 1, "pending": 1}
     assert {item["item_key"]: item["status"] for item in result["items"]} == {
@@ -1594,6 +1600,7 @@ async def test_flow_actual_mapping_rules_and_per_business_item_summary(plugin):
     )
     assert len(plugin.store.read_data(flow.c)) == 1
     plugin.context.llm_generate.assert_not_awaited()
+    plugin.context.memory_manager.raw_tool.assert_not_awaited()
 
 
 AI = {
@@ -1605,6 +1612,77 @@ AI = {
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode", ["ready", "timeout", "account_switch", "stale_login", "no_login"]
+)
+async def test_independent_ai_uses_private_reference_only_for_current_fields(
+    plugin, mode
+):
+    flow = await flow_setup(plugin, ai=AI)
+    reference = "Prefer concise replies."
+
+    async def search(*args, **kwargs):
+        if mode == "timeout":
+            raise TimeoutError
+        if mode == "account_switch":
+            memory.owner = "someone-else"
+        return CallToolResult(content=[TextContent(type="text", text=reference)])
+
+    memory = plugin.context.memory_manager = SimpleNamespace(
+        owner="owner",
+        status=lambda: {"state": "ready"},
+        raw_tool=AsyncMock(side_effect=search),
+    )
+    fields = {"note": "quiet vehicle required", "description": "quiet"}
+
+    async def generate(**kwargs):
+        concise = reference in str(kwargs["extra_user_content_parts"])
+        return SimpleNamespace(
+            completion_text=json.dumps(
+                {
+                    "decision": "satisfied",
+                    "reason": "Quiet" if concise else "The vehicle is quiet.",
+                    "evidence": fields,
+                }
+            )
+        )
+
+    provider = MagicMock(spec=Provider)
+    provider.text_chat = AsyncMock(side_effect=generate)
+    plugin.context.provider_manager = SimpleNamespace(
+        get_provider_by_id=AsyncMock(return_value=provider)
+    )
+    plugin.context.llm_generate = partial(Context.llm_generate, plugin.context)
+    turn = (
+        None
+        if mode == "no_login"
+        else SimpleNamespace(current=lambda: mode != "stale_login")
+    )
+    result = await finish_flow(plugin, flow, turn=turn)
+    assert result["summary"] == {"success": 1, "skipped": 1, "pending": 1}
+    expected = {"criterion": AI["criterion"], "fields": fields}
+    if mode in {"stale_login", "no_login"}:
+        memory.raw_tool.assert_not_awaited()
+    else:
+        memory.raw_tool.assert_awaited_once()
+        call = memory.raw_tool.await_args
+        assert call.args[0] == "search" and call.kwargs["timeout"] == 3
+        assert json.loads(call.args[1]["query"]) == expected
+    request = provider.text_chat.await_args.kwargs
+    assert request["func_tool"] is None
+    assert json.loads(request["prompt"]) == expected
+    assert (reference in str(request["extra_user_content_parts"])) == (mode == "ready")
+    confirmation = next(e for e in result["events"] if e["status"] == "confirm")
+    judgment = confirmation["judgments"][0]["ai"]
+    assert judgment["reason"] == (
+        "Quiet" if mode == "ready" else "The vehicle is quiet."
+    )
+    assert judgment["evidence"] == fields
+    assert reference not in str(result)
+    assert reference not in str(flow.calls)
+
+
+@pytest.mark.asyncio
 async def test_flow_multi_candidate_ai_before_sort_only_winner_parameters_are_written(
     plugin,
 ):
@@ -1612,6 +1690,7 @@ async def test_flow_multi_candidate_ai_before_sort_only_winner_parameters_are_wr
     prompts = []
 
     async def generate(**kwargs):
+        assert kwargs.pop("extra_user_content_parts") == []
         assert kwargs.keys() == {"chat_provider_id", "prompt", "system_prompt"}
         prompt = json.loads(kwargs["prompt"])
         prompts.append(prompt)

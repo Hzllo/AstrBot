@@ -92,14 +92,14 @@ HaulBot 已支持插件动态注册平台模板、显示名与字段 schema。�
 应用初始化复用现有 `astrbot/core/platform/sources/lark/app_registration.py`，员工 OAuth 由 CLI 统一管理：
 
 1. 未初始化时，Python 向官方 `accounts.feishu.cn/oauth/v1/app/registration` 发起 `PersonalAgent` 注册，界面只展示公开验证 URL 生成的二维码、用户码和期限。私有 device code 留在后端。
-2. 员工扫码确认后，后端按官方间隔轮询取得应用凭据，通过内部 `app.configure` 写入私有 CLI 配置。App Secret 经 stdin 传给 CLI，不进入 argv、日志或界面。实际保存成功后固定应用绑定；网络探测失败不能把已保存应用当成未初始化而重复创建。
+2. 员工扫码确认后，后端按官方间隔轮询取得应用凭据，通过内部 `app.configure` 写入私有 CLI 配置。App Secret 经 stdin 传给 CLI，不进入 argv、日志或界面。实际保存成功后默认固定应用绑定；只有用户明确点击“重新连接飞书”时，内部请求才携带替换标记并允许替换绑定。网络探测失败不能把已保存应用当成未初始化而重复创建。
 3. 自动调用 CLI 的非等待授权接口取得员工验证 URL，页面替换为员工授权二维码。后台 CLI 使用 device-code 流程等待同意，核验实际员工、租户和完整权限后固定身份。
-4. 重复点击或重新打开页面复用有效二维码；过期、拒绝或终态错误后由用户明确重试。已保存应用的重试只进行员工授权，不重新创建应用。后台临时状态在停用时清理，迟到通知不恢复连接。
+4. 重复点击或重新打开页面复用有效二维码；过期、拒绝或终态错误后由用户明确重试。已连接或部分连接状态下的“重新连接飞书”会清理未完成授权，从应用注册二维码开始重新初始化，再进入员工授权；已有机器人配置和记忆数据不受影响。后台临时状态在停用时清理，迟到通知不恢复连接。
 5. CLI 负责访问凭据刷新，重启复用本机私有 profile；不维护第二套员工 OAuth 回调或刷新实现。
 
 当前请求并校验 `offline_access`、`search:message`、`im:message`、`im:message.send_as_user`、`im:message.p2p_msg:get_as_user`、`im:message.group_msg:get_as_user`、用于员工身份上传图片和文件的 `im:resource`，以及名称搜索需要的 `im:chat:read`、`contact:user:search`。用户身份发送要求 `im:message` 与 `im:message.send_as_user` 同时具备，不能互相替代。企业策略和员工实际授权仍须满足；扫码不绕过平台权限限制。
 
-飞书显示登录成功不代表全部所需权限已授予。部分授权时，状态查询仍返回已初始化应用、已核验的员工姓名和具体 `missing_scopes`，供界面说明缺权并重新扫码授权；补授权复用原应用。具备相应查询权限时可以搜索目标；开始处理、发送和投递仍执行完整权限校验，缺权时停止。管理员审批提示仅在飞书要求时适用，不根据本机缺权状态推断企业审批结果。
+飞书显示登录成功不代表全部所需权限已授予。部分授权时，状态查询仍返回已初始化应用、已核验的员工姓名和具体 `missing_scopes`，供界面说明缺权并重新连接飞书；重新连接从应用注册二维码开始，并重新进入员工授权。具备相应查询权限时可以搜索目标；开始处理、发送和投递仍执行完整权限校验，缺权时停止。管理员审批提示仅在飞书要求时适用，不根据本机缺权状态推断企业审批结果。
 
 业务命令固定用户身份，且核对实际登录员工、租户和实例绑定。授权失效、账号变化、权限不足时暂停收发并展示原因。默认不会借用系统当前 profile，也不静默切换 bot 身份。
 
@@ -115,7 +115,7 @@ HaulBot 已支持插件动态注册平台模板、显示名与字段 schema。�
 - 默认处理选定联系人的自然私聊，以及选定群内由真人或其他飞书智能体发送、并明确 `@员工` 的消息。员工手动回复触发原有人工接管机制，HaulBot 自己发送的回声不触发接管。
 - 仅在 `smart` 模式下，本人可为指定已绑定群明确设置无需提及本人的长期规则。自该群启用例外起，未提及任何人的普通文本只匹配该群明确允许的例外规则。模型可以按需读取当前群或话题最近最多 200 条消息。无有效匹配继续静默，无法确认、证据不足或规则冲突交给本人决定。只提及他人的消息仍跳过。既有规则不自动扩大范围，删除最后一条例外后该群恢复默认。
 - 原始消息 ID、实际发送者、chat_id、thread_id、root/parent 关联保持完整。会话按实例、员工/租户、聊天和话题隔离。
-- 来信复用会话模型、人格和知识库。插件限制可用工具为已授权的本会话读取、知识库、只读业务查询和请求本人决策。禁止来信操作本机、委派任务或改变规则。智能判断不召回全局私人记忆，明确开启自动回复时保留已有授权范围内的记忆查询。
+- 来信复用会话模型、人格和知识库。智能草稿、规则命中的自动回复和自动模式在生成群聊、私聊回复时均可召回当前登录账号的私人长期记忆，记忆工具只开放 `search`。处理与发送决策仍由原有规则控制。其他工具限于已授权的本会话读取、知识库、只读业务查询和请求本人决策。禁止来信操作本机、委派任务或改变规则。
 - 在 ChatUI 打开机器人会话或从消息中心继续处理时，Core 把当前平台、机器人、会话类型和对象名称作为当轮数据提供给模型。名称仅供识别。数字员工按机器人、租户、员工、聊天和话题核验实际绑定，绑定失效时停止读写，不按群名猜测收件人。
 - 绑定群聊或私聊时，查找只返回当前对象，读写留空对象即使用当前会话，有话题时仅访问该话题。管理员、完全权限和同一机器人的其他绑定都不能扩大范围。聊天委托工作台执行的脚本沿用来源会话的限制，飞书 CLI 不能绕过会话工具直接操作聊天。
 - 普通「用户聊天」和机器人下的「用户聊天」可按已有权限指定其他会话。数字员工的「用户聊天」默认只查该机器人配置的群和联系人，显式使用 `scope=account` 才搜索员工账号可见范围。独立执行的工作台操作继续按工作台授权处理。
@@ -197,7 +197,7 @@ Node 建议固定为当前桌面构建使用的兼容版本 `24.13.0`；CLI 固�
 - 方法为 `configure`、`routes.configure`、`targets.search`、`app.configure`、`auth.start`、`auth.status`、`start`、`stop`、`group.reconcile`、`reply.context`、`send`、`complete`、`shutdown`。`auth.start` 返回验证 URL/用户码/期限，员工 device-code 保持在 worker 内；后台继续授权，`auth.status` 查询进展。
 - `configure` 接收受宿主控制的 `cli_path`、`data_dir`、`profile`、完整 `routes` 和内部检查间隔 `poll_interval_ms`；默认间隔 30000 毫秒。每条路由包含 `bot_id`、`reply_mode`、`group_chat_ids` 和 `private_user_ids`。宿主从当前有效规则生成可选的 `unmentioned_group_ids`，仅允许 `smart` 模式下已绑定群的子集。`routes.configure` 原子替换快照，不新建轮询或中止其他机器人的 CLI。尚无应用时返回 `unauthorized`、`app_ready:false`。
 - `targets.search` 接收 `kind`（group/user）、`query`、`page_token`，返回安全搜索元数据；群查询最多 64 字符、人名最多 50、分页 token 最多 4096。所有业务命令固定员工身份，不接受客户端传入 CLI 参数或凭据。
-- `app.configure` 仅接收后端扫码获得的 `app_id`、`app_secret`，用于安全初始化；界面不得调用此内部方法或获得其凭据。
+- `app.configure` 接收后端扫码获得的 `app_id`、`app_secret`，以及仅由“重新连接飞书”链路传入的内部 `replace` 标记，用于安全初始化或明确替换应用绑定；界面不得调用此内部方法或获得其凭据。
 - 状态结果包含 `status`、`app_ready`、`account`、`scope`、`missing_scopes`、`last_error`。状态采用 `unauthorized`、`authorizing`、`authorized`、`running`、`stopped`、`error`；`account` 包含实际 `open_id`、`tenant_key` 和可用的 `name`。缺权时 `auth.status` 返回 `unauthorized` 和已知缺失权限，保留 `app_ready:true`，使员工能够补授权；操作方法仍以 `MISSING_SCOPE` 拒绝执行。
 - 已鉴权的全局插件 API 为 `GET /haulbot_feishu_employee/account`、`POST /haulbot_feishu_employee/authorize`、`GET /haulbot_feishu_employee/targets?kind=group|user&query=...&page_token=...` 和 `POST /haulbot_feishu_employee/validate`。状态额外包含 `authorization:null` 或 `{stage,verification_url,user_code,expires_in}`；stage 为 application 或 employee。targets 返回 `{items:[{id,name,description}],has_more,page_token}`；validate 返回最终六字段配置 `data.config`。保持 `{status:"ok",data:...}` 包装，不保留按 bot_id 授权的旧接口。
 - `inbound` 通知的 data 包含固定 `bot_id`、原始 `message_id`、`chat_id`、`chat_type`、私聊 `peer_id`、`message_type`、`content`、`sender_id`、`sender_name`、`create_time`、`self_id`、`tenant_key`、`thread_id`、`parent_id`、`root_id`、`mentions:[{id,name}]`、`attachments:[{type,path,name}]`；缺失的可选字段为空。`content` 保留飞书消息正文 JSON 字符串。引用消息可读取时附带 `reply:{message_id,sender_id,sender_name,content,message_type}`，映射成真实 `Reply` 组件；无权限或已撤回时不伪造引用正文。

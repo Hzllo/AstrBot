@@ -42,8 +42,15 @@ const qr = (stage) => ({
   },
 });
 
-async function session({ get, post, tm = (key) => key, statusOnly = false } = {}) {
+async function session({
+  get,
+  post,
+  tm = (key) => key,
+  statusOnly = false,
+  confirmDialog,
+} = {}) {
   const requests = [];
+  const payloads = [];
   const timers = new Map();
   const events = [];
   const watchers = [];
@@ -59,14 +66,18 @@ async function session({ get, post, tm = (key) => key, statusOnly = false } = {}
       (...event) =>
         events.push(event),
     useModuleI18n: () => ({ tm }),
+    useConfirmDialog: () => confirmDialog,
+    askForConfirmation: async (message, candidate, options = {}) =>
+      candidate ? candidate({ ...options, message }) : true,
     pluginExtensionApi: {
       get: async (path) => {
         requests.push(["get", path]);
         return get(path);
       },
-      post: async (path) => {
+      post: async (path, data) => {
         requests.push(["post", path]);
-        return post(path);
+        payloads.push(data);
+        return post(path, data);
       },
     },
     watch: (...args) => {
@@ -86,7 +97,7 @@ async function session({ get, post, tm = (key) => key, statusOnly = false } = {}
     },
   });
   vm.runInContext(
-    `${script}\nglobalThis.binding = { state, error, busy, authorization, authorizationError, authorizationUrl, connect };`,
+    `${script}\nglobalThis.binding = { state, error, busy, reconnectPending, authorization, authorizationError, authorizationUrl, canReconnect, applicationAuthorization, employeeAuthorization, applicationQrUrl, employeeQrUrl, connect, reconnect };`,
     context,
   );
   await settle();
@@ -95,6 +106,7 @@ async function session({ get, post, tm = (key) => key, statusOnly = false } = {}
     statusOnly,
     events,
     requests,
+    payloads,
     timers,
     unmount: () => {
       unmount();
@@ -372,6 +384,88 @@ test("verified employee names and partial status remain visible without displayi
   assert.equal(app.events.at(-1)[0], "status");
   assert.deepEqual(JSON.parse(JSON.stringify(app.events.at(-1)[1])), state);
   assert.deepEqual(app.requests, [["get", "haulbot_feishu_employee/account"]]);
+  app.unmount();
+});
+
+test("reconnect is available for connected and partial accounts only", async () => {
+  const account = { open_id: "ou_employee", tenant_key: "tenant", name: "Employee" };
+  const connected = await session({
+    get: () =>
+      response({ status: "authorized", app_ready: true, account, missing_scopes: [] }),
+  });
+  const connectedHtml = await render(connected, (key) => key);
+  assert.ok(connectedHtml.includes("employee.reconnect"));
+  assert.ok(!connectedHtml.includes("employee.authorize"));
+
+  const partial = await session({
+    get: () =>
+      response({
+        status: "unauthorized",
+        app_ready: true,
+        account,
+        missing_scopes: ["im:message.send_as_user"],
+      }),
+  });
+  const partialHtml = await render(partial, (key) => key);
+  assert.ok(partialHtml.includes("employee.reconnect"));
+
+  const unconnected = await session({
+    get: () => response({ status: "unauthorized", app_ready: false }),
+  });
+  const unconnectedHtml = await render(unconnected, (key) => key);
+  assert.ok(!unconnectedHtml.includes("employee.reconnect"));
+  assert.ok(unconnectedHtml.includes("employee.connect"));
+  connected.unmount();
+  partial.unmount();
+  unconnected.unmount();
+});
+
+test("reconnect confirms before posting restart and starts with application QR", async () => {
+  const confirmations = [];
+  const app = await session({
+    get: () =>
+      response({
+        status: "authorized",
+        app_ready: true,
+        account: { open_id: "ou_employee" },
+        missing_scopes: [],
+      }),
+    post: (_path, payload) => {
+      assert.deepEqual(JSON.parse(JSON.stringify(payload)), { restart: true });
+      return response(qr("application"));
+    },
+    confirmDialog: async (options) => {
+      confirmations.push(options);
+      return true;
+    },
+  });
+  await app.reconnect();
+  assert.equal(confirmations.length, 1);
+  assert.equal(confirmations[0].message, "employee.reconnectConfirm");
+  assert.equal(confirmations[0].title, "employee.reconnectTitle");
+  assert.equal(confirmations[0].cancelText, "employee.cancel");
+  assert.equal(confirmations[0].confirmText, "employee.reconnectAction");
+  assert.deepEqual(JSON.parse(JSON.stringify(app.payloads)), [{ restart: true }]);
+  assert.equal(app.state.value.status, "authorizing", app.error.value);
+  assert.equal(app.authorizationUrl.value, "https://accounts.feishu.cn/application");
+  app.unmount();
+});
+
+test("canceling reconnect does not post or change the current connection", async () => {
+  const app = await session({
+    get: () =>
+      response({
+        status: "authorized",
+        app_ready: true,
+        account: { open_id: "ou_employee" },
+        missing_scopes: [],
+      }),
+    post: () => assert.fail("Canceled reconnect must not authorize"),
+    confirmDialog: async () => false,
+  });
+  await app.reconnect();
+  assert.deepEqual(app.payloads, []);
+  assert.equal(app.authorizationUrl.value, "");
   app.unmount();
 });
 

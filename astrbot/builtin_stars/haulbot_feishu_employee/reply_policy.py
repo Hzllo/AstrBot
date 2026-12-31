@@ -80,7 +80,7 @@ def inbound_reply_tool(tool: FunctionTool, *, allow_recall: bool = False) -> boo
     if type(actual) is KnowledgeBaseQueryTool:
         return True
     if type(actual) is MemoryTool:
-        return allow_recall and actual.operation == "search"
+        return actual.operation == "search"
     if isinstance(actual, MCPTool):
         hints = actual.mcp_tool.annotations
         return (

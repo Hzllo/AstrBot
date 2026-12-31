@@ -1,5 +1,5 @@
 import type { ApiEnvelope } from './v1';
-import type { VirtualPersonProgress, VirtualPersonProgressCount } from './generated/openapi-v1';
+import type { VirtualPersonProgress, VirtualPersonProgressCount, VirtualPersonTaskResult } from './generated/openapi-v1';
 
 export type { VirtualPersonProgress, VirtualPersonProgressCount };
 
@@ -69,6 +69,7 @@ export interface VirtualPersonTask {
   draft: VirtualPersonDraft | null;
   review: { persona_prompt: string; memory_fact_ids: string[]; apply_to_employee: boolean } | null;
   outputs: Record<'persona' | 'knowledge_base' | 'memory', VirtualPersonOutput>;
+  missing_outputs?: VirtualPersonTaskResult['missing_outputs'];
   can_apply: boolean;
   can_retry: boolean;
   can_use_collected: boolean;
@@ -98,7 +99,7 @@ type Response<T> = Promise<{ data: ApiEnvelope<T> }>;
 
 export interface VirtualPersonApi {
   status(signal?: AbortSignal): Response<VirtualPersonStatus>;
-  start(providerId: string, collectionRange: VirtualPersonCollectionRange, signal?: AbortSignal): Response<VirtualPersonTask>;
+  start(providerId: string | null, collectionRange: VirtualPersonCollectionRange, signal?: AbortSignal, missingOnly?: boolean): Response<VirtualPersonTask>;
   task(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   cancel(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
   retry(taskId: string, signal?: AbortSignal): Response<VirtualPersonTask>;
