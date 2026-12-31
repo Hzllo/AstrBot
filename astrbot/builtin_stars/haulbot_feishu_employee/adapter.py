@@ -80,6 +80,7 @@ DEFAULT_CONFIG = {
     "id": TYPE,
     "enable": False,
     "reply_mode": "smart",
+    "reply_delay_seconds": 60,
     "name": "",
     "group_targets": [],
     "private_targets": [],
@@ -90,6 +91,13 @@ SCHEMA = {
         "description": "回复选项",
         "options": list(REPLY_MODES),
         "labels": ["智能判断", "不回复", "自动回复"],
+    },
+    "reply_delay_seconds": {
+        "type": "number",
+        "description": "消息等待时间（秒）",
+        "hint": "同一会话在这段时间内没有新消息后，才交给 Agent 处理。默认 60 秒。",
+        "default": 60,
+        "min": 0,
     },
     "group_targets": {
         "type": "list",

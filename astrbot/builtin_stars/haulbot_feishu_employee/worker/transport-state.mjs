@@ -30,10 +30,13 @@ export class TransportState {
       .run(key, JSON.stringify(value));
   }
   add(message, status = "pending") {
+    const payload = status === "pending" && message.queued_at == null
+      ? { ...message, queued_at: Date.now() }
+      : message;
     return (
       this.db
         .prepare("INSERT OR IGNORE INTO inbox(id,payload,status) VALUES(?,?,?)")
-        .run(message.message_id, JSON.stringify(message), status).changes === 1
+        .run(payload.message_id, JSON.stringify(payload), status).changes === 1
     );
   }
   has(id) {
@@ -52,7 +55,18 @@ export class TransportState {
       .all()
       .map((row) => JSON.parse(row.payload));
   }
-  dispatch(source) {
+  pendingBatch(source) {
+    return this.db
+      .prepare(`SELECT payload FROM inbox WHERE status='pending'
+        AND json_extract(payload,'$.chat_id')=?
+        AND json_extract(payload,'$.thread_id')=?
+        AND json_extract(payload,'$.bot_id')=?
+        AND json_extract(payload,'$.activation_at')=?
+        ORDER BY rowid`)
+      .all(source.chat_id, source.thread_id, source.bot_id, source.activation_at)
+      .map((row) => JSON.parse(row.payload));
+  }
+  dispatch(source, batch = [source]) {
     if (source.review) {
       // A rate-limited draft became stale. Only request a decision, never regenerate it.
       this.mark(source.message_id, "dispatched");
@@ -80,17 +94,40 @@ export class TransportState {
       });
     }
     source.seen = recent.map(row => row.message_id);
-    this.db.prepare("UPDATE inbox SET status='dispatched',payload=? WHERE id=?")
-      .run(JSON.stringify(source), source.message_id);
+    const batchIds = [...new Set(batch.map((item) => item.message_id))];
+    source.batch_message_ids = batchIds;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const placeholders = batchIds.map(() => "?").join(",");
+      this.db
+        .prepare(`UPDATE inbox SET status='dispatched' WHERE id IN (${placeholders})`)
+        .run(...batchIds);
+      this.db
+        .prepare("UPDATE inbox SET status='dispatched',payload=? WHERE id=?")
+        .run(JSON.stringify(source), source.message_id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
     return { ...source, recent };
   }
   holdReply(key, source, reviewed) {
+    const ids = source.batch_message_ids?.length
+      ? source.batch_message_ids
+      : [source.message_id];
+    const placeholders = ids.map(() => "?").join(",");
+    const nextStatus = reviewed ? "pending_reply" : "pending";
     this.db.exec("BEGIN IMMEDIATE");
     try {
       this.db.prepare(`UPDATE inbox SET payload=?,
         status=CASE WHEN status='dispatched' THEN status ELSE ? END
         WHERE id=? AND status IN ('dispatched','awaiting_delivery')`)
         .run(JSON.stringify(source), reviewed ? "pending_reply" : "pending", source.message_id);
+      this.db
+        .prepare(`UPDATE inbox SET status=? WHERE id IN (${placeholders})
+          AND status IN ('awaiting_delivery','pending_reply')`)
+        .run(nextStatus, ...ids);
       this.finishSend(key, "cancelled");
       this.db.exec("COMMIT");
     } catch (error) {
@@ -162,7 +199,15 @@ export class TransportState {
         "SELECT 1 FROM outbound WHERE json_extract(payload,'$.inbound_id')=? AND status IN ('pending','sending')",
       )
       .get(id);
-    this.mark(id, waiting ? "awaiting_delivery" : outcome, error);
+    const source = this.inbound(id);
+    const ids = source?.batch_message_ids?.length
+      ? source.batch_message_ids
+      : [id];
+    const status = waiting ? "awaiting_delivery" : outcome;
+    const placeholders = ids.map(() => "?").join(",");
+    this.db
+      .prepare(`UPDATE inbox SET status=?,error=? WHERE id IN (${placeholders})`)
+      .run(status, error, ...ids);
   }
   manualReply(message) {
     // An explicit quote wins. Unquoted group chatter cannot identify a question.
@@ -222,12 +267,17 @@ export class TransportState {
         RETURNING json_extract(payload,'$.inbound_id') AS inbound`).get(status, id, key);
       if (row?.inbound) {
         const outcome = status === "confirmed" ? "completed" : status;
-        this.db.prepare(`UPDATE inbox SET status=? WHERE id=?
+        const source = this.inbound(row.inbound);
+        const ids = source?.batch_message_ids?.length
+          ? source.batch_message_ids
+          : [row.inbound];
+        const placeholders = ids.map(() => "?").join(",");
+        this.db.prepare(`UPDATE inbox SET status=? WHERE id IN (${placeholders})
           AND (status='awaiting_delivery' OR (status='dispatched' AND ?='uncertain'))
           AND (?<>'completed' OR NOT EXISTS (
-            SELECT 1 FROM outbound WHERE json_extract(payload,'$.inbound_id')=inbox.id
+            SELECT 1 FROM outbound WHERE json_extract(payload,'$.inbound_id')=?
               AND status IN ('pending','sending')))`)
-          .run(outcome, row.inbound, outcome, outcome);
+          .run(outcome, ...ids, outcome, outcome, row.inbound);
       }
       this.db.exec("RELEASE delivery");
     } catch (error) {

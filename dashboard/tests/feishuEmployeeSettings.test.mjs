@@ -45,6 +45,7 @@ const bot = (extra = {}) => ({
   name: "Bot A",
   enable: false,
   reply_mode: "smart",
+  reply_delay_seconds: 60,
   group_targets: [],
   private_targets: [],
   ...extra,

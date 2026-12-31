@@ -341,6 +341,37 @@ test("a scheduled check and polling serialize, merge short consecutive mentions 
   assert.equal(s.worker.state.inboundStatus("om_chatter"), "completed");
 });
 
+test("a configured quiet window batches one conversation and resets on new messages", async t => {
+  const s = await pollingSession(t);
+  s.worker.configureRoutes({ routes: [{
+    bot_id: "bot_group", group_chat_ids: ["oc_group"], private_user_ids: [],
+    reply_delay_seconds: 60,
+  }] });
+  await s.worker.start();
+  s.messages = [groupMessage("om_a1", s.now + 1000, "oc_group", "ou_a")];
+  await s.tick(30_000);
+  assert.deepEqual(s.events.filter(e => e.event === "inbound"), []);
+  s.messages.push(
+    groupMessage("om_b1", s.now + 31_000, "oc_group", "ou_b"),
+    groupMessage("om_a2", s.now + 32_000, "oc_group", "ou_a"),
+  );
+  await s.tick(30_000);
+  assert.deepEqual(s.events.filter(e => e.event === "inbound"), []);
+  await s.tick(59_999);
+  assert.deepEqual(s.events.filter(e => e.event === "inbound"), []);
+  await s.tick(1);
+  const inbound = s.events.filter(e => e.event === "inbound").map(e => e.data);
+  assert.deepEqual(inbound.map(item => item.message_id), ["om_a2"]);
+  assert.deepEqual(inbound[0].batch_message_ids, ["om_a1", "om_b1", "om_a2"]);
+  for (const id of inbound[0].batch_message_ids)
+    assert.equal(s.worker.state.inboundStatus(id), "dispatched");
+  await s.worker.dispatch("complete", {
+    bot_id: "bot_group", message_id: "om_a2", outcome: "completed",
+  });
+  for (const id of inbound[0].batch_message_ids)
+    assert.equal(s.worker.state.inboundStatus(id), "completed");
+});
+
 test("unmentioned messages require a smart route's own group", async t => {
   const s = await pollingSession(t);
   const route = { ...defaultRoutes[0], unmentioned_group_ids: ["oc_allowed"] };

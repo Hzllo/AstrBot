@@ -111,6 +111,7 @@ def test_bot_routes_are_independent_of_names_and_config_mutation():
     assert route == {
         "bot_id": "A",
         "reply_mode": "smart",
+        "reply_delay_seconds": 60,
         "group_chat_ids": ["oc_group1"],
         "private_user_ids": [],
     }
@@ -126,6 +127,8 @@ def test_bot_routes_are_independent_of_names_and_config_mutation():
         {"name": {}},
         {"reply_mode": False},
         {"reply_mode": "unknown"},
+        {"reply_delay_seconds": -1},
+        {"reply_delay_seconds": 1.5},
         {"group_targets": []},
         {"group_targets": "oc_group1"},
         {"group_targets": [{"id": "ou_person", "name": "Person"}]},
@@ -145,6 +148,7 @@ def test_disabled_bot_can_keep_or_clear_selections():
     assert bot_route(bot_config("A", enable=False)) == {
         "bot_id": "A",
         "reply_mode": "smart",
+        "reply_delay_seconds": 60,
         "group_chat_ids": [],
         "private_user_ids": [],
     }
@@ -775,6 +779,7 @@ async def test_preflight_returns_only_canonical_bot_config():
                 "name": "Renamed bot",
                 "enable": True,
                 "reply_mode": "smart",
+                "reply_delay_seconds": 60,
                 "group_targets": [{"id": "oc_group1", "name": "Operations"}],
                 "private_targets": [],
             }

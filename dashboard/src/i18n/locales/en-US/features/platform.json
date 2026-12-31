@@ -309,6 +309,8 @@
     "description": "All Feishu employee bots on this computer share one employee authorization. First setup may show two QR codes in sequence; scan with Feishu and confirm, without application credentials.",
     "setupDescription": "By default, group messages must mention your Feishu account. Selecting a contact covers direct messages only.",
     "replyOptions": "Reply options",
+    "replyDelay": "Message wait time (seconds)",
+    "replyDelayHint": "Messages are sent to the Agent after this conversation is quiet. The default is 60 seconds.",
     "replyModes": {
       "smart": "Smart",
       "off": "No replies",

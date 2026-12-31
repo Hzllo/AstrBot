@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from astrbot.core.platform.astr_message_event import AstrMessageEvent, _FeishuTurn
 
 REPLY_MODES = ("smart", "off", "auto")
+DEFAULT_REPLY_DELAY_SECONDS = 60
 
 
 def bot_route(config: dict, *, require_targets: bool = True) -> dict:
@@ -56,7 +57,19 @@ def bot_route(config: dict, *, require_targets: bool = True) -> dict:
         raise ValueError("Bot name must be a string.")
     if config.get("reply_mode", "smart") not in REPLY_MODES:
         raise ValueError("Invalid employee reply mode.")
-    route = {"bot_id": bot_id, "reply_mode": config.get("reply_mode", "smart")}
+    reply_delay_seconds = config.get(
+        "reply_delay_seconds", DEFAULT_REPLY_DELAY_SECONDS
+    )
+    if (
+        type(reply_delay_seconds) is not int
+        or reply_delay_seconds < 0
+    ):
+        raise ValueError("Reply delay must be a non-negative number of seconds.")
+    route = {
+        "bot_id": bot_id,
+        "reply_mode": config.get("reply_mode", "smart"),
+        "reply_delay_seconds": reply_delay_seconds,
+    }
     for key, pattern, output in (
         ("group_targets", r"oc_[\w-]+", "group_chat_ids"),
         ("private_targets", r"ou_[\w-]+", "private_user_ids"),
@@ -135,6 +148,7 @@ def normalize_bot_config(config: dict, saved_configs: list[dict]) -> dict:
         "name": config.get("name", "").strip(),
         "enable": enabled,
         "reply_mode": config.get("reply_mode", "smart"),
+        "reply_delay_seconds": route["reply_delay_seconds"],
         **{
             key: [
                 {"id": target["id"], "name": target["name"].strip()}

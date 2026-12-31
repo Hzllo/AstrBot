@@ -21,6 +21,20 @@
       density="compact"
       @update:model-value="update('reply_mode', $event)"
     />
+    <v-text-field
+      class="mt-4"
+      :model-value="replyDelaySeconds"
+      type="number"
+      min="0"
+      :label="tm('employee.replyDelay')"
+      :hint="tm('employee.replyDelayHint')"
+      persistent-hint
+      variant="outlined"
+      density="compact"
+      @update:model-value="
+        update('reply_delay_seconds', Math.max(0, Math.trunc(Number($event) || 0)))
+      "
+    />
     <p v-if="!accountKey" class="mt-3">{{ tm("employee.connectToChoose") }}</p>
     <div v-for="kind in ['group', 'user']" :key="kind" class="mt-4">
       <v-autocomplete
@@ -123,6 +137,9 @@ const router = useRouter();
 const confirmDialog = useConfirmDialog();
 const openingConnection = ref(false);
 const replyMode = computed(() => props.modelValue.reply_mode ?? "smart");
+const replyDelaySeconds = computed(
+  () => props.modelValue.reply_delay_seconds ?? 60,
+);
 const targetFields = { group: "group_targets", user: "private_targets" };
 const accountStatus = ref({ status: "unauthorized" });
 const accountKey = computed(() => {
@@ -202,6 +219,7 @@ function update(key, value) {
     name: props.modelValue.name || "",
     enable: props.modelValue.enable === true,
     reply_mode: replyMode.value,
+    reply_delay_seconds: replyDelaySeconds.value,
     group_targets: (props.modelValue.group_targets || []).map(
       ({ id, name }) => ({
         id,

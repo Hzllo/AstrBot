@@ -134,7 +134,13 @@ function validateRoutes(routes) {
     const reply_mode = route.reply_mode ?? "smart";
     if (!["smart", "off", "auto"].includes(reply_mode))
       throw fail("INVALID_CONFIG", "Invalid employee reply mode");
-    const result = { bot_id: route.bot_id, reply_mode };
+    const reply_delay_seconds = route.reply_delay_seconds ?? 0;
+    if (
+      !Number.isSafeInteger(reply_delay_seconds) ||
+      reply_delay_seconds < 0
+    )
+      throw fail("INVALID_CONFIG", "Reply delay must be a non-negative number of seconds");
+    const result = { bot_id: route.bot_id, reply_mode, reply_delay_seconds };
     for (const [field, prefix] of [
       ["group_chat_ids", "oc_"],
       ["private_user_ids", "ou_"],
@@ -202,6 +208,7 @@ export class FeishuWorker {
     this.running = false;
     this.generation = 0;
     this.timer = null;
+    this.quietTimers = new Map();
     this.inflight = new Map();
     this.readQueue = new SerialKeyQueue();
     this.pollDelays = new Map();
@@ -444,8 +451,13 @@ export class FeishuWorker {
       for (const id of [...route.group_chat_ids, ...route.private_user_ids]) {
         activations[id] =
           previous[id]?.bot_id === route.bot_id && previous[id].reply_mode === route.reply_mode
-            ? previous[id]
-            : { bot_id: route.bot_id, reply_mode: route.reply_mode, activated_at: Date.now() };
+            ? { ...previous[id], reply_delay_seconds: route.reply_delay_seconds }
+            : {
+                bot_id: route.bot_id,
+                reply_mode: route.reply_mode,
+                reply_delay_seconds: route.reply_delay_seconds,
+                activated_at: Date.now(),
+              };
         // Opting in must not replay old chatter or reset the existing mention cursor.
         if (route.unmentioned_group_ids.includes(id)) activations[id].unmentioned_at ??= Date.now();
         else delete activations[id].unmentioned_at;
@@ -462,6 +474,8 @@ export class FeishuWorker {
     for (const [key, id] of this.inflight)
       if (this.state.inboundStatus(id) !== "dispatched")
         this.inflight.delete(key);
+    for (const timer of this.quietTimers.values()) clearTimeout(timer);
+    this.quietTimers.clear();
     this.drain();
     return this.status();
   }
@@ -1486,6 +1500,17 @@ export class FeishuWorker {
     return queued.filter(id => this.state.inboundStatus(id) === "pending").length;
   }
 
+  scheduleQuiet(key, delay) {
+    const current = this.quietTimers.get(key);
+    if (current) clearTimeout(current);
+    // setTimeout caps one wait; drain recalculates any remaining longer delay.
+    const timer = setTimeout(() => {
+      this.quietTimers.delete(key);
+      this.drain();
+    }, Math.min(delay, 2_147_483_647));
+    this.quietTimers.set(key, timer);
+  }
+
   drain() {
     if (!this.running) return;
     for (const message of this.state.pending()) {
@@ -1507,8 +1532,21 @@ export class FeishuWorker {
         this.state.hasPendingDelivery(message.chat_id, message.thread_id)
       )
         continue;
-      this.inflight.set(key, message.message_id);
-      this.notify("inbound", this.state.dispatch(message));
+      const delay = (this.routeFor(message)?.reply_delay_seconds || 0) * 1000;
+      const batch = delay > 0 ? this.state.pendingBatch(message) : [message];
+      const latest = batch.at(-1) || message;
+      const wait = delay - (Date.now() - Number(latest.queued_at || Date.now()));
+      if (wait > 0) {
+        this.scheduleQuiet(key, wait);
+        continue;
+      }
+      const quietTimer = this.quietTimers.get(key);
+      if (quietTimer) {
+        clearTimeout(quietTimer);
+        this.quietTimers.delete(key);
+      }
+      this.inflight.set(key, latest.message_id);
+      this.notify("inbound", this.state.dispatch(latest, batch));
     }
   }
 
@@ -2185,6 +2223,8 @@ export class FeishuWorker {
         this.running = false;
         this.generation += 1;
         clearTimeout(this.timer);
+        for (const timer of this.quietTimers.values()) clearTimeout(timer);
+        this.quietTimers.clear();
         terminateAllBufferedProcesses();
         this.currentStatus = "stopped";
         return this.status();

@@ -890,6 +890,8 @@ def test_employee_config_has_no_manual_application_fields():
     assert "allowed_chat_ids" not in DEFAULT_CONFIG
     assert DEFAULT_CONFIG["group_targets"] == []
     assert DEFAULT_CONFIG["private_targets"] == []
+    assert DEFAULT_CONFIG["reply_delay_seconds"] == 60
+    assert SCHEMA["reply_delay_seconds"]["default"] == 60
 
 
 @pytest.mark.asyncio
