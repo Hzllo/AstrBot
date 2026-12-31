@@ -4,12 +4,7 @@
       "pageError": "ページエラー",
       "line": "{n} 行目",
       "column": "{n} 列目",
-      "notReported": "エージェントにこのエラーを送信できませんでした。",
-      "saveFailed": "保存に失敗しました",
-      "saved": "保存済み",
-      "draft": "未保存",
-      "saving": "保存中…",
-      "unchanged": "保存する変更はありません"
+      "notReported": "エージェントにこのエラーを送信できませんでした。"
     }
   }
 }

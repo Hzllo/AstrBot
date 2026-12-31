@@ -4,12 +4,7 @@
       "pageError": "Page error",
       "line": "Line {n}",
       "column": "column {n}",
-      "notReported": "The agent did not receive this error.",
-      "saveFailed": "Save failed",
-      "saved": "Saved",
-      "draft": "Unsaved",
-      "saving": "Saving…",
-      "unchanged": "No changes to save"
+      "notReported": "The agent did not receive this error."
     }
   }
 }

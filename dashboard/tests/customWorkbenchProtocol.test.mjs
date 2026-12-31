@@ -59,6 +59,9 @@ test("background action acknowledgements retain their run identity", () => {
 
 test("the view shell uses the shared parsers for both bridge calls", () => {
   const app = readFileSync(new URL("app.js", viewDir), "utf8");
+  const html = readFileSync(new URL("index.html", viewDir), "utf8");
+  assert.doesNotMatch(html, /id="(?:toolbar|action|execute|cancel|save-state|save)"/);
+  assert.doesNotMatch(app, /getElementById\("(?:toolbar|action|execute|cancel|save-state|save)"\)/);
   assert.match(app, /parseApp\(appId, payload/);
   assert.match(app, /parseButtonResult\(\s*await post/);
   assert.doesNotMatch(app, /response\?\.data \?\? response/);
@@ -163,7 +166,7 @@ class Node {
 }
 
 function presentation() {
-  const nodes = new Map(["toolbar", "execute", "action", "save", "save-state", "page", "run", "save-preview", "confirm", "confirm-body", "confirm-text", "confirm-action", "confirm-args", "confirm-ok", "confirm-cancel"].map((id) => [id, new Node()]));
+  const nodes = new Map(["page", "run", "save-preview", "confirm", "confirm-body", "confirm-text", "confirm-action", "confirm-args", "confirm-ok", "confirm-cancel"].map((id) => [id, new Node()]));
   let activeElement = null;
   for (const [id, node] of nodes) {
     node.id = id;
@@ -766,7 +769,7 @@ test("the shell rejects stale, foreign, inactive and duplicate link messages", a
     generation: 4, CHANNEL: "haulbot-app", lastLink: 0, linkSequence: 0, linkToken: "inner-click-token",
     app: { id: "saved" }, bridge: { getContext: () => ({ instance: "saved" }) },
   });
-  vm.runInContext(app.slice(app.indexOf('window.addEventListener("message", async'), app.indexOf("const selection = document.getElementById")), context);
+  vm.runInContext(app.slice(app.indexOf('window.addEventListener("message", async'), app.indexOf("function notifySaved")), context);
   const data = { channel: "haulbot-app", generation: 4, token: "inner-click-token", type: "open-link", id: 1, href: "https://review.example/a?x=%2f#ok" };
   const deliver = (fields = {}, overrides = {}) => receive({ source: inner, origin: "null", data: { ...data, ...fields }, ...overrides });
   await deliver({}, { source: {} });
@@ -1064,12 +1067,10 @@ test("page errors use HTML coordinates, stay on the current render and clear on 
     session_id: "chat", page_id: "current", kind: "error", message: "SyntaxError: invalid", line: 1, column: 9,
   });
   assert.match(shell.nodes.get("notice").textContent, /第 1 行.*SyntaxError/);
-  assert.equal(shell.nodes.get("save-state").textContent, "已保存");
   for (const locale of Object.keys(translations)) {
     await shell.sync({ ...context, locale });
     assert.deepEqual(Object.keys(translations[locale]), Object.keys(translations["zh-CN"]));
     assert.ok(shell.nodes.get("notice").textContent.includes(translations[locale].pageError));
-    assert.equal(shell.nodes.get("save-state").textContent, translations[locale].saved);
   }
   assert.equal(shell.renders.length, 1);
   await shell.sync({ ...context, workbenchChange: { app_id: "id", change_id: "new", ok: true, saved: true } });
@@ -1121,8 +1122,7 @@ test("a written app reloads the saved buttons when a subsequent schedule update 
   shell.event({ type: "tool_error", operation: "save", saved: true, error: "schedule failed" });
   await new Promise(resolve => setImmediate(resolve));
   assert.match(shell.renders.at(-1), /SAVED/);
-  assert.equal(shell.nodes.get("execute").hidden, false);
-  assert.equal(shell.nodes.get("save-state").textContent, "已保存");
+  assert.ok(shell.actions.some(action => action.kind === "workbench:saved" && action.app_id === "id"));
   assert.equal(shell.nodes.get("notice").textContent, "schedule failed");
 });
 
@@ -1131,10 +1131,8 @@ test("tool errors update the open workbench status without executing actions or 
   assert.equal(shell.params.session_id, "chat");
   shell.event({ type: "tool_error", operation: "run", error: "run failed" });
   assert.equal(shell.nodes.get("notice").textContent, "run failed");
-  assert.equal(shell.nodes.get("save-state").textContent, "已保存");
   shell.event({ type: "tool_error", operation: "save", saved: false, error: "missing script" });
   assert.equal(shell.nodes.get("notice").textContent, "missing script");
-  assert.equal(shell.nodes.get("save-state").textContent, "保存失败");
   assert.equal(shell.renders.length, 1);
   assert.equal(shell.api.length, 1);
 });
@@ -1168,67 +1166,24 @@ test("saved apps reopen through the original API and keep actual stored records"
   assert.deepEqual(shell.actions, []);
 });
 
-test("the card saves once and a failed refresh can rerun without a second save", async () => {
+test("page actions use the current draft and can rerun after a failure", async () => {
   let calls = 0;
   const shell = await workbenchShell({ instance: "id", sessionId: "chat-a", workbenchChange: {
     app_id: "id", current: true, change_id: "first", draft_id: "draft-a",
   } }, {
     app: { buttons: [{ id: "read", label: "Refresh", write: false }] },
     html: "<p>Current</p>", draft: true, data: { app_id: "id", current: true },
-  }, path => {
-    if (path.endsWith("/save")) return { saved: true };
+  }, () => {
     return ++calls === 1 ? { ok: false, error: "lookup failed" } : { ok: true, output: [], data: [] };
   });
-  shell.nodes.get("action").value = "read";
   assert.deepEqual({ ...shell.queries[0] }, { session_id: "chat-a", draft_id: "draft-a" });
-  await shell.nodes.get("save").onclick();
-  assert.deepEqual(shell.api[1][1], shell.queries[0]);
-  assert.equal(shell.actions[0].kind, "workbench:saved");
-  await shell.nodes.get("execute").onclick();
+  await shell.message({ channel: "haulbot-app", generation: 1, type: "run", id: 1, button: "read", args: {} });
   assert.equal(shell.nodes.get("notice").textContent, "lookup failed");
-  assert.equal(shell.api[2][1].draft_id, undefined);
-  assert.equal(shell.nodes.get("save-state").textContent, "已保存");
-  await shell.nodes.get("execute").onclick();
+  assert.equal(shell.api[1][1].draft_id, "draft-a");
+  await shell.message({ channel: "haulbot-app", generation: 1, type: "run", id: 2, button: "read", args: {} });
   assert.equal(shell.nodes.get("notice").textContent, "Refresh已完成");
   assert.deepEqual(shell.api.map(item => typeof item === "string" ? item : item[0]),
-    ["apps/id/current", "apps/id/save", "apps/id/actions", "apps/id/actions"]);
-});
-
-test("a rejected draft and an unchanged save never notify the host of a save", async () => {
-  for (const draft of [true, false]) {
-    const shell = await workbenchShell({ instance: "id", sessionId: "A", workbenchChange: {
-      app_id: "id", current: draft, change_id: "first", draft_id: "stale",
-    } }, { app: { buttons: [] }, html: "<p>Local</p>", draft }, () => {
-      if (draft) throw new Error("当前草稿已失效，未保存。");
-      return { saved: false, unchanged: true };
-    });
-    await shell.nodes.get("save").onclick();
-    assert.equal(shell.nodes.get("save-state").textContent, draft ? "当前草稿已失效，未保存。" : "没有需要保存的改动");
-    assert.deepEqual(shell.actions, []);
-  }
-});
-
-test("manual save keeps post-save errors visible and drops the consumed draft", async () => {
-  const shell = await workbenchShell({ instance: "id", sessionId: "chat", workbenchChange: {
-    app_id: "id", current: true, change_id: "new", draft_id: "draft",
-  } }, { app: { buttons: [] }, html: "local", draft: true }, () => ({ saved: true, error: "schedule failed" }));
-  await shell.nodes.get("save").onclick();
-  assert.equal(shell.nodes.get("save-state").textContent, "已保存");
-  assert.equal(shell.nodes.get("notice").textContent, "schedule failed");
-  assert.equal(shell.params.draft_id, undefined);
-  assert.equal(shell.actions[0].kind, "workbench:saved");
-});
-
-test("losing the event stream after saving must reconnect without changing the save result", async () => {
-  const shell = await workbenchShell({ instance: "id", sessionId: "chat", workbenchChange: {
-    app_id: "id", current: true, change_id: "new", draft_id: "draft",
-  } }, { app: { buttons: [] }, html: "local", draft: true }, () => ({ saved: true, error: "schedule failed" }));
-  shell.bridge.subscribeSSE = async () => { throw Error("stream unavailable"); };
-  await shell.nodes.get("save").onclick();
-  assert.equal(shell.nodes.get("save-state").textContent, "已保存");
-  assert.equal(shell.nodes.get("notice").textContent, "schedule failed");
-  assert.equal(shell.actions[0].kind, "workbench:saved");
-  assert.equal(shell.timers.length, 1);
+    ["apps/id/current", "apps/id/actions", "apps/id/actions"]);
 });
 
 test("an old reconnect timer cannot block retries on the next render", async () => {
@@ -1253,13 +1208,12 @@ test("the same app in another chat runs without the previous draft", async () =>
     app_id: "id", current: true, change_id: "first", draft_id: "abc",
   } }, { app: { buttons: [{ id: "read", write: false }] }, html: "<p>Draft</p>", draft: true },
   () => ({ ok: true, output: [], data: [] }));
-  shell.nodes.get("action").value = "read";
-  await shell.nodes.get("execute").onclick();
+  await shell.message({ channel: "haulbot-app", generation: 1, type: "run", id: 1, button: "read", args: {} });
   assert.equal(shell.api[1][1].draft_id, "abc");
   assert.equal(shell.api[1][1].session_id, "A");
   await shell.sync({ instance: "id", sessionId: "B" });
   assert.equal(shell.api[2], "apps/id");
-  await shell.nodes.get("execute").onclick();
+  await shell.message({ channel: "haulbot-app", generation: 2, type: "run", id: 2, button: "read", args: {} });
   assert.equal(shell.api[3][1].draft_id, undefined);
 });
 

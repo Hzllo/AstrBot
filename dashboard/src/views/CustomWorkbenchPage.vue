@@ -2,14 +2,6 @@
   <div class="custom-workbench-page">
     <header class="custom-workbench-page__header">
       <h1 class="text-h2">{{ currentApp ? currentApp.name : t('core.navigation.customWorkbench') }}</h1>
-      <div v-if="currentApp" class="d-flex ga-2">
-        <v-btn variant="text" prepend-icon="mdi-pencil-outline" @click="openRename(currentApp)">
-          {{ tm('rename') }}
-        </v-btn>
-        <v-btn variant="text" color="error" prepend-icon="mdi-delete-outline" @click="remove(currentApp)">
-          {{ tm('delete') }}
-        </v-btn>
-      </div>
     </header>
 
     <!-- shortcut: cap resident streams to leave HTTP/1.1 connections for dashboard APIs -->

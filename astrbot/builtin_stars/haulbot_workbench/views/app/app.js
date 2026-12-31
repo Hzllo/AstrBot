@@ -348,7 +348,6 @@ function receiveBackgroundRun(run, appId, updateData = true) {
   if (["success", "error", "cancelled"].includes(run.status)) {
     if (run.run_id === activeBackgroundRunId) {
       activeBackgroundRunId = null;
-      setCancelVisible(false);
     }
     void bridge.apiPost(`apps/${appId}/actions/ack`, {
       run_id: run.run_id,
@@ -372,7 +371,6 @@ function receiveBackgroundEvent(payload, appId) {
         void load(appId, payload, app.sessionId);
         return;
       }
-      setSaveState("saveFailed");
     }
     show("error", payload.error);
   } else if (payload.type === "snapshot") {
@@ -621,14 +619,12 @@ async function runButton(message) {
     if (result.kind === "background_run") {
       const backgroundRunId = result.run_id;
       activeBackgroundRunId = backgroundRunId;
-      setCancelVisible(true);
       reply({ type: "run-started", run_id: backgroundRunId });
       try {
         result = await waitForBackgroundRun(backgroundRunId);
       } finally {
         if (activeBackgroundRunId === backgroundRunId) {
           activeBackgroundRunId = null;
-          setCancelVisible(false);
         }
       }
     } else if (result.kind === "workbench_flow") {
@@ -770,71 +766,10 @@ window.addEventListener("message", async (event) => {
   }
 });
 
-const selection = document.getElementById("action");
-const execute = document.getElementById("execute");
-const cancel = document.getElementById("cancel");
-const setCancelVisible = (visible) => {
-  if (cancel) cancel.hidden = !visible;
-};
-const saveState = document.getElementById("save-state");
-const save = document.getElementById("save");
-function setSaveState(key, detail) {
-  saveState.dataset.state = detail ? "" : key;
-  saveState.textContent = detail || t(key);
-}
-
 function notifySaved(appId) {
   parent.postMessage({ channel: "astrbot-plugin-page", kind: "workbench:saved",
     token: bridge.getContext().workbenchLinkToken, app_id: appId }, "*");
 }
-
-execute.onclick = async () => {
-  const pageGeneration = generation;
-  try {
-    await runButton({ button: selection.value });
-  } catch (error) {
-    if (generation === pageGeneration) show("error", error.message);
-  }
-};
-
-if (cancel) cancel.onclick = async () => {
-  if (!activeBackgroundRunId || !app) return;
-  cancel.disabled = true;
-  try {
-    await bridge.apiPost(`apps/${app.id}/actions/cancel`, {
-      run_id: activeBackgroundRunId,
-      ...(app.draft || {}),
-    });
-  } catch (error) {
-    show("error", error.message || "停止失败。");
-  } finally {
-    cancel.disabled = false;
-  }
-};
-
-save.onclick = async () => {
-  const page = app;
-  if (!page) return;
-  setSaveState("saving");
-  let result;
-  try {
-    result = await bridge.apiPost(`apps/${page.id}/save`, page.draft || {});
-    if (result?.unchanged === true) {
-      if (app === page) setSaveState("unchanged");
-      return;
-    }
-    if (result?.saved !== true) throw new Error(t("saveFailed"));
-  } catch (error) {
-    if (app === page) setSaveState("saveFailed", error.message);
-    return;
-  }
-  notifySaved(page.id);
-  if (app !== page) return;
-  page.draft = null;
-  setSaveState("saved");
-  if (result.error) show("error", result.error);
-  await watchBackgroundEvents(page.id, loadSequence);
-};
 
 async function load(appId, change = {}, sessionId) {
   const sequence = ++loadSequence;
@@ -844,7 +779,6 @@ async function load(appId, change = {}, sessionId) {
   }
   instance = appId;
   app = null;
-  document.getElementById("toolbar").hidden = true;
   try {
     const draft = change.current ? { session_id: sessionId, draft_id: change.draft_id } : null;
     const params = pageParams(sessionId, draft);
@@ -856,16 +790,6 @@ async function load(appId, change = {}, sessionId) {
     app.pageId = payload.page_id;
     app.reporting = Promise.resolve();
     app.draft = payload.draft === true ? draft : null;
-    document.getElementById("toolbar").hidden = false;
-    setSaveState(app.draft ? "draft" : "saved");
-    selection.replaceChildren();
-    for (const button of app.buttons) {
-      const option = element("option", "", button.label);
-      option.value = button.id;
-      selection.append(option);
-    }
-    selection.hidden = app.buttons.length < 2;
-    execute.hidden = !app.buttons.length;
     const status = change.has_new_data === false ? "本次没有新数据" : "运行完成";
     const ran = change.ok && typeof change.saved !== "boolean";
     show(change.ok === false ? "error" : "info", change.error || (ran ? status : ""));
@@ -882,7 +806,6 @@ frame.addEventListener("load", updateTheme);
 bridge.onContext(() => {
   updateTheme();
   if (translatedNotice) notice.textContent = translatedNotice();
-  if (saveState.dataset.state) setSaveState(saveState.dataset.state);
 });
 if (context.view) {
   bridge.view.subscribe(({ data }) => {
