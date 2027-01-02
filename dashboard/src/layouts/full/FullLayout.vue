@@ -76,9 +76,7 @@ watch(isCurrentChatRoute, (isChatRoute) => {
   }
 });
 
-// Temporary mobile drawers must never survive a route transition. Chat stays
-// mounted with v-show, so resetting the shared store here also covers Chat/Bot
-// switches and navigation initiated from inside ChatUI.
+// Chat stays mounted between routes, so reset temporary drawers here.
 watch(
   () => route.fullPath,
   () => {
@@ -204,15 +202,7 @@ onBeforeUnmount(() => {
               position: isPluginViewRoute ? 'relative' : undefined,
             }"
           >
-            <Transition name="chat-page">
-              <div
-                v-if="shouldMountChat"
-                v-show="isCurrentChatRoute"
-                style="height: 100%; width: 100%; overflow: hidden"
-              >
-                <Chat :active="isCurrentChatRoute" />
-              </div>
-            </Transition>
+            <Chat v-if="shouldMountChat" :active="isCurrentChatRoute" />
             <RouterView v-if="!isCurrentChatRoute" />
           </div>
         </v-container>
@@ -252,23 +242,6 @@ onBeforeUnmount(() => {
   padding-top: 0 !important;
 }
 
-.chat-page-enter-active,
-.chat-page-leave-active {
-  transition: opacity 260ms ease;
-}
-
-.chat-page-enter-from,
-.chat-page-leave-to {
-  opacity: 0;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .chat-page-enter-active,
-  .chat-page-leave-active {
-    transition: none;
-  }
-}
-
 /* Keep the content offset and both drawers on the same motion curve. */
 :global(.sidebar-navigation-shell .v-main),
 :global(.sidebar-navigation-shell .v-navigation-drawer),
@@ -305,6 +278,8 @@ onBeforeUnmount(() => {
 }
 
 :global(.haulbot-shell > .v-application__wrap) {
+  --astrbot-content-gap: 12px;
+  --astrbot-content-border: 1px;
   isolation: isolate;
 }
 
@@ -319,7 +294,6 @@ onBeforeUnmount(() => {
 
 /* Keep the card frame fixed while its content scrolls inside the rounded edges. */
 :global(.page-wrapper) {
-  --astrbot-content-gap: 12px;
   position: relative;
   height: calc(100dvh - var(--astrbot-toolbar-height, 42px) - 2 * var(--astrbot-content-gap)) !important;
   width: calc(100% - 2 * var(--astrbot-content-gap));
@@ -327,7 +301,7 @@ onBeforeUnmount(() => {
   margin: var(--astrbot-content-gap);
   padding: 0 !important;
   overflow: hidden;
-  border: 1px solid var(--haulbot-panel-border);
+  border: var(--astrbot-content-border) solid var(--haulbot-panel-border);
   border-radius: 22px;
   background: transparent;
   box-shadow: var(--haulbot-panel-shadow);
@@ -351,8 +325,10 @@ onBeforeUnmount(() => {
 
 /* Retain a small visible border around the panel on narrow screens. */
 @media (max-width: 959.98px) {
-  :global(.page-wrapper) {
+  :global(.haulbot-shell > .v-application__wrap) {
     --astrbot-content-gap: 6px;
+  }
+  :global(.page-wrapper) {
     border-radius: 20px;
   }
 }

@@ -31,16 +31,14 @@ test('the chat composer keeps permissions beside the microphone and its pending 
   assert.doesNotMatch(part('ChatToolbarContext').template.content, /SessionPermissionMenu/);
 });
 
-test('voice controls follow configured providers and the chat route enters with a transition', () => {
+test('voice controls follow configured providers', () => {
   const chat = parse(readFileSync(new URL('../src/components/chat/Chat.vue', import.meta.url), 'utf8')).descriptor.template.content;
   const input = parse(readFileSync(new URL('../src/components/chat/ChatInput.vue', import.meta.url), 'utf8')).descriptor.template.content;
   const onboarding = parse(readFileSync(new URL('../src/components/onboarding/OnboardingSetup.vue', import.meta.url), 'utf8')).descriptor.template.content;
-  const layout = parse(readFileSync(new URL('../src/layouts/full/FullLayout.vue', import.meta.url), 'utf8')).descriptor.template.content;
   assert.equal((chat.match(/:voice-enabled="sttProviders\.length > 0"/g) || []).length, 2);
   assert.match(onboarding, /:voice-enabled="false"/);
   assert.match(input, /v-if="props\.voiceEnabled && recordingMode !== 'audio'"/);
   assert.match(input, /v-if="!minimal && props\.voiceEnabled && recordingMode !== 'transcribe'"/);
-  assert.match(layout, /<Transition name="chat-page">[\s\S]*?<Chat :active="isCurrentChatRoute"/);
 });
 
 test('switching chats hides the old thread and restores it only for its parent', () => {

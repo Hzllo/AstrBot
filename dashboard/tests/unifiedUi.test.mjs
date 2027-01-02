@@ -117,6 +117,17 @@ test('shared menu and attention refresh controls use one rounded treatment', () 
   assert.equal(declaration(refresh, 'border-radius').value, 'var(--astrbot-radius-control)');
 });
 
+test('the resident chat and the next route share one slot without a full-height leaving wrapper', () => {
+  const layout = parse(read('../src/layouts/full/FullLayout.vue')).descriptor.template.content;
+  assert.ok(/<Chat v-if="shouldMountChat" :active="isCurrentChatRoute" \/>\s*<RouterView v-if="!isCurrentChatRoute"/.test(layout));
+  const root = parse(read('../src/components/chat/Chat.vue')).descriptor.template.ast.children.find(node => node.tag === 'div');
+  assert.ok(root.props.some(prop => prop.name === 'if' && prop.exp.content === 'props.active'));
+  const chat = componentRules('../src/components/chat/Chat.vue');
+  const entry = chat.find(rule => rule.selector === '.chat-mode-container .chat-main');
+  assert.ok(declaration(entry, 'animation'));
+  assert.equal(entry.parent.params, '(prefers-reduced-motion: no-preference)');
+});
+
 test('chat workbench controls align with the shared header button treatment', () => {
   const workbenchRules = componentRules('../src/components/chat/ChatWorkbench.vue');
   const controls = workbenchRules.find(rule => rule.selector === '.workbench-controls button');
@@ -126,11 +137,24 @@ test('chat workbench controls align with the shared header button treatment', ()
   const header = componentRules('../src/layouts/full/vertical-header/VerticalHeader.vue');
   const mount = header.find(rule => rule.selector === '#chat-workbench-header');
   assert.equal(declaration(mount, 'align-items').value, 'center');
-  assert.equal(declaration(mount, 'justify-content').value, 'flex-end');
-  assert.equal(declaration(mount, 'width').value, 'calc(var(--astrbot-workbench-width) - var(--workbench-caption-width, 0px))');
+  assert.equal(declaration(mount, 'width')?.value, undefined, 'the launcher must not reserve the panel width');
   const emptyMount = header.find(rule => rule.selector === '#chat-workbench-header:empty');
-  assert.equal(declaration(emptyMount, 'visibility').value, 'hidden');
-  assert.ok(header.some(rule => rule.selector === '#chat-workbench-header .workbench-header'));
+  assert.equal(declaration(emptyMount, 'display').value, 'none');
+  const open = header.find(rule => rule.selector === '#chat-workbench-header:has(.workbench-header)');
+  assert.equal(declaration(open, 'width').value, 'calc(var(--astrbot-workbench-width) - var(--workbench-caption-width, 0px))');
+  const toolbar = header.find(rule => rule.selector === '.top-header.chat-mode-header .v-toolbar__content');
+  assert.equal(declaration(toolbar, 'padding-inline-end').value, 'calc(var(--astrbot-content-gap) + var(--astrbot-content-border))');
+  const launcher = header.find(rule => rule.selector === '#chat-workbench-header:has(.workbench-launcher)');
+  const tabs = workbenchRules.find(rule => rule.selector === '.workbench-header');
+  assert.equal(declaration(launcher, 'padding-inline-end').value, declaration(tabs, 'padding').value.split(' ')[1]);
+  assert.ok(!header.some(rule => rule.selector.includes('.workbench-header') &&
+    (declaration(rule, 'padding-block-start') || declaration(rule, 'margin-right'))));
+  const context = componentRules('../src/components/chat/ChatToolbarContext.vue');
+  const model = context.find(rule => declaration(rule, '--chat-pane-width'));
+  const title = context.find(rule => rule.selector === '.chat-toolbar-context-title' && declaration(rule, 'left'));
+  assert.match(declaration(model, '--chat-pane-width').value, /--astrbot-active-workbench-width/);
+  assert.match(declaration(model, 'max-width').value, /--chat-pane-width/);
+  assert.match(declaration(title, 'width').value, /--chat-pane-width.*--chat-caption-width/);
 });
 
 test('sidebar navigation keeps app icons in the rail and uses the new page titles', () => {

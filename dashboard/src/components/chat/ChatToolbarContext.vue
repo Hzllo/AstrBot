@@ -286,10 +286,8 @@ function onTitleMousemove(event: MouseEvent) {
 
 @media (min-width: 960px) {
   .chat-toolbar-context {
-    max-width: min(
-      300px,
-      calc((100vw - var(--astrbot-chat-sidebar-width, 0px)) * 0.3 - 32px)
-    );
+    --chat-pane-width: calc(100vw - var(--astrbot-chat-sidebar-width, 0px) - var(--astrbot-active-workbench-width, 0px));
+    max-width: clamp(120px, calc(var(--chat-pane-width) * 0.3 - 32px), 300px);
     flex-direction: row;
     align-items: center;
   }
@@ -298,13 +296,11 @@ function onTitleMousemove(event: MouseEvent) {
   .chat-toolbar-context-title {
     position: absolute;
     top: 50%;
-    left: calc(50% + (var(--astrbot-chat-sidebar-width, 0px) - var(--astrbot-active-workbench-width, 0px)) / 2);
-    width: max(
+    left: calc(var(--astrbot-chat-sidebar-width, 0px) + var(--chat-pane-width) / 2);
+    width: clamp(
       0px,
-      min(
-        calc((100% - var(--astrbot-chat-sidebar-width, 0px) - var(--astrbot-active-workbench-width, 0px)) * 0.4),
-        calc(100% - var(--astrbot-chat-sidebar-width, 0px) - var(--astrbot-active-workbench-width, 0px) - 440px)
-      )
+      calc(var(--chat-pane-width) - 440px - 2 * var(--chat-caption-width, 0px)),
+      calc(var(--chat-pane-width) * 0.4)
     );
     max-width: none;
     transform: translate(-50%, -50%);

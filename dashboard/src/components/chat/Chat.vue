@@ -3211,6 +3211,17 @@ async function stopCurrentSession() {
   box-sizing: border-box;
 }
 
+/* Keep the fixed sidebar outside the fading content. */
+@media (prefers-reduced-motion: no-preference) {
+  .chat-mode-container .chat-main {
+    animation: chat-content-enter 180ms ease-out;
+  }
+}
+
+@keyframes chat-content-enter {
+  from { opacity: 0; }
+}
+
 .provider-workspace-shell {
   flex: 1;
   min-height: 0;

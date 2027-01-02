@@ -1027,8 +1027,11 @@ html[data-astrbot-desktop-platform='macos'] .top-header--window-controls-inset .
 }
 
 @media (min-width: 960px) {
-  .top-header.chat-mode-header .v-toolbar__content { padding-inline-start: 22px; }
-  .top-header:not(:has(.workbench-header)) .v-toolbar__content { padding-block-start: 10px; }
+  .top-header.chat-mode-header .v-toolbar__content {
+    padding-inline-start: 22px;
+    padding-inline-end: calc(var(--astrbot-content-gap) + var(--astrbot-content-border));
+  }
+  .top-header:not(.chat-mode-header) .v-toolbar__content { padding-block-start: 10px; }
 }
 
 @media (max-width: 959.98px) {
@@ -1072,33 +1075,30 @@ html[data-astrbot-desktop-platform='macos'] .top-header--window-controls-inset .
 </style>
 
 <style>
-#chat-workbench-header:empty { visibility: hidden; }
+#chat-workbench-header:empty { display: none; }
 #chat-workbench-header {
   min-width: 0;
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  height: 100%;
-  width: calc(var(--astrbot-workbench-width) - var(--workbench-caption-width, 0px));
 }
 #chat-workbench-header:has(.workbench-launcher) {
-  display: flex;
-  align-items: center;
-  padding: 0;
+  padding-inline-end: 8px;
 }
 #chat-workbench-header:has(.workbench-header) {
+  width: calc(var(--astrbot-workbench-width) - var(--workbench-caption-width, 0px));
   border-left: 1px solid rgba(var(--v-theme-on-surface), 0.1);
 }
 #chat-workbench-header .workbench-header { width: 100%; box-sizing: border-box; }
 .top-header:has(#chat-workbench-header .workbench-header) {
   --astrbot-active-workbench-width: var(--astrbot-workbench-width);
 }
-.top-header:has(#chat-workbench-header .workbench-header) .header-actions {
-  margin-right: -20px;
-}
 .top-header:has(.header-caption-btns) {
-  --workbench-caption-width: 132px;
+  /* Three caption buttons, two internal gaps, the group margin and the actions gap. */
+  --workbench-caption-width: 140px;
+}
+.top-header:not(:has(.workbench-header)) .app-header-context {
+  --chat-caption-width: var(--workbench-caption-width, 0px);
 }
 @media (min-width: 960px) and (max-width: 1400px) {
   .top-header:has(#chat-workbench-header .workbench-header) .chat-toolbar-context-title {
