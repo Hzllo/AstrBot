@@ -1072,15 +1072,15 @@ html[data-astrbot-desktop-platform='macos'] .top-header--window-controls-inset .
 </style>
 
 <style>
-#chat-workbench-header:empty {
-  display: none;
-}
+#chat-workbench-header:empty { visibility: hidden; }
 #chat-workbench-header {
   min-width: 0;
   flex-shrink: 0;
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   height: 100%;
+  width: calc(var(--astrbot-workbench-width) - var(--workbench-caption-width, 0px));
 }
 #chat-workbench-header:has(.workbench-launcher) {
   display: flex;
@@ -1088,7 +1088,6 @@ html[data-astrbot-desktop-platform='macos'] .top-header--window-controls-inset .
   padding: 0;
 }
 #chat-workbench-header:has(.workbench-header) {
-  width: calc(var(--astrbot-workbench-width) - var(--workbench-caption-width, 0px));
   border-left: 1px solid rgba(var(--v-theme-on-surface), 0.1);
 }
 #chat-workbench-header .workbench-header { width: 100%; box-sizing: border-box; }

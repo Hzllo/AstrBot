@@ -126,6 +126,10 @@ test('chat workbench controls align with the shared header button treatment', ()
   const header = componentRules('../src/layouts/full/vertical-header/VerticalHeader.vue');
   const mount = header.find(rule => rule.selector === '#chat-workbench-header');
   assert.equal(declaration(mount, 'align-items').value, 'center');
+  assert.equal(declaration(mount, 'justify-content').value, 'flex-end');
+  assert.equal(declaration(mount, 'width').value, 'calc(var(--astrbot-workbench-width) - var(--workbench-caption-width, 0px))');
+  const emptyMount = header.find(rule => rule.selector === '#chat-workbench-header:empty');
+  assert.equal(declaration(emptyMount, 'visibility').value, 'hidden');
   assert.ok(header.some(rule => rule.selector === '#chat-workbench-header .workbench-header'));
 });
 
