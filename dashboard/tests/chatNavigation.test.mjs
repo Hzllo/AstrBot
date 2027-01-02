@@ -485,41 +485,30 @@ test('leaving a ChatUI workspace restores ordinary chat or the last conversation
     vite.ssrLoadModule('/src/router/chatNavigation.ts'),
     vite.ssrLoadModule('/src/layouts/full/vertical-sidebar/sidebarItem.ts'),
   ]);
-  const sidebarScript = parse(readFileSync(new URL('../src/layouts/full/vertical-sidebar/VerticalSidebar.vue', import.meta.url), 'utf8')).descriptor.scriptSetup.content;
-  const sidebarAst = ts.createSourceFile('sidebar.js', sidebarScript, ts.ScriptTarget.Latest, true);
-  const menuBuilder = sidebarAst.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'buildSidebarMenu');
   const pluginView = { title: 'Custom view', to: '/plugin-view/demo/custom' };
-  const sidebarContext = vm.createContext({
-    sidebarItems: sidebar.default,
-    SYSTEM_FUNCTIONS_GROUP_KEY: sidebar.SYSTEM_FUNCTIONS_GROUP_KEY,
-    customWorkbenchItem: sidebar.customWorkbenchItem,
-    customWorkbenchApps: { value: [
-      { id: 'saved-app', name: 'My app', icon: [{ d: 'M0 0H50V50Z', fill: '#91D7FF' }] },
-      { id: 'older-app', name: 'Older app' },
-    ] },
-    groupByPlugin: { value: false },
-    pluginItems: { value: { children: [pluginView] } },
-    pluginGroups: { value: [{ title: 'Demo', children: [pluginView] }] },
-  });
-  vm.runInContext(ts.transpile(menuBuilder.getText(sidebarAst)), sidebarContext);
-  for (const grouped of [false, true]) {
-    sidebarContext.groupByPlugin.value = grouped;
-    const items = sidebarContext.buildSidebarMenu();
-    assert.equal(items.filter(item => item.header).map(item => item.header).join(','),
-      [sidebar.SYSTEM_GROUP_KEY, sidebar.EXTENSION_GROUP_KEY, sidebar.SYSTEM_FUNCTIONS_GROUP_KEY].join(','));
-    const groups = new Map();
-    let current;
-    for (const item of items) {
-      if (item.header) { current = []; groups.set(item.header, current); }
-      else current.push(item);
-    }
-    assert.equal(groups.get(sidebar.SYSTEM_FUNCTIONS_GROUP_KEY).map(item => item.to).join(','), '/config,/extension,/data');
-    assert.ok(groups.get(sidebar.EXTENSION_GROUP_KEY).some(item => item.to === pluginView.to || item.children?.includes(pluginView)));
-    assert.equal(groups.get(sidebar.SYSTEM_GROUP_KEY).map(item => item.to || item.value).join(','), '/welcome,/chat,custom-workbench,/inbox,/today-reminders,/platforms');
-    const [all, saved, older] = items.find(item => item.value === 'custom-workbench').children;
+  const apps = [
+    { id: 'saved-app', name: 'My app', icon: [{ d: 'M0 0H50V50Z', fill: '#91D7FF' }] },
+    { id: 'older-app', name: 'Older app' },
+  ];
+  const menu = sidebar.buildSidebarMenu([], []);
+  assert.deepEqual(menu.map(item => item.header || item.to), [
+    'core.navigation.groups.dailyWork', '/welcome', '/custom-workbench', '/chat', '/inbox', '/today-reminders',
+    'core.navigation.groups.aiAssistants', '/platforms', '/persona', '/config',
+    'core.navigation.groups.companyAssets', '/knowledge-base', '/memory',
+    'core.navigation.groups.extension', '/cron', '/extension',
+    'core.navigation.groups.systemFunctions', '/data', '/settings',
+  ]);
+  for (const plugin of [pluginView, { title: 'Demo', children: [pluginView] }]) {
+    const items = sidebar.buildSidebarMenu(apps, [plugin]);
+    const pluginIndex = items.indexOf(plugin);
+    assert.equal(items[pluginIndex - 1].to, '/extension');
+    assert.equal(items[pluginIndex + 1].header, 'core.navigation.groups.systemFunctions');
+    const cockpit = items.find(item => item.value === 'custom-workbench');
+    assert.equal(cockpit.icon, menu.find(item => item.to === '/custom-workbench').icon);
+    const [all, saved, older] = cockpit.children;
     assert.equal(all.icon, 'mdi-apps');
     assert.equal(all.workbenchApp, undefined);
-    assert.equal(saved.workbenchApp.icon, sidebarContext.customWorkbenchApps.value[0].icon);
+    assert.equal(saved.workbenchApp.icon, apps[0].icon);
     assert.equal(older.workbenchApp.id, 'older-app');
   }
   const { LAST_BOT_ROUTE_KEY, LAST_CHAT_ROUTE_KEY, resolveModeRoute } = navigation;
@@ -532,7 +521,7 @@ test('leaving a ChatUI workspace restores ordinary chat or the last conversation
     assert.equal(page.name, name);
     assert.equal(page.meta.requiresAuth, true);
     assert.equal(page.meta.chatWorkspace, undefined);
-    assert.ok(sidebar.default.some(item => item.to === path));
+    assert.ok(menu.some(item => item.to === path));
   }
   const connection = router.resolve({ name: 'FeishuEmployee' });
   assert.equal(connection.path, '/extension/feishu-employee');

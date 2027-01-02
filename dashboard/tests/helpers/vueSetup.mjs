@@ -44,7 +44,7 @@ export function renderUi(component) {
   const surface = tag => ({ setup: (_, { attrs, slots }) => () => h(tag, attrs, slots.default?.()) });
   const components = Object.fromEntries(['VAlert', 'VAvatar', 'VCard', 'VCardText', 'VCardActions', 'VSpacer', 'VCheckbox', 'VTextarea',
     'ArrowUpRight', 'MessageCircleQuestion', 'ShieldCheck', 'Paperclip', 'Star', 'X',
-    'VirtualPersonProgress', 'VirtualPersonCuration', 'VirtualPersonEvidenceMeta', 'OverviewStatus', 'OverviewSystemStats',
+    'VirtualPersonProgress', 'VirtualPersonCuration', 'VirtualPersonEvidenceMeta', 'OverviewStatus',
     'TmsAccountCard', 'TmsProviderNotice', 'MemoryNotice', 'VirtualPersonCard', 'AddNewPlatform'].map(name => [name, surface('div')]));
   Object.assign(components, {
     VIcon: surface('i'), VChip: surface('span'), VProgressCircular: surface('span'), VCardTitle: surface('h2'), VForm: surface('form'),

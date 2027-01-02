@@ -23,6 +23,15 @@ function welcome({ platforms = [], runtime, platformResponse, configResponse } =
   return { ...component, calls, errors };
 }
 
+test('overview keeps bot health and three daily metrics without the system resource row', async () => {
+  const component = welcome({ platforms: [{}], runtime: 'local' });
+  await component.mounted[0]();
+  assert.match(component.template, /<OverviewStatus\s*\/>/);
+  const html = await renderUi(component);
+  assert.equal((html.match(/class="metric-label"/g) || []).length, 3);
+  assert.doesNotMatch(html, /system-status-bar|系统状态/);
+});
+
 test('quick onboarding stays hidden until both existing checks settle, then shows only platform and computer steps', async () => {
   let resolve;
   const platformResponse = new Promise(done => { resolve = done; });

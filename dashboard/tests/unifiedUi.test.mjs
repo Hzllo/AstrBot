@@ -55,6 +55,20 @@ test('login keeps the account card focused and attaches cache cleanup without a 
   assert.equal(declaration(cleanup, 'margin-top').value, '0');
 });
 
+test('sidebar navigation keeps app icons in the rail and uses the new page titles', () => {
+  const nav = JSON.parse(read('../src/i18n/locales/zh-CN/core/navigation.json'));
+  assert.deepEqual([nav.groups.dailyWork, nav.groups.aiAssistants, nav.groups.companyAssets], ['日常办公', 'AI助理', '公司资产']);
+  assert.deepEqual([nav.memory, nav.cron], ['智能大脑', '定时任务']);
+  const item = parse(read('../src/layouts/full/vertical-sidebar/NavItem.vue')).descriptor.template.content;
+  assert.match(item, /<WorkbenchIcon v-if="item\.workbenchApp"/);
+  for (const locale of ['zh-CN', 'en-US', 'ja-JP', 'ru-RU']) {
+    const load = path => JSON.parse(read(`../src/i18n/locales/${locale}/${path}.json`).replace(/^\uFEFF/, ''));
+    const navigation = load('core/navigation');
+    assert.equal(navigation.memory, load('features/memory').title);
+    assert.equal(navigation.cron, load('features/cron').page.title);
+  }
+});
+
 test('assistant entry labels use their scoped translations in both create states', () => {
   const nav = JSON.parse(read('../src/i18n/locales/zh-CN/core/navigation.json'));
   const platform = JSON.parse(read('../src/i18n/locales/zh-CN/features/platform.json'));

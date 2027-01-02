@@ -52,7 +52,7 @@
   }
 
   .v-card:not(.styled-menu-card), .tms-account-card, .metric-card,
-  .system-status-bar, .overview-panel, .feishu-employee-page__account,
+  .overview-panel, .feishu-employee-page__account,
   .virtual-person-card, .outlined-action-list-item {
     background: var(--haulbot-glass-card);
     border-color: var(--haulbot-glass-border);
@@ -62,10 +62,9 @@
 
   .v-card:not(.styled-menu-card) { border-radius: var(--astrbot-radius-card) !important; }
 
-  .platform-page { --platform-surface: transparent; }
   .provider-page { --provider-surface: transparent; }
 
-  .platform-workbench, .provider-workbench {
+  .provider-workbench {
     background: transparent;
     border-color: rgba(var(--v-theme-on-surface), .08);
     border-radius: var(--astrbot-radius-card);

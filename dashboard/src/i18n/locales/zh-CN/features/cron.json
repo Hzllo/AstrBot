@@ -4,7 +4,7 @@
     "live": "实时同步"
   },
   "page": {
-    "title": "未来任务",
+    "title": "定时任务",
     "beta": "实验性",
     "subtitle": "HaulBot 会在指定时间执行任务。每次执行的结果都可以在「执行记录」查看。",
     "proactive": {
@@ -49,11 +49,11 @@
     "umo": "按执行会话筛选",
     "noUmos": "暂无 UMO",
     "noDeliveryTarget": "未设置会话",
-    "noMatches": "没有匹配的未来任务。"
+    "noMatches": "没有匹配的定时任务。"
   },
   "overview": {
     "totalTasks": "任务总数",
-    "totalTasksNote": "当前已注册的未来任务",
+    "totalTasksNote": "当前已注册的定时任务",
     "enabledTasks": "启用任务",
     "enabledTasksNote": "执行器会按计划唤醒并运行",
     "oneOffTasks": "一次性任务",
@@ -68,7 +68,7 @@
     },
     "delivery": {
       "title": "投递状态",
-      "subtitle": "未来任务执行后的结果，会通过支持主动消息的平台回传",
+      "subtitle": "定时任务执行后的结果，会通过支持主动消息的平台回传",
       "support": "主动投递",
       "available": "可用",
       "unavailable": "不可用",
@@ -111,7 +111,7 @@
     "confirmHint": "请重新填写任务需求，核对执行时间后再启用。原需求仅供参考。",
     "title": "新建任务",
     "editTitle": "编辑任务",
-    "chatHint": "你可以直接通过聊天的方式来让 HaulBot 创建未来任务，而不必在此添加。",
+    "chatHint": "你可以直接通过聊天的方式来让 HaulBot 创建定时任务，而不必在此添加。",
     "runOnce": "一次性任务",
     "name": "任务名称 *",
     "note": "任务需求 *",

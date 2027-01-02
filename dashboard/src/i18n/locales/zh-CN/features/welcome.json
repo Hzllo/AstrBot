@@ -71,17 +71,6 @@
     "manageBots": "管理机器人",
     "refresh": "刷新"
   },
-  "system": {
-    "title": "系统状态",
-    "uptime": "运行时长",
-    "cpu": "CPU",
-    "memory": "内存",
-    "disk": "磁盘",
-    "daysHours": "{days} 天 {hours} 小时",
-    "hoursMinutes": "{hours} 小时 {minutes} 分钟",
-    "scope": "运行时长为 HaulBot 进程运行时间；CPU 和内存为服务器用量，磁盘为 HaulBot 数据目录所在分区的用量。",
-    "unavailable": "暂时无法获取资源用量，请刷新页面重试。"
-  },
   "guide": {
     "title": "首次使用引导",
     "notice": "开始之前",

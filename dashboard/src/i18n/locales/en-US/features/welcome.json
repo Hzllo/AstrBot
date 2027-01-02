@@ -71,17 +71,6 @@
     "manageBots": "Manage bots",
     "refresh": "Refresh"
   },
-  "system": {
-    "title": "System status",
-    "uptime": "Uptime",
-    "cpu": "CPU",
-    "memory": "Memory",
-    "disk": "Disk",
-    "daysHours": "{days}d {hours}h",
-    "hoursMinutes": "{hours}h {minutes}m",
-    "scope": "Uptime measures the HaulBot process. CPU and memory show host usage; disk shows the filesystem containing the HaulBot data directory.",
-    "unavailable": "Resource usage is unavailable. Refresh the page to try again."
-  },
   "guide": {
     "title": "Getting Started",
     "notice": "Before we begin",

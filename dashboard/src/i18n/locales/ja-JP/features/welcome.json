@@ -71,17 +71,6 @@
     "manageBots": "ボットを管理",
     "refresh": "更新"
   },
-  "system": {
-    "title": "システム状態",
-    "uptime": "稼働時間",
-    "cpu": "CPU",
-    "memory": "メモリ",
-    "disk": "ディスク",
-    "daysHours": "{days}日 {hours}時間",
-    "hoursMinutes": "{hours}時間 {minutes}分",
-    "scope": "稼働時間は HaulBot プロセスの起動からの時間です。CPU とメモリはホスト全体、ディスクはデータディレクトリのあるファイルシステムの使用量です。",
-    "unavailable": "リソース使用量を取得できません。ページを更新してください。"
-  },
   "guide": {
     "title": "初期設定ガイド",
     "notice": "はじめに",

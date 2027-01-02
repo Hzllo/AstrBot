@@ -1,5 +1,5 @@
 {
-  "memory": "長期メモリ",
+  "memory": "スマートブレイン",
   "welcome": "概要",
   "dashboard": "ダッシュボード",
   "inbox": "メッセージセンター",
@@ -53,7 +53,9 @@
   "drag": "ドラッグ",
   "groups": {
     "more": "その他の機能",
-    "system": "リスト",
+    "dailyWork": "日常業務",
+    "aiAssistants": "AIアシスタント",
+    "companyAssets": "会社資産",
     "systemFunctions": "システム機能",
     "extension": "拡張機能"
   },

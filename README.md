@@ -4,7 +4,7 @@ HAULGO LOGISTICS 的本地 AI 助手，基于 AstrBot 定制，支持 macOS Appl
 
 HaulBot 保留 AstrBot 的聊天、模型接入、插件、知识库、MCP 和消息平台能力，使用自己的产品品牌、应用数据目录和完整安装包发行流程。
 
-长期记忆在同一窗口的“未来任务”下方提供文件系统、检索和 Agent 经验页面。记忆存放在远程
+侧栏“公司资产”下的“智能大脑”提供文件系统、检索和 Agent 经验页面。记忆存放在远程
 [OpenViking](https://github.com/volcengine/OpenViking) 服务，地址和本人密钥随 TMS 登录由 data 服务下发，
 退出登录即清除；记忆服务不可用时对话照常回复。安装包随附 512 维 BGE 向量模型，供知识库和虚拟人使用。
 

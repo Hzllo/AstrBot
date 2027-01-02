@@ -36,6 +36,7 @@ const isPluginViewRoute = computed(
 );
 const isProviderPageRoute = computed(() => route.name === "Providers");
 const isPlatformPageRoute = computed(() => route.path === "/platforms");
+const isWelcomePageRoute = computed(() => route.name === "Welcome");
 const isViewportLockedRoute = computed(
   () =>
     isCurrentChatRoute.value ||
@@ -45,7 +46,7 @@ const isViewportLockedRoute = computed(
     route.path === "/settings",
 );
 const isFullScreenRoute = computed(
-  () => isCurrentChatRoute.value || isPluginViewRoute.value,
+  () => isCurrentChatRoute.value || isPluginViewRoute.value || isPlatformPageRoute.value || isWelcomePageRoute.value,
 );
 const shouldMountChat = ref(isCurrentChatRoute.value);
 
@@ -188,6 +189,7 @@ onBeforeUnmount(() => {
             'viewport-locked-container':
               isProviderPageRoute || isPlatformPageRoute,
             'fullscreen-container': isFullScreenRoute,
+            'border-0': isWelcomePageRoute,
           }"
         >
           <div

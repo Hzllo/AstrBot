@@ -1,17 +1,17 @@
 <script setup>
-import { ref, shallowRef, computed, watch } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useCustomizerStore } from '../../../stores/customizer';
 import { useMobileDrawerStore } from '@/stores/mobileDrawer';
 import { useChatHeaderStore } from '@/stores/chatHeader';
 import { useAttentionStore } from '@/stores/attention';
 import { useI18n } from '@/i18n/composables';
-import sidebarItems, { EXTENSION_GROUP_KEY, SYSTEM_FUNCTIONS_GROUP_KEY, customWorkbenchItem } from './sidebarItem';
+import { buildSidebarMenu, EXTENSION_GROUP_KEY } from './sidebarItem';
 import { useCustomWorkbenchApps } from '@/composables/useCustomWorkbenchApps';
 import NavItem from './NavItem.vue';
 import { usePluginSidebarItems } from '@/composables/usePluginSidebarItems';
 import { useDisplay } from 'vuetify';
-import { ArrowLeft, ChevronDown, ChevronRight, MessageCircle, PanelLeft, Settings } from '@lucide/vue';
+import { ArrowLeft, ChevronDown, ChevronRight, MessageCircle, PanelLeft } from '@lucide/vue';
 import ChatUILogo from '@/components/chat/ChatUILogo.vue';
 import { useCommonStore } from '@/stores/common';
 import { resolveModeRoute } from '@/router/chatNavigation';
@@ -35,25 +35,10 @@ void refreshCustomWorkbenchApps();
 // Apps are saved from chat; refresh the menu when navigating.
 watch(() => route.path, () => void refreshCustomWorkbenchApps());
 
-function buildSidebarMenu() {
-  // Plugin pages are flattened into the extension group section.
-  const tail = groupByPlugin.value
-    ? pluginGroups.value
-    : (pluginItems.value?.children ?? []);
-  const items = [...sidebarItems];
-  // Saved custom workbench apps sit below Chat in the checklist.
-  const chatIndex = items.findIndex((item) => item.to === '/chat');
-  items.splice(chatIndex + 1, 0, customWorkbenchItem(customWorkbenchApps.value));
-  items.splice(items.findIndex((item) => item.header === SYSTEM_FUNCTIONS_GROUP_KEY), 0, ...tail);
-  return items;
-}
-
 // Group plugin views by plugin under the extensions group; off by default.
 const groupByPlugin = ref(localStorage.getItem('sidebar_group_by_plugin') === '1');
 watch(groupByPlugin, (val) => {
   localStorage.setItem('sidebar_group_by_plugin', val ? '1' : '0');
-  sidebarMenu.value = buildSidebarMenu();
-  openedItems.value = sanitizeOpenedItems(openedItems.value, sidebarMenu.value);
 });
 
 function toggleGroupByPlugin() {
@@ -88,7 +73,10 @@ function getInitialOpenedItems(menuItems) {
   }
 }
 
-const sidebarMenu = shallowRef(buildSidebarMenu());
+const sidebarMenu = computed(() => buildSidebarMenu(
+  customWorkbenchApps.value,
+  groupByPlugin.value ? pluginGroups.value : (pluginItems.value?.children ?? []),
+));
 
 // Collapsed group headers, persisted across sessions.
 const collapsedGroups = ref(JSON.parse(localStorage.getItem('sidebar_collapsed_groups') || '[]'));
@@ -144,10 +132,8 @@ watch(openedItems, (val) => {
   localStorage.setItem('sidebar_openedItems', JSON.stringify(sanitizeOpenedItems(val, sidebarMenu.value)));
 }, { deep: true });
 
-// 当插件项变化时（如插件启用/停用），刷新菜单
-watch([pluginItems, customWorkbenchApps], () => {
-  sidebarMenu.value = buildSidebarMenu();
-  openedItems.value = sanitizeOpenedItems(openedItems.value, sidebarMenu.value);
+watch(sidebarMenu, (items) => {
+  openedItems.value = sanitizeOpenedItems(openedItems.value, items);
 });
 
 const { smAndDown: isMobile } = useDisplay();
@@ -360,22 +346,7 @@ function toggleSidebar() {
           />
         </template>
       </v-list>
-      <div class="sidebar-footer" :inert="isChatNavigation || undefined" :aria-hidden="isChatNavigation">
-        <v-btn class="sidebar-footer-btn" :class="{ 'sidebar-footer-icon-btn': isRailSidebar }"
-          variant="text" to="/settings" :aria-label="t('core.navigation.settings')">
-          <Settings :size="20" class="sidebar-footer-lucide-icon" />
-          <span class="sidebar-footer-label">{{ t('core.navigation.settings') }}</span>
-          <v-tooltip
-            v-if="isRailSidebar"
-            activator="parent"
-            location="right"
-            :text="t('core.navigation.settings')"
-            :open-delay="0"
-            content-class="sidebar-rail-tooltip"
-          />
-        </v-btn>
-        <div v-if="botVersion" class="sidebar-footer-version">{{ botVersion }}</div>
-      </div>
+      <div v-if="botVersion" class="sidebar-footer-version">{{ botVersion }}</div>
     </div>
   </v-navigation-drawer>
   
@@ -383,7 +354,7 @@ function toggleSidebar() {
 
 <style scoped>
 /* Match the shell's dynamic viewport sizing so the drawer's bottom (last nav entries
-   and the Settings footer) stays above the mobile browsers' toolbar area. */
+   and the version label) stays above the mobile browsers' toolbar area. */
 .leftSidebar {
   top: 0 !important;
   height: 100dvh !important;
@@ -419,10 +390,6 @@ function toggleSidebar() {
   line-height: 16px;
   text-transform: uppercase;
   user-select: none;
-}
-
-.sidebar-group-header:first-child {
-  padding-top: 4px;
 }
 
 .sidebar-group-header--toggle {
@@ -616,61 +583,14 @@ function toggleSidebar() {
   width: 0;
 }
 
-.sidebar-footer {
-  display: flex;
-  flex: 0 0 auto;
-  flex-direction: column;
-  align-items: stretch;
-  padding: 8px 16px 14px !important;
-}
-
 .sidebar-footer-version {
-  margin-top: 2px;
-  padding-inline: 10px;
+  flex-shrink: 0;
+  padding: 10px 26px 14px;
   text-align: left;
   color: rgba(var(--v-theme-on-surface), 0.46);
   font-size: 11px;
   font-weight: 500;
   white-space: nowrap;
-}
-
-.sidebar-footer-btn {
-  width: 100% !important;
-  max-width: none !important;
-  min-height: 36px !important;
-  justify-content: flex-start !important;
-  gap: 0;
-  padding-inline: 10px !important;
-  border-radius: var(--astrbot-radius-navigation) !important;
-  color: rgba(var(--v-theme-on-surface), 0.76);
-  font-size: 14px;
-  font-weight: 500;
-  letter-spacing: 0;
-  margin-bottom: 0 !important;
-  text-transform: none;
-}
-
-.sidebar-footer-btn:hover {
-  background: rgba(var(--v-theme-on-surface), 0.08) !important;
-  color: rgb(var(--v-theme-on-surface));
-}
-
-/* Match the navigation items with a primary-colored active background and label. */
-.sidebar-footer-btn.v-btn--active {
-  background: rgba(var(--v-theme-primary), 0.09) !important;
-  color: rgb(var(--v-theme-primary)) !important;
-}
-
-/* Icon-to-label spacing matches the nav items above (10px); the v-btn grid
-   gap stays 0 so the gear lines up with the nav icons. */
-.sidebar-footer-btn :deep(.v-btn__content) {
-  justify-content: flex-start;
-  gap: 10px;
-}
-
-.sidebar-footer-lucide-icon {
-  flex: 0 0 auto;
-  stroke-width: 2;
 }
 
 /* Preserve the DOM and grid so icons travel continuously while labels fade. */
@@ -679,7 +599,7 @@ function toggleSidebar() {
   overflow: hidden;
   transition: width var(--navigation-motion), transform var(--navigation-motion);
 }
-.dashboard-sidebar-list, .sidebar-footer, .dashboard-sidebar-brand {
+.dashboard-sidebar-list, .dashboard-sidebar-brand {
   transition: padding var(--navigation-motion), opacity 140ms ease, visibility 140ms;
 }
 .dashboard-sidebar-brand {
@@ -711,7 +631,6 @@ function toggleSidebar() {
 .dashboard-sidebar-brand-toggle { position: absolute; right: 16px; }
 .dashboard-sidebar-brand-copy,
 .dashboard-sidebar-brand-toggle,
-.sidebar-footer-label,
 .sidebar-footer-version,
 .leftSidebar :deep(.dashboard-nav-item .v-list-item__content),
 .leftSidebar :deep(.dashboard-nav-item .v-list-item__append) {
@@ -742,7 +661,6 @@ function toggleSidebar() {
 .navigation-rail :deep(.dashboard-nav-item) { padding-inline: 8px !important; }
 .navigation-rail .dashboard-sidebar-brand-copy,
 .navigation-rail .dashboard-sidebar-brand-toggle,
-.navigation-rail .sidebar-footer-label,
 .navigation-rail .sidebar-footer-version,
 .navigation-rail :deep(.dashboard-nav-item .v-list-item__content),
 .navigation-rail :deep(.dashboard-nav-item .v-list-item__append) {
@@ -752,39 +670,10 @@ function toggleSidebar() {
   transition-delay: 0s, 0s, 140ms;
   pointer-events: none;
 }
-.navigation-rail :deep(.dashboard-nav-item--rail-initial .v-list-item__content) {
-  display: flex;
-  min-width: 0;
-  justify-content: center;
-  opacity: 1;
-  visibility: visible;
-  transform: none;
-  pointer-events: auto;
-}
-.navigation-rail :deep(.dashboard-nav-item--rail-initial .v-list-item__prepend) {
-  display: none;
-}
-.navigation-rail :deep(.dashboard-nav-item--rail-initial .v-list-item__append) {
-  display: none;
-}
-.navigation-rail :deep(.dashboard-nav-item--rail-initial .dashboard-nav-item__title) {
-  width: 100%;
-  overflow: visible;
-  text-align: center;
-}
 .navigation-rail .sidebar-group-header {
   height: 12px;
   padding-block: 0;
   opacity: 0;
-  pointer-events: none;
-}
-.navigation-rail .sidebar-footer { padding: 8px 10px 14px !important; }
-.navigation-rail .sidebar-footer-btn { padding-inline: 8px !important; }
-.sidebar-footer-btn { overflow: hidden; transition: padding var(--navigation-motion); }
-.sidebar-footer-btn :deep(.v-btn__content) { width: 100%; }
-.chat-navigation-rail .sidebar-footer {
-  opacity: 0;
-  visibility: hidden;
   pointer-events: none;
 }
 html:not([data-astrbot-desktop-platform]) .chat-navigation-rail {

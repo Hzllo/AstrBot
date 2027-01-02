@@ -1,5 +1,5 @@
 {
-  "title": "长期记忆",
+  "title": "智能大脑",
   "description": "让 HaulBot 在不同会话中记住重要信息、资料与任务经验。",
   "refresh": "刷新",
   "loading": "正在加载",
@@ -18,7 +18,7 @@
   "stateHints": {
     "no_identity": "使用已开通记忆的 TMS 账号登录后可用。",
     "unreachable": "记忆服务暂不可用，对话照常回复，期间的对话会在恢复后补交。",
-    "ready": "长期记忆已就绪。"
+    "ready": "智能大脑已就绪。"
   },
   "tabs": {
     "files": "文件系统",
@@ -63,8 +63,8 @@
   "loadMore": "加载更多",
   "mcp": {
     "name": "记忆大脑",
-    "builtin": "远程记忆服务 · 登录后由长期记忆管理",
-    "manage": "管理长期记忆"
+    "builtin": "远程记忆服务 · 登录后由智能大脑管理",
+    "manage": "管理智能大脑"
   },
   "retrieval": {
     "description": "按语义查找或检索记忆与资料。结果正文以只读方式打开。",

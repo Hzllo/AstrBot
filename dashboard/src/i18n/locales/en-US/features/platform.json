@@ -275,7 +275,7 @@
     "options": {
       "config_mappings": "Session mappings",
       "preferences": "Preferences",
-      "cron_jobs": "Future tasks",
+      "cron_jobs": "Scheduled tasks",
       "conversations": "AI conversations",
       "message_history": "Message history",
       "traces": "Trace logs",
@@ -284,7 +284,7 @@
     "descriptions": {
       "config_mappings": "Profile assignments, overrides, and routing rules for this bot (formerly Custom Rules and Config Routing).",
       "preferences": "Selected model providers and other preferences saved for each conversation of this bot.",
-      "cron_jobs": "Future tasks targeting this bot’s sessions, including active runs.",
+      "cron_jobs": "Scheduled tasks targeting this bot’s sessions, including active runs.",
       "conversations": "AI conversation context, titles, persona bindings and per-conversation token records.",
       "message_history": "Platform messages, session names, aliases and sender names.",
       "traces": "Locally stored message processing traces, model and plugin execution details, and errors.",

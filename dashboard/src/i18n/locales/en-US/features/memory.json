@@ -1,5 +1,5 @@
 {
-  "title": "Long-term Memory",
+  "title": "Smart Brain",
   "description": "Help HaulBot retain important facts, resources and task experience across conversations.",
   "refresh": "Refresh",
   "loading": "Loading",
@@ -18,7 +18,7 @@
   "stateHints": {
     "no_identity": "Sign in with a TMS account that has memory enabled.",
     "unreachable": "The memory service is unavailable. Replies continue, and conversations are submitted once it recovers.",
-    "ready": "Long-term memory is ready."
+    "ready": "Smart Brain is ready."
   },
   "tabs": {
     "files": "Filesystem",
@@ -63,8 +63,8 @@
   "loadMore": "Load more",
   "mcp": {
     "name": "Memory Brain",
-    "builtin": "Remote memory service · Managed by Long-term Memory after sign-in",
-    "manage": "Manage long-term memory"
+    "builtin": "Remote memory service · Managed by Smart Brain after sign-in",
+    "manage": "Manage Smart Brain"
   },
   "retrieval": {
     "description": "Find or search memories and resources by meaning. Result content opens read-only.",

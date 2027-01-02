@@ -68,15 +68,7 @@ test("backend failures remain failures and preserve safe response messages", () 
   );
 });
 
-test("the memory entry follows future tasks and all locales expose the complete workspace", () => {
-  const sidebar = fs.readFileSync(
-    new URL(
-      "../src/layouts/full/vertical-sidebar/sidebarItem.ts",
-      import.meta.url,
-    ),
-    "utf8",
-  );
-  assert.ok(sidebar.indexOf("to: '/memory'") > sidebar.indexOf("to: '/cron'"));
+test("the memory route and workspace are available in all locales", () => {
   const route = fs.readFileSync(
     new URL("../src/router/MainRoutes.ts", import.meta.url),
     "utf8",

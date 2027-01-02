@@ -8,48 +8,61 @@ Open **System Settings → About → Changelog** to read the bundled HaulBot rel
 
 ## Navigation and Previous Entry Points
 
-The main sidebar’s **List** contains Overview, Chat, Cockpit, Inbox, Today’s reminders and My assistants, in that order. System functions contains Assistant settings, Skill Center and Data & Logs. Extensions support collapsing, pinning and grouping by plugin.
+The sidebar has five groups.
+
+- **Daily work** — Overview, Cockpit, Chat, Inbox and Today’s reminders
+- **AI assistants** — My assistants, Persona and Assistant settings
+- **Company assets** — Knowledge Base and Smart Brain
+- **Extensions** — Scheduled tasks, Skill Center and plugin pages. You can collapse this group, pin entries and group pages by plugin.
+- **System functions** — Data & Logs and System Settings
 
 | Previous entry point or name | Current entry point |
 | --- | --- |
 | Update AstrBot / update WebUI separately | Options → Update HaulBot → Download installer |
-| Welcome / Welcome page | Overview (the `/welcome` URL remains available) |
-| Top bar → Chat | List → Chat |
+| Welcome / List → Overview | Daily work → Overview (`/welcome`) |
+| List → Cockpit | Daily work → Cockpit |
+| Top bar or List → Chat | Daily work → Chat |
 | Inbox → Edit reply | **Tell AI what to do** continues in chat. **Send suggestion** sends the displayed draft. |
 | Inbox → Completed | **Finished** lists successes, failures and verified archives. |
-| Chat sidebar → Inbox | List → Inbox (`/inbox`) |
-| Chat sidebar → Today’s reminders | List → Today’s reminders (`/today-reminders`) |
+| Chat sidebar or List → Inbox | Daily work → Inbox (`/inbox`) |
+| Chat sidebar or List → Today’s reminders | Daily work → Today’s reminders (`/today-reminders`) |
 | Chat header → Action permissions beside the model | Message box → Permission menu beside the microphone |
 | Needs you banner above the message box | Approval or reply card above the message box |
 | Chat header → Bot; Chat sidebar → Bot | Chat sidebar → Back to home below New chat; dual sidebars and mobile drawers retain their return controls |
 | Chat sidebar → Model Configuration | Removed; models are provided centrally by TMS. The **Configure models** entry in the message box remains |
-| System → Providers, Extensions, Data & Logs | System functions → Providers, Extensions, Data & Logs |
+| List → My assistants | AI assistants → My assistants |
+| Extensions → Persona | AI assistants → Persona |
+| System functions → Assistant settings | AI assistants → Assistant settings |
+| Extensions → Knowledge Base | Company assets → Knowledge Base |
+| System functions → Skill Center | Extensions → Skill Center |
+| Sidebar footer → System Settings | System functions → System Settings |
 | Bots → Create bot → 飞书数字员工 → shared account authorization | Skill Center → Connect Feishu; no bot needs to be created or saved |
-| Providers → Add Provider → Agent Runner | Config → Select a profile → AI → `…` beside the AI heading → Change execution mode |
+| Providers → Add Provider → Agent Runner | Assistant settings → Select a profile → AI → `…` beside the AI heading → Change execution mode |
 | Providers → Decision (after Chat Completion) | Providers → Decision (balance-scale icon, between Text to Speech and Embedding) |
 | Providers → Model configuration → Custom request body parameters → Modify | Providers → Model configuration → Advanced Configuration... → Custom request body parameters → Modify (Reasoning Effort appears in the main model dialog) |
 | Data / Dashboard | Data & Logs → Statistics |
 | Conversation Management / Conversations | Data & Logs → Conversations |
 | Logs / Console | Data & Logs → Logs |
 | Trace | Data & Logs → Trace |
-| Config → Normal Config | Config → Select a profile |
+| Config → Normal Config | Assistant settings → Select a profile |
 | Config → System Config | System Settings → General, Appearance, Network, or Security, depending on the setting |
-| Commands / Command Management | Extensions → Handlers → Command |
-| Standalone MCP / Skills entries | Extensions → MCP Servers / Skills |
+| Commands / Command Management | Skill Center → Handlers → Command |
+| Standalone MCP / Skills entries | Skill Center → MCP Servers / Skills |
 | Extensions → Account settings (Kunyun) | Skill Center → Plugins → External System Connector → gear icon (Extension Config) |
 | System Settings → General → Cache → Export diagnostics | System Settings → Maintenance → Diagnostics → Export diagnostics |
 | System Settings → Appearance → Customize Sidebar | Removed; the sidebar uses the default menu layout |
-| Custom Rules / Session Management | Config → Manage session mappings; old links redirect automatically |
-| Future Tasks / SubAgents | Extensions → Future Tasks → Scheduled and Run history. Subagents are under Config → AI → Capabilities → Subagents |
-| New Long-term Memory entry | Extensions → Long-term Memory, below Future Tasks and above System Settings |
-| Long-term Memory → Filesystem → Team knowledge (dedicated list) | Long-term Memory → Filesystem → Shared resources (standard OpenViking directory) |
+| Custom Rules / Session Management | Assistant settings → Manage session mappings; old links redirect automatically |
+| Extensions → Future Tasks | Extensions → Scheduled tasks (`/cron`) |
+| SubAgents | AI assistants → Assistant settings → AI → Capabilities → Subagents |
+| Extensions → Long-term Memory | Company assets → Smart Brain (`/memory`) |
+| Long-term Memory → Filesystem → Team knowledge (dedicated list) | Smart Brain → Filesystem → Shared resources (standard OpenViking directory) |
 | New virtual persona initialization | Skill Center → Connect Feishu → Initialize again |
 
 Old log, trace, conversation, and statistics URLs still redirect to the corresponding tabs. Agent runners are now saved in each profile; they are no longer created as model providers. See [Agent Execution Mode](./agent-runner.md) for the setup steps.
 
 ## Overview and current account
 
-Select **Overview** in the sidebar to see **Hugo Technology**, the logistics-team assistant introduction and “Make every shipment feel effortless.” The status at the top right, today's Token usage, messages, active sessions and system resources use actual runtime data. Content sits in one rounded glass panel with visible space around its edges; use the existing top-right theme menu to switch between light and dark.
+Select **Daily work → Overview** in the sidebar. The map fills the top of the panel. The upper-right indicator shows bot health. The three cards show today’s token usage, message count and active sessions. Use the theme menu at the top right to switch between light and dark mode.
 
 On wide windows, **Current account** places account details on the left and permissions on the right; narrow windows stack them. Details retain the name, login account, account type, sign-in time and expiry time. **TMS user ID** stays hidden until you select **Show**, after which you can copy it. The permission section shows the actual count: select **Show** to see all issued permissions or **Hide** to collapse them. Counts are not limited to design examples. A local emergency account displays its corresponding account notice.
 
@@ -62,17 +75,17 @@ In a local user chat, including sessions in the sidebar Bots group, ask the AI t
 3. When you run an action from an app in the Cockpit, its status appears beside the app name. If the page script fails, keep the page open and ask the AI in the same chat to inspect the error, fix the page and try again. For structured data, ask it to validate the script’s JSON output. Check the receipt before repeating a write with an unknown outcome.
 4. A workflow checks the definitions and permissions of actions it calls in other workbenches. If a reference changes, the workflow pauses and identifies the app and action. Review the change before asking the AI to update the reference and save the workflow. Editing just the workflow page keeps its existing references.
 
-Open **Cockpit → All apps** in the sidebar and select a card to open the app. The AI can create an icon and a short description along with the app. The sidebar shows a smaller version of the same icon. Apps without an icon use the default. Select **Details** to read the description, or use **Rename** or **Delete** on the card. Confirming deletion removes the page, scripts, all data and the scheduled task.
+Open **Cockpit → All apps** in the sidebar and select a card to open the app. The AI can create an icon and a short description along with the app. The sidebar shows a smaller version of the same icon. Apps without an icon use the default. When you collapse the sidebar, Cockpit, All apps and each app keep their icons. Hover over an icon to see its name. Select **Details** to read the description, or use **Rename** or **Delete** on the card. Confirming deletion removes the page, scripts, all data and the scheduled task.
 
 ![Workbench cards, action buttons and sidebar icons in the Cockpit](./images/cockpit-apps-en.jpg)
 
-You can also open saved apps under **+ → New workbench** in the chat workbench. Pages run in a sandbox. Scripts run on this computer, may call only the HaulBot tools listed in the manifest, and append dated data while keeping history. Write buttons ask for confirmation first. Scheduled apps appear in **Future tasks** and run their script directly, without the model.
+You can also open saved apps under **+ → New workbench** in the chat workbench. Pages run in a sandbox. Scripts run on this computer, may call only the HaulBot tools listed in the manifest, and append dated data while keeping history. Write buttons ask for confirmation first. Scheduled apps appear in **Extensions → Scheduled tasks** and run their script directly, without the model.
 
 For independent AI checks, the workbench searches the signed-in account’s long-term memory using the criterion and the fields specified for that check. The model can use your terminology and preferences to interpret the criterion. Evidence must come from the current fields. Missing evidence requires a human decision. Scripts running without AI skip retrieval. Write confirmations stay the same.
 
 ## Initialize my virtual persona {#virtual-person-initialization}
 
-Open **Skill Center → Connect Feishu** and follow the [Feishu employee guide](./feishu-employee.md). When the account and a model are ready for the first time, HaulBot builds your persona and work knowledge base in the background from authorized chats, documents and meeting notes. It submits supported long-term facts to the current TMS account’s Memory Brain. A successful persona or knowledge base alone does not confirm a memory write. Check available content under **Long-term Memory → Retrieval**.
+Open **Skill Center → Connect Feishu** and follow the [Feishu employee guide](./feishu-employee.md). When the account and a model are ready for the first time, HaulBot builds your persona and work knowledge base in the background from authorized chats, documents and meeting notes. It submits supported long-term facts to the current TMS account’s Memory Brain. A successful persona or knowledge base alone does not confirm a memory write. Check available content under **Smart Brain → Retrieval**.
 
 ![Initialize again on the right side of the shared Feishu account controls](./images/feishu-reinitialize-en.jpg)
 
@@ -82,11 +95,11 @@ To restore missing resources, select **Initialize again** on the right of the **
 - If both exist, HaulBot updates the default assistant without collecting materials or calling a model. This action never rewrites long-term memory.
 - The default assistant selects your persona and adds your personal and official knowledge bases to its existing selection without duplicates. Other assistants, session overrides, models and tools stay unchanged.
 
-## Long-term Memory
+## Smart Brain {#long-term-memory}
 
 Memories are stored on the remote Memory Brain service. Its address and your personal memory key are issued by the data service when you sign in with TMS; they cannot be entered locally. Signing out removes the key, and after switching accounts you only see the new account's memories.
 
-Select **Long-term Memory** below **Future Tasks** in the sidebar. The header shows status and pending and failed counts. Whether memory is on is decided only by the TMS AI configuration; it cannot be turned off locally.
+Select **Company assets → Smart Brain** in the sidebar. The header shows status and pending and failed counts. Whether memory is on is decided only by the TMS AI configuration; it cannot be turned off locally.
 
 1. Wait for **Ready**. **Not signed in** means the current account has no memory identity; **Unavailable** means the remote service cannot be reached. Replies continue meanwhile, and those conversations are submitted after it recovers.
 2. In **Filesystem**, browse directories by path or search memories and resources. **All** provides **My memory**, **My resources** and **Shared resources** (`viking://resources`). Team content is browsed as ordinary files in the shared directory, without a dedicated compiled list, contributor counts or administrator withdrawal button. Open files to view, edit and save them; privacy projections and session sources remain read-only. **New file** accepts a destination path and content. Updates check the loaded revision and preserve drafts on conflicts. Deletion requires confirmation and includes a directory’s children. Browsing, writing, deleting and retrieval use the current account’s standard OpenViking APIs; permission denials remain failures. Ordinary deletion is not permanent withdrawal and does not guarantee later processing will not recreate the content; the current standard API has no administrator permanent-withdrawal contract. Conversation recall and the memory search tool use the original MCP search results, without automatic team-body reads or team-specific result filtering. After an account switch, old pages and conversation turns cannot use the new account’s memory. The existing sign-in flow for model configuration and memory connection identity is preserved.
@@ -97,7 +110,7 @@ Turning memory off in TMS stops new capture and recall while the remote data is 
 
 For longer file and experience lists, select **Load more** at the bottom to continue browsing.
 
-**Extensions → MCP Servers** shows the built-in Memory Brain's actual status and three memory tools. Select **Manage long-term memory** to return here. HaulBot manages its connection.
+**Skill Center → MCP Servers** shows the built-in Memory Brain's actual status and three memory tools. Select **Manage Smart Brain** to return here. HaulBot manages its connection.
 
 New knowledge bases preselect **Built-in default · Local · 512 dimensions**. Enter a name to continue creating a base without an extra embedding API key, or explicitly select another configured model. Existing bases keep their bound models; editing does not change their vector space. View the built-in model under **Providers → Embedding**.
 
@@ -140,7 +153,7 @@ AstrBot WebUI supports TOTP (Time-based One-Time Password) based two-factor auth
 
 ### Enabling Two-Factor Authentication
 
-1. Open `System Settings → Security` at the bottom of the sidebar and find `WebUI Security`.
+1. Open `System functions → System Settings → Security` and find `WebUI Security`.
 2. Toggle on "Enable WebUI TOTP"; a setup dialog with a QR code will appear.
 3. Scan the QR code using any TOTP-compatible authenticator app (e.g., Google Authenticator, etc.).
 4. Enter the 6-digit verification code generated by the authenticator app to complete the verification.
@@ -165,11 +178,11 @@ To replace the TOTP secret, you can do so in the TOTP management window, where y
 
 AstrBot includes a built-in ChatUI for talking to configured models directly in your browser.
 
-Select **Chat** under **List** in the main sidebar, between **Overview** and **Cockpit**. Use the Chat icon when the sidebar is collapsed. This replaces the **Top bar → Chat** entry.
+Select **Daily work → Chat** in the sidebar. Use the Chat icon when the sidebar is collapsed.
 
 The **Show Chat in the sidebar** option under **System Settings → Appearance** controls the dual-sidebar layout. When enabled, selecting **Chat** on desktop smoothly narrows the main navigation: labels fade out while icons and the logo move into the left rail, with the chat sidebar alongside it. The Chat icon becomes a **left arrow (Back to navigation)**. Select it to return to the previous page and restore the previous navigation width, or select any rail icon to navigate directly. The system settings button at the bottom of the rail is hidden in this mode; chat settings remain in the chat sidebar. Reduced-motion preferences disable the animation; narrow screens keep a single drawer.
 
-This option only changes the chat layout and how you return to the admin panel; **List → Chat** stays in the same location. When it is off, use **Back to home** below **New chat** in the chat sidebar to return to the previous admin page. On mobile, open the chat drawer to return. The header no longer duplicates this action; switching neither creates a new conversation nor clears the current one. The embedded `/chatbox` view has no added admin entry.
+This option only changes the chat layout and how you return to the admin panel; **Daily work → Chat** stays in the same location. When it is off, use **Back to home** below **New chat** in the chat sidebar to return to the previous admin page. On mobile, open the chat drawer to return. The header no longer duplicates this action; switching neither creates a new conversation nor clears the current one. The embedded `/chatbox` view has no added admin entry.
 
 ChatUI supports these common workflows:
 
@@ -193,7 +206,7 @@ To return to the model configured in the selected profile, open the model select
 
 ### Inbox, today’s reminders and chat permissions
 
-After signing in, open **Inbox** or **Today’s reminders** below **Cockpit** in the main sidebar’s **List**. The counters show requests that need your attention and reminders you have yet to acknowledge today. In a single-sidebar chat, select **Back to home** to reach the main sidebar.
+After signing in, open **Inbox** or **Today’s reminders** under **Daily work**. The counters show requests that need your attention and reminders you have yet to acknowledge today. In a single-sidebar chat, select **Back to home** to reach the main sidebar.
 
 - **Today’s reminders** lists notices you have yet to acknowledge today. Try asking “Remind me to eat today.” Select **Got it** to remove that reminder. Your conversations, approvals, workbench data and next scheduled run stay unchanged. HaulBot uses the configured time zone or the local system time.
 - **Inbox** groups bot items under **Needs you**, **In progress**, **Waiting for others**, **Finished** and **Canceled**. On another page, select **View** in a notification to open **Needs you**. Dismissing a notification leaves the item available. Select **Open chat** to return to its conversation.
@@ -211,9 +224,9 @@ After signing in, open **Inbox** or **Today’s reminders** below **Cockpit** in
 - **To check a result**, look under **In progress** for running tasks. If a run ends without a reliable outcome, the item returns to **Needs you** for verification. Check the target system and select **I’ve checked, archive**. Archiving closes the item without repeating the action. **Finished** lists successes, failures and archived items.
 - **Action permissions** appear to the right of the microphone at the bottom of the message box. Select the current mode to open the menu above it. The default, **Full access**, respects existing role, tool and sandbox restrictions. **Ask for approval** prompts before network access, file writes and external messages. **Approve for me** permits trusted low-risk actions and prompts before sending, deleting, executing scripts or performing unknown actions. Set the mode for each chat, including before the first message. Side threads share their parent chat’s permissions. If verification fails, reload permissions before sending.
 
-### Future Tasks
+### Scheduled tasks {#future-tasks}
 
-Ask the assistant in the target chat or open **Future Tasks → New Task**. Enter a name, instructions and time, then select a **Target conversation**. **Scheduled** lists one-time and recurring tasks. Creating a task confirms the schedule. At the scheduled time the assistant acts in the selected chat. Workbench scripts run directly. Keep Core running and the original account signed in.
+Ask the assistant in the target chat or open **Extensions → Scheduled tasks → New Task**. Enter a name, instructions and time, then select a **Target conversation**. **Scheduled** lists one-time and recurring tasks. Creating a task confirms the schedule. At the scheduled time the assistant acts in the selected chat. Workbench scripts run directly. Keep Core running and the original account signed in.
 
 For example, “At 9:45, mention everyone in this group and remind them to meet for tea at the mall” calls for a message with a real @everyone mention in a group that supports it. “Remind me at 9:45 to have tea” adds a personal reminder at that time. Use **Inbox** for decisions and approvals. Acknowledging a personal reminder leaves approvals and schedules unchanged.
 
@@ -223,7 +236,7 @@ Chat models and authorized workbench scripts can call the built-in `add_today_re
 
 ## Visual Configuration
 
-Select `Config` in the sidebar, then choose the profile to edit from the selector at the top. Sections appear in this order: `AI`, `Platforms & Messages`, `Access Control`, `Plugin`, and `Ext.`. Use the search control at the top to find a setting. The profile selector, search button, and section navigation stay fixed while only the configuration pane on the right scrolls.
+Select `AI assistants → Assistant settings` in the sidebar, then choose the profile to edit from the selector at the top. Sections appear in this order: `AI`, `Platforms & Messages`, `Access Control`, `Plugin`, and `Ext.`. Use the search control at the top to find a setting. The profile selector, search button, and section navigation stay fixed while only the configuration pane on the right scrolls.
 
 - In `AI`, built-in AI settings have `Model`, `Persona`, `Capabilities`, and `Advanced` tabs. Use `… → Change execution mode` beside the AI heading to connect a third-party agent.
 - In `AI → Capabilities`, settings appear in this order: Web Search, Agent Computer Use, Subagents, Knowledge Base, and Proactive Agent.
@@ -260,7 +273,7 @@ Use existing profile routing or session configuration overrides to select differ
 
 ### System Settings
 
-Global settings are under `System Settings` at the bottom of the sidebar:
+Open `System functions → System Settings` in the sidebar to manage global settings.
 
 The page title and section navigation stay fixed while only the settings pane on the right scrolls.
 
@@ -277,7 +290,7 @@ Backups under `Maintenance` include session aliases, model usage statistics, Ope
 
 ## Plugins
 
-Select `Extensions` in the sidebar. The top tabs are `Plugins`, `Skills`, `MCP Servers`, and `Handlers`. Within `Plugins`, switch between `Installed` and `AstrBot Plugin Market` to view local and market plugins.
+Select `Extensions → Skill Center` in the sidebar. The top tabs are `Plugins`, `Skills`, `MCP Servers`, and `Handlers`. Within `Plugins`, switch between `Installed` and `AstrBot Plugin Market` to view local and market plugins.
 
 On either plugin list, you can also click `Install Plugin` (+) in the bottom right corner to manually install plugins via URL or file upload.
 

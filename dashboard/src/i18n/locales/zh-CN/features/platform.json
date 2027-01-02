@@ -275,7 +275,7 @@
     "options": {
       "config_mappings": "会话配置映射",
       "preferences": "偏好设置",
-      "cron_jobs": "未来任务",
+      "cron_jobs": "定时任务",
       "conversations": "AI 对话数据",
       "message_history": "消息历史记录",
       "traces": "追踪日志",
@@ -284,7 +284,7 @@
     "descriptions": {
       "config_mappings": "此机器人的会话配置文件绑定、覆盖项及配置路由（原自定义规则与配置路由）。",
       "preferences": "机器人各会话保存的所选模型提供商等偏好信息。",
-      "cron_jobs": "发送到此机器人会话的未来任务，包含正在执行的任务。",
+      "cron_jobs": "发送到此机器人会话的定时任务，包含正在执行的任务。",
       "conversations": "AI 使用的对话上下文、标题、人格绑定和对话 token 记录。",
       "message_history": "平台收发消息，以及会话名称、别名和发送者名称。",
       "traces": "本地保存的消息处理链路、模型和插件执行详情及错误记录。",

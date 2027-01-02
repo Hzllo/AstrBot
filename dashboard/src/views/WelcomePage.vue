@@ -41,8 +41,6 @@
       </article>
     </section>
 
-    <OverviewSystemStats :system="overview?.system" :system-unavailable="statsFailed" />
-
     <div v-if="onboardingLoaded && onboardingSteps.some(step => !step.completed)" class="overview-panels">
       <section class="overview-panel">
         <div class="panel-header">
@@ -118,11 +116,10 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue';
 import OverviewStatus from '@/components/overview/OverviewStatus.vue';
-import OverviewSystemStats from '@/components/overview/OverviewSystemStats.vue';
 import TmsAccountCard from '@/components/overview/TmsAccountCard.vue';
 import TmsProviderNotice from '@/components/overview/TmsProviderNotice.vue';
 import MemoryNotice from '@/components/overview/MemoryNotice.vue';
-import type { StatsDailyUsage, StatsSystemResources as SystemStats } from '@/api/generated/openapi-v1';
+import type { StatsDailyUsage } from '@/api/generated/openapi-v1';
 import AddNewPlatform from '@/components/platform/AddNewPlatform.vue';
 import { configProfileApi, systemConfigApi, statsApi } from '@/api/v1';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
@@ -136,7 +133,7 @@ const { locale } = useI18n();
 const { success: showSuccess, error: showError } = useToast();
 
 const showComputerAccessDialog = ref(false);
-const overview = ref<{ daily_usage: { today: StatsDailyUsage; yesterday: StatsDailyUsage }; system: SystemStats } | null>(null);
+const overview = ref<{ daily_usage: { today: StatsDailyUsage; yesterday: StatsDailyUsage } } | null>(null);
 const statsLoading = ref(false);
 const statsFailed = ref(false);
 let overviewTimer: ReturnType<typeof setInterval>;
@@ -332,9 +329,7 @@ watch(computerAccessRuntime, async (value, oldValue) => {
 .welcome-page {
   position: relative;
   isolation: isolate;
-  max-width: 1560px;
-  margin: 0 auto;
-  padding: 28px;
+  padding: 28px max(28px, (100% - 1560px) / 2 + 28px);
 }
 .freight-backdrop {
   position: absolute;
@@ -343,7 +338,6 @@ watch(computerAccessRuntime, async (value, oldValue) => {
   z-index: -1;
   overflow: hidden;
   pointer-events: none;
-  border-radius: 24px 24px 0 0;
   background: linear-gradient(110deg, #061e40 4%, transparent 82%),
     linear-gradient(180deg, #071e43, #105096 58%, #89caff);
   mask-image: linear-gradient(#000 42%, transparent);
@@ -399,7 +393,7 @@ watch(computerAccessRuntime, async (value, oldValue) => {
 .metric-comparison { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
 .overview-panels { display: grid; grid-template-columns: 1fr; gap: 20px; }
 .overview-panel { min-width: 0; padding: 20px; }
-.welcome-page :is(.metric-card, .overview-panel, .tms-account-card, .system-status-bar) {
+.welcome-page :is(.metric-card, .overview-panel, .tms-account-card) {
   border: 1px solid var(--haulbot-glass-border);
   border-radius: 20px;
   background: var(--haulbot-glass-card);

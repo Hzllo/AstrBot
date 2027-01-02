@@ -1,5 +1,5 @@
 {
-  "memory": "Long-term Memory",
+  "memory": "Smart Brain",
   "welcome": "Overview",
   "dashboard": "Dashboard",
   "inbox": "Inbox",
@@ -25,7 +25,7 @@
   "backToNavigation": "Back to navigation",
   "backToHome": "Back to home",
   "options": "Options",
-  "cron": "Future Tasks",
+  "cron": "Scheduled tasks",
   "extension": "Skill Center",
   "extensionTabs": {
     "installed": "Plugins",
@@ -53,7 +53,9 @@
   "drag": "Drag",
   "groups": {
     "more": "More Features",
-    "system": "List",
+    "dailyWork": "Daily work",
+    "aiAssistants": "AI assistants",
+    "companyAssets": "Company assets",
     "systemFunctions": "System functions",
     "extension": "Extensions"
   },

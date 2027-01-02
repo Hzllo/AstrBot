@@ -586,7 +586,6 @@ function showError(error) {
 <style scoped>
 .platform-page {
   --platform-border: rgba(var(--v-theme-on-surface), 0.08);
-  --platform-surface: rgb(var(--v-theme-surface));
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -605,17 +604,10 @@ function showError(error) {
 .platform-content {
   display: flex;
   flex: 1;
-  margin: 0 auto;
-  max-width: 1200px;
   min-height: 0;
-  padding: 16px 12px 12px;
-  width: 100%;
 }
 
 .platform-workbench {
-  background: var(--platform-surface);
-  border: 1px solid var(--platform-border);
-  border-radius: 16px;
   display: grid;
   flex: 1;
   grid-template-columns: minmax(280px, 320px) 1px minmax(0, 1fr);
@@ -890,14 +882,6 @@ function showError(error) {
 }
 
 @media (max-width: 600px) {
-  .platform-content {
-    padding-inline: 4px;
-  }
-
-  .platform-workbench {
-    border-radius: 12px;
-  }
-
   .platform-empty-state {
     min-height: 260px;
   }

@@ -1,5 +1,5 @@
 {
-  "memory": "长期记忆",
+  "memory": "智能大脑",
   "welcome": "总览",
   "dashboard": "数据统计",
   "inbox": "消息中心",
@@ -33,7 +33,7 @@
   "backToNavigation": "返回导航",
   "backToHome": "返回主页",
   "options": "选项",
-  "cron": "未来任务",
+  "cron": "定时任务",
   "conversation": "对话数据",
   "sessionManagement": "自定义规则",
   "console": "平台日志",
@@ -53,7 +53,9 @@
   "drag": "拖拽",
   "groups": {
     "more": "更多功能",
-    "system": "清单",
+    "dailyWork": "日常办公",
+    "aiAssistants": "AI助理",
+    "companyAssets": "公司资产",
     "systemFunctions": "系统功能",
     "extension": "扩展功能"
   },
