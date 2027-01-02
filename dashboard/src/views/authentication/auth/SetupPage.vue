@@ -21,7 +21,7 @@ let active = true;
 const themeOptions = [
   { mode: 'light'  as const, icon: 'mdi-white-balance-sunny', labelKey: 'theme.light'  },
   { mode: 'dark'   as const, icon: 'mdi-weather-night',       labelKey: 'theme.dark'   },
-  { mode: 'system' as const, icon: 'mdi-sync',                labelKey: 'theme.system' },
+  { mode: 'system' as const, icon: 'mdi-theme-light-dark',    labelKey: 'theme.system' },
 ] as const;
 
 function setThemeMode(mode: 'light' | 'dark' | 'system') {
@@ -31,7 +31,7 @@ function setThemeMode(mode: 'light' | 'dark' | 'system') {
 
 const currentThemeIcon = computed(() => {
   if (customizer.themeMode === 'dark') return 'mdi-weather-night';
-  if (customizer.themeMode === 'system') return 'mdi-sync';
+  if (customizer.themeMode === 'system') return 'mdi-theme-light-dark';
   return 'mdi-white-balance-sunny';
 });
 

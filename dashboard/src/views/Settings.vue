@@ -1,18 +1,17 @@
 <template>
     <div class="settings-page" :class="{ 'settings-page--providers': activeSettingsSection === 'providers' }">
         <header class="settings-page__header">
-            <h1 class="settings-page__title">{{ tm('page.title') }}</h1>
+            <h1 class="dashboard-title">{{ tm('page.title') }}</h1>
         </header>
 
         <div class="settings-layout">
-            <nav class="settings-nav" :aria-label="tm('page.title')">
+            <nav class="settings-nav dashboard-nav-list" :aria-label="tm('page.title')">
                 <button
                     v-for="item in settingsNavItems"
                     :key="item.id"
                     type="button"
                     class="settings-nav__item"
                     :class="{
-                        'settings-nav__item--active': activeSettingsSection === item.id,
                         'settings-nav__item--divider': item.dividerBefore
                     }"
                     :aria-pressed="activeSettingsSection === item.id"
@@ -55,7 +54,7 @@
 
                 <section id="system-config" class="settings-section" v-show="activeSettingsSection === 'general'">
                     <div class="settings-section__heading">
-                        <div class="settings-section__title">{{ tm('sections.general.title') }}</div>
+                        <div class="dashboard-section-title">{{ tm('sections.general.title') }}</div>
                     </div>
                     <div class="settings-section__content">
                         <template v-if="!systemConfigLoading">
@@ -96,10 +95,10 @@
 
                 <section id="settings-appearance" class="settings-section" v-show="activeSettingsSection === 'appearance'">
                     <div class="settings-section__heading">
-                        <div class="settings-section__title">{{ tm('sections.appearance.title') }}</div>
+                        <div class="dashboard-section-title">{{ tm('sections.appearance.title') }}</div>
                     </div>
                     <div class="settings-section__content">
-                        <div class="settings-list-card">
+                        <div class="settings-list-card dashboard-card">
                             <div class="settings-item">
                                 <div class="settings-item__label">
                                     <div class="settings-item__title">{{ tm('chatNavigation.title') }}</div>
@@ -154,7 +153,7 @@
 
                 <section id="settings-network" class="settings-section" v-show="activeSettingsSection === 'network'">
                     <div class="settings-section__heading">
-                        <div class="settings-section__title">{{ tm('sections.network.title') }}</div>
+                        <div class="dashboard-section-title">{{ tm('sections.network.title') }}</div>
                     </div>
                     <div class="settings-section__content">
                         <template v-if="!systemConfigLoading">
@@ -173,7 +172,7 @@
                             </div>
                         </template>
 
-                        <div class="settings-list-card">
+                        <div class="settings-list-card dashboard-card">
                             <div class="settings-item settings-item--stack settings-item--proxy">
                                 <div class="settings-item__label">
                                     <div class="settings-item__title">{{ tm('network.pypiMirror.title') }}</div>
@@ -185,7 +184,7 @@
                             </div>
                         </div>
 
-                        <div class="settings-list-card">
+                        <div class="settings-list-card dashboard-card">
                             <div class="settings-item settings-item--stack settings-item--proxy">
                                 <div class="settings-item__label">
                                     <div class="settings-item__title">{{ tm('network.githubProxy.title') }}</div>
@@ -201,7 +200,7 @@
 
                 <section id="settings-security" class="settings-section" v-show="activeSettingsSection === 'security'">
                     <div class="settings-section__heading">
-                        <div class="settings-section__title">{{ tm('sections.security.title') }}</div>
+                        <div class="dashboard-section-title">{{ tm('sections.security.title') }}</div>
                     </div>
                     <div class="settings-section__content">
                         <template v-if="!systemConfigLoading">
@@ -224,10 +223,10 @@
 
                 <section id="settings-maintenance" class="settings-section" v-show="activeSettingsSection === 'maintenance'">
                     <div class="settings-section__heading">
-                        <div class="settings-section__title">{{ tm('sections.maintenance.title') }}</div>
+                        <div class="dashboard-section-title">{{ tm('sections.maintenance.title') }}</div>
                     </div>
                     <div class="settings-section__content">
-                        <div class="settings-list-card">
+                        <div class="settings-list-card dashboard-card">
                             <div class="settings-item">
                                 <div class="settings-item__label">
                                     <div class="settings-item__title">{{ tm('system.onboarding.title') }}</div>
@@ -281,10 +280,10 @@
 
                 <section id="settings-openapi" class="settings-section" v-show="activeSettingsSection === 'openapi'">
                     <div class="settings-section__heading">
-                        <div class="settings-section__title">{{ tm('sections.openapi.title') }}</div>
+                        <div class="dashboard-section-title">{{ tm('sections.openapi.title') }}</div>
                     </div>
                     <div class="settings-section__content">
-                        <div class="settings-list-card">
+                        <div class="settings-list-card dashboard-card">
                             <div class="settings-item settings-item--stack">
                                 <div class="settings-item__label">
                                     <div class="settings-item__title">
@@ -469,11 +468,11 @@
 
                 <section id="settings-resources" class="settings-section" v-show="activeSettingsSection === 'resources'">
                     <div class="settings-section__heading">
-                        <div class="settings-section__title">{{ tm('sections.resources.title') }}</div>
+                        <div class="dashboard-section-title">{{ tm('sections.resources.title') }}</div>
                     </div>
                     <div class="settings-section__content">
                         <AboutPage />
-                        <div class="settings-list-card">
+                        <div class="settings-list-card dashboard-card">
                             <div
                                 v-for="item in resourceItems"
                                 :key="item.key"
@@ -530,6 +529,7 @@ import { copyToClipboard } from '@/utils/clipboard';
 import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { useTheme } from 'vuetify';
 import { PurpleTheme } from '@/theme/LightTheme';
+import { PurpleThemeDark } from '@/theme/DarkTheme';
 import { useCustomizerStore } from '@/stores/customizer';
 import { useToastStore } from '@/stores/toast';
 import { askForConfirmation, useConfirmDialog } from '@/utils/confirmDialog';
@@ -544,46 +544,24 @@ const theme = useTheme();
 const route = useRoute();
 const router = useRouter();
 
-const getStoredColor = (key, fallback) => {
-    const stored = typeof window !== 'undefined' ? localStorage.getItem(key) : null;
-    return stored || fallback;
-};
-
-const primaryColor = ref(getStoredColor('themePrimary', PurpleTheme.colors.primary));
-const secondaryColor = ref(getStoredColor('themeSecondary', PurpleTheme.colors.secondary));
-
-const resolveThemes = () => {
-    if (theme?.themes?.value) return theme.themes.value;
-    if (theme?.global?.themes?.value) return theme.global.themes.value;
-    return null;
-};
-
-const applyThemeColors = (primary, secondary) => {
-    const themes = resolveThemes();
-    if (!themes) return;
-    ['PurpleTheme', 'PurpleThemeDark'].forEach((name) => {
-        const themeDef = themes[name];
-        if (!themeDef?.colors) return;
-        if (primary) themeDef.colors.primary = primary;
-        if (secondary) themeDef.colors.secondary = secondary;
-        if (primary && themeDef.colors.darkprimary) themeDef.colors.darkprimary = primary;
-        if (secondary && themeDef.colors.darksecondary) themeDef.colors.darksecondary = secondary;
+function themeColor(key, storageKey) {
+    const darkKey = 'dark' + key;
+    return computed({
+        get: () => theme.current.value.colors[key],
+        set(value) {
+            if (value) localStorage.setItem(storageKey, value);
+            else localStorage.removeItem(storageKey);
+            for (const preset of [PurpleTheme, PurpleThemeDark]) {
+                const colors = theme.themes.value[preset.name].colors;
+                colors[key] = value || preset.colors[key];
+                colors[darkKey] = value || preset.colors[darkKey];
+            }
+        }
     });
-};
+}
 
-applyThemeColors(primaryColor.value, secondaryColor.value);
-
-watch(primaryColor, (value) => {
-    if (!value) return;
-    localStorage.setItem('themePrimary', value);
-    applyThemeColors(value, secondaryColor.value);
-});
-
-watch(secondaryColor, (value) => {
-    if (!value) return;
-    localStorage.setItem('themeSecondary', value);
-    applyThemeColors(primaryColor.value, value);
-});
+const primaryColor = themeColor('primary', 'themePrimary');
+const secondaryColor = themeColor('secondary', 'themeSecondary');
 
 const wfr = ref(null);
 const backupDialog = ref(null);
@@ -1143,11 +1121,8 @@ const openBackupDialog = () => {
 };
 
 const resetThemeColors = () => {
-    primaryColor.value = PurpleTheme.colors.primary;
-    secondaryColor.value = PurpleTheme.colors.secondary;
-    localStorage.removeItem('themePrimary');
-    localStorage.removeItem('themeSecondary');
-    applyThemeColors(primaryColor.value, secondaryColor.value);
+    primaryColor.value = null;
+    secondaryColor.value = null;
 };
 
 onMounted(async () => {
@@ -1171,8 +1146,6 @@ onUnmounted(() => {
 
 <style scoped>
 .settings-page {
-    --settings-border: rgba(17, 24, 39, 0.13);
-    --settings-divider: rgba(17, 24, 39, 0.09);
     display: flex;
     flex-direction: column;
     width: min(100%, 940px);
@@ -1193,15 +1166,6 @@ onUnmounted(() => {
 
 .settings-main.settings-main--providers {
     overflow: hidden;
-}
-
-.settings-page__title {
-    margin: 0;
-    color: rgb(var(--v-theme-on-surface));
-    font-size: 1.72rem;
-    font-weight: 780;
-    letter-spacing: 0;
-    line-height: 1.25;
 }
 
 .settings-layout {
@@ -1233,28 +1197,7 @@ onUnmounted(() => {
 
 .settings-nav__item {
     position: relative;
-    display: flex;
-    align-items: center;
-    gap: 8px;
     width: 100%;
-    min-height: 34px;
-    padding: 6px 9px 6px 12px;
-    border: 0;
-    border-radius: var(--astrbot-radius-control);
-    background: transparent;
-    color: rgba(var(--v-theme-on-surface), 0.64);
-    cursor: pointer;
-    font: inherit;
-    font-size: 0.84rem;
-    font-weight: 680;
-    line-height: 1.25;
-    text-align: left;
-    text-decoration: none;
-}
-
-.settings-nav__item:hover {
-    background: rgba(var(--v-theme-on-surface), 0.045);
-    color: rgb(var(--v-theme-on-surface));
 }
 
 .settings-nav__item--divider {
@@ -1267,18 +1210,8 @@ onUnmounted(() => {
     right: 0;
     left: 0;
     height: 1px;
-    background: var(--settings-divider);
+    background: var(--haulbot-line);
     content: "";
-}
-
-.settings-nav__item--active {
-    background: rgba(var(--v-theme-on-surface), 0.07);
-    color: rgb(var(--v-theme-on-surface));
-    font-weight: 760;
-}
-
-.settings-nav__item--active .settings-nav__icon {
-    color: rgb(var(--v-theme-on-surface));
 }
 
 .settings-nav__icon {
@@ -1301,24 +1234,12 @@ onUnmounted(() => {
     margin-bottom: 22px;
 }
 
-.settings-section__title {
-    color: rgb(var(--v-theme-on-surface));
-    font-size: 1.34rem;
-    font-weight: 780;
-    letter-spacing: 0;
-    line-height: 1.25;
-}
-
 .settings-section__content {
     min-width: 0;
 }
 
 .settings-list-card {
     overflow: hidden;
-    border: 1px solid var(--settings-border);
-    border-radius: var(--astrbot-radius-card);
-    background: rgb(var(--v-theme-surface));
-    box-shadow: none;
 }
 
 .settings-list-card:not(:last-child) {
@@ -1332,7 +1253,7 @@ onUnmounted(() => {
     align-items: center;
     min-height: 60px;
     padding: 12px 16px;
-    border-bottom: 1px solid var(--settings-divider);
+    border-bottom: 1px solid var(--haulbot-line);
 }
 
 .settings-item:last-child {
@@ -1409,7 +1330,6 @@ onUnmounted(() => {
 }
 
 .system-config-group {
-    --config-form-divider: var(--settings-divider);
     margin-bottom: 30px;
 }
 
@@ -1426,9 +1346,9 @@ onUnmounted(() => {
 }
 
 .system-config-group__title {
-    color: rgb(var(--v-theme-on-surface));
-    font-size: 1.04rem;
-    font-weight: 760;
+    color: var(--haulbot-ink);
+    font-size: 1rem;
+    font-weight: 600;
     letter-spacing: 0;
     line-height: 1.32;
 }
@@ -1457,10 +1377,6 @@ onUnmounted(() => {
     margin-bottom: 0 !important;
     padding-bottom: 0 !important;
     overflow: hidden !important;
-    border: 1px solid var(--settings-border) !important;
-    border-radius: var(--astrbot-radius-card) !important;
-    background: var(--haulbot-glass-card, rgb(var(--v-theme-surface))) !important;
-    box-shadow: none !important;
 }
 
 .system-config-group--with-cleanup :deep(.v-card) {
@@ -1474,7 +1390,7 @@ onUnmounted(() => {
 
 .system-config-group :deep(.collapsed-config-toggle-row) {
     padding: 12px 18px 14px;
-    border-top: 1px solid var(--settings-divider);
+    border-top: 1px solid var(--haulbot-line);
 }
 
 .system-config-group :deep(.collapsed-config-toggle) {
@@ -1527,13 +1443,13 @@ onUnmounted(() => {
 
 .api-key-scope-list {
     overflow: hidden;
-    border: 1px solid var(--settings-border);
+    border: 1px solid var(--haulbot-glass-border);
     border-radius: var(--astrbot-radius-card);
 }
 
 .api-key-scope-item {
     padding: 8px 14px;
-    border-bottom: 1px solid var(--settings-divider);
+    border-bottom: 1px solid var(--haulbot-line);
 }
 
 .api-key-scope-item:last-child {
@@ -1604,7 +1520,7 @@ onUnmounted(() => {
 .settings-table-wrap {
     width: 100%;
     overflow-x: auto;
-    border: 1px solid var(--settings-border);
+    border: 1px solid var(--haulbot-glass-border);
     border-radius: var(--astrbot-radius-card);
 }
 
@@ -1721,10 +1637,6 @@ onUnmounted(() => {
         margin-bottom: 22px;
     }
 
-    .settings-page__title {
-        font-size: 1.36rem;
-    }
-
     .settings-layout {
         grid-template-columns: 1fr;
         grid-template-rows: auto minmax(0, 1fr);
@@ -1740,8 +1652,12 @@ onUnmounted(() => {
     }
 
     .settings-nav__item {
-        border: 1px solid var(--settings-border);
-        background: rgb(var(--v-theme-surface));
+        width: auto;
+        margin-top: 0;
+    }
+
+    .settings-nav__item--divider::after {
+        content: none;
     }
 
     .settings-item,

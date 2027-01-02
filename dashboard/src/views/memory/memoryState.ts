@@ -52,19 +52,45 @@ export function memoryAlertClass(dark: boolean): string {
   return dark ? "mb-4" : "mb-4 memory-alert--light";
 }
 
+const directoryKeys = ["memories", "resources", "shared"] as const;
+type Directory = (typeof directoryKeys)[number];
+export type FileTab = Directory | "search";
+
+export function memoryDirectories(userRoot?: string | null) {
+  return {
+    memories: userRoot ? `${userRoot}/memories` : "",
+    resources: userRoot ? `${userRoot}/resources` : "",
+    shared: "viking://resources",
+  };
+}
+
+export function directoryTab(uri: string, userRoot?: string | null) {
+  const dirs = memoryDirectories(userRoot);
+  return directoryKeys.find(key =>
+    dirs[key] && (uri === dirs[key] || uri.startsWith(dirs[key] + "/")),
+  );
+}
+
+export function canDeleteMemoryFile(tab: FileTab, uri: string, userRoot?: string | null) {
+  if (tab !== "memories" && tab !== "resources") return false;
+  const root = memoryDirectories(userRoot)[tab];
+  return !!root && uri.startsWith(root + "/");
+}
+
 /** Display prefixes for the visible roots and the top level, as [original URI, label]. */
 export function memoryRoots(
   userRoot: string | null | undefined,
   t: (key: string) => string,
 ): [string, string][] {
+  const dirs = memoryDirectories(userRoot);
   const roots: [string, string][] = [
-    ["viking://resources", t("roots.shared")],
+    [dirs.shared, t("roots.shared")],
     ["viking://", t("roots.all")],
   ];
   if (userRoot)
     roots.unshift(
-      [`${userRoot}/memories`, t("roots.memories")],
-      [`${userRoot}/resources`, t("roots.resources")],
+      [dirs.memories, t("roots.memories")],
+      [dirs.resources, t("roots.resources")],
       [`${userRoot}/sessions`, t("roots.sessions")],
     );
   return roots;

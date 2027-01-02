@@ -1,5 +1,5 @@
 <template>
-  <div class="persona-page">
+  <div class="persona-page dashboard-page dashboard-shell pa-4 pa-md-6">
     <v-container fluid class="pa-0">
       <PersonaManager />
     </v-container>
@@ -16,18 +16,3 @@ export default {
   },
 };
 </script>
-
-<style scoped>
-.persona-page {
-  margin: 0 auto;
-  max-width: 1200px;
-  padding: 24px;
-  width: 100%;
-}
-
-@media (max-width: 768px) {
-  .persona-page {
-    padding: 16px;
-  }
-}
-</style>

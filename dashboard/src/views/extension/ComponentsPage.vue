@@ -6,17 +6,10 @@ const { tm } = useModuleI18n("features/extension");
 </script>
 
 <template>
-  <div class="plugin-section-page">
-    <div class="mb-4 pt-4 pb-4">
-      <h2 class="text-h2 mb-0">{{ tm("tabs.handlersOperation") }}</h2>
+  <div class="px-3 pt-4">
+    <div class="mb-4">
+      <h2 class="dashboard-title">{{ tm("tabs.handlersOperation") }}</h2>
     </div>
     <ComponentPanel :active="true" />
   </div>
 </template>
-
-<style scoped>
-.plugin-section-page {
-  padding: 0 12px;
-  width: 100%;
-}
-</style>

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, watch } from "vue";
 import { Check, RefreshCw } from "@lucide/vue";
-import { useTheme } from "vuetify";
 import { useI18n, useModuleI18n } from "@/i18n/composables";
 import { inboxGroup, useAttentionStore, type InboxGroup } from "@/stores/attention";
 import InboxCard from "@/components/chat/InboxCard.vue";
@@ -9,7 +8,6 @@ import InboxCard from "@/components/chat/InboxCard.vue";
 const props = defineProps<{ tab: "inbox" | "reminders" }>();
 const { t } = useI18n();
 const { tm } = useModuleI18n("features/chat");
-const theme = useTheme();
 const center = useAttentionStore();
 const status = computed(() => center.state[props.tab]);
 const groups: InboxGroup[] = ["needs_you", "working", "done", "canceled"];
@@ -27,9 +25,9 @@ watch(() => props.tab, tab => {
 </script>
 
 <template>
-  <div class="dashboard-page" :class="{ 'is-dark': theme.global.current.value.dark }">
-    <v-container fluid class="dashboard-shell attention-page pa-4 pa-md-6">
-      <div class="dashboard-header mb-4">
+  <div class="dashboard-page">
+    <v-container fluid class="dashboard-shell attention-page" :class="tab === 'inbox' ? 'inbox' : 'pa-4 pa-md-6'">
+      <div class="dashboard-header">
         <h1 class="dashboard-title">{{ t(`core.navigation.${tab}`) }}</h1>
         <v-btn icon variant="text" size="small" :aria-label="tm('attention.retry')" :disabled="!!status.busy"
           :loading="status.loading" @click="refresh">
@@ -37,7 +35,7 @@ watch(() => props.tab, tab => {
           <v-tooltip activator="parent" location="bottom">{{ tm("attention.retry") }}</v-tooltip>
         </v-btn>
       </div>
-      <div v-if="tab === 'inbox'" class="center-groups mb-4">
+      <div v-if="tab === 'inbox'" class="dashboard-tabs center-groups">
         <button v-for="name in groups" :key="name" type="button" :aria-pressed="center.group === name"
           @click="center.group = name">{{ tm(`attention.${name}`) }}</button>
       </div>
@@ -56,7 +54,7 @@ watch(() => props.tab, tab => {
         </article>
       </template>
       <template v-else>
-        <InboxCard v-for="item in shown" :key="item.id + ':' + item.version" :item="item" class="dashboard-card pa-4 mb-3" />
+        <InboxCard v-for="item in shown" :key="item.id + ':' + item.version" :item="item" class="mb-4" />
       </template>
       <div v-if="!status.failed && !(tab === 'reminders' ? center.reminders : shown).length"
         class="empty-center" role="status">
@@ -71,20 +69,26 @@ watch(() => props.tab, tab => {
 </template>
 
 <style scoped>
-@import "@/styles/dashboard-shell.css";
 
 .attention-page { max-width: 960px; }
-.dashboard-header { flex-direction: row; align-items: center; gap: 8px; }
-.center-groups { display: flex; gap: 4px; flex-wrap: wrap; }
-.center-groups button { padding: 7px 12px; border-radius: 18px; font-size: 14px; color: var(--dashboard-muted); }
-.center-groups button:hover { background: var(--dashboard-soft); }
-.center-groups button[aria-pressed=true] { font-weight: 600; color: rgb(var(--v-theme-primary)); background: var(--dashboard-soft-strong); }
+.dashboard-header { flex-direction: row; align-items: center; gap: 8px; margin-bottom: 16px; }
+.attention-page.inbox { padding: 20px 24px; color: var(--haulbot-text); }
+.inbox .dashboard-header { margin-bottom: 12px; }
+.center-groups {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  min-width: min(320px, 100%);
+  margin-bottom: 18px;
+  overflow-wrap: anywhere;
+}
+.inbox .empty-center { color: var(--haulbot-muted); }
 .reminder { display: flex; justify-content: space-between; align-items: center; gap: 14px; }
 .reminder > div { min-width: 0; overflow-wrap: anywhere; }
 .reminder h3 { font-size: 15px; font-weight: 600; }
-.reminder p { margin-top: 4px; white-space: pre-wrap; color: var(--dashboard-muted); font-size: 14px; }
-.empty-center { min-height: 160px; display: grid; justify-items: center; align-content: center; gap: 12px; color: var(--dashboard-muted); }
+.reminder p { margin-top: 4px; white-space: pre-wrap; color: var(--haulbot-sub); font-size: 14px; }
+.empty-center { min-height: 160px; display: grid; justify-items: center; align-content: center; gap: 12px; color: var(--haulbot-sub); }
 @media (max-width: 520px) {
-  .center-groups button { padding: 6px; font-size: 13px; }
+  .attention-page.inbox { padding: 16px 8px; }
+  .center-groups button { padding-inline: 5px; }
 }
 </style>

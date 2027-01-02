@@ -19,13 +19,12 @@
           />
           <span>{{ t("core.common.settings") }}</span>
         </div>
-        <nav class="settings-nav" :aria-label="t('core.common.settings')">
+        <nav class="settings-nav dashboard-nav-list" :aria-label="t('core.common.settings')">
           <button
             v-for="section in sections"
             :key="section.id"
             type="button"
             class="settings-nav-item"
-            :class="{ active: activeSection === section.id }"
             :aria-pressed="activeSection === section.id"
             @click="activeSection = section.id"
           >
@@ -225,21 +224,16 @@ const transportOptions = computed(() => [
 
 <style scoped>
 .chat-settings {
-  --settings-border: rgba(var(--v-theme-on-surface), 0.13);
-  --settings-divider: rgba(var(--v-theme-on-surface), 0.09);
   display: grid !important;
   grid-template-columns: 200px minmax(0, 1fr);
   height: 100%;
   min-height: 0;
   overflow: hidden !important;
-  border: 1px solid var(--settings-border);
-  border-radius: 20px !important;
-  background: rgb(var(--v-theme-surface));
 }
 
 .settings-sidebar {
   padding: 16px 12px;
-  border-right: 1px solid var(--settings-divider);
+  border-right: 1px solid var(--haulbot-line);
 }
 
 .settings-sidebar-header {
@@ -257,34 +251,6 @@ const transportOptions = computed(() => [
   gap: 6px;
 }
 
-.settings-nav-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 42px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  color: rgb(var(--v-theme-on-surface));
-  font: inherit;
-  font-size: 0.88rem;
-  font-weight: 680;
-  text-align: left;
-}
-
-.settings-nav-item:hover {
-  background: rgba(var(--v-theme-on-surface), 0.045);
-}
-
-.settings-nav-item.active {
-  background: rgba(var(--v-theme-on-surface), 0.07);
-  color: rgb(var(--v-theme-on-surface));
-}
-
-.settings-nav-item:focus-visible {
-  outline: 2px solid rgb(var(--v-theme-primary));
-  outline-offset: 2px;
-}
-
 .settings-main {
   min-width: 0;
   min-height: 0;
@@ -295,7 +261,6 @@ const transportOptions = computed(() => [
 .settings-heading {
   flex: 0 0 auto;
   padding-top: 28px !important;
-  font-weight: 780;
 }
 
 .settings-content {
@@ -305,7 +270,7 @@ const transportOptions = computed(() => [
 }
 
 .settings-list {
-  border: 1px solid var(--settings-border);
+  border: 1px solid var(--haulbot-line);
   border-radius: 10px;
   overflow: hidden;
 }
@@ -317,7 +282,7 @@ const transportOptions = computed(() => [
   align-items: center;
   min-height: 76px;
   padding: 16px;
-  border-bottom: 1px solid var(--settings-divider);
+  border-bottom: 1px solid var(--haulbot-line);
 }
 
 .settings-item:last-child {
@@ -332,18 +297,13 @@ const transportOptions = computed(() => [
 
 .settings-item-subtitle {
   margin-top: 4px;
-  color: rgba(var(--v-theme-on-surface), 0.64);
+  color: var(--haulbot-sub);
   font-size: 0.78rem;
   line-height: 1.5;
 }
 
 .settings-item-switch {
   grid-template-columns: minmax(0, 1fr) auto;
-}
-
-.settings-item :deep(.v-field) {
-  border-radius: 10px;
-  font-size: 0.86rem;
 }
 
 .settings-item :deep(.v-input) {
@@ -358,7 +318,7 @@ const transportOptions = computed(() => [
 
   .settings-sidebar {
     border-right: 0;
-    border-bottom: 1px solid var(--settings-divider);
+    border-bottom: 1px solid var(--haulbot-line);
     padding: 12px;
   }
 

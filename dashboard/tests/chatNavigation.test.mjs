@@ -610,7 +610,7 @@ test('leaving a ChatUI workspace restores ordinary chat or the last conversation
         Number(!chatboxMode && !inSidebar));
       // Models come from TMS, so the chat sidebar has no model settings entry.
       assert.doesNotMatch(html, /actions\.providerConfig|sidebar-provider-btn/);
-      assert.equal((html.match(/mdi-home-outline/g) || []).length, Number(!chatboxMode && !inSidebar));
+      assert.equal((html.match(/<House\b/gi) || []).length, Number(!chatboxMode && !inSidebar));
       assert.doesNotMatch(html, /mdi-robot/);
       assert.equal((html.match(/aria-label="core.navigation.backToNavigation"/g) || []).length,
         Number(!chatboxMode && inSidebar && mobile));

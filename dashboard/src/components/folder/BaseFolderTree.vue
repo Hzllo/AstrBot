@@ -10,7 +10,7 @@
       density="compact"
       hide-details
       clearable
-      class="folder-search mb-2"
+      class="mb-2"
     />
 
     <!-- 根目录节点 -->
@@ -19,9 +19,9 @@
         type="button"
         @click="handleFolderClick(null)"
         :class="[
-          'root-item',
+          'folder-item',
           {
-            'root-item--active': currentFolderId === null,
+            'folder-item--active': currentFolderId === null,
             'drag-over': isRootDragOver,
           },
         ]"
@@ -317,42 +317,32 @@ export default defineComponent({
   padding: 2px 0;
 }
 
-.root-item {
+.base-folder-tree :deep(.folder-item) {
   display: flex;
   align-items: center;
   width: 100%;
-  min-height: 32px;
-  margin-bottom: 0;
+  min-height: 34px;
   padding: 0 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
+  border-radius: var(--astrbot-radius-control);
+  color: var(--haulbot-text);
   cursor: pointer;
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-  transition: none;
+  font-size: 14px;
+  text-align: start;
 }
 
-.root-item:hover,
-.root-item--active {
-  background: rgba(var(--v-theme-on-surface), 0.045);
+.base-folder-tree :deep(.folder-item:where(:hover)) {
+  background: var(--haulbot-subtle);
 }
 
-.root-item.drag-over {
-  background-color: rgba(var(--v-theme-on-surface), 0.09);
-  outline: 1px dashed rgba(var(--v-theme-on-surface), 0.4);
+.base-folder-tree :deep(.folder-item--active),
+.base-folder-tree :deep(.folder-item.drag-over) {
+  color: var(--haulbot-blue-ink);
+  background: var(--haulbot-blue-bg);
 }
 
-.folder-search :deep(.v-field) {
-  border-radius: 7px !important;
-  background: transparent;
-  box-shadow: none;
-}
-
-.folder-search :deep(.v-field__outline) {
-  --v-field-border-opacity: 0.16;
+.base-folder-tree :deep(.folder-item.drag-over) {
+  outline: 1px dashed currentColor;
+  outline-offset: -2px;
 }
 
 .empty-tree {

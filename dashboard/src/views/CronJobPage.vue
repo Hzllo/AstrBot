@@ -1,5 +1,5 @@
 <template>
-  <div class="dashboard-page cron-page" :class="{ 'is-dark': isDark }">
+  <div class="dashboard-page cron-page">
     <v-container fluid class="dashboard-shell cron-shell pa-4 pa-md-6">
       <div class="cron-detail-width">
         <div class="cron-header mb-4 pb-4">
@@ -30,7 +30,7 @@
               {{ tm("actions.refresh") }}
             </v-btn>
             <v-btn
-              variant="tonal"
+              variant="flat"
               color="primary"
               prepend-icon="mdi-plus"
               @click="openCreate"
@@ -247,7 +247,7 @@
         </section>
 
         <v-dialog v-model="platformDialog" max-width="520">
-          <v-card class="dashboard-dialog-card">
+          <v-card>
             <v-card-title class="text-h3 pa-4 pb-0 pl-6">
               {{ tm("platformDialog.title") }}
             </v-card-title>
@@ -286,7 +286,7 @@
         </v-snackbar>
 
         <v-dialog v-model="createDialog" max-width="620" scrollable>
-          <v-card class="dashboard-dialog-card">
+          <v-card>
             <v-card-title class="text-h3 pa-4 pb-0 pl-6">{{
               dialogTitle
             }}</v-card-title>
@@ -453,7 +453,6 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useTheme } from "vuetify";
 import { botApi, conversationApi, cronApi, sessionApi, type CronRunView } from "@/api/v1";
 import { getAuthSession, onAuthSessionChange } from "@/api/http";
 import { useI18n, useModuleI18n } from "@/i18n/composables";
@@ -466,9 +465,7 @@ import { umoLabel } from "@/utils/umoLabel.mjs";
 const { tm, getRaw } = useModuleI18n("features/cron");
 const { tm: platformTm } = useModuleI18n("features/platform");
 const { locale } = useI18n();
-const theme = useTheme();
 
-const isDark = computed(() => theme.global.current.value.dark);
 const tab = ref<"jobs" | "history">("jobs");
 const runs = ref<CronRunView[]>([]);
 const loadingRuns = ref(false);
@@ -1342,7 +1339,6 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-@import "@/styles/dashboard-shell.css";
 
 .cron-page {
   padding-bottom: 40px;
@@ -1466,7 +1462,7 @@ onBeforeUnmount(() => {
 
 .platform-dialog-description {
   margin: 0 0 16px;
-  color: var(--dashboard-muted);
+  color: var(--haulbot-sub);
   font-size: 14px;
   line-height: 1.7;
 }
@@ -1482,13 +1478,13 @@ onBeforeUnmount(() => {
   gap: 12px;
   align-items: center;
   padding: 10px 12px;
-  border: 1px solid var(--dashboard-border);
+  border: 1px solid var(--haulbot-line);
   border-radius: 8px;
 }
 
 .platform-name {
   min-width: 0;
-  color: var(--dashboard-text);
+  color: var(--haulbot-text);
   font-size: 14px;
   font-weight: 600;
   overflow: hidden;
@@ -1497,7 +1493,7 @@ onBeforeUnmount(() => {
 }
 
 .platform-id {
-  color: var(--dashboard-muted);
+  color: var(--haulbot-sub);
   font-size: 12px;
 }
 

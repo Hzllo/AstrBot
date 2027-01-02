@@ -213,55 +213,52 @@ const togglePinnedExtension = (extension) => {
 
 <template>
   <v-tab-item v-show="activeTab === 'installed'">
-    <div class="mb-4 pt-4 pb-4">
-      <div class="installed-header-row d-flex align-center flex-wrap">
-        <v-tabs
-          model-value="installed"
-          bg-color="transparent"
-          class="plugin-view-tabs"
-          height="42"
+    <div class="dashboard-tools mb-4">
+      <v-tabs model-value="installed">
+        <v-tab
+          value="installed"
+          :to="{ name: 'Extensions' }"
+          :ripple="false"
         >
-          <v-tab
-            value="installed"
-            :to="{ name: 'Extensions' }"
-            class="plugin-view-tab text-none"
-            :ripple="false"
-          >
-            {{ tm("titles.installedAstrBotPlugins") }}
-          </v-tab>
-          <v-tab
-            v-if="showPluginMarket"
-            value="market"
-            :to="{ name: 'ExtensionMarketplace' }"
-            class="plugin-view-tab text-none"
-            :ripple="false"
-          >
-            {{ tm("tabs.market") }}
-          </v-tab>
-        </v-tabs>
-
-        <div class="installed-search-wrap d-flex align-center ml-auto">
-          <v-text-field
-            :model-value="pluginSearch"
-            @update:model-value="pluginSearch = normalizeTextInput($event)"
-            density="compact"
-            :label="tm('search.placeholder')"
-            prepend-inner-icon="mdi-magnify"
-            clearable
-            variant="solo-filled"
-            flat
-            hide-details
-            single-line
-            class="plugin-search-field"
-          >
-          </v-text-field>
-        </div>
-      </div>
+          {{ tm("titles.installedAstrBotPlugins") }}
+        </v-tab>
+        <v-tab
+          v-if="showPluginMarket"
+          value="market"
+          :to="{ name: 'ExtensionMarketplace' }"
+          :ripple="false"
+        >
+          {{ tm("tabs.market") }}
+        </v-tab>
+      </v-tabs>
+      <v-text-field
+        :model-value="pluginSearch"
+        @update:model-value="pluginSearch = normalizeTextInput($event)"
+        density="compact"
+        :label="tm('search.placeholder')"
+        prepend-inner-icon="mdi-magnify"
+        clearable
+        variant="outlined"
+        hide-details
+        single-line
+        class="dashboard-search ml-auto"
+      />
+      <v-btn
+        prepend-icon="mdi-update"
+        variant="tonal"
+        :loading="updatingAll"
+        @click="showUpdateAllConfirm"
+      >
+        {{ tm("buttons.updateAll") }}
+      </v-btn>
+      <v-btn color="primary" prepend-icon="mdi-plus" variant="flat" @click="openInstallDialog">
+        {{ tm("market.installPlugin") }}
+      </v-btn>
     </div>
 
     <v-card
       v-if="failedPlugins.length > 0"
-      class="mb-4 rounded-lg"
+      class="mb-4"
       variant="tonal"
       color="warning"
     >
@@ -362,6 +359,7 @@ const togglePinnedExtension = (extension) => {
           <v-col
             cols="12"
             md="6"
+            lg="4"
             v-for="extension in sortedInstalledPlugins"
             :key="extension.failed ? `failed:${extension.root_dir_name}` : extension.name"
             class="pb-2"
@@ -369,8 +367,6 @@ const togglePinnedExtension = (extension) => {
             <ExtensionCard
               :extension="extension"
               :is-pinned="isPinnedExtension(extension)"
-              class="rounded-lg"
-              style="background-color: rgb(var(--v-theme-mcpCardBg))"
               @click="openPluginDetail(extension)"
               @toggle-pin="togglePinnedExtension(extension)"
               @configure="openExtensionConfig(extension.name)"
@@ -531,133 +527,5 @@ const togglePinnedExtension = (extension) => {
         </v-card-actions>
       </v-card>
     </v-dialog>
-
-    <v-tooltip :text="tm('market.installPlugin')" location="left">
-      <template v-slot:activator="{ props }">
-        <button
-          v-bind="props"
-          type="button"
-          class="v-btn v-btn--elevated v-btn--icon v-theme--PurpleThemeDark bg-darkprimary v-btn--density-default v-btn--size-x-large v-btn--variant-elevated fab-button"
-          style="
-            position: fixed;
-            right: 52px;
-            bottom: 52px;
-            z-index: 10000;
-            border-radius: 16px;
-          "
-          @click="openInstallDialog"
-        >
-          <span class="v-btn__overlay"></span>
-          <span class="v-btn__underlay"></span>
-          <span class="v-btn__content" data-no-activator="">
-            <i
-              class="mdi-plus mdi v-icon notranslate v-theme--PurpleThemeDark v-icon--size-default"
-              aria-hidden="true"
-              style="font-size: 32px"
-            ></i>
-          </span>
-        </button>
-      </template>
-    </v-tooltip>
-
-    <v-tooltip :text="tm('buttons.updateAll')" location="left">
-      <template v-slot:activator="{ props }">
-        <v-btn
-          v-bind="props"
-          color="darkprimary"
-          icon="mdi-update"
-          size="x-large"
-          variant="elevated"
-          class="update-all-fab"
-          :loading="updatingAll"
-          @click="showUpdateAllConfirm"
-        />
-      </template>
-    </v-tooltip>
   </v-tab-item>
 </template>
-
-<style scoped>
-.plugin-view-tabs {
-  background: transparent;
-  flex: 0 0 auto;
-}
-
-.plugin-view-tab {
-  color: rgba(var(--v-theme-on-surface), 0.54);
-  font-size: 1.25rem;
-  font-weight: 650;
-  min-width: 0;
-  padding: 0 10px;
-}
-
-.plugin-view-tab:first-child {
-  padding-left: 0;
-}
-
-.plugin-view-tab.v-tab--selected {
-  color: rgba(var(--v-theme-on-surface), 0.92);
-}
-
-.plugin-view-tabs :deep(.v-tabs-slider) {
-  background: rgba(var(--v-theme-on-surface), 0.5);
-  height: 2px;
-}
-
-.installed-header-row {
-  gap: 12px;
-}
-
-.installed-search-wrap {
-  flex: 0 1 340px;
-  min-width: 220px;
-}
-
-.plugin-search-field {
-  width: 100%;
-}
-
-@media (max-width: 700px) {
-  .installed-header-row {
-    align-items: stretch !important;
-    flex-direction: column;
-  }
-
-  .installed-search-wrap {
-    flex: none;
-    margin-left: 0 !important;
-    min-width: 0;
-    width: 100%;
-  }
-
-  .plugin-view-tab {
-    font-size: 1.125rem;
-    padding-inline: 8px;
-  }
-}
-
-.fab-button {
-  transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
-  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-}
-
-.fab-button:hover {
-  transform: translateY(-4px) scale(1.05);
-  box-shadow: 0 12px 20px rgba(var(--v-theme-primary), 0.4);
-}
-
-.update-all-fab {
-  position: fixed;
-  right: 52px;
-  bottom: 124px;
-  z-index: 10000;
-  border-radius: 16px;
-  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-  transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
-}
-
-.update-all-fab:hover {
-  transform: translateY(-4px) scale(1.05);
-  box-shadow: 0 12px 20px rgba(var(--v-theme-primary), 0.4);
-}
-</style>

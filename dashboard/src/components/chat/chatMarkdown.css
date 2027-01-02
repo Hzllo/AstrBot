@@ -50,6 +50,7 @@
 }
 
 .chat-markdown .list-item::marker {
+  color: var(--haulbot-muted);
   font-size: inherit;
   line-height: inherit;
 }
@@ -65,6 +66,6 @@
 .chat-markdown hr.hr-node {
   margin: 1rem 0;
   border: 0;
-  border-top: 1px solid rgba(var(--v-theme-on-surface), 0.1);
+  border-top: 1px solid var(--haulbot-line);
   opacity: 1;
 }

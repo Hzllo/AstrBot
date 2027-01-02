@@ -267,7 +267,7 @@ function initPasswordWarningFromStorage() {
 const themeOptions = [
   { mode: 'light' as const,  icon: 'mdi-white-balance-sunny', labelKey: 'core.header.buttons.theme.light'  },
   { mode: 'dark'  as const,  icon: 'mdi-weather-night',       labelKey: 'core.header.buttons.theme.dark'   },
-  { mode: 'system' as const, icon: 'mdi-sync',                labelKey: 'core.header.buttons.theme.system' },
+  { mode: 'system' as const, icon: 'mdi-theme-light-dark',    labelKey: 'core.header.buttons.theme.system' },
 ] as const;
 
 function setThemeMode(mode: 'light' | 'dark' | 'system') {
@@ -342,7 +342,7 @@ onMounted(async () => {
 <template>
   <v-app-bar
     elevation="0"
-    height="42"
+    height="50"
     data-tauri-drag-region
     class="top-header"
     :class="{
@@ -376,16 +376,15 @@ onMounted(async () => {
 
     <v-spacer />
 
-    <div class="header-actions" :class="{ 'chat-header-actions': isChatPath }">
+    <div class="header-actions">
       <v-btn
         v-if="isChatPath && chatHeader.projectId"
-        class="chat-action-btn workspace-files-trigger"
+        class="workspace-files-trigger"
         :class="{
           'workspace-files-trigger--active': chatHeader.workspaceFilesOpen,
         }"
         variant="text"
         size="small"
-        rounded="sm"
         icon
         :title="tm('workspaceFiles.open')"
         :aria-pressed="chatHeader.workspaceFilesOpen"
@@ -406,14 +405,8 @@ onMounted(async () => {
           <v-btn
             v-bind="activatorProps"
             size="small"
-            :class="[
-              'action-btn',
-              isChatPath ? 'chat-action-btn' : 'mr-4',
-            ]"
-            :color="isChatPath ? undefined : 'var(--v-theme-surface)'"
-            :variant="isChatPath ? 'text' : 'flat'"
-            rounded="sm"
-            icon
+            class="action-btn"
+            variant="text"
             :ripple="false"
           >
             <v-icon>mdi-dots-vertical</v-icon>
@@ -841,109 +834,10 @@ onMounted(async () => {
   margin-left: 0;
 }
 
-.top-header.chat-mode-header {
-  background: var(--astrbot-chrome-bg, #fdfcfc) !important;
-  border-bottom: 0;
-  box-shadow: none !important;
-}
-
-.top-header.chat-mode-header .v-toolbar__content {
-  padding: 0 16px 0 20px;
-  background: transparent !important;
-}
-
-.chat-mobile-sidebar-toggle {
-  width: 32px !important;
-  height: 32px !important;
-  min-width: 32px !important;
-  flex: 0 0 32px;
-  margin-right: 10px;
-  padding: 0 !important;
-  color: rgb(var(--v-theme-on-surface));
-  border-radius: 8px !important;
-  background: transparent !important;
-}
-
-.chat-mobile-sidebar-toggle .v-btn__content {
-  height: 32px;
-  align-items: center;
-}
-
-.chat-mobile-sidebar-toggle .v-btn__overlay {
-  opacity: 0;
-}
-
-.chat-header-context {
-  min-width: 0;
-  max-width: clamp(180px, calc(100vw - 600px), 460px);
-  align-self: stretch;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding: 5px 18px 5px 0;
-  overflow: hidden;
-}
-
-.chat-header-context .provider-trigger--header {
-  max-width: 100%;
-}
-
-.chat-header-context .provider-trigger-copy {
-  max-width: 100%;
-}
-
-.chat-header-context .provider-trigger-title {
-  min-width: 0;
-  max-width: min(300px, 52vw);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chat-header-context .provider-trigger-meta {
-  max-width: 150px;
-}
-
-.chat-header-subtitle {
-  min-width: 0;
-  margin-top: 2px;
-  overflow: hidden;
-  color: rgba(var(--v-theme-on-surface), 0.5);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 14px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.header-actions {
+.top-header .header-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
-}
-
-.chat-header-actions {
-  gap: 10px;
-  margin-right: 0;
-}
-
-.workspace-files-trigger {
-  color: rgb(var(--v-theme-on-surface));
-}
-
-/* Outranks `.top-header .header-actions .v-btn`, which clears every header
-   button's background, so an open panel's button stays highlighted. */
-.top-header .header-actions .v-btn.workspace-files-trigger--active {
-  background: rgba(var(--v-theme-on-surface), 0.08) !important;
-}
-
-.chat-action-btn {
-  margin-right: 0;
-  color: rgb(var(--v-theme-on-surface));
-}
-
-.action-btn {
-  margin-right: 6px;
+  gap: 8px;
 }
 
 .language-flag {
@@ -989,12 +883,6 @@ onMounted(async () => {
 
 /* 移动端样式优化 */
 @media (max-width: 600px) {
-  .action-btn {
-    margin-right: 4px;
-    min-width: 32px !important;
-    width: 32px;
-  }
-
   .v-card-title {
     padding: 12px 16px;
   }
@@ -1022,19 +910,6 @@ onMounted(async () => {
     font-size: 16px;
   }
 
-  .chat-header-actions .chat-action-btn {
-    margin-right: 0;
-  }
-
-  .top-header.chat-mode-header .v-toolbar__content {
-    padding: 0 12px 0 14px;
-  }
-
-  .chat-header-context {
-    max-width: calc(100vw - 92px);
-    padding-right: 8px;
-  }
-
 }
 
 /* The header doubles as a slim toolbar, so its actions follow the provider tab
@@ -1043,8 +918,6 @@ onMounted(async () => {
 .top-header {
   user-select: none;
 }
-
-
 
 /* Mount point for page-contextual toolbar content (see the template note). */
 .app-header-context {
@@ -1065,7 +938,7 @@ onMounted(async () => {
 
 html {
   /* Keep in sync with the app bar height above. */
-  --astrbot-toolbar-height: 42px;
+  --astrbot-toolbar-height: 50px;
 }
 
 .top-header,
@@ -1092,7 +965,7 @@ html {
 
 
 .top-header .v-toolbar__content {
-  padding-inline-end: 24px !important;
+  padding-inline-end: 20px;
 }
 
 .top-header.top-header--browser-menu .v-toolbar__content {
@@ -1104,85 +977,67 @@ html[data-astrbot-desktop-platform='macos'] .top-header--window-controls-inset .
   padding-inline-start: 74px !important;
 }
 
-.top-header .header-menu-btn {
-  width: 36px;
-  height: 36px;
-  border-radius: 8px !important;
-  color: rgba(var(--v-theme-on-surface), 0.58);
-}
-
-.top-header .header-menu-btn:hover {
-  color: rgba(var(--v-theme-on-surface), 0.9);
-}
-
 .top-header--browser-menu .v-toolbar__content > .header-menu-btn:first-child {
   margin-inline-start: 0;
   margin-inline-end: 12px;
 }
 
-.header-toolbar-label {
-  display: inline;
-  margin-inline-start: 6px;
-}
-
-.top-header .header-actions .v-btn {
-  height: 34px;
-  padding: 0 12px;
-  border-radius: 8px;
-  background: transparent !important;
-  box-shadow: none !important;
-  color: rgba(var(--v-theme-on-surface), 0.58);
-  font-size: 0.8125rem;
+.top-header .v-toolbar__content :is(.action-btn, .workspace-files-trigger, .header-menu-btn,
+  .workbench-launcher, .provider-trigger--header, .provider-type-trigger) {
+  height: 36px;
+  border: 1px solid var(--haulbot-line);
+  border-radius: var(--astrbot-radius-control);
+  background: var(--haulbot-glass-card);
+  box-shadow: 0 2px 8px #0523540a;
+  color: var(--haulbot-text);
   font-weight: 500;
   letter-spacing: normal;
   text-transform: none;
 }
 
-.top-header .header-actions .v-btn .v-btn__overlay {
-  opacity: 0 !important;
+.top-header .v-toolbar__content :is(.workbench-launcher, .workspace-files-trigger, .header-menu-btn) {
+  width: 36px;
+  min-width: 36px;
+  padding: 0;
 }
 
-/* Hover keeps a text-only affordance: no background, just a stronger label color. */
-.top-header .header-actions .v-btn:hover {
-  color: rgba(var(--v-theme-on-surface), 0.9);
-}
-
-/* Normalize header action contents: identical font size and unit line-height so
-   icon+label stay mutually centered across platform font metrics (Windows
-   otherwise shows a 1-2px optical offset between the buttons). */
-.top-header .header-actions .v-btn {
-  font-size: 0.8125rem;
-}
-
-.top-header .header-actions .v-btn .v-btn__content {
-  display: inline-flex;
-  align-items: center;
-  line-height: 1;
-}
-
-.top-header .header-actions .v-btn .v-icon {
-  display: inline-flex;
-  align-items: center;
-  line-height: 1;
-}
-
-.top-header .header-actions .v-btn .header-toolbar-label {
-  display: inline-flex;
-  align-items: center;
-  line-height: 1;
-}
-
-/* Keep the two header variants on the same right edge. The bot view used a
-   Vuetify mr-4 utility while chat used the action button's 6px margin, which
-   made the same controls shift by a few pixels between panels. */
-.top-header .header-actions .action-btn {
-  margin-right: 0 !important;
+.top-header .v-toolbar__content :is(.provider-trigger--header, .provider-type-trigger) {
+  justify-content: space-between;
+  gap: 14px;
+  padding-inline: 15px;
+  font-size: 14px;
+  color: var(--haulbot-ink);
 }
 
 .top-header .header-actions .action-btn {
-  width: 74px !important;
-  min-width: 74px !important;
-  justify-content: center;
+  padding-inline: 11px 14px;
+  min-width: 77px;
+  font-size: 13.5px;
+}
+
+.header-toolbar-label {
+  margin-inline-start: 6px;
+}
+
+.top-header .v-toolbar__content :is(.workbench-launcher:hover, .provider-trigger--header:hover,
+  .provider-type-trigger:hover, .workspace-files-trigger--active, .action-btn[aria-expanded="true"]) {
+  color: var(--haulbot-link);
+  background: var(--haulbot-blue-bg);
+  border-color: rgba(var(--v-theme-primary), .32);
+}
+
+@media (min-width: 960px) {
+  .top-header.chat-mode-header .v-toolbar__content { padding-inline-start: 22px; }
+  .top-header:not(:has(.workbench-header)) .v-toolbar__content { padding-block-start: 10px; }
+}
+
+@media (max-width: 959.98px) {
+  .top-header .v-toolbar__content { padding-inline-end: 10px; }
+  .top-header .v-toolbar__content :is(.provider-trigger--header, .provider-type-trigger) {
+    height: 29px;
+    padding-inline: 9px;
+    gap: 5px;
+  }
 }
 
 .header-caption-btns {
@@ -1227,8 +1082,7 @@ html[data-astrbot-desktop-platform='macos'] .top-header--window-controls-inset .
 #chat-workbench-header:has(.workbench-launcher) {
   display: flex;
   align-items: center;
-  padding: 0 8px;
-  height: var(--astrbot-toolbar-height);
+  padding: 0;
 }
 #chat-workbench-header:has(.workbench-header) {
   width: calc(var(--astrbot-workbench-width) - var(--workbench-caption-width, 0px));
@@ -1237,8 +1091,8 @@ html[data-astrbot-desktop-platform='macos'] .top-header--window-controls-inset .
 .top-header:has(#chat-workbench-header .workbench-header) {
   --astrbot-active-workbench-width: var(--astrbot-workbench-width);
 }
-.top-header:has(#chat-workbench-header:not(:empty)) .header-actions {
-  margin-right: -18px;
+.top-header:has(#chat-workbench-header .workbench-header) .header-actions {
+  margin-right: -20px;
 }
 .top-header:has(.header-caption-btns) {
   --workbench-caption-width: 132px;

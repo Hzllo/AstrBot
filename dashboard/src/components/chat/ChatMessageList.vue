@@ -982,14 +982,8 @@ function formatDuration(seconds: number) {
 <style scoped>
 .chat-message-list {
   container: chat-messages / inline-size;
-  --chat-border: rgba(var(--v-border-color), 0.16);
-  --chat-muted: rgba(var(--v-theme-on-surface), 0.62);
   width: 100%;
-  color: rgb(var(--v-theme-on-surface));
-}
-
-.chat-message-list.is-dark {
-  --chat-border: rgba(255, 255, 255, 0.1);
+  color: var(--haulbot-text);
 }
 
 .messages-list {
@@ -1053,7 +1047,7 @@ function formatDuration(seconds: number) {
   overflow: hidden;
   border: 0;
   border-radius: 8px;
-  background: rgba(var(--v-theme-on-surface), 0.055);
+  background: var(--haulbot-subtle);
   color: rgb(var(--v-theme-on-surface));
 }
 
@@ -1088,7 +1082,6 @@ function formatDuration(seconds: number) {
 .sent-file-card {
   width: 236px;
   padding: 8px 10px;
-  background: rgba(var(--v-theme-on-surface), 0.055);
   background: linear-gradient(
     90deg,
     color-mix(in srgb, var(--attachment-color) 14%, transparent),
@@ -1150,7 +1143,7 @@ function formatDuration(seconds: number) {
 
 .bot-avatar {
   margin-top: 2px;
-  color: rgb(var(--v-theme-primary));
+  color: var(--haulbot-blue-ink);
   user-select: none;
 }
 
@@ -1173,12 +1166,12 @@ function formatDuration(seconds: number) {
 }
 
 .message-bubble.user {
-  color: var(--v-theme-primaryText);
+  color: var(--haulbot-ink);
   padding: 12px 18px;
   font-size: 15px;
   max-width: 100%;
-  border-radius: 16px;
-  background: rgba(var(--v-theme-primary), 0.16);
+  border-radius: var(--astrbot-radius-card);
+  background: rgb(var(--v-theme-chatMessageBubble));
 }
 
 .message-bubble.bot {
@@ -1234,7 +1227,7 @@ function formatDuration(seconds: number) {
   overflow-x: auto;
   border-radius: 8px;
   padding: 10px;
-  background: rgba(var(--v-theme-on-surface), 0.06);
+  background: var(--haulbot-subtle);
   font-size: 13px;
   line-height: 1.5;
 }
@@ -1297,11 +1290,10 @@ function formatDuration(seconds: number) {
   padding: 9px 8px 9px 10px;
   border: 0;
   border-radius: 8px;
-  background: rgba(var(--v-theme-on-surface), 0.055);
   background: linear-gradient(
     90deg,
     color-mix(in srgb, var(--attachment-color) 13%, transparent),
-    rgba(var(--v-theme-on-surface), 0.055) 58%
+    var(--haulbot-subtle) 58%
   );
 }
 
@@ -1336,12 +1328,11 @@ function formatDuration(seconds: number) {
 }
 
 .file-part-action {
-  color: rgb(var(--v-theme-on-surface));
-  opacity: 0.72;
+  color: var(--haulbot-sub);
 }
 
 .file-part:hover .file-part-action {
-  opacity: 1;
+  color: var(--haulbot-link);
 }
 
 .tool-call-block {
@@ -1358,16 +1349,16 @@ function formatDuration(seconds: number) {
 }
 
 .tool-call-inline-status {
-  color: var(--chat-muted);
+  color: var(--haulbot-muted);
   font-size: 12px;
 }
 
 .message-meta {
   display: flex;
   align-items: center;
-  gap: 2px;
-  min-height: 24px;
-  color: var(--chat-muted);
+  gap: 4px;
+  min-height: 28px;
+  color: var(--haulbot-muted);
   font-size: 12px;
 }
 
@@ -1401,7 +1392,7 @@ function formatDuration(seconds: number) {
 }
 
 .message-thread-meta:hover {
-  background: rgba(var(--v-theme-on-surface), 0.06);
+  background: var(--haulbot-subtle);
 }
 
 .thread-menu-item {
@@ -1448,7 +1439,7 @@ function formatDuration(seconds: number) {
 }
 
 .stats-row span {
-  color: var(--chat-muted);
+  color: var(--haulbot-muted);
 }
 
 .stats-row strong {
@@ -1501,12 +1492,6 @@ function formatDuration(seconds: number) {
   padding: 9px 12px;
   border-radius: 18px;
   font-size: 14px;
-}
-
-.variant-thread .message-bubble.user {
-  border: 1px solid rgba(var(--v-theme-on-surface), 0.1);
-  background: rgb(var(--v-theme-on-surface));
-  color: rgb(var(--v-theme-surface));
 }
 
 .variant-thread .message-bubble.bot {

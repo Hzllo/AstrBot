@@ -55,14 +55,18 @@ The sidebar has five groups.
 | Extensions → Future Tasks | Extensions → Scheduled tasks (`/cron`) |
 | SubAgents | AI assistants → Assistant settings → AI → Capabilities → Subagents |
 | Extensions → Long-term Memory | Company assets → Smart Brain (`/memory`) |
-| Long-term Memory → Filesystem → Team knowledge (dedicated list) | Smart Brain → Filesystem → Shared resources (standard OpenViking directory) |
+| Smart Brain → Filesystem → My memory / My resources | Smart Brain → My memory / My resources |
+| Smart Brain → Filesystem → Shared resources | Smart Brain → Team resources |
+| Smart Brain → Filesystem → Search | Smart Brain → Search memory |
+| Smart Brain → Retrieval | Smart Brain → Query Smart Brain |
+| Smart Brain → Agent Experience | Tab removed |
 | New virtual persona initialization | Skill Center → Connect Feishu → Initialize again |
 
 Old log, trace, conversation, and statistics URLs still redirect to the corresponding tabs. Agent runners are now saved in each profile; they are no longer created as model providers. See [Agent Execution Mode](./agent-runner.md) for the setup steps.
 
 ## Overview and current account
 
-Select **Daily work → Overview** in the sidebar. The map fills the top of the panel. The upper-right indicator shows bot health. The three cards show today’s token usage, message count and active sessions. Use the theme menu at the top right to switch between light and dark mode.
+Select **Daily work → Overview** in the sidebar. The map fills the top of the panel. The upper-right indicator shows bot health. The three cards show today’s token usage, message count and active sessions. Before signing in, choose a theme at the top right of the sign-in card. After signing in, open **Options → Theme** at the top right and choose **Light Mode**, **Dark Mode** or **Follow System**.
 
 On wide windows, **Current account** places account details on the left and permissions on the right; narrow windows stack them. Details retain the name, login account, account type, sign-in time and expiry time. **TMS user ID** stays hidden until you select **Show**, after which you can copy it. The permission section shows the actual count: select **Show** to see all issued permissions or **Hide** to collapse them. Counts are not limited to design examples. A local emergency account displays its corresponding account notice.
 
@@ -85,7 +89,7 @@ For independent AI checks, the workbench searches the signed-in account’s long
 
 ## Initialize my virtual persona {#virtual-person-initialization}
 
-Open **Skill Center → Connect Feishu** and follow the [Feishu employee guide](./feishu-employee.md). When the account and a model are ready for the first time, HaulBot builds your persona and work knowledge base in the background from authorized chats, documents and meeting notes. It submits supported long-term facts to the current TMS account’s Memory Brain. A successful persona or knowledge base alone does not confirm a memory write. Check available content under **Smart Brain → Retrieval**.
+Open **Skill Center → Connect Feishu** and follow the [Feishu employee guide](./feishu-employee.md). When the account and a model are ready for the first time, HaulBot builds your persona and work knowledge base in the background from authorized chats, documents and meeting notes. It submits supported long-term facts to the current TMS account’s Memory Brain. A successful persona or knowledge base alone does not confirm a memory write. Check available content under **Smart Brain → Query Smart Brain**.
 
 ![Initialize again on the right side of the shared Feishu account controls](./images/feishu-reinitialize-en.jpg)
 
@@ -102,13 +106,17 @@ Memories are stored on the remote Memory Brain service. Its address and your per
 Select **Company assets → Smart Brain** in the sidebar. The header shows status and pending and failed counts. Whether memory is on is decided only by the TMS AI configuration; it cannot be turned off locally.
 
 1. Wait for **Ready**. **Not signed in** means the current account has no memory identity; **Unavailable** means the remote service cannot be reached. Replies continue meanwhile, and those conversations are submitted after it recovers.
-2. In **Filesystem**, browse directories by path or search memories and resources. **All** provides **My memory**, **My resources** and **Shared resources** (`viking://resources`). Team content is browsed as ordinary files in the shared directory, without a dedicated compiled list, contributor counts or administrator withdrawal button. Open files to view, edit and save them; privacy projections and session sources remain read-only. **New file** accepts a destination path and content. Updates check the loaded revision and preserve drafts on conflicts. Deletion requires confirmation and includes a directory’s children. Browsing, writing, deleting and retrieval use the current account’s standard OpenViking APIs; permission denials remain failures. Ordinary deletion is not permanent withdrawal and does not guarantee later processing will not recreate the content; the current standard API has no administrator permanent-withdrawal contract. Conversation recall and the memory search tool use the original MCP search results, without automatic team-body reads or team-specific result filtering. After an account switch, old pages and conversation turns cannot use the new account’s memory. The existing sign-in flow for model configuration and memory connection identity is preserved.
-3. In **Retrieval**, select `find` or `search` to retrieve memories and resources by meaning. Set an optional scope path, content type and result limit of 1–100. Results show abstracts and scores; select a result to read its content without editing.
-4. In **Agent Experience**, select an item to read its content, related task outcomes and application trajectories. Open a trajectory to inspect its source. Missing execution or actual read evidence remains an empty state; search hits are not counted as applications. Not every conversation turn produces experience.
+2. In **My memory**, **My resources** or **Team resources** (`viking://resources`), open a folder or select **Enter a path** to go directly to a directory. Select **New file** to enter a path and content, or open an existing file to edit and save it. Privacy-protected content and session transcripts are read-only. If the file has changed since you opened it, your draft is preserved.
+3. In **Search memory**, enter a query and select **Search** to find files across all three directories. Results show each file’s name and location. Select **Open** to view its contents.
+4. In **Query Smart Brain**, choose **Semantic lookup** or **Related content search**, enter a query and select **Retrieve**. You can set a scope path, content type and result limit (1–100). Results show summaries and scores. Select **View** to open the content in read-only mode.
+
+Only **My memory** and **My resources** offer **Delete**. Deletion requires confirmation and includes the contents of a folder. **Team resources** and **Search memory** have no delete button.
+
+Browsing, writing, deleting and retrieval use the current account’s standard OpenViking APIs; permission denials remain failures. Ordinary deletion is not permanent withdrawal and does not guarantee later processing will not recreate the content; the current standard API has no administrator permanent-withdrawal contract. Conversation recall and the memory search tool use the original MCP search results, without automatic team-body reads or team-specific result filtering. After an account switch, old pages and conversation turns cannot use the new account’s memory. The existing sign-in flow for model configuration and memory connection identity is preserved.
 
 Turning memory off in TMS stops new capture and recall while the remote data is retained. File drafts remain when switching tabs; save or confirm discarding changes before leaving the page.
 
-For longer file and experience lists, select **Load more** at the bottom to continue browsing.
+For longer file lists, select **Load more** at the bottom to continue browsing.
 
 **Skill Center → MCP Servers** shows the built-in Memory Brain's actual status and three memory tools. Select **Manage Smart Brain** to return here. HaulBot manages its connection.
 

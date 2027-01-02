@@ -1,5 +1,28 @@
-.v-field--variant-outlined {
+.v-field.v-field--variant-outlined {
+  background-color: var(--haulbot-card);
   border-radius: var(--astrbot-radius-control);
+  font-size: 14px;
+
+  &:not(.v-field--error) {
+    .v-field__outline {
+      --v-field-border-opacity: .52;
+      color: rgb(var(--v-theme-inputBorder));
+    }
+
+    .v-field-label {
+      color: var(--haulbot-sub);
+      opacity: 1;
+    }
+
+    &:hover .v-field__outline { --v-field-border-opacity: .88; }
+
+    &.v-field--focused {
+      .v-field__outline, .v-field-label {
+        --v-field-border-opacity: 1;
+        color: var(--haulbot-link);
+      }
+    }
+  }
 }
 
 // Outline segments inherit this shape through Vuetify's logical corner rules.

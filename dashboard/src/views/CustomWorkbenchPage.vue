@@ -1,9 +1,11 @@
 <template>
   <div class="custom-workbench-page">
     <header class="custom-workbench-page__header">
-      <h1 class="text-h2">{{ currentApp ? currentApp.name : t('core.navigation.customWorkbench') }}</h1>
-      <span v-if="currentStatus" class="workbench-status" role="status">
+      <h1 class="dashboard-title">{{ currentApp ? currentApp.name : t('core.navigation.customWorkbench') }}</h1>
+      <span v-if="currentStatus" class="workbench-status" :class="currentStatus.kind" role="status">
         <v-progress-circular v-if="currentStatus.kind === 'running'" indeterminate :size="13" :width="2" aria-hidden="true" />
+        <CircleCheck v-else-if="currentStatus.kind === 'done'" :size="15" aria-hidden="true" />
+        <Info v-else :size="15" aria-hidden="true" />
         {{ statusText }}
       </span>
     </header>
@@ -23,13 +25,13 @@
     />
     <v-alert v-if="!currentApp && appId && loaded" type="warning" variant="tonal">{{ tm('missing') }}</v-alert>
     <template v-else-if="!currentApp">
-      <p class="text-body-1 text-medium-emphasis mb-4">{{ tm('description') }}</p>
+      <p class="dashboard-subtitle mb-4">{{ tm('description') }}</p>
       <p v-if="loaded && !apps.length" class="text-body-2 text-medium-emphasis">{{ tm('empty') }}</p>
       <div v-else class="workbench-grid">
         <article
           v-for="app in apps"
           :key="app.id"
-          class="workbench-card"
+          class="workbench-card dashboard-card"
           :aria-label="app.name"
           :style="{ '--accent': app.icon?.[0]?.fill || '#8eabc5' }"
         >
@@ -56,10 +58,10 @@
               {{ tm('scheduled') }}{{ describeCron(app.schedule.cron, tm) || app.schedule.cron }}
             </p>
           </RouterLink>
-          <footer class="workbench-card__actions">
-            <v-btn variant="text" @click="infoApp = app"><Info :size="16" />{{ tm('details') }}</v-btn>
-            <v-btn variant="text" @click="openRename(app)"><Pencil :size="16" />{{ tm('rename') }}</v-btn>
-            <v-btn variant="text" class="workbench-card__delete" @click="remove(app)"><Trash2 :size="16" />{{ tm('delete') }}</v-btn>
+          <footer class="workbench-card__actions dashboard-tools">
+            <v-btn size="small" variant="tonal" color="primary" @click="infoApp = app"><Info :size="16" />{{ tm('details') }}</v-btn>
+            <v-btn size="small" variant="tonal" color="primary" @click="openRename(app)"><Pencil :size="16" />{{ tm('rename') }}</v-btn>
+            <v-btn size="small" variant="tonal" color="error" @click="remove(app)"><Trash2 :size="16" />{{ tm('delete') }}</v-btn>
           </footer>
         </article>
       </div>
@@ -79,7 +81,7 @@
       <v-card>
         <v-card-title class="text-h3 pa-4 pb-0 pl-6">{{ tm('rename') }}</v-card-title>
         <v-card-text>
-          <v-text-field v-model="renameValue" :label="tm('name')" maxlength="60" autofocus @keydown.enter="saveRename" />
+          <v-text-field v-model="renameValue" variant="outlined" :label="tm('name')" maxlength="60" autofocus @keydown.enter="saveRename" />
           <p v-if="error" class="text-error text-body-2">{{ error }}</p>
         </v-card-text>
         <v-card-actions>
@@ -97,7 +99,7 @@ defineOptions({ name: 'CustomWorkbenchPage' });
 
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { Info, Pencil, Trash2 } from '@lucide/vue';
+import { CircleCheck, Info, Pencil, Trash2 } from '@lucide/vue';
 import PluginViewFrame from '@/components/plugins/PluginViewFrame.vue';
 import WorkbenchIcon from '@/components/shared/WorkbenchIcon.vue';
 import { describeCron } from '@/utils/cronText.mjs';
@@ -202,14 +204,16 @@ onMounted(async () => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
+  padding: 6px 12px;
   font-size: 13px;
+  font-weight: 500;
   line-height: 18px;
-  background: rgba(var(--v-theme-primary), .14);
-  color: color-mix(in srgb, rgb(var(--v-theme-primary)) 36%, rgb(var(--v-theme-on-surface)));
-  border: 1px solid rgba(var(--v-theme-primary), .32);
+  background: var(--haulbot-blue-bg);
+  color: var(--haulbot-blue-ink);
   border-radius: var(--astrbot-radius-pill);
 }
+.workbench-status.done { color: var(--haulbot-health-text); background: var(--haulbot-health-bg); }
+.workbench-status.empty { color: var(--haulbot-sub); background: var(--haulbot-subtle); }
 .workbench-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
@@ -219,52 +223,36 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border-radius: var(--astrbot-radius-card);
-  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--haulbot-glass-border));
-  background: linear-gradient(color-mix(in srgb, var(--accent) 12%, transparent), transparent 65%), var(--haulbot-glass-card);
 }
 .workbench-card__link {
   flex: 1;
-  padding-bottom: 16px;
-  color: inherit;
+  padding: 14px 15px;
+  color: var(--haulbot-ink);
   text-decoration: none;
   overflow-wrap: anywhere;
 }
 .workbench-card__link:focus-visible { outline-offset: -3px; }
-.workbench-card__link h2 { margin: 6px 16px 0; font-size: 16px; font-weight: 600; line-height: 24px; }
-.workbench-card__link p { margin: 4px 16px 0; }
+.workbench-card__link h2 { margin: 12px 2px 0; font-size: 16px; font-weight: 600; line-height: 24px; }
+.workbench-card__link p { margin: 4px 2px 0; }
 .workbench-card__art {
   display: grid;
   place-items: center;
   position: relative;
   height: 106px;
-  color: var(--accent);
-  background: radial-gradient(ellipse 55% 66% at 50% 34%, color-mix(in srgb, currentColor 22%, transparent), transparent);
+  overflow: hidden;
+  border-radius: 12px;
+  color: color-mix(in srgb, var(--accent) 50%, var(--haulbot-link));
+  background: linear-gradient(130deg, var(--haulbot-blue-bg), color-mix(in srgb, var(--accent) 14%, var(--haulbot-blue-bg)));
 }
 .workbench-card__orbit { position: absolute; width: 100%; height: 100%; }
 .workbench-card:nth-child(even) .workbench-card__orbit { transform: scaleX(-1); }
-.workbench-card__icon { margin-top: 9px; filter: drop-shadow(0 5px 6px #05121c3d); }
+.workbench-card__icon { position: relative; }
 .workbench-card__actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
   margin: 0 16px;
   padding: 13px 0;
-  border-top: 1px solid rgba(var(--v-theme-on-surface), .12);
+  border-top: 1px solid var(--haulbot-line);
 }
-.workbench-card__actions .v-btn {
-  --action-color: var(--v-theme-primary);
-  flex: 1 0 auto;
-  height: 34px;
-  padding: 0 8px;
-  color: color-mix(in srgb, rgb(var(--action-color)) 56%, rgb(var(--v-theme-on-surface)));
-  background: rgba(var(--action-color), .16);
-  border-radius: var(--astrbot-radius-control);
-  font-size: 14px;
-  letter-spacing: normal;
-  text-transform: none;
-}
-.workbench-card__actions .workbench-card__delete { --action-color: var(--v-theme-error); }
+.workbench-card__actions .v-btn { flex: 1 0 auto; padding-inline: 8px; }
 .workbench-card__actions :deep(.v-btn__content) { gap: 5px; }
 .workbench-description { white-space: pre-line; overflow-wrap: anywhere; }
 </style>

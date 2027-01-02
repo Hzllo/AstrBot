@@ -1,13 +1,13 @@
 <template>
   <div class="bot-editor">
-    <div class="bot-editor__header">
+    <div class="dashboard-header bot-editor__header">
       <div class="bot-editor__headline">
         <img :src="platformIcon" class="bot-editor__icon" alt="bot logo" />
-        <div class="bot-editor__headline-copy">
-          <div class="bot-editor__title" :title="platformLabel(draft, tm('identity.employeeDefaultName'))">
+        <div class="dashboard-header-main">
+          <div class="dashboard-title" :title="platformLabel(draft, tm('identity.employeeDefaultName'))">
             {{ platformLabel(draft, tm('identity.employeeDefaultName')) }}
           </div>
-          <div class="bot-editor__subtitle">
+          <div class="dashboard-subtitle">
             {{
               typeAndStatus(
                 platformTypeName(
@@ -22,13 +22,12 @@
         </div>
       </div>
 
-      <div class="bot-editor__actions">
+      <div class="dashboard-tools bot-editor__actions">
         <v-btn
           v-if="runtimeStat?.error_count > 0"
           color="error"
           prepend-icon="mdi-alert-circle-outline"
           variant="text"
-          rounded="xl"
           @click="$emit('show-error')"
         >
           {{ runtimeStat.error_count }} {{ tm("runtimeStatus.errors") }}
@@ -36,8 +35,7 @@
         <v-btn
           v-if="hasQrPayload"
           prepend-icon="mdi-qrcode"
-          variant="text"
-          rounded="xl"
+          variant="tonal"
           @click="$emit('show-qr')"
         >
           {{ tm("platformQr.show") }}
@@ -45,8 +43,7 @@
         <v-btn
           v-if="runtimeStat?.unified_webhook && draft.webhook_uuid"
           prepend-icon="mdi-webhook"
-          variant="text"
-          rounded="xl"
+          variant="tonal"
           @click="$emit('show-webhook', draft.webhook_uuid)"
         >
           {{ tm("viewWebhook") }}
@@ -54,8 +51,7 @@
         <v-btn
           color="primary"
           prepend-icon="mdi-content-save-outline"
-          variant="tonal"
-          rounded="xl"
+          variant="flat"
           :loading="saving"
           :disabled="!canSave"
           @click="save"
@@ -73,15 +69,9 @@
 
     <div v-else class="bot-editor__body">
       <section class="bot-editor__section">
-        <div class="bot-editor__section-head">
-          <div>
-            <h3 class="bot-editor__section-title">
-              {{ tm("workspace.configTitle") }}
-            </h3>
-            <p class="bot-editor__section-description">
-              {{ tm("workspace.configDescription") }}
-            </p>
-          </div>
+        <div class="mb-4">
+          <h3 class="dashboard-section-title">{{ tm("workspace.configTitle") }}</h3>
+          <p class="dashboard-section-subtitle">{{ tm("workspace.configDescription") }}</p>
         </div>
 
         <v-text-field
@@ -118,15 +108,9 @@
       <v-divider />
 
       <section class="bot-editor__section bot-editor__section--routes">
-        <div class="bot-editor__section-head">
-          <div>
-            <h3 class="bot-editor__section-title">
-              {{ tm("workspace.routes.title") }}
-            </h3>
-            <p class="bot-editor__section-description">
-              {{ tm("workspace.routes.description") }}
-            </p>
-          </div>
+        <div class="mb-4">
+          <h3 class="dashboard-section-title">{{ tm("workspace.routes.title") }}</h3>
+          <p class="dashboard-section-subtitle">{{ tm("workspace.routes.description") }}</p>
         </div>
 
         <v-alert
@@ -145,7 +129,7 @@
               <div class="route-default-card__title">
                 {{ tm("workspace.routes.defaultTitle") }}
               </div>
-              <div class="route-default-card__description">
+              <div class="dashboard-section-subtitle">
                 {{ tm("workspace.routes.defaultDescription") }}
               </div>
             </div>
@@ -167,7 +151,7 @@
                   <v-btn
                     variant="text"
                     size="x-small"
-                    class="route-config-edit-btn"
+                    icon
                     :aria-label="sharedTm('configProfileDrawer.title')"
                     @click.stop.prevent="openConfigDrawer(item.value)"
                   >
@@ -184,7 +168,7 @@
             <div class="route-builder__title">
               {{ tm("workspace.routes.bindTitle") }}
             </div>
-            <div class="route-builder__description">
+            <div class="dashboard-section-subtitle">
               {{ tm("workspace.routes.bindDescription") }}
               <v-btn
                 variant="text"
@@ -234,7 +218,7 @@
                     <v-btn
                       variant="text"
                       size="x-small"
-                      class="route-config-edit-btn"
+                      icon
                       :aria-label="sharedTm('configProfileDrawer.title')"
                       @click.stop.prevent="openConfigDrawer(item.value)"
                     >
@@ -341,7 +325,7 @@
               </div>
             </v-expansion-panel-title>
             <v-expansion-panel-text>
-              <p class="route-advanced__description">
+              <p class="dashboard-section-subtitle mb-4">
                 {{ tm("workspace.routes.advancedDescription") }}
               </p>
 
@@ -1113,18 +1097,14 @@ function showError(error) {
 }
 
 .bot-editor__header {
-  align-items: flex-start;
-  background: rgb(var(--v-theme-surface));
-  display: flex;
   flex: 0 0 auto;
-  gap: 16px;
-  justify-content: space-between;
-  padding: 18px 22px 14px;
-  position: relative;
-  z-index: 1;
+  flex-wrap: wrap;
+  margin-bottom: 0;
+  padding: 18px 22px;
 }
 
 .bot-editor__headline {
+  overflow-wrap: anywhere;
   align-items: center;
   display: flex;
   gap: 12px;
@@ -1136,35 +1116,6 @@ function showError(error) {
   height: 40px;
   object-fit: contain;
   width: 40px;
-}
-
-.bot-editor__headline-copy {
-  min-width: 0;
-}
-
-.bot-editor__title {
-  font-size: 21px;
-  font-weight: 680;
-  letter-spacing: -0.03em;
-  line-height: 1.15;
-  overflow-wrap: anywhere;
-}
-
-.bot-editor__subtitle {
-  color: rgba(var(--v-theme-on-surface), 0.58);
-  font-size: 13px;
-  line-height: 1.5;
-  margin-top: 5px;
-  overflow-wrap: anywhere;
-}
-
-.bot-editor__actions {
-  align-items: center;
-  display: flex;
-  flex: 0 0 auto;
-  flex-wrap: wrap;
-  gap: 4px;
-  justify-content: flex-end;
 }
 
 .bot-editor__loading {
@@ -1186,32 +1137,10 @@ function showError(error) {
   padding: 20px 22px;
 }
 
-.bot-editor__section-head {
-  align-items: flex-start;
-  display: flex;
-  gap: 16px;
-  justify-content: space-between;
-  margin-bottom: 16px;
-}
-
-.bot-editor__section-title {
-  font-size: 16px;
-  font-weight: 650;
-  line-height: 1.4;
-  margin: 0;
-}
-
-.bot-editor__section-description {
-  color: rgba(var(--v-theme-on-surface), 0.58);
-  font-size: 13px;
-  line-height: 1.5;
-  margin: 4px 0 0;
-}
-
 .route-default-card {
   align-items: center;
-  background: rgba(var(--v-theme-on-surface), 0.035);
-  border-radius: 12px;
+  background: var(--haulbot-subtle);
+  border-radius: var(--astrbot-radius-control);
   display: flex;
   gap: 20px;
   justify-content: space-between;
@@ -1231,34 +1160,9 @@ function showError(error) {
   font-weight: 600;
 }
 
-.route-default-card__description,
-.route-builder__description {
-  color: rgba(var(--v-theme-on-surface), 0.56);
-  font-size: 12px;
-  line-height: 1.5;
-  margin-top: 3px;
-}
-
 .route-default-card__select {
   flex: 0 1 280px;
   min-width: 220px;
-}
-
-.route-config-edit-btn {
-  min-width: 28px;
-  padding: 0 4px;
-  background: transparent !important;
-  box-shadow: none !important;
-  color: rgba(var(--v-theme-on-surface), 0.55);
-}
-
-.route-config-edit-btn:hover {
-  background: transparent !important;
-  color: rgba(var(--v-theme-on-surface), 0.9);
-}
-
-.route-config-edit-btn :deep(.v-btn__overlay) {
-  opacity: 0 !important;
 }
 
 .route-builder {
@@ -1288,7 +1192,7 @@ function showError(error) {
 
 .route-binding {
   align-items: center;
-  border-top: 1px solid rgba(var(--v-theme-on-surface), 0.07);
+  border-top: 1px solid var(--haulbot-line);
   display: grid;
   gap: 10px;
   grid-template-columns: minmax(180px, 1fr) auto minmax(180px, 240px) auto;
@@ -1301,7 +1205,7 @@ function showError(error) {
 }
 
 .route-binding__arrow {
-  color: rgba(var(--v-theme-on-surface), 0.38);
+  color: var(--haulbot-muted);
 }
 
 .route-binding__config {
@@ -1310,7 +1214,7 @@ function showError(error) {
 
 .route-bindings-empty {
   align-items: center;
-  color: rgba(var(--v-theme-on-surface), 0.52);
+  color: var(--haulbot-sub);
   display: flex;
   font-size: 13px;
   gap: 10px;
@@ -1322,7 +1226,7 @@ function showError(error) {
 }
 
 .route-advanced {
-  border-top: 1px solid rgba(var(--v-theme-on-surface), 0.07);
+  border-top: 1px solid var(--haulbot-line);
   margin-top: 18px;
 }
 
@@ -1345,13 +1249,6 @@ function showError(error) {
   font-size: 13px;
   font-weight: 600;
   gap: 8px;
-}
-
-.route-advanced__description {
-  color: rgba(var(--v-theme-on-surface), 0.58);
-  font-size: 12px;
-  line-height: 1.6;
-  margin: 0 0 14px;
 }
 
 .route-pattern-list {
@@ -1398,11 +1295,6 @@ function showError(error) {
 
   .bot-editor__actions :deep(.v-btn) {
     width: 100%;
-  }
-
-  .bot-editor__section-head {
-    align-items: stretch;
-    flex-direction: column;
   }
 }
 

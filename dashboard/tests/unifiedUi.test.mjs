@@ -3,7 +3,10 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { computed, ref } from 'vue';
+import { computed, createSSRApp, h, ref } from 'vue';
+import { renderToString } from 'vue/server-renderer';
+import { createServer } from 'vite';
+import { fileURLToPath } from 'node:url';
 import { compileStyle, parse } from 'vue/compiler-sfc';
 import * as sass from 'sass';
 import { renderUi, vueSetup } from './helpers/vueSetup.mjs';
@@ -18,7 +21,14 @@ function cssRules(source) {
   return rules;
 }
 
+const luminance = hex => hex.slice(1).match(/../g).map(value => parseInt(value, 16) / 255)
+  .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+  .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+
 const sharedRules = cssRules(sass.compileString(read('../src/scss/_haulbot.scss')).css);
+const controls = cssRules(sass.compileString("@import 'variables'; @import 'components/VCard'; @import 'components/VTabs';", {
+  loadPaths: ['../src/scss/', '../node_modules/'].map(path => fileURLToPath(new URL(path, import.meta.url))),
+}).css);
 const componentRules = path => cssRules(parse(read(path)).descriptor.styles.map(style => style.content).join('\n'));
 const declaration = (rule, property) => rule.nodes.find(node => node.prop === property);
 
@@ -27,13 +37,51 @@ test('macOS keeps the shared shell gradient and translucent panel instead of mas
   assert.equal(declaration(shell, 'background').value, 'var(--haulbot-shell-background)');
   const light = sharedRules.find(rule => rule.selector === '.v-theme--PurpleTheme');
   assert.match(declaration(light, '--haulbot-shell-background').value, /radial-gradient.*linear-gradient/s);
-  assert.match(declaration(light, '--haulbot-glass-panel').value, /rgba\([^)]*,\s*0?\.68\)/);
+  assert.match(declaration(light, '--haulbot-glass-panel').value, /radial-gradient.*linear-gradient/s);
   const layout = componentRules('../src/layouts/full/FullLayout.vue');
   const panel = layout.find(rule => rule.selector === ':global(.page-wrapper::before)');
   assert.equal(declaration(panel, 'background').value, 'var(--haulbot-glass-panel)');
   const platformBackgrounds = layout.filter(rule => rule.selector.includes("data-astrbot-desktop-platform='macos'") && declaration(rule, 'background'));
   assert.ok(platformBackgrounds.length);
   assert.ok(platformBackgrounds.every(rule => !rule.selector.split(',').some(selector => /\s\.v-application\)\s*$/.test(selector))));
+});
+
+test('empty and active conversations share scalable route artwork in both palettes', () => {
+  const base = sharedRules.find(rule => rule.selector.endsWith(' .conversation-stack'));
+  assert.equal(declaration(base, 'background').value, 'var(--haulbot-chat-bg)');
+  const art = sharedRules.find(rule => rule.selector.includes('.conversation-stack::before'));
+  assert.match(art.selector, /\.attention-page\.inbox/);
+  assert.match(declaration(art, 'background').value, /routes\.svg/);
+  assert.equal(declaration(art, 'pointer-events').value, 'none');
+  const svg = read('../src/assets/images/routes.svg');
+  assert.match(svg, /<svg[^>]*viewBox=/);
+  assert.doesNotMatch(svg, /<image\b|data:image/);
+  for (const theme of ['.v-theme--PurpleTheme', '.v-theme--PurpleThemeDark']) {
+    const rule = sharedRules.find(rule => rule.selector === theme);
+    assert.match(declaration(rule, '--haulbot-chat-bg').value, /radial-gradient/);
+    assert.ok(Number(declaration(rule, '--haulbot-route-opacity').value) > 0);
+  }
+});
+
+test('the shared tabs style matches the installed horizontal Vuetify component and native navigation', async t => {
+  const vite = await createServer({
+    configFile: false, root: fileURLToPath(new URL('..', import.meta.url)),
+    ssr: { noExternal: ['vuetify'] }, optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, hmr: false, watch: null },
+  });
+  t.after(() => vite.close());
+  const { createVuetify } = await vite.ssrLoadModule('/node_modules/vuetify/lib/framework.mjs');
+  const { VTabs, VTab } = await vite.ssrLoadModule('/node_modules/vuetify/lib/components/VTabs/index.mjs');
+  const app = createSSRApp({ render: () => h(VTabs, {}, () => h(VTab, { value: 'files' }, () => 'Files')) });
+  app.use(createVuetify({ ssr: true }));
+  const html = await renderToString(app);
+  const classes = html.match(/class="([^"]*)"[^>]*role="tablist"/)[1].split(' ');
+  const rail = controls.find(rule => rule.selectors.includes('.dashboard-tabs'));
+  const selector = rail.selectors.find(part => part.startsWith('.v-tabs.'));
+  for (const name of selector.slice(1).split('.')) assert.ok(classes.includes(name), name);
+  assert.ok(controls.some(rule => rule.selector.includes(selector + ' .v-tab__slider') && declaration(rule, 'display')?.value === 'none'));
+  assert.ok(controls.some(rule => rule.selector.includes('[aria-pressed=true]') && rule.selector.includes('.v-tab--selected')
+    && declaration(rule, 'background')?.value === 'var(--haulbot-primary-bg)'));
 });
 
 test('login marks only its blank container as a native drag target', () => {
@@ -90,9 +138,10 @@ test('chat focus belongs to the rounded input shell while other controls keep vi
   assert.equal(declaration(native, 'border-radius').value, 'var(--astrbot-radius-control)');
   const shell = sharedRules.find(rule => rule.selector.includes('.input-container:focus-within'));
   assert.match(declaration(shell, 'outline').value, /^2px solid/);
+  assert.equal(declaration(shell, 'outline-offset').value, '-2px');
   const input = componentRules('../src/components/chat/ChatInput.vue');
   assert.equal(declaration(input.find(rule => rule.selector === '.chat-textarea'), 'outline').value, 'none');
-  assert.match(declaration(input.find(rule => rule.selector === '.input-container'), 'border-radius').value, /20px/);
+  assert.match(declaration(input.find(rule => rule.selector === '.input-container'), 'border-radius').value, /22px/);
 });
 
 test('reduced transparency overrides input material at equal specificity in both themes and layouts', () => {
@@ -123,32 +172,30 @@ test('reduced transparency makes local bot notices opaque in either theme withou
   assert.equal(declaration(normal, 'background').value, 'var(--haulbot-glass-card)');
 });
 
-test('temporary drawer fallback outranks shell and platform backgrounds regardless of lazy stylesheet order', () => {
-  const reduced = sharedRules.find(rule => rule.selector.includes('.v-navigation-drawer.v-navigation-drawer--temporary') &&
+test('main and chat navigation keep dark brand surfaces, including temporary drawers in reduced transparency mode', () => {
+  const brand = sharedRules.find(rule => rule.selector.includes('.v-navigation-drawer:is(.leftSidebar, .chat-sidebar)'));
+  assert.equal(declaration(brand, 'background').value, 'var(--haulbot-nav-bg)');
+  assert.equal(declaration(brand, 'background').important, true);
+  assert.equal(declaration(brand, 'backdrop-filter').value, 'none');
+  for (const selector of ['.v-theme--PurpleTheme', '.v-theme--PurpleThemeDark']) {
+    const theme = sharedRules.find(rule => rule.selector === selector);
+    assert.match(declaration(theme, '--haulbot-nav-bg').value, /linear-gradient/);
+    const background = declaration(theme, '--haulbot-nav-bg').value.split('linear-gradient')[1];
+    const lightest = Math.max(...background.match(/#[0-9a-f]{6}/gi).map(luminance));
+    const text = luminance(declaration(theme, '--haulbot-nav-label').value);
+    assert.ok((text + 0.05) / (lightest + 0.05) >= 4.5);
+  }
+  const reduced = sharedRules.find(rule => rule.selector.includes('.v-navigation-drawer--temporary') &&
     rule.parent.params === '(prefers-reduced-transparency: reduce)');
-  assert.ok(reduced);
+  assert.match(reduced.selector, /:not\(\.leftSidebar, \.chat-sidebar\)/);
   assert.equal(declaration(reduced, 'background').value, 'rgb(var(--v-theme-surface))');
   assert.equal(declaration(reduced, 'background').important, true);
   assert.equal(declaration(reduced, 'backdrop-filter').value, 'none');
-  const selectors = reduced.selector.split(',').map(selector => selector.trim())
-    .filter(selector => selector.endsWith('.v-navigation-drawer--temporary'));
-  assert.deepEqual(selectors, [
-    '.haulbot-shell.v-application .v-navigation-drawer.v-navigation-drawer--temporary',
-    '.haulbot-shell.login-page-container .v-navigation-drawer.v-navigation-drawer--temporary',
-  ]);
-  const competing = [...sharedRules, ...componentRules('../src/components/chat/Chat.vue'),
-    ...componentRules('../src/layouts/full/vertical-sidebar/VerticalSidebar.vue')]
-    .filter(rule => rule !== reduced && declaration(rule, 'background')?.important)
-    .flatMap(rule => rule.selector.split(','))
-    .filter(selector => {
-      const target = selector.trim().replace(/^:global\((.*)\)$/, '$1').split(/\s+/).at(-1);
-      return /\.(?:leftSidebar|chat-sidebar)(?=[.:\[]|$)|\.v-navigation-drawer--temporary/.test(target);
-    });
-  assert.ok(competing.some(selector => selector.includes('macos')));
-  // A strictly larger class/attribute count wins before type selectors or source order matter.
-  const classAndAttributeCount = selector => (selector.match(/\.[\w-]+|\[[^\]]+\]/g) || []).length;
-  for (const selector of selectors) {
-    for (const other of competing) assert.ok(classAndAttributeCount(selector) > classAndAttributeCount(other), `${selector} must outrank ${other}`);
+  for (const component of ['components/chat/Chat.vue', 'layouts/full/vertical-sidebar/VerticalSidebar.vue']) {
+    const masking = componentRules('../src/' + component).filter(rule =>
+      rule.selector.includes('macos') && /\.(leftSidebar|chat-sidebar)\b/.test(rule.selector)
+      && declaration(rule, 'background')?.important);
+    assert.equal(masking.length, 0);
   }
 });
 
@@ -183,9 +230,9 @@ test('workbench iframe confirmation has its own theme-aware reduced transparency
   assert.deepEqual(reduced.nodes.filter(node => node.type === 'decl').map(node => node.prop), ['background', 'backdrop-filter']);
 });
 
-test('settings selection uses M01 timing even though settings entries are native buttons', () => {
+test('settings and assistant navigation share the same native button selection timing', () => {
   const generic = sharedRules.find(rule => rule.selector.includes('button:not(.session-item)'));
-  const selection = sharedRules.find(rule => rule.selector.includes('.settings-nav .settings-nav__item'));
+  const selection = sharedRules.find(rule => rule.selector.includes('.dashboard-nav-list > button'));
   assert.ok(sharedRules.indexOf(selection) > sharedRules.indexOf(generic));
   for (const property of ['background-color', 'border-color', 'color', 'box-shadow']) {
     assert.ok(declaration(selection, 'transition').value.split(',').some(value => value.trim() === `${property} 200ms ease-out`));
@@ -197,9 +244,6 @@ test('settings selection uses M01 timing even though settings entries are native
 });
 
 test('healthy status text meets normal-text contrast in both themes without changing status semantics', async () => {
-  const luminance = hex => hex.slice(1).match(/../g).map(value => parseInt(value, 16) / 255)
-    .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
-    .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
   for (const selector of ['.v-theme--PurpleTheme', '.v-theme--PurpleThemeDark']) {
     const rule = sharedRules.find(rule => rule.selector === selector);
     const text = luminance(declaration(rule, '--haulbot-health-text').value);
@@ -269,12 +313,15 @@ test('resize target is a sibling outside the drawer scrollbar and retains pointe
 
 test('remaining nested surfaces use shared materials and explicit list rounding', () => {
   const shell = cssRules(read('../src/styles/dashboard-shell.css')).find(rule => rule.selector === '.dashboard-page');
-  assert.equal(declaration(shell, '--dashboard-bg').value, 'transparent');
-  assert.match(declaration(shell, '--dashboard-surface').value, /--haulbot-glass-card/);
-  for (const name of ['MemoryFiles', 'MemoryRetrieval', 'MemoryExperiences']) {
-    const source = read(`../src/views/memory/${name}.vue`);
-    assert.match(source, /<v-list-item\s[^>]*v-for="[^"\n]*items"[^>]*rounded="control"|<v-list-item\s[^>]*rounded="control"[^>]*v-for="[^"\n]*items"/);
-  }
+  assert.equal(declaration(shell, 'background').value, 'transparent');
+  const card = controls.find(rule => rule.selectors.includes('.dashboard-card'));
+  assert.match(card.selector, /v-card--variant-outlined/);
+  assert.equal(declaration(card, 'background').value, 'var(--haulbot-card)');
+  const files = read('../src/views/memory/MemoryFiles.vue');
+  assert.match(files, /<div class="dashboard-card memory-files">[\s\S]*<v-table/);
+  const retrieval = read('../src/views/memory/MemoryRetrieval.vue');
+  assert.match(retrieval, /<form class="dashboard-card retrieval-form/);
+  assert.match(retrieval, /<v-list [^>]*class="dashboard-card retrieval-results/);
   const kb = parse(read('../src/views/knowledge-base/KBDetail.vue')).descriptor.template.content;
   assert.match(kb, /<v-card-title>{{ t\('overview.embeddingModel'\) }}<\/v-card-title>\s*<v-card-text>\s*<v-list[^>]*class="kb-model-list" rounded="control">/);
   const notice = componentRules('../src/components/chat/Chat.vue').find(rule => rule.selector === '.bot-session-notice');

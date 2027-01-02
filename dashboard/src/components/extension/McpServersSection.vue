@@ -3,25 +3,23 @@
     <v-container fluid class="pa-0" elevation="0">
       <!-- MCP 服务器部分 -->
       <div class="pb-3">
-        <div class="mcp-list-header">
-          <h3 class="mcp-list-title text-h3">
+        <div class="dashboard-tools mb-4">
+          <h3 class="dashboard-section-title me-auto">
             {{ tm('mcpServers.status.installed') }}
           </h3>
-          <div v-if="mcpServers.length" class="mcp-search-wrap">
-            <v-text-field
-              v-model="mcpSearch"
-              :label="tm('mcpServers.searchPlaceholder')"
-              prepend-inner-icon="mdi-magnify"
-              density="compact"
-              variant="solo-filled"
-              flat
-              clearable
-              hide-details
-              single-line
-              class="mcp-search-field"
-            />
-          </div>
-          <div class="mcp-list-actions">
+          <v-text-field
+            v-if="mcpServers.length"
+            v-model="mcpSearch"
+            :label="tm('mcpServers.searchPlaceholder')"
+            prepend-inner-icon="mdi-magnify"
+            density="compact"
+            variant="outlined"
+            clearable
+            hide-details
+            single-line
+            class="dashboard-search"
+          />
+          <div class="dashboard-tools">
             <template v-if="mcpServers.length && batchSelectionEnabled">
               <v-btn
                 variant="text"
@@ -55,47 +53,34 @@
             >
               {{ tm('mcpServers.select') }}
             </v-btn>
-            <div class="mcp-fab-stack">
-              <v-tooltip :text="tm('mcpServers.buttons.sync')" location="left">
-                <template #activator="{ props }">
-                  <v-btn
-                    v-bind="props"
-                    color="darkprimary"
-                    icon="mdi-sync"
-                    size="x-large"
-                    variant="elevated"
-                    class="mcp-fab"
-                    :aria-label="tm('mcpServers.buttons.sync')"
-                    @click="showSyncMcpServerDialog = true"
-                  />
-                </template>
-              </v-tooltip>
-              <v-tooltip :text="tm('mcpServers.buttons.add')" location="left">
-                <template #activator="{ props }">
-                  <v-btn
-                    v-bind="props"
-                    color="darkprimary"
-                    icon="mdi-plus"
-                    size="x-large"
-                    variant="elevated"
-                    class="mcp-fab"
-                    :aria-label="tm('mcpServers.buttons.add')"
-                    @click="openServerDialog()"
-                  />
-                </template>
-              </v-tooltip>
-            </div>
+            <v-btn
+              variant="tonal"
+              prepend-icon="mdi-sync"
+              :aria-label="tm('mcpServers.buttons.sync')"
+              @click="showSyncMcpServerDialog = true"
+            >
+              {{ tm('mcpServers.buttons.sync') }}
+            </v-btn>
+            <v-btn
+              color="primary"
+              variant="flat"
+              prepend-icon="mdi-plus"
+              :aria-label="tm('mcpServers.buttons.add')"
+              @click="openServerDialog()"
+            >
+              {{ tm('mcpServers.buttons.add') }}
+            </v-btn>
           </div>
         </div>
 
         <div v-if="mcpServers.length === 0" class="text-center pa-8">
-          <v-icon size="64" color="grey-lighten-1">mdi-server-off</v-icon>
-          <p class="text-grey mt-4">{{ tm('mcpServers.empty') }}</p>
+          <v-icon size="64" class="text-medium-emphasis">mdi-server-off</v-icon>
+          <p class="text-medium-emphasis mt-4">{{ tm('mcpServers.empty') }}</p>
         </div>
 
         <div v-else-if="filteredMcpServers.length === 0" class="text-center pa-8">
-          <v-icon size="64" color="grey-lighten-1">mdi-magnify</v-icon>
-          <p class="text-grey mt-4">{{ tm('mcpServers.noSearchResult') }}</p>
+          <v-icon size="64" class="text-medium-emphasis">mdi-magnify</v-icon>
+          <p class="text-medium-emphasis mt-4">{{ tm('mcpServers.noSearchResult') }}</p>
         </div>
 
         <div v-else class="mcp-server-list">
@@ -219,7 +204,7 @@
                   icon="mdi-delete-outline"
                   variant="text"
                   size="small"
-                  class="list-action-icon-btn"
+                  :aria-label="t('core.common.itemCard.delete')"
                   @click.stop="deleteServer(server)"
                 />
               </template>
@@ -808,43 +793,10 @@ export default {
 </script>
 
 <style scoped>
-.tools-page {
-  padding: 0px;
-  padding-top: 8px;
-}
-
 .mcp-server-list {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(clamp(40%, 420px, 100%), 1fr));
   gap: 12px;
-}
-
-.mcp-list-header {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.mcp-list-title {
-  margin: 0 auto 0 0;
-}
-
-.mcp-list-actions {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.mcp-search-wrap {
-  flex: 0 1 300px;
-  min-width: 200px;
-}
-
-.mcp-search-field {
-  width: 100%;
 }
 
 .mcp-server-config {
@@ -868,7 +820,7 @@ export default {
 
 .mcp-server-tools__button {
   align-items: center;
-  color: rgba(var(--v-theme-on-surface), 0.62);
+  color: var(--haulbot-link);
   display: inline-flex;
   text-decoration: underline;
 }
@@ -878,65 +830,7 @@ export default {
 }
 
 .mcp-server-list-item--selected {
-  background: rgba(var(--v-theme-primary), 0.06);
+  background: var(--haulbot-blue-bg);
   border-color: rgba(var(--v-theme-primary), 0.5);
 }
-
-.list-action-icon-btn {
-  color: rgba(var(--v-theme-on-surface), 0.78);
-}
-
-.list-action-icon-btn:hover {
-  background: rgba(var(--v-theme-on-surface), 0.08);
-  color: rgb(var(--v-theme-on-surface));
-}
-
-.mcp-fab-stack {
-  align-items: center;
-  bottom: 52px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  position: fixed;
-  right: 52px;
-  z-index: 10; /* Stay below Vuetify dialog scrims. */
-}
-
-.mcp-fab {
-  border-radius: 16px;
-  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-  transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
-}
-
-.mcp-fab:hover {
-  box-shadow: 0 12px 20px rgba(var(--v-theme-primary), 0.4);
-  transform: translateY(-4px) scale(1.05);
-}
-
-
-@media (max-width: 640px) {
-  .mcp-list-header {
-    align-items: stretch;
-  }
-
-  .mcp-search-wrap {
-    flex: 1 1 100%;
-  }
-
-  .mcp-list-actions {
-    margin-left: 0;
-    width: 100%;
-  }
-
-  .mcp-fab-stack {
-    bottom: auto;
-    flex-direction: row;
-    flex-wrap: wrap;
-    gap: 8px;
-    position: static;
-    right: auto;
-    z-index: auto;
-  }
-}
-
 </style>

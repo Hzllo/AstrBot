@@ -46,9 +46,9 @@ const activeTab = computed(() =>
 
 <template>
   <div class="plugin-workspace">
-    <div class="plugin-tabs-scroll">
+    <div class="dashboard-tabs-scroll">
       <nav
-        class="plugin-tabs"
+        class="dashboard-tabs"
         role="tablist"
         :aria-label="t('core.navigation.extension')"
       >
@@ -61,8 +61,6 @@ const activeTab = computed(() =>
         >
           <a
             :href="href"
-            class="plugin-tab"
-            :class="{ 'plugin-tab--active': activeTab === tab.value }"
             role="tab"
             :aria-selected="activeTab === tab.value"
             @click="navigate"
@@ -93,58 +91,9 @@ const activeTab = computed(() =>
   width: 100%;
 }
 
-.plugin-tabs-scroll {
-  overflow-x: auto;
-  padding: 4px 12px 8px;
-  scrollbar-width: none;
-}
-
-.plugin-tabs-scroll::-webkit-scrollbar {
-  display: none;
-}
-
-.plugin-tabs {
-  align-items: center;
-  display: inline-flex;
-  gap: 2px;
-  min-width: max-content;
-}
-
-.plugin-tab {
-  align-items: center;
-  border-radius: var(--astrbot-radius-control);
-  color: rgba(var(--v-theme-on-surface), 0.58);
-  display: inline-flex;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  gap: 6px;
-  height: 34px;
-  padding: 0 12px;
-  text-decoration: none;
-}
-
-.plugin-tab:hover {
-  background: rgba(var(--v-theme-on-surface), 0.045);
-  color: rgba(var(--v-theme-on-surface), 0.78);
-}
-
-.plugin-tab--active {
-  background: rgba(var(--v-theme-on-surface), 0.065);
-  color: rgba(var(--v-theme-on-surface), 0.86);
-}
-
-.plugin-tab--active:hover {
-  background: rgba(var(--v-theme-on-surface), 0.09);
-  color: rgba(var(--v-theme-on-surface), 0.9);
-}
-
-@media (max-width: 600px) {
-  .plugin-tabs-scroll {
-    padding-inline: 4px;
-  }
-
-  .plugin-tab {
-    padding-inline: 11px;
-  }
+.plugin-workspace :deep(.plugin-section-page) {
+  margin: 0 auto;
+  max-width: 1200px;
+  padding: 16px 12px 0;
 }
 </style>

@@ -6,15 +6,14 @@
           <aside class="platform-workbench__sidebar">
             <div class="bot-list-panel">
               <div class="bot-list-panel__head">
-                <h3 class="bot-list-panel__title">
+                <h3 class="dashboard-section-title">
                   {{ tm("workspace.listTitle") }}
                 </h3>
                 <v-btn
                   color="primary"
                   prepend-icon="mdi-plus"
                   size="small"
-                  variant="text"
-                  rounded="xl"
+                  variant="tonal"
                   @click="showAddPlatformDialog = true"
                 >
                   {{ tm("addAdapter") }}
@@ -38,8 +37,7 @@
                   item-title="title"
                   item-value="value"
                   density="compact"
-                  variant="solo-filled"
-                  flat
+                  variant="outlined"
                   hide-details
                   :placeholder="tm('workspace.selectHint')"
                 >
@@ -91,6 +89,7 @@
                   <button
                     type="button"
                     class="bot-list-item__main"
+                    :aria-pressed="selectedPlatformId === platform.id"
                     @click="selectedPlatformId = platform.id"
                   >
                     <img
@@ -125,15 +124,13 @@
               </div>
 
               <div v-else-if="!loadingPlatforms" class="bot-list-empty">
-                <v-icon size="42" color="grey-lighten-1"
-                  >mdi-robot-outline</v-icon
-                >
+                <v-icon size="42">mdi-robot-outline</v-icon>
                 <p>{{ tm("workspace.empty") }}</p>
                 <v-btn
                   color="primary"
                   prepend-icon="mdi-plus"
                   size="small"
-                  variant="tonal"
+                  variant="flat"
                   @click="showAddPlatformDialog = true"
                 >
                   {{ tm("addAdapter") }}
@@ -160,9 +157,7 @@
             />
 
             <div v-else class="platform-empty-state">
-              <v-icon size="48" color="grey-lighten-1"
-                >mdi-cursor-default-click</v-icon
-              >
+              <v-icon size="48">mdi-cursor-default-click</v-icon>
               <p>{{ tm("workspace.selectHint") }}</p>
             </div>
           </main>
@@ -585,7 +580,6 @@ function showError(error) {
 
 <style scoped>
 .platform-page {
-  --platform-border: rgba(var(--v-theme-on-surface), 0.08);
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -624,7 +618,7 @@ function showError(error) {
 }
 
 .platform-workbench__divider {
-  background: var(--platform-border);
+  background: var(--haulbot-line);
 }
 
 .platform-workbench__main {
@@ -654,13 +648,6 @@ function showError(error) {
   left: 0;
   position: absolute;
   right: 0;
-}
-
-.bot-list-panel__title {
-  font-size: 16px;
-  font-weight: 650;
-  line-height: 1.3;
-  margin: 0;
 }
 
 .bot-list-panel__mobile-controls {
@@ -701,14 +688,19 @@ function showError(error) {
 
 .bot-list-item {
   align-items: center;
-  border-radius: 12px;
+  border-radius: var(--astrbot-radius-control);
   display: flex;
   min-width: 0;
 }
 
-.bot-list-item:hover,
+.bot-list-item:hover {
+  background: var(--haulbot-subtle);
+}
+
 .bot-list-item--active {
-  background: rgba(var(--v-theme-on-surface), 0.05);
+  background: var(--haulbot-blue-bg);
+  color: var(--haulbot-blue-ink);
+  box-shadow: inset 0 0 0 1px rgba(var(--v-theme-primary), .18);
 }
 
 .bot-list-item__main {
@@ -752,7 +744,7 @@ function showError(error) {
 
 .bot-list-item__subtitle {
   align-items: center;
-  color: rgba(var(--v-theme-on-surface), 0.54);
+  color: var(--haulbot-muted);
   display: flex;
   font-size: 12px;
   gap: 4px;
@@ -792,7 +784,7 @@ function showError(error) {
   padding-right: 4px;
 }
 
-.bot-list-item:hover .bot-list-item__actions,
+.bot-list-item:is(:hover, :focus-within) .bot-list-item__actions,
 .bot-list-item--active .bot-list-item__actions {
   opacity: 1;
 }
@@ -800,7 +792,7 @@ function showError(error) {
 .bot-list-empty,
 .platform-empty-state {
   align-items: center;
-  color: rgba(var(--v-theme-on-surface), 0.56);
+  color: var(--haulbot-sub);
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -821,7 +813,7 @@ function showError(error) {
 }
 
 .platform-qr-status {
-  color: rgba(var(--v-theme-on-surface), 0.7);
+  color: var(--haulbot-sub);
   font-size: 13px;
   margin-bottom: 10px;
 }
@@ -831,9 +823,9 @@ function showError(error) {
 }
 
 .traceback-box {
-  background: #1e1e1e;
-  border-radius: 8px;
-  color: #d4d4d4;
+  background: rgb(var(--v-theme-preBg));
+  border-radius: var(--astrbot-radius-control);
+  color: rgb(var(--v-theme-code));
   font-size: 12px;
   line-height: 1.5;
   max-height: 300px;

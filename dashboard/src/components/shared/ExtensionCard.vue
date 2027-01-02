@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref, computed, watch, useAttrs } from "vue";
-import { useCustomizerStore } from "@/stores/customizer";
 import { useModuleI18n } from "@/i18n/composables";
 import UninstallConfirmDialog from "./UninstallConfirmDialog.vue";
 import PluginPlatformChip from "./PluginPlatformChip.vue";
@@ -191,27 +190,10 @@ const openView = () => {
 <template>
   <v-card
     v-bind="attrs"
-    class="extension-card mx-auto d-flex flex-column h-100"
+    class="extension-card d-flex flex-column h-100"
     :class="{ 'extension-card--failed': loadFailed }"
-    elevation="0"
-    height="100%"
     :ripple="false"
     variant="outlined"
-    :style="{
-      position: 'relative',
-      backgroundColor:
-        useCustomizerStore().uiTheme === 'PurpleTheme'
-          ? marketMode
-            ? '#f8f0dd'
-            : '#ffffff'
-          : marketMode
-          ? '#3a3425'
-          : '#282833',
-      color:
-        useCustomizerStore().uiTheme === 'PurpleTheme'
-          ? '#000000dd'
-          : '#ffffffdd',
-    }"
   >
     <v-card-text class="extension-card-text">
       <div class="extension-content-row">
@@ -228,10 +210,7 @@ const openView = () => {
 
         <div class="extension-meta-group">
           <div class="extension-title-row">
-            <p
-              class="text-h3 font-weight-black extension-title"
-              :class="{ 'text-h4': $vuetify.display.xs }"
-            >
+            <p class="dashboard-section-title extension-title">
               <v-tooltip
                 location="top"
                 :text="
@@ -370,9 +349,8 @@ const openView = () => {
       </div>
     </v-card-text>
 
-    <v-card-actions class="extension-actions">
+    <v-card-actions class="dashboard-tools justify-end pt-0 px-3 pb-3">
       <template v-if="!marketMode">
-        <v-spacer></v-spacer>
         <v-tooltip location="top">
           <template v-slot:activator="{ props: pinTooltipProps }">
             <v-btn
@@ -381,8 +359,7 @@ const openView = () => {
               :color="isPinned ? 'primary' : 'secondary'"
               :icon="isPinned ? 'mdi-pin' : 'mdi-pin-outline'"
               size="small"
-              variant="tonal"
-              class="extension-pin-btn"
+              variant="text"
               @click.stop="togglePin"
             ></v-btn>
           </template>
@@ -398,9 +375,9 @@ const openView = () => {
             <v-btn
               v-bind="actionProps"
               icon="mdi-book-open-page-variant"
+              :aria-label="tm('buttons.viewDocs')"
               size="small"
-              variant="tonal"
-              color="primary"
+              variant="text"
               @click.stop="viewReadme"
             ></v-btn>
           </template>
@@ -415,9 +392,9 @@ const openView = () => {
             <v-btn
               v-bind="actionProps"
               icon="mdi-monitor-dashboard"
+              :aria-label="tm('buttons.openView')"
               size="small"
-              variant="tonal"
-              color="primary"
+              variant="text"
               :disabled="!extension.activated"
               @click.stop="openView"
             ></v-btn>
@@ -433,9 +410,9 @@ const openView = () => {
             <v-btn
               v-bind="actionProps"
               icon="mdi-cog"
+              :aria-label="tm('card.actions.pluginConfig')"
               size="small"
-              variant="tonal"
-              color="primary"
+              variant="text"
               @click.stop="configure"
             ></v-btn>
           </template>
@@ -446,9 +423,9 @@ const openView = () => {
             <v-btn
               v-bind="actionProps"
               icon="mdi-refresh"
+              :aria-label="tm('card.actions.reloadPlugin')"
               size="small"
-              variant="tonal"
-              color="primary"
+              variant="text"
               @click.stop="reloadExtension"
             ></v-btn>
           </template>
@@ -459,9 +436,9 @@ const openView = () => {
             <v-btn
               v-bind="menuProps"
               icon="mdi-dots-horizontal"
+              :aria-label="tm('buttons.actions')"
               size="small"
-              variant="tonal"
-              color="secondary"
+              variant="text"
               @click.stop
             ></v-btn>
           </template>
@@ -553,8 +530,7 @@ const openView = () => {
 
 <style scoped>
 .extension-card-text {
-  padding: 12px 14px 8px;
-  width: 100%;
+  padding: 16px 16px 8px;
 }
 
 .extension-card {
@@ -580,7 +556,7 @@ const openView = () => {
   display: block;
   max-width: 100%;
   max-height: 100%;
-  border-radius: 10px;
+  border-radius: var(--astrbot-radius-control);
   object-fit: contain;
 }
 
@@ -601,7 +577,7 @@ const openView = () => {
 
 .extension-desc {
   margin-top: 6px;
-  font-size: 90%;
+  color: var(--haulbot-sub);
   display: -webkit-box;
   line-clamp: 2;
   -webkit-line-clamp: 2;
@@ -632,11 +608,11 @@ const openView = () => {
 }
 
 .extension-version {
-  color: rgba(var(--v-theme-on-surface), 0.48);
+  color: var(--haulbot-muted);
   flex-shrink: 0;
-  font-size: 0.875rem;
+  font-size: 0.8125rem;
   font-weight: 500;
-  margin-left: 10px;
+  margin-left: 8px;
   white-space: nowrap;
 }
 
@@ -648,10 +624,6 @@ const openView = () => {
 .extension-switch-wrap {
   display: flex;
   align-items: center;
-  flex-shrink: 0;
-}
-
-.extension-pin-btn {
   flex-shrink: 0;
 }
 
@@ -668,13 +640,5 @@ const openView = () => {
     width: 52px;
     height: 52px;
   }
-}
-
-.extension-actions {
-  margin-top: auto;
-  gap: 6px;
-  justify-content: flex-end;
-  min-height: 42px;
-  padding: 0 12px 10px;
 }
 </style>

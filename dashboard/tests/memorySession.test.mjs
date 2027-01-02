@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import test from "node:test";
+import { setImmediate as flush } from "node:timers/promises";
 import vm from "node:vm";
+import * as icons from "@lucide/vue";
 import ts from "typescript";
 import * as vue from "vue";
 import { focusChild } from "vuetify/lib/util/helpers.mjs";
@@ -94,7 +96,7 @@ function fixture(view = "MemoryFiles", adapter, confirm = async () => true) {
             const data = adapter
               ? await adapter(config)
               : path === "/files"
-              ? { items: [], has_more: false }
+              ? { uri: config.params.uri, items: [], has_more: false }
               : {};
             return {
               data: { status: "ok", data },
@@ -131,12 +133,13 @@ function fixture(view = "MemoryFiles", adapter, confirm = async () => true) {
   );
   const unmount = [];
   const mounted = [];
-  const props = vue.reactive({ userRoot: "viking://user/a" });
+  let poll;
+  const props = vue.reactive({ userRoot: "viking://user/a", tab: "memories" });
   const descriptor = parse(read(`../src/views/memory/${view}.vue`)).descriptor;
   const expose =
     view === "MemoryFiles"
-      ? "load, openFile, newFile, save, remove, content, original, fileUri, items, dialog, busy, revision, editable, editorError, notice, roots"
-      : "refresh, status, opened, generation";
+      ? "load, openFile, newFile, save, remove, content, original, fileUri, items, dialog, busy, revision, editable, editorError, notice, uri, path, parent, goToPath, query, search, refresh"
+      : "refresh, refreshPage, status, opened, generation, tab, files, retrieval";
   const result = execute(
     `${descriptor.scriptSetup.content}\nexports.fixture = {${expose}};`,
     {
@@ -151,6 +154,7 @@ function fixture(view = "MemoryFiles", adapter, confirm = async () => true) {
         },
       },
       "vue-router": { onBeforeRouteLeave: () => {} },
+      "@lucide/vue": icons,
       vuetify: { useTheme: () => ({ current: vue.ref({ dark: false }) }) },
       "@/api/http": auth,
       "@/api/v1": { memoryApi },
@@ -161,20 +165,33 @@ function fixture(view = "MemoryFiles", adapter, confirm = async () => true) {
       },
       "./memoryState": state,
       "./MemoryFiles.vue": {},
-      "./MemoryExperiences.vue": {},
       "./MemoryRetrieval.vue": {},
     },
-    { defineProps: () => props, setInterval: () => 1, clearInterval: () => {} },
+    {
+      defineProps: () => props,
+      defineEmits: () => (event, tab) => {
+        assert.equal(event, "navigate");
+        props.tab = tab;
+      },
+      defineExpose() {},
+      setInterval(callback) {
+        poll = callback;
+        return 1;
+      },
+      clearInterval() {},
+    },
   );
   return {
     ...result.fixture,
     calls,
     props,
+    mount: () => Promise.all(mounted.map((hook) => hook())),
+    poll: () => poll(),
     dispose: () => unmount.forEach((callback) => callback()),
   };
 }
 const file = {
-  uri: "viking://resources/example.md",
+  uri: "viking://user/a/memories/example.md",
   name: "example.md",
   is_dir: false,
 };
@@ -183,6 +200,85 @@ function draft(view) {
   view.fileUri.value = file.uri;
   view.content.value = "private draft from A";
 }
+
+test("directory tabs start at their roots, support going up and follow a typed path", async (t) => {
+  const view = fixture();
+  t.after(view.dispose);
+  await view.mount();
+  const memories = "viking://user/a/memories";
+  assert.equal(view.uri.value, memories);
+  assert.equal(view.parent.value, undefined);
+  await view.openFile({ uri: `${memories}/daily`, is_dir: true });
+  assert.equal(view.path.value, "roots.memories/daily");
+  assert.equal(view.parent.value, memories);
+  await view.load(view.parent.value);
+  assert.equal(view.parent.value, undefined);
+
+  view.path.value = "roots.resources/notes";
+  await view.goToPath();
+  await vue.nextTick();
+  assert.equal(view.props.tab, "resources");
+  assert.equal(view.parent.value, "viking://user/a/resources");
+  view.props.tab = "shared";
+  await flush();
+  assert.equal(view.path.value, "roots.shared");
+  view.props.tab = "resources";
+  await flush();
+  assert.equal(view.path.value, "roots.resources");
+  assert.deepEqual(view.calls.map((call) => call.params.uri), [
+    memories,
+    `${memories}/daily`,
+    memories,
+    "viking://user/a/resources/notes",
+    "viking://resources",
+    "viking://user/a/resources",
+  ]);
+});
+
+test("team files and search results never prompt for or send a delete", async (t) => {
+  const view = fixture("MemoryFiles", undefined, () =>
+    assert.fail("unexpected delete prompt"),
+  );
+  t.after(view.dispose);
+  view.props.tab = "shared";
+  await flush();
+  await view.remove({ ...file, uri: "viking://resources/example.md" });
+  view.props.tab = "search";
+  await vue.nextTick();
+  await view.remove(file);
+  assert.deepEqual(view.calls.map((call) => call.url), ["/memory/files"]);
+});
+
+test("saving a search result refreshes the submitted query and keeps the draft query", async (t) => {
+  const queries = [];
+  const view = fixture("MemoryFiles", async (config) => {
+    if (config.url === "/memory/search") {
+      queries.push(JSON.parse(config.data).query);
+      return { items: queries.length === 1 ? [file] : [] };
+    }
+    return { content: "invoice", editable: true, revision: "v1" };
+  });
+  t.after(view.dispose);
+  view.props.tab = "search";
+  await vue.nextTick();
+  await view.refresh();
+  assert.equal(view.calls.length, 0);
+  view.query.value = " invoice ";
+  await view.search();
+  assert.equal(view.items.value[0].uri, file.uri);
+  view.query.value = "draft";
+  await view.openFile(view.items.value[0]);
+  view.content.value = "receipt";
+  await view.save();
+  assert.deepEqual(
+    view.calls.map((call) => call.method),
+    ["post", "get", "put", "post"],
+  );
+  assert.equal(JSON.parse(view.calls[2].data).uri, file.uri);
+  assert.deepEqual(queries, ["invoice", "invoice"]);
+  assert.equal(view.items.value.length, 0);
+  assert.equal(view.query.value, "draft");
+});
 
 test("an old draft cannot save with B before the storage event arrives", async (t) => {
   const view = fixture();
@@ -390,6 +486,7 @@ test("normal reads, saves and confirmed deletes retain the same session and root
   const put = view.calls.find((call) => call.method === "put");
   assert.equal(JSON.parse(put.data).expected_revision, "revision-a");
   assert.equal(view.notice.value, "files.saved");
+  await view.remove({ ...file, uri: "viking://user/a/memories" });
   await view.remove({ ...file, uri: "viking://resources" });
   assert.equal(confirmations, 0);
   assert.equal(
@@ -421,6 +518,33 @@ test("a changed memory root clears a draft and invalidates its pending confirmat
   assert.equal(
     view.calls.some((call) => call.method === "delete"),
     false,
+  );
+});
+
+test("polling checks status while manual refresh reloads only the current panel", async (t) => {
+  const view = fixture("LongTermMemory", async () => ({
+    state: "ready",
+    user_root: "viking://user/a",
+  }));
+  t.after(view.dispose);
+  assert.equal(view.tab.value, "memories");
+  const refreshed = [];
+  view.files.value = { refresh: () => refreshed.push("files") };
+  view.retrieval.value = { refresh: () => refreshed.push("retrieval") };
+  await view.mount();
+  await flush();
+  view.poll();
+  await flush();
+  assert.deepEqual(refreshed, []);
+  view.refreshPage();
+  await flush();
+  view.tab.value = "retrieval";
+  view.refreshPage();
+  await flush();
+  assert.deepEqual(refreshed, ["files", "retrieval"]);
+  assert.equal(
+    view.calls.filter((call) => call.url === "/memory/status").length,
+    4,
   );
 });
 

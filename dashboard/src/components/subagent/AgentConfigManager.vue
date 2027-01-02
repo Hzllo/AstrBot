@@ -178,7 +178,6 @@ onMounted(load);
 </script>
 
 <style scoped>
-@import "@/styles/dashboard-shell.css";
 
 .subagent-page--embedded { min-height: auto; background: transparent; }
 .subagent-page--embedded .agent-header { justify-content: flex-end; margin-bottom: 16px; }

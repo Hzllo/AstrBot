@@ -306,49 +306,6 @@ async function handleDeleteSession(projectId: string, session: ProjectSession) {
 </script>
 
 <style scoped>
-.project-list-shell {
-  margin-top: 2px;
-}
-
-/* Level 1: same group band as Chat.vue. */
-.sidebar-section-header {
-  min-height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 2px;
-  padding: 0 0 0 10px;
-  border-radius: var(--astrbot-radius-navigation);
-  background: var(--chat-group-bg);
-  color: var(--chat-group-text);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.project-section-toggle {
-  flex: 1;
-  min-height: 32px;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.project-section-toggle:hover {
-  color: rgb(var(--v-theme-on-surface));
-}
-
-.project-section-toggle .expanded-chevron {
-  opacity: 0;
-}
-
-.project-section-toggle:hover .expanded-chevron,
-.project-section-toggle:focus-visible .expanded-chevron {
-  opacity: 1;
-}
-
 .section-action-btn,
 .project-action-btn {
   color: var(--chat-muted);
@@ -369,7 +326,7 @@ async function handleDeleteSession(projectId: string, session: ProjectSession) {
 
 .section-action-btn:hover,
 .project-action-btn:hover {
-  color: rgb(var(--v-theme-on-surface));
+  color: white;
 }
 
 .project-list-wrap,
@@ -382,30 +339,23 @@ async function handleDeleteSession(projectId: string, session: ProjectSession) {
 .project-row,
 .project-session-row {
   width: 100%;
-  min-height: 30px;
+  min-height: 36px;
   border: 0;
   border-radius: var(--astrbot-radius-navigation);
   background: transparent;
   color: inherit;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 56px 4px 10px;
+  gap: 14px;
+  padding: 4px 56px 4px 14px;
   position: relative;
   box-sizing: border-box;
   cursor: pointer;
   text-align: left;
 }
 
-.project-row:hover,
-.project-session-row:hover {
-  background: var(--chat-session-active-bg);
-}
-
-/* Active session stays clearly highlighted (subtle in light mode otherwise). */
-.project-row.active,
-.project-session-row.active {
-  background: rgba(var(--v-theme-primary), 0.22);
+.project-row:not(.active):hover, .project-session-row:not(.active):hover {
+  background: var(--haulbot-nav-hover);
 }
 
 .project-emoji {

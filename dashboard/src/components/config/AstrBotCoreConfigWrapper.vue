@@ -1,12 +1,10 @@
 <template>
   <div class="config-workspace">
-    <nav class="config-workspace__nav" :aria-label="tm('title')">
+    <nav class="config-workspace__nav dashboard-nav-list" :aria-label="tm('title')">
       <button
         v-for="section in visibleSections"
         :key="section.key"
         type="button"
-        class="config-workspace__nav-item"
-        :class="{ 'config-workspace__nav-item--active': tab === section.key }"
         :aria-pressed="tab === section.key"
         @click="tab = section.key"
       >
@@ -31,11 +29,11 @@
           v-else-if="section.key === 'plugin_group' && tab === section.key"
           class="config-plugin-section"
         >
-          <header class="config-standard-section__heading">
-            <h2 class="config-standard-section__title">
+          <header class="mb-4">
+            <h2 class="dashboard-title">
               {{ sharedTm('pluginSetSelector.title') }}
             </h2>
-            <p class="config-plugin-section__subtitle">
+            <p class="dashboard-subtitle">
               {{ sharedTm('pluginSetSelector.subtitle') }}
             </p>
           </header>
@@ -56,13 +54,13 @@
           v-else-if="tab === section.key"
           class="config-standard-section"
         >
-          <header class="config-standard-section__heading">
-            <h2 class="config-standard-section__title">
+          <header class="mb-4">
+            <h2 class="dashboard-title">
               {{ tm(section.value.name) }}
             </h2>
           </header>
 
-          <div class="config-standard-section__groups">
+          <div>
             <AstrBotConfigV4
               v-for="(sectionMetadata, metadataKey) in section.value.metadata"
               :key="metadataKey"
@@ -218,9 +216,6 @@ export default {
 
 <style scoped>
 .config-workspace {
-  --config-border: rgba(17, 24, 39, 0.13);
-  --config-divider: rgba(17, 24, 39, 0.09);
-  --config-form-divider: var(--config-divider);
   display: grid;
   grid-template-columns: 126px minmax(0, 1fr);
   gap: 34px;
@@ -237,124 +232,16 @@ export default {
   padding-top: 2px;
 }
 
-.config-workspace__nav-item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 34px;
-  padding: 6px 9px 6px 12px;
-  border: 0;
-  border-radius: var(--astrbot-radius-control);
-  background: transparent;
-  color: rgba(var(--v-theme-on-surface), 0.64);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.84rem;
-  font-weight: 680;
-  line-height: 1.25;
-  text-align: left;
-}
-
-.config-workspace__nav-item:hover {
-  background: rgba(var(--v-theme-on-surface), 0.045);
-  color: rgb(var(--v-theme-on-surface));
-}
-
-.config-workspace__nav-item--active {
-  background: rgba(var(--v-theme-on-surface), 0.07);
-  color: rgb(var(--v-theme-on-surface));
-  font-weight: 760;
-}
-
 .config-workspace__main {
   width: 100%;
   max-width: 680px;
   min-width: 0;
+  padding-inline: 4px 10px;
 }
 
 .config-workspace__main--readonly {
   pointer-events: none;
   opacity: 0.6;
-}
-
-.config-standard-section__heading {
-  margin-bottom: 22px;
-}
-
-.config-standard-section__title {
-  margin: 0;
-  color: rgb(var(--v-theme-on-surface));
-  font-size: 1.34rem;
-  font-weight: 780;
-  letter-spacing: 0;
-  line-height: 1.25;
-}
-
-.config-plugin-section__subtitle {
-  margin: 6px 0 0;
-  color: rgba(var(--v-theme-on-surface), 0.6);
-  font-size: 0.8rem;
-  line-height: 1.45;
-}
-
-.config-standard-section__groups,
-:deep(.config-product-groups) {
-  min-width: 0;
-}
-
-.config-standard-section__groups :deep(.v-card),
-:deep(.config-product-groups .v-card) {
-  margin-bottom: 28px !important;
-  overflow: hidden !important;
-  border: 1px solid var(--config-border) !important;
-  border-radius: var(--astrbot-radius-card) !important;
-  background: var(--haulbot-glass-card, rgb(var(--v-theme-surface))) !important;
-  box-shadow: none !important;
-}
-
-.config-standard-section__groups :deep(.config-section),
-:deep(.config-product-groups .config-section) {
-  padding: 16px 16px 8px !important;
-}
-
-.config-standard-section__groups :deep(.config-title),
-:deep(.config-product-groups .config-title) {
-  color: rgb(var(--v-theme-on-surface));
-  font-size: 1.04rem;
-  font-weight: 760;
-  line-height: 1.32;
-}
-
-.config-standard-section__groups :deep(.config-hint),
-:deep(.config-product-groups .config-hint) {
-  margin-top: 5px;
-  color: rgba(var(--v-theme-on-surface), 0.76) !important;
-  font-size: 0.78rem;
-  line-height: 1.45;
-  opacity: 1 !important;
-  white-space: normal;
-}
-
-.config-standard-section__groups :deep(.config-hint *),
-:deep(.config-product-groups .config-hint *) {
-  opacity: 1 !important;
-}
-
-.config-standard-section__groups :deep(.config-hint a),
-:deep(.config-product-groups .config-hint a) {
-  color: rgb(var(--v-theme-primary)) !important;
-}
-
-.config-standard-section__groups :deep(.collapsed-config-toggle-row),
-:deep(.config-product-groups .collapsed-config-toggle-row) {
-  padding: 12px 16px 14px;
-}
-
-.config-standard-section__groups :deep(.collapsed-config-toggle),
-:deep(.config-product-groups .collapsed-config-toggle) {
-  margin-left: 0;
 }
 
 .config-workspace__empty {
@@ -363,7 +250,7 @@ export default {
   align-items: center;
   gap: 10px;
   padding: 64px 24px;
-  color: rgba(var(--v-theme-on-surface), 0.54);
+  color: var(--haulbot-sub);
   font-size: 0.84rem;
 }
 
@@ -385,11 +272,9 @@ export default {
     max-width: none;
   }
 
-  .config-workspace__nav-item {
+  .config-workspace__nav > button {
     flex: 0 0 auto;
     width: auto;
-    border: 1px solid var(--config-border);
-    background: rgb(var(--v-theme-surface));
   }
 }
 </style>

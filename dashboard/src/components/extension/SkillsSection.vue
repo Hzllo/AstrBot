@@ -1,15 +1,24 @@
 <template>
   <div class="skills-page">
     <v-container fluid class="pa-0" elevation="0">
-      <v-row
-        v-if="neoEnabled"
-        class="d-flex justify-end align-center px-4 py-3 pb-4"
-      >
-        <v-btn-toggle v-model="mode" mandatory divided density="comfortable">
+      <div class="dashboard-tools justify-end mb-4">
+        <v-btn-toggle v-if="neoEnabled" v-model="mode" mandatory divided density="comfortable" class="me-auto">
           <v-btn value="local">{{ tm("skills.modeLocal") }}</v-btn>
           <v-btn value="neo">{{ tm("skills.modeNeo") }}</v-btn>
         </v-btn-toggle>
-      </v-row>
+        <v-btn variant="tonal" prepend-icon="mdi-refresh" @click="refreshCurrentMode">
+          {{ tm("skills.refresh") }}
+        </v-btn>
+        <v-btn
+          v-if="mode === 'local'"
+          color="primary"
+          prepend-icon="mdi-upload"
+          variant="flat"
+          @click="openUploadDialog"
+        >
+          {{ tm("skills.upload") }}
+        </v-btn>
+      </div>
 
       <div v-if="mode === 'local'" class="px-2 pb-2 d-flex flex-column ga-2">
         <v-alert
@@ -46,31 +55,28 @@
           <p class="mt-4">{{ tm("skills.loadFailed") }}</p>
         </div>
         <div v-else-if="skills.length === 0" class="text-center pa-8">
-          <v-icon size="64" color="grey-lighten-1">mdi-folder-open</v-icon>
-          <p class="text-grey mt-4">{{ tm("skills.empty") }}</p>
-          <small class="text-grey">{{ tm("skills.emptyHint") }}</small>
+          <v-icon size="64" class="text-medium-emphasis">mdi-folder-open</v-icon>
+          <p class="text-medium-emphasis mt-4">{{ tm("skills.empty") }}</p>
+          <small class="text-medium-emphasis">{{ tm("skills.emptyHint") }}</small>
         </div>
 
         <div v-else class="pb-3">
-          <div class="skills-list-header">
-            <h3 class="skills-list-title text-h3">
+          <div class="dashboard-tools mb-4">
+            <h3 class="dashboard-section-title me-auto">
               {{ tm("status.installed") }}
             </h3>
-            <div class="skills-search-wrap">
-              <v-text-field
-                v-model="skillSearch"
-                :label="tm('skills.searchPlaceholder')"
-                prepend-inner-icon="mdi-magnify"
-                density="compact"
-                variant="solo-filled"
-                flat
-                clearable
-                hide-details
-                single-line
-                class="skills-search-field"
-              />
-            </div>
-            <div class="skills-list-actions">
+            <v-text-field
+              v-model="skillSearch"
+              :label="tm('skills.searchPlaceholder')"
+              prepend-inner-icon="mdi-magnify"
+              density="compact"
+              variant="outlined"
+              clearable
+              hide-details
+              single-line
+              class="dashboard-search"
+            />
+            <div class="dashboard-tools">
               <template v-if="batchSelectionEnabled">
                 <v-btn
                   variant="text"
@@ -121,8 +127,8 @@
           </div>
 
           <div v-if="filteredSkills.length === 0" class="text-center pa-8">
-            <v-icon size="64" color="grey-lighten-1">mdi-magnify</v-icon>
-            <p class="text-grey mt-4">{{ tm("skills.noSearchResult") }}</p>
+            <v-icon size="64" class="text-medium-emphasis">mdi-magnify</v-icon>
+            <p class="text-medium-emphasis mt-4">{{ tm("skills.noSearchResult") }}</p>
           </div>
 
           <div v-else class="skills-list">
@@ -201,10 +207,10 @@
                   <template #activator="{ props }">
                     <v-btn
                       v-bind="props"
+                      :aria-label="tm('skills.download')"
                       icon="mdi-download-outline"
                       variant="text"
                       size="small"
-                      class="list-action-icon-btn"
                       :disabled="
                         itemLoading[skill.resource?.key || skill.name] || isReadOnlySourceSkill(skill)
                       "
@@ -220,10 +226,10 @@
                   <template #activator="{ props }">
                     <v-btn
                       v-bind="props"
+                      :aria-label="t('core.common.itemCard.delete')"
                       icon="mdi-delete-outline"
                       variant="text"
                       size="small"
-                      class="list-action-icon-btn"
                       :disabled="
                         itemLoading[skill.resource?.key || skill.name] || isReadOnlySourceSkill(skill)
                       "
@@ -276,7 +282,7 @@
       </template>
 
       <template v-else-if="mode === 'neo' && neoEnabled">
-        <v-card class="mx-3 mb-4 pa-4 neo-filter-card" variant="outlined">
+        <v-card class="mx-3 mb-4 pa-4" variant="outlined">
           <div
             class="d-flex flex-wrap justify-space-between align-center ga-2 mb-3"
           >
@@ -346,7 +352,7 @@
           >
         </div>
 
-        <v-card class="mx-3 mb-4 neo-table-card" variant="outlined">
+        <v-card class="mx-3 mb-4" variant="outlined">
           <v-card-title class="text-subtitle-1 font-weight-bold">{{
             tm("skills.neoCandidates")
           }}</v-card-title>
@@ -419,7 +425,7 @@
           </v-data-table>
         </v-card>
 
-        <v-card class="mx-3 mb-4 neo-table-card" variant="outlined">
+        <v-card class="mx-3 mb-4" variant="outlined">
           <v-card-title class="text-subtitle-1 font-weight-bold">{{
             tm("skills.neoReleases")
           }}</v-card-title>
@@ -475,39 +481,6 @@
         </v-card>
       </template>
     </v-container>
-
-    <div class="skills-fab-stack">
-      <v-tooltip :text="tm('skills.refresh')" location="left">
-        <template #activator="{ props }">
-          <v-btn
-            v-bind="props"
-            color="darkprimary"
-            icon="mdi-refresh"
-            size="x-large"
-            variant="elevated"
-            class="skills-fab"
-            @click="refreshCurrentMode"
-          />
-        </template>
-      </v-tooltip>
-      <v-tooltip
-        v-if="mode === 'local'"
-        :text="tm('skills.upload')"
-        location="left"
-      >
-        <template #activator="{ props }">
-          <v-btn
-            v-bind="props"
-            color="darkprimary"
-            icon="mdi-upload"
-            size="x-large"
-            variant="elevated"
-            class="skills-fab"
-            @click="openUploadDialog"
-          />
-        </template>
-      </v-tooltip>
-    </div>
 
     <v-dialog v-model="uploadDialog" max-width="880px" :persistent="uploading">
       <v-card class="skills-upload-dialog">
@@ -2250,34 +2223,6 @@ export default {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.skills-list-header {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-
-.skills-list-title {
-  margin: 0 auto 0 0;
-}
-
-.skills-list-actions {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.skills-search-wrap {
-  flex: 0 1 300px;
-  min-width: 200px;
-}
-
-.skills-search-field {
-  width: 100%;
-}
-
 .skill-list-item :deep(.outlined-action-list-item__main) {
   gap: 0;
 }
@@ -2322,15 +2267,6 @@ export default {
   gap: 16px;
 }
 
-.list-action-icon-btn {
-  color: rgba(var(--v-theme-on-surface), 0.78);
-}
-
-.list-action-icon-btn:hover {
-  background: rgba(var(--v-theme-on-surface), 0.08);
-  color: rgb(var(--v-theme-on-surface));
-}
-
 .batch-delete-targets {
   background: transparent;
   max-height: 240px;
@@ -2339,34 +2275,12 @@ export default {
 }
 
 .batch-delete-target {
-  background: rgba(var(--v-theme-on-surface), 0.05);
-  border-radius: 8px;
+  background: var(--haulbot-subtle);
+  border-radius: var(--astrbot-radius-control);
 }
 
 .batch-delete-target + .batch-delete-target {
   margin-top: 6px;
-}
-
-.skills-fab-stack {
-  align-items: center;
-  bottom: 52px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  position: fixed;
-  right: 52px;
-  z-index: 10000;
-}
-
-.skills-fab {
-  border-radius: 16px;
-  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-  transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
-}
-
-.skills-fab:hover {
-  box-shadow: 0 12px 20px rgba(var(--v-theme-primary), 0.4);
-  transform: translateY(-4px) scale(1.05);
 }
 
 .skill-description {
@@ -2403,7 +2317,7 @@ export default {
 }
 
 .skill-editor-dialog__actions {
-  border-top: 1px solid var(--v-theme-border);
+  border-top: 1px solid var(--haulbot-line);
   padding: 12px 22px;
 }
 
@@ -2415,8 +2329,8 @@ export default {
 }
 
 .skill-editor__files {
-  border: 1px solid rgba(128, 128, 128, 0.28);
-  border-radius: 10px;
+  border: 1px solid var(--haulbot-line);
+  border-radius: var(--astrbot-radius-control);
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -2425,7 +2339,7 @@ export default {
 
 .skill-editor__files-header {
   align-items: center;
-  border-bottom: 1px solid rgba(128, 128, 128, 0.28);
+  border-bottom: 1px solid var(--haulbot-line);
   display: flex;
   gap: 8px;
   min-height: 44px;
@@ -2448,7 +2362,7 @@ export default {
 
 .skill-editor__file-row {
   align-items: center;
-  border-radius: 8px;
+  border-radius: var(--astrbot-radius-control);
   color: rgb(var(--v-theme-on-surface));
   display: grid;
   gap: 8px;
@@ -2458,13 +2372,13 @@ export default {
   text-align: left;
 }
 
-.skill-editor__file-row:hover,
-.skill-editor__file-row--active {
-  background: rgba(var(--v-theme-on-surface), 0.06);
+.skill-editor__file-row:hover {
+  background: var(--haulbot-subtle);
 }
 
 .skill-editor__file-row--active {
-  background: rgba(var(--v-theme-on-surface), 0.1);
+  background: var(--haulbot-blue-bg);
+  color: var(--haulbot-blue-ink);
 }
 
 .skill-editor__file-row span {
@@ -2494,8 +2408,8 @@ export default {
 }
 
 .skill-editor__monaco {
-  border: 1px solid rgba(128, 128, 128, 0.28);
-  border-radius: 10px;
+  border: 1px solid var(--haulbot-line);
+  border-radius: var(--astrbot-radius-control);
   flex: 1 1 auto;
   margin-top: 12px;
   min-height: 520px;
@@ -2507,12 +2421,6 @@ export default {
   display: flex;
   flex-direction: column;
   max-height: min(88vh, 960px);
-  border-radius: 24px;
-  background: rgb(var(--v-theme-surface));
-  border: 1px solid var(--v-theme-border);
-  outline: 1px solid rgba(var(--v-theme-primary), 0.1);
-  outline-offset: -1px;
-  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.12);
   overflow: hidden;
 }
 
@@ -2534,7 +2442,7 @@ export default {
 
 .skills-upload-dialog__description {
   max-width: 100%;
-  color: var(--v-theme-secondaryText);
+  color: var(--haulbot-sub);
   line-height: 1.7;
   word-break: break-word;
   white-space: normal;
@@ -2562,17 +2470,12 @@ export default {
   display: flex;
   align-items: center;
   gap: 10px;
-  border-top: 1px solid var(--v-theme-border);
-  background: rgba(var(--v-theme-surface), 0.98);
+  border-top: 1px solid var(--haulbot-line);
+  background: var(--haulbot-card);
 }
 
 .skills-upload-dialog__action-btn {
   min-width: 96px;
-  height: 38px;
-  border-radius: 10px;
-  font-weight: 600;
-  letter-spacing: 0;
-  text-transform: none;
 }
 
 .skills-upload-structure-note {
@@ -2581,10 +2484,10 @@ export default {
   gap: 10px;
   margin-bottom: 18px;
   padding: 12px 14px;
-  border-radius: 16px;
+  border-radius: var(--astrbot-radius-card);
   border: 1px solid rgba(var(--v-theme-primary), 0.18);
-  background: rgba(var(--v-theme-surface), 0.96);
-  color: var(--v-theme-secondaryText);
+  background: var(--haulbot-card);
+  color: var(--haulbot-sub);
   line-height: 1.6;
 }
 
@@ -2601,10 +2504,10 @@ export default {
   gap: 10px;
   min-height: 52px;
   padding: 0 14px;
-  border-radius: 16px;
+  border-radius: var(--astrbot-radius-card);
   border: 1px solid rgba(var(--v-theme-primary), 0.16);
-  background: rgba(var(--v-theme-surface), 0.96);
-  color: var(--v-theme-secondaryText);
+  background: var(--haulbot-card);
+  color: var(--haulbot-sub);
 }
 
 .skills-upload-capability__icon {
@@ -2620,9 +2523,9 @@ export default {
 
 .skills-dropzone {
   padding: 36px 24px;
-  border-radius: 22px;
+  border-radius: var(--astrbot-radius-card);
   border: 1.5px dashed rgba(var(--v-theme-primary), 0.24);
-  background: rgba(var(--v-theme-surface), 0.94);
+  background: var(--haulbot-card);
   text-align: center;
   cursor: pointer;
   transition:
@@ -2645,21 +2548,20 @@ export default {
   width: 66px;
   height: 66px;
   margin: 0 auto 18px;
-  border-radius: 20px;
+  border-radius: var(--astrbot-radius-card);
   background: rgba(var(--v-theme-primary), 0.15);
   color: rgba(var(--v-theme-primary), 0.96);
 }
 
 .skills-dropzone__subtitle {
   margin-top: 10px;
-  color: var(--v-theme-secondaryText);
+  color: var(--haulbot-sub);
 }
 
 .skills-dropzone__hint {
   margin-top: 8px;
   font-size: 13px;
-  color: var(--v-theme-secondaryText);
-  opacity: 0.82;
+  color: var(--haulbot-muted);
 }
 
 .skills-upload-summary {
@@ -2669,34 +2571,18 @@ export default {
   margin-top: 18px;
 }
 
-.skills-upload-summary__chip {
-  background: rgba(var(--v-theme-surface), 0.96);
-  border: 1px solid rgba(var(--v-theme-primary), 0.16);
-  color: var(--v-theme-secondaryText);
-}
-
-.skills-upload-summary__chip--success {
-  background: rgba(var(--v-theme-primary), 0.18);
-  color: var(--v-theme-primaryText);
-}
-
-.skills-upload-summary__chip--error {
-  background: #f2e6e2;
-  color: #8b5d54;
-}
-
 .skills-upload-list {
   margin-top: 16px;
-  border-radius: 20px;
+  border-radius: var(--astrbot-radius-card);
   border: 1px solid rgba(var(--v-theme-primary), 0.2);
-  background: rgba(var(--v-theme-surface), 0.94);
+  background: var(--haulbot-card);
   overflow: hidden;
 }
 
 .skills-upload-list__header {
   padding: 14px 18px;
   border-bottom: 1px solid rgba(var(--v-theme-primary), 0.14);
-  color: var(--v-theme-primaryText);
+  color: var(--haulbot-ink);
   font-weight: 600;
 }
 
@@ -2718,22 +2604,21 @@ export default {
 
 .skills-upload-row__name {
   font-weight: 600;
-  color: var(--v-theme-primaryText);
+  color: var(--haulbot-ink);
   word-break: break-all;
 }
 
 .skills-upload-row__size {
   margin-top: 4px;
   font-size: 12px;
-  color: var(--v-theme-secondaryText);
-  opacity: 0.82;
+  color: var(--haulbot-muted);
 }
 
 .skills-upload-row__message {
   margin-top: 8px;
   font-size: 13px;
   line-height: 1.5;
-  color: var(--v-theme-secondaryText);
+  color: var(--haulbot-sub);
 }
 
 .skills-upload-row__actions {
@@ -2748,65 +2633,48 @@ export default {
   font-weight: 600;
 }
 
-.skills-status-chip--waiting {
-  background: rgba(var(--v-theme-surface), 0.96);
-  border: 1px solid rgba(var(--v-theme-primary), 0.16);
-  color: var(--v-theme-secondaryText);
+.skills-upload-summary__chip,
+.skills-status-chip--waiting,
+.skills-status-chip--skipped {
+  background: var(--haulbot-subtle);
+  color: var(--haulbot-sub);
 }
 
 .skills-status-chip--uploading {
-  background: rgba(var(--v-theme-primary), 0.14);
-  color: var(--v-theme-primaryText);
+  background: var(--haulbot-blue-bg);
+  color: var(--haulbot-blue-ink);
 }
 
+.skills-upload-summary__chip--success,
 .skills-status-chip--success {
-  background: rgba(var(--v-theme-primary), 0.2);
-  color: var(--v-theme-primaryText);
+  background: var(--haulbot-health-bg);
+  color: var(--haulbot-health-text);
 }
 
+.skills-upload-summary__chip--error,
 .skills-status-chip--error {
-  background: #f2e6e2;
-  color: #8a5a50;
-}
-
-.skills-status-chip--skipped {
-  background: rgba(var(--v-theme-surface), 0.96);
-  border: 1px solid rgba(var(--v-theme-primary), 0.16);
-  color: var(--v-theme-secondaryText);
+  background: rgb(var(--v-theme-lighterror));
+  color: rgb(var(--v-theme-error));
 }
 
 .skills-upload-empty {
   margin-top: 16px;
   padding: 20px 18px;
-  border-radius: 20px;
+  border-radius: var(--astrbot-radius-card);
   border: 1px dashed rgba(var(--v-theme-primary), 0.24);
-  background: rgba(var(--v-theme-surface), 0.94);
+  background: var(--haulbot-card);
   text-align: center;
-  color: var(--v-theme-secondaryText);
+  color: var(--haulbot-sub);
 }
 
 .payload-preview {
   max-height: 480px;
   overflow: auto;
-  background: #111;
-  color: #ececec;
+  background: rgb(var(--v-theme-preBg));
+  color: rgb(var(--v-theme-code));
   padding: 12px;
-  border-radius: 8px;
+  border-radius: var(--astrbot-radius-control);
   font-size: 12px;
-}
-
-.neo-filter-card {
-  border-radius: 14px;
-  border-color: rgba(var(--v-theme-primary), 0.25);
-  background: linear-gradient(
-    180deg,
-    rgba(var(--v-theme-primary), 0.03),
-    rgba(var(--v-theme-surface), 1)
-  );
-}
-
-.neo-table-card {
-  border-radius: 14px;
 }
 
 .neo-data-table :deep(.v-data-table-header__content) {
@@ -2882,19 +2750,6 @@ export default {
 }
 
 @media (max-width: 640px) {
-  .skills-list-header {
-    align-items: stretch;
-  }
-
-  .skills-search-wrap {
-    flex: 1 1 100%;
-  }
-
-  .skills-list-actions {
-    margin-left: 0;
-    width: 100%;
-  }
-
   .skills-upload-dialog {
     max-height: 92vh;
   }

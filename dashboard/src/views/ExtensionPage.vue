@@ -369,21 +369,10 @@ const updateDialogPluginLogo = computed(() => {
     </v-alert>
   </div>
 
-  <v-row v-else class="extension-page">
-    <v-col cols="12" md="12">
-      <v-card variant="flat" style="background-color: transparent">
-        <!-- 标签页 -->
-        <v-card-text style="padding: 0px 12px">
-          <InstalledPluginsTab
-            v-if="activeTab === 'installed'"
-            :state="pageState"
-          />
-          <MarketPluginsTab v-else :state="pageState" />
-        </v-card-text>
-      </v-card>
-    </v-col>
-
-  </v-row>
+  <div v-else class="plugin-section-page">
+    <InstalledPluginsTab v-if="activeTab === 'installed'" :state="pageState" />
+    <MarketPluginsTab v-else :state="pageState" />
+  </div>
 
   <!-- 配置对话框 -->
   <v-dialog
@@ -445,7 +434,7 @@ const updateDialogPluginLogo = computed(() => {
         <v-spacer></v-spacer>
         <v-btn
           v-if="configLoading || configLoadError || extension_config.metadata"
-          color="blue-darken-1"
+          color="primary"
           variant="text"
           :loading="configSubmitting"
           :disabled="!canSaveConfig"
@@ -453,7 +442,7 @@ const updateDialogPluginLogo = computed(() => {
           >{{ tm("buttons.saveAndClose") }}</v-btn
         >
         <v-btn
-          color="blue-darken-1"
+          color="primary"
           variant="text"
           :disabled="configSubmitting"
           @click="configDialog = false"
@@ -500,7 +489,7 @@ const updateDialogPluginLogo = computed(() => {
     max-width="420"
     scrollable
   >
-    <v-card class="rounded-lg">
+    <v-card>
       <v-card-title class="text-h3 pa-4 pb-0 pl-6 d-flex align-center">
         <v-icon color="warning" class="mr-2">mdi-update</v-icon>
         {{ tm("dialogs.updateAllConfirm.title") }}
@@ -546,7 +535,7 @@ const updateDialogPluginLogo = computed(() => {
 
   <!-- 指令冲突提示对话框 -->
   <v-dialog v-model="conflictDialog.show" max-width="420">
-    <v-card class="rounded-lg">
+    <v-card>
       <v-card-title class="text-h3 pa-4 pb-0 pl-6 d-flex align-center">
         <v-icon color="warning" class="mr-2">mdi-alert-circle</v-icon>
         {{ tm("conflicts.title") }}
@@ -565,7 +554,7 @@ const updateDialogPluginLogo = computed(() => {
         </div>
         <p
           class="text-body-2"
-          style="color: rgba(var(--v-theme-on-surface), 0.7)"
+          style="color: var(--haulbot-sub)"
         >
           {{ tm("conflicts.message") }}
         </p>
@@ -594,7 +583,7 @@ const updateDialogPluginLogo = computed(() => {
       </v-card-text>
       <v-card-actions>
         <v-spacer></v-spacer>
-        <v-btn color="grey" variant="text" @click="cancelDangerInstall">
+        <v-btn variant="text" @click="cancelDangerInstall">
           {{ tm("dialogs.danger_warning.cancel") }}
         </v-btn>
         <v-btn color="warning" variant="tonal" @click="confirmDangerInstall">
@@ -611,14 +600,12 @@ const updateDialogPluginLogo = computed(() => {
     width="500"
     @update:model-value="!$event && closeInstallDialog()"
   >
-    <div
-      class="v-card v-card--density-default rounded-lg v-card--variant-elevated"
-    >
+    <v-card>
       <v-card-title class="text-h3 pa-4 pb-0 pl-6">
         {{ tm(marketInstallLink?.needsSource ? "market.addSource" : "dialogs.install.title") }}
       </v-card-title>
 
-      <div class="v-card-text">
+      <v-card-text>
         <div v-if="marketInstallLink && !selectedMarketInstallPlugin">
           <template v-if="marketInstallLink.needsSource">
             <p>{{ tm("dialogs.install.sourceRequired") }}</p>
@@ -825,7 +812,7 @@ const updateDialogPluginLogo = computed(() => {
                   variant="outlined"
                   prepend-inner-icon="mdi-link"
                   hide-details
-                  class="rounded-lg mb-4"
+                  class="mb-4"
                   placeholder="https://github.com/owner/repo or git@host:owner/repo.git"
                 ></v-text-field>
 
@@ -935,12 +922,11 @@ const updateDialogPluginLogo = computed(() => {
             </v-window-item>
           </v-window>
         </template>
-      </div>
+      </v-card-text>
 
-      <div class="v-card-actions">
+      <v-card-actions>
         <v-spacer></v-spacer>
         <v-btn
-          color="grey"
           variant="text"
           :disabled="installSubmitting || marketInstallLink?.saving"
           @click="closeInstallDialog"
@@ -967,8 +953,8 @@ const updateDialogPluginLogo = computed(() => {
           @click="newExtension()"
           >{{ tm("buttons.install") }}</v-btn
         >
-      </div>
-    </div>
+      </v-card-actions>
+    </v-card>
   </v-dialog>
 
   <!-- 插件源管理对话框 -->
@@ -1116,7 +1102,7 @@ const updateDialogPluginLogo = computed(() => {
       </v-card-text>
       <v-card-actions>
         <v-spacer></v-spacer>
-        <v-btn color="grey" variant="text" @click="showSourceDialog = false">{{
+        <v-btn variant="text" @click="showSourceDialog = false">{{
           tm("buttons.cancel")
         }}</v-btn>
         <v-btn
@@ -1154,7 +1140,6 @@ const updateDialogPluginLogo = computed(() => {
       <v-card-actions>
         <v-spacer></v-spacer>
         <v-btn
-          color="grey"
           variant="text"
           @click="showRemoveSourceDialog = false"
           >{{ tm("buttons.cancel") }}</v-btn
@@ -1173,7 +1158,7 @@ const updateDialogPluginLogo = computed(() => {
     :persistent="updateSubmitting"
     :scrollable="showUpdateChangelog"
   >
-    <v-card class="rounded-lg">
+    <v-card>
       <v-card-title class="text-h3 pa-4 pb-0 pl-6 d-flex align-center">
         <v-icon v-if="updateConfirmDialog.force" color="info" class="mr-2">
           mdi-information-outline
@@ -1264,7 +1249,6 @@ const updateDialogPluginLogo = computed(() => {
       <v-card-actions>
         <v-spacer></v-spacer>
         <v-btn
-          color="grey"
           variant="text"
           :disabled="updateSubmitting"
           @click="updateConfirmDialog.show = false"
@@ -1298,29 +1282,6 @@ const updateDialogPluginLogo = computed(() => {
   display: none;
 }
 
-.extension-page {
-  margin: 0 auto;
-  max-width: 1200px;
-  width: 100%;
-}
-
-.plugin-handler-item {
-  margin-bottom: 10px;
-  padding: 5px;
-  border-radius: 5px;
-  background-color: #f5f5f5;
-}
-
-.fab-button {
-  transition: all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1);
-  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-}
-
-.fab-button:hover {
-  transform: translateY(-4px) scale(1.05);
-  box-shadow: 0 12px 20px rgba(var(--v-theme-primary), 0.4);
-}
-
 .market-install-confirm {
   padding: 8px;
 }
@@ -1332,7 +1293,7 @@ const updateDialogPluginLogo = computed(() => {
 }
 
 .market-install-confirm__logo {
-  border-radius: 14px;
+  border-radius: var(--astrbot-radius-control);
   height: 64px;
   object-fit: cover;
   width: 64px;
@@ -1343,7 +1304,7 @@ const updateDialogPluginLogo = computed(() => {
 }
 
 .market-install-confirm__name {
-  color: rgba(var(--v-theme-on-surface), 0.92);
+  color: var(--haulbot-ink);
   font-size: 1.25rem;
   font-weight: 700;
   line-height: 1.3;
@@ -1354,13 +1315,13 @@ const updateDialogPluginLogo = computed(() => {
 
 .market-install-confirm__author,
 .market-install-confirm__desc {
-  color: rgba(var(--v-theme-on-surface), 0.64);
+  color: var(--haulbot-sub);
   line-height: 1.55;
   font-size: 0.875rem;
 }
 
 .market-install-confirm__section-title {
-  color: rgba(var(--v-theme-on-surface), 0.92);
+  color: var(--haulbot-ink);
   font-weight: 700;
   margin-bottom: 8px;
 }
@@ -1377,12 +1338,6 @@ const updateDialogPluginLogo = computed(() => {
 .market-install-source__url {
   overflow-x: auto;
   white-space: nowrap;
-}
-</style>
-
-<style>
-.v-theme--PurpleThemeDark .extension-page .plugin-handler-item {
-  background-color: rgb(var(--v-theme-mcpCardBg));
 }
 </style>
 

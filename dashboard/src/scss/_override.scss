@@ -10,7 +10,7 @@ html {
 
 .v-divider {
   opacity: 1;
-  border-color: rgba(var(--v-theme-borderLight), 0.36);
+  border-color: var(--haulbot-line);
 }
 
 .v-selection-control {
@@ -81,10 +81,6 @@ pre, code, .markdown pre, .markdown code, .release-notes pre, .release-notes cod
   color: var(--astrbot-code-color);
 }
 
-:root {
-  --astrbot-menu-shadow: 0 12px 28px rgba(0, 0, 0, 0.08);
-}
-
 .v-overlay.v-menu {
   .v-overlay__content {
     border-radius: var(--astrbot-radius-menu);
@@ -92,21 +88,38 @@ pre, code, .markdown pre, .markdown code, .release-notes pre, .release-notes cod
 
   .v-overlay__content > .v-card,
   .v-overlay__content > .v-list {
-    border: 0 !important;
+    border: 1px solid var(--haulbot-line) !important;
     border-radius: inherit !important;
-    box-shadow: var(--astrbot-menu-shadow) !important;
+    box-shadow: var(--haulbot-panel-shadow) !important;
   }
 
-  .v-overlay__content .v-card,
-  .v-overlay__content .v-list {
+  .v-overlay__content > .styled-menu-card-borderless {
     border: 0 !important;
+  }
+
+  .styled-menu-item {
+    --v-hover-opacity: 0;
+    --v-activated-opacity: 0;
+    color: var(--haulbot-text);
+    margin-block: 2px;
+    transition: background-color .2s ease, color .2s ease;
+    border-radius: var(--astrbot-radius-control);
+
+    &:hover, &[aria-haspopup="menu"][aria-expanded=true] {
+      background: var(--haulbot-subtle);
+    }
+
+    &.v-list-item--active, &.styled-menu-item-active {
+      color: var(--haulbot-blue-ink);
+      background: var(--haulbot-blue-bg);
+      font-weight: 500;
+    }
   }
 }
 
-// Material dialog containers use extra-large corners; action buttons use full corners.
 .v-dialog {
   --astrbot-dialog-radius: var(--astrbot-radius-dialog);
-  --astrbot-dialog-shadow: 0 4px 16px rgba(0, 0, 0, 0.08);
+  --astrbot-dialog-shadow: var(--haulbot-panel-shadow);
 
   > .v-overlay__content {
     > .v-card,
@@ -124,7 +137,7 @@ pre, code, .markdown pre, .markdown code, .release-notes pre, .release-notes cod
 
       > .v-card-title,
       > .v-card-item .v-card-title {
-        font-weight: 400 !important;
+        font-weight: 600 !important;
       }
 
       > .v-card-actions,
@@ -136,7 +149,7 @@ pre, code, .markdown pre, .markdown code, .release-notes pre, .release-notes cod
 
   .v-card-actions .v-btn,
   .dialog-action {
-    border-radius: var(--astrbot-radius-pill) !important;
+    border-radius: var(--astrbot-radius-control);
   }
 }
 
@@ -150,11 +163,6 @@ pre, code, .markdown pre, .markdown code, .release-notes pre, .release-notes cod
   // Override code text color for dark mode
   --astrbot-code-color: rgb(var(--v-theme-on-surface-variant));
 
-  // Soften flat primary buttons for dark mode
-  .v-btn--variant-flat.bg-primary {
-    background-color: rgba(var(--v-theme-primary), 0.85) !important;
-  }
-
   // Timeline dots: use a muted version
   .v-timeline-item .v-timeline-divider__dot .v-timeline-divider__inner-dot {
     opacity: 0.85;
@@ -164,11 +172,6 @@ pre, code, .markdown pre, .markdown code, .release-notes pre, .release-notes cod
   .v-overlay__scrim {
     background-color: rgba(var(--v-theme-background), 0.72) !important;
     opacity: 1 !important;
-  }
-
-  // Ensure dialog/card surfaces use the dark surface color
-  .v-overlay__content > .v-card {
-    background-color: rgb(var(--v-theme-surface)) !important;
   }
 
   // Links inside markdown - slightly muted

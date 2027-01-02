@@ -5,7 +5,6 @@
         :root-folder-name="rootName"
         @navigate="handleClick"
         :labels="{ rootFolder: tm('folder.rootFolder') }"
-        class="folder-breadcrumb pa-0"
     />
 </template>
 
@@ -46,18 +45,3 @@ export default defineComponent({
     }
 });
 </script>
-
-<style scoped>
-.folder-breadcrumb {
-    font-size: 14px;
-}
-
-.breadcrumb-link {
-    cursor: pointer;
-    transition: color 0.2s;
-}
-
-.breadcrumb-link:hover {
-    color: rgb(var(--v-theme-primary));
-}
-</style>

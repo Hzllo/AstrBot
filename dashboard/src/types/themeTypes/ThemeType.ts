@@ -26,6 +26,8 @@ export type ThemeTypes = {
     surface?: string;
     background?: string;
     overlay?: string;
+    'on-surface'?: string;
+    'on-background'?: string;
     'on-surface-variant'?: string;
     facebook?: string;
     twitter?: string;

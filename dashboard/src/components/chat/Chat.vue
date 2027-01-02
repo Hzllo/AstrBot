@@ -36,7 +36,7 @@
             v-if="!isSidebarCollapsed"
             class="chat-sidebar-brand-title Outfit"
           >
-            <ChatUILogo v-if="!pairedNavigation" class="chat-sidebar-brand-logo" />
+            <ChatUILogo v-if="!pairedNavigation" inverse class="chat-sidebar-brand-logo" />
             <span class="chat-sidebar-brand-copy">
               <span class="chat-sidebar-brand-name">{{ pairedNavigation ? t("core.navigation.chat") : "HaulBot" }}</span>
             </span>
@@ -51,9 +51,10 @@
             <span class="chat-sidebar-rail-icon-stack">
               <ChatUILogo
                 v-if="!pairedNavigation"
+                inverse
                 class="chat-sidebar-brand-logo chat-sidebar-brand-logo--collapsed"
               />
-              <PanelLeft :size="20" class="sidebar-panel-toggle-icon" />
+              <PanelLeft :size="18" class="sidebar-panel-toggle-icon" />
             </span>
           </button>
           <v-btn
@@ -66,7 +67,7 @@
             :aria-label="t('core.navigation.collapseSidebar')"
             @click.stop="toggleChatSidebar"
           >
-            <PanelLeft :size="20" class="sidebar-panel-toggle-icon" />
+            <PanelLeft :size="18" class="sidebar-panel-toggle-icon" />
           </v-btn>
         </div>
 
@@ -87,15 +88,15 @@
 
         <button
           v-if="isSidebarCollapsed"
-          class="new-chat-btn icon-only chat-sidebar-rail-btn"
+          class="new-chat-btn create-chat-btn icon-only chat-sidebar-rail-btn"
           type="button"
           :title="tm('actions.newChat')"
           @click="startNewChat"
         >
           <SquarePen :size="18" class="sidebar-action-icon" />
         </button>
-        <v-btn v-else class="new-chat-btn" variant="text" @click="startNewChat">
-          <SquarePen :size="18" class="sidebar-action-icon mr-2" />
+        <v-btn v-else class="new-chat-btn create-chat-btn" variant="text" @click="startNewChat">
+          <SquarePen :size="18" class="sidebar-action-icon" />
           <span>{{ tm("actions.newChat") }}</span>
         </v-btn>
         <v-btn
@@ -107,7 +108,7 @@
           :aria-label="t('core.navigation.backToHome')"
           @click="backToNavigation"
         >
-          <v-icon size="18" :class="['sidebar-action-icon', { 'mr-2': !isSidebarCollapsed }]">mdi-home-outline</v-icon>
+          <House :size="18" class="sidebar-action-icon" />
           <span v-if="!isSidebarCollapsed">{{ t('core.navigation.backToHome') }}</span>
           <v-tooltip v-if="isSidebarCollapsed" activator="parent" location="right"
             :text="t('core.navigation.backToHome')" :open-delay="0" />
@@ -247,7 +248,7 @@
                   :aria-expanded="!collapsedBots[bot.bot_id]"
                   @click="collapsedBots[bot.bot_id] = !collapsedBots[bot.bot_id]"
                 >
-                  <Bot :size="16" class="bot-header-icon" aria-hidden="true" />
+                  <Bot :size="18" class="bot-header-icon" aria-hidden="true" />
                   <span>{{ botLabel(bot) }}</span>
                   <ChevronRight
                     v-if="collapsedBots[bot.bot_id]"
@@ -316,10 +317,7 @@
           :aria-label="t('core.common.settings')"
           @click="settingsOpen = true"
         >
-          <Settings
-            :size="20"
-            :class="['sidebar-action-icon', { 'mr-2': !isSidebarCollapsed }]"
-          />
+          <Settings :size="18" class="sidebar-action-icon" />
           <span v-if="!isSidebarCollapsed">{{
             t("core.common.settings")
           }}</span>
@@ -363,7 +361,6 @@
       class="chat-main"
       :inert="(workbenchVisible && chatHeader.workbenchOverlay) || undefined"
       :class="{
-        'empty-chat': isEmptyChat,
         'has-side-panel':
           workbenchVisible ||
           threadPanelVisible ||
@@ -515,6 +512,7 @@
 
           <div v-else-if="!activeMessages.length" class="welcome-state">
             <TmsProviderNotice />
+            <ChatUILogo class="welcome-mark" :inverse="isDark" />
             <div class="welcome-title">{{ tm("welcome.title") }}</div>
           </div>
 
@@ -800,6 +798,7 @@ import {
   ChevronLeft,
   ChevronDown,
   ChevronRight,
+  House,
   PanelLeft,
   PanelRightOpen,
   Pencil,
@@ -2704,17 +2703,11 @@ async function stopCurrentSession() {
 
 <style scoped>
 .chat-ui {
-  /* Side panels live inside .chat-main, which already starts below the 40px
-     window toolbar. Keep them flush with the content area's top edge. */
+  /* The chat pane starts below the window toolbar. */
   --chat-panel-top-offset: 0px;
-  --chat-session-active-bg: rgba(var(--v-theme-on-surface), 0.05);
-  --chat-page-bg: #fdfcfc;
-  --chat-border: #f2f2f2;
-  --chat-muted: rgba(var(--v-theme-on-surface), 0.62);
-  --chat-section-label: rgba(var(--v-theme-on-surface), 0.48);
-  /* Level-1 sidebar group band (项目 / 对话 / 机器人). */
-  --chat-group-bg: rgba(var(--v-theme-on-surface), 0.06);
-  --chat-group-text: rgba(var(--v-theme-on-surface), 0.87);
+  --chat-page-bg: var(--haulbot-card);
+  --chat-border: var(--haulbot-line);
+  --chat-muted: var(--haulbot-muted);
   --chat-content-width: 76%;
   --chat-content-max-width: 760px;
   /* Containing block for right panels positioned inside the chat area. */
@@ -2723,33 +2716,7 @@ async function stopCurrentSession() {
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: var(--chat-page-bg);
-  color: rgb(var(--v-theme-on-surface));
-  font-family:
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    Roboto,
-    Oxygen,
-    Ubuntu,
-    Cantarell,
-    "Open Sans",
-    "Helvetica Neue",
-    sans-serif;
-}
-
-.chat-ui.is-dark {
-  --chat-session-active-bg: rgba(255, 255, 255, 0.08);
-  --chat-page-bg: rgb(var(--v-theme-background));
-  --chat-border: rgba(255, 255, 255, 0.1);
-  --chat-section-label: rgba(255, 255, 255, 0.5);
-  --chat-group-bg: rgba(255, 255, 255, 0.07);
-  --chat-group-text: rgba(255, 255, 255, 0.9);
-}
-
-.chat-ui.is-dark .chat-sidebar {
-  border-right-color: rgba(255, 255, 255, 0.06);
+  color: var(--haulbot-text);
 }
 
 /* Match the shell's dynamic viewport sizing so the drawer's bottom (session list
@@ -2757,13 +2724,11 @@ async function stopCurrentSession() {
 .chat-sidebar {
   top: 0 !important;
   height: 100dvh !important;
-  background: var(--astrbot-chrome-bg, rgb(var(--v-theme-surface)));
-  border-right: 0;
+  --chat-muted: var(--haulbot-nav-icon);
   user-select: none;
 }
 
 .chat-sidebar--paired {
-  border-radius: 16px 0 0 16px;
   animation: paired-sidebar-enter 360ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .chat-sidebar--paired .chat-sidebar-rail-icon-stack .sidebar-panel-toggle-icon {
@@ -2776,11 +2741,6 @@ async function stopCurrentSession() {
 }
 @media (prefers-reduced-motion: reduce) {
   .chat-sidebar--paired { animation: none; }
-}
-
-.chat-sidebar.collapsed {
-  background: var(--astrbot-chrome-bg, rgb(var(--v-theme-surface)));
-  border-right: 0;
 }
 
 /* Keep the resize target outside the drawer's scrollbar and below the toolbar. */
@@ -2823,32 +2783,11 @@ async function stopCurrentSession() {
   height: 100%;
 }
 
-/* The header draws across the whole width, above the full-height chat sidebar. */
-:global(.chat-sidebar .v-navigation-drawer__content) {
-  /* Seat the brand's top edge at the content area's top edge, fully below the toolbar. */
+:global(html[data-astrbot-desktop-platform='macos'] .chat-sidebar .v-navigation-drawer__content) {
   padding-top: calc(var(--astrbot-toolbar-height, 42px) - 10px);
-  box-sizing: border-box;
 }
 
-/* Off macOS the chat sidebar owns the top-left corner, so the brand sits in the
-   toolbar band itself instead of clearing it. */
-:global(html:not([data-astrbot-desktop-platform='macos']) .chat-sidebar .v-navigation-drawer__content) {
-  padding-top: 4px;
-}
-
-:global(html:not([data-astrbot-desktop-platform='macos']) .chat-sidebar .chat-sidebar-brand) {
-  min-height: var(--astrbot-toolbar-height, 42px);
-}
-
-/* On macOS the chat sidebar stays transparent; the shared tint is painted behind it. */
-:global(html[data-astrbot-desktop-platform='macos'] .chat-sidebar) {
-  background: transparent !important;
-}
-
-/* A temporary (mobile) drawer floats above the page, so the vibrancy
-   transparency would let content bleed through; keep it opaque instead. */
 :global(html[data-astrbot-desktop-platform='macos'] .chat-sidebar.v-navigation-drawer--temporary) {
-  background: var(--haulbot-glass-overlay, rgb(var(--v-theme-surface))) !important;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16) !important;
   z-index: 1007 !important;
 }
@@ -2857,21 +2796,6 @@ async function stopCurrentSession() {
    above the header's left zone so the brand stays visible in the toolbar band. */
 :global(html:not([data-astrbot-desktop-platform='macos']) .chat-sidebar) {
   z-index: 1007 !important;
-}
-
-/* The dark chat sidebar uses its own palette; match the corner notch to it. */
-:global(html:not([data-astrbot-desktop-platform='macos']) .v-application.v-theme--PurpleThemeDark .v-main.chat-main) {
-  background-image: linear-gradient(
-    to right,
-    var(--astrbot-chrome-bg, #242424) 0 calc(var(--v-layout-left) + 12px),
-    transparent calc(var(--v-layout-left) + 12px) 100%
-  ) !important;
-}
-
-/* The chat header is in-flow, so the old absolute-header top offset is dead space;
-   drop it so the sub-header sits directly under the toolbar band. */
-:global(.chat-main) {
-  padding-top: 0 !important;
 }
 
 .sidebar-page-navigation .sidebar-top > :not(.chat-sidebar-brand),
@@ -2892,105 +2816,36 @@ async function stopCurrentSession() {
 }
 
 .sidebar-top {
-  padding: 0 16px 2px;
+  padding: 0 15px 16px;
 }
 
 .chat-sidebar.collapsed .sidebar-top {
-  width: 56px;
-  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 0 0 2px;
+  padding-inline: 0;
 }
 
 .chat-sidebar-brand {
-  min-height: 50px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 0 10px 2px;
-}
-
-/* Force the brand onto its own compositing layer: on the macOS vibrancy window
-   the inline SVG logo can fail to paint after a webview reload. */
-.chat-sidebar-brand .chat-sidebar-brand-logo {
-  transform: translateZ(0);
+  margin: 0 -15px 15px;
 }
 
 .chat-sidebar-brand.collapsed {
-  width: 36px;
+  width: 100%;
   justify-content: center;
-  padding: 0 0 2px;
-}
-
-.chat-sidebar-brand-title {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  /* The ChatUI brand has a 2px logo optical correction below, so its layout
-     gap is 6px to match the dashboard brand's resulting visual spacing. */
-  gap: 6px;
-  color: rgb(var(--v-theme-on-surface));
-  line-height: 1.05;
-}
-
-.chat-sidebar-brand-logo {
-  width: 22px;
-  height: 22px;
-  flex: 0 0 22px;
-  display: block;
-}
-
-.chat-sidebar-brand-title .chat-sidebar-brand-logo {
-  transform: translateX(-2px);
-}
-
-.chat-sidebar-brand-copy {
-  min-width: 0;
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-}
-
-.chat-sidebar-brand-name {
-  font-size: 18px;
-  font-weight: 800;
-}
-
-.chat-sidebar-brand-toggle {
-  width: 36px;
-  height: 36px;
-  min-width: 36px;
-  background: transparent !important;
-  box-shadow: none !important;
-  color: var(--chat-muted);
-}
-
-.chat-sidebar-brand-toggle :deep(.v-btn__overlay) {
-  opacity: 0 !important;
+  margin-inline: 0;
 }
 
 .chat-sidebar-rail-btn {
   border: 0;
   border-radius: var(--astrbot-radius-navigation);
-  background: transparent;
-  color: rgb(var(--v-theme-on-surface));
   cursor: pointer;
   display: grid;
   place-items: center;
   padding: 0;
 }
 
-.chat-sidebar-brand-toggle:hover {
-  background: transparent !important;
-  color: rgba(var(--v-theme-on-surface), 0.9);
-}
-
 .chat-sidebar-rail-icon-stack {
-  width: 24px;
-  height: 24px;
   display: grid;
   place-items: center;
 }
@@ -3000,13 +2855,7 @@ async function stopCurrentSession() {
 }
 
 .chat-sidebar-brand-logo--collapsed {
-  width: 20px;
-  height: 20px;
-  transition:
-    opacity 0.14s ease,
-    visibility 0.14s ease;
-  opacity: 1;
-  visibility: visible;
+  transition: opacity 0.14s ease, visibility 0.14s ease;
 }
 
 .chat-sidebar-rail-icon-stack .sidebar-panel-toggle-icon {
@@ -3029,47 +2878,51 @@ async function stopCurrentSession() {
   visibility: visible;
 }
 
-.sidebar-panel-toggle-icon {
-  flex: 0 0 auto;
-}
-
-.new-chat-btn,
-.settings-btn {
-  color: rgb(var(--v-theme-on-surface));
-  border-radius: var(--astrbot-radius-navigation);
-}
-
-.sidebar-action-icon {
-  color: currentcolor;
-  flex: 0 0 auto;
-  stroke-width: 2;
-}
-
-.new-chat-btn:not(.icon-only) .sidebar-action-icon {
-  margin-right: 12px !important;
-}
-
 .new-chat-btn,
 .settings-btn {
   width: 100%;
-  min-height: 36px;
   height: 36px;
   justify-content: flex-start;
   border-radius: var(--astrbot-radius-navigation);
+  padding-inline: 12px;
+  color: var(--haulbot-nav-text);
   text-transform: none;
   letter-spacing: 0;
   font-size: 14px;
   font-weight: 500;
 }
 
-.sidebar-back-btn {
-  margin-top: 8px;
-  margin-bottom: 2px;
+.sidebar-action-icon {
+  color: var(--haulbot-nav-icon);
+  flex: 0 0 auto;
+  stroke-width: 1.8;
 }
 
-.new-chat-btn:not(.icon-only),
-.settings-btn:not(.icon-only) {
-  padding-inline: 10px;
+.create-chat-btn {
+  height: 40px;
+  margin-bottom: 9px;
+  border-radius: 11px;
+  background: linear-gradient(100deg, #0b6ddd, #0b63d9);
+  color: white;
+  box-shadow: inset 0 0 0 1px #95dcff59, 0 4px 9px #001c512b;
+  font-weight: 600;
+}
+
+.is-dark .create-chat-btn {
+  background: linear-gradient(100deg, #0d4982, #0d345a);
+  box-shadow: inset 0 0 0 1px #4cb5f67d;
+}
+
+.create-chat-btn .sidebar-action-icon {
+  color: inherit;
+}
+
+.create-chat-btn:hover {
+  filter: brightness(1.08);
+}
+
+.sidebar-back-btn {
+  margin-bottom: 2px;
 }
 
 .new-chat-btn.icon-only,
@@ -3092,69 +2945,30 @@ async function stopCurrentSession() {
 .new-chat-btn :deep(.v-btn__content),
 .settings-btn :deep(.v-btn__content) {
   min-width: 0;
+  gap: 14px;
   font-size: 14px;
   line-height: 20px;
-}
-
-.chat-sidebar.collapsed .sidebar-footer {
-  display: flex;
-  justify-content: center;
-}
-
-.new-chat-btn:hover,
-.settings-btn:hover {
-  background: var(--chat-session-active-bg);
 }
 
 .sidebar-content {
   flex: 1;
   overflow-y: auto;
-  padding: 2px 16px 12px;
+  padding: 0 13px 12px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 13px;
+  scrollbar-color: var(--haulbot-nav-line) transparent;
+  scrollbar-width: thin;
 }
 
 .sidebar-section {
   flex: 0 0 auto;
 }
 
-/* Level 1: group band. */
-.sidebar-section-header {
-  min-height: 32px;
-  display: flex;
-  align-items: center;
-  margin-bottom: 2px;
-  padding: 0 10px;
-  border-radius: var(--astrbot-radius-navigation);
-  background: var(--chat-group-bg);
-  color: var(--chat-group-text);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.session-section-toggle {
-  flex: 1;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 32px;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-
-.session-section-toggle:hover {
-  color: rgb(var(--v-theme-on-surface));
-}
-
-.session-section-toggle .expanded-chevron {
-  opacity: 0;
-}
-
-.session-section-toggle:hover .expanded-chevron,
-.session-section-toggle:focus-visible .expanded-chevron {
-  opacity: 1;
+.sidebar-content :deep(.chat-load-error),
+.sidebar-content :deep(.chat-load-error-icon),
+.sidebar-content :deep(.chat-load-error-retry) {
+  color: var(--haulbot-nav-text);
 }
 
 .session-list {
@@ -3165,109 +2979,115 @@ async function stopCurrentSession() {
 }
 
 .session-item {
+  position: relative;
   width: 100%;
-  min-height: 30px;
-  border: 0;
-  border-radius: var(--astrbot-radius-navigation);
-  background: transparent;
-  color: inherit;
+  min-height: 36px;
   display: flex;
   align-items: center;
   gap: 7px;
-  padding: 4px 10px;
-  position: relative;
-  box-sizing: border-box;
+  padding: 4px 14px;
+  border-radius: var(--astrbot-radius-navigation);
   cursor: pointer;
-  text-align: left;
 }
 
-.session-item:hover {
-  background: var(--chat-session-active-bg);
-}
-
-/* Active session stays clearly highlighted (subtle in light mode otherwise). */
-.session-item.active {
-  background: rgba(var(--v-theme-primary), 0.22);
+.session-item:not(.active):hover, .bot-header .session-section-toggle:hover {
+  background: var(--haulbot-nav-hover);
 }
 
 .session-item.running {
   padding-right: 27px;
 }
 
-.session-item:hover,
-.session-item:focus-within {
+.session-item:not(.bot-session-item):is(:hover, :focus-within) {
   padding-right: 56px;
 }
 
-/* Level 2: a bot. No band; full-strength text with an icon. */
 .bot-header {
-  min-height: 32px;
   display: flex;
-  align-items: center;
   margin-top: 2px;
-  color: rgb(var(--v-theme-on-surface));
+  color: var(--haulbot-nav-text);
   font-size: 14px;
   font-weight: 600;
 }
 
 .bot-header .session-section-toggle {
-  gap: 8px;
-  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  gap: 14px;
+  padding: 0 14px;
   border-radius: var(--astrbot-radius-navigation);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
 }
 
-.bot-header .session-section-toggle:hover {
-  background: var(--chat-session-active-bg);
+.bot-header .session-section-toggle span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .bot-header-icon {
   flex: 0 0 auto;
-  color: var(--chat-muted);
+  color: var(--haulbot-nav-icon);
 }
 
-/* Level 3: a bot's sessions, 12px further in than the bot name. */
 .bot-session-item {
   padding-left: 46px;
 }
 
 .bot-session-item .session-title {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 400;
-  color: rgba(var(--v-theme-on-surface), 0.7);
+  color: var(--haulbot-nav-text);
 }
 
-/* Guide line under the bot icon ties a bot's sessions to it. */
-.bot-session-item::before {
+/* Connect each session's elbow to the preceding row under the bot icon. */
+.bot-session-item::after {
   content: "";
   position: absolute;
-  left: 17.5px;
-  top: -1px;
-  bottom: -1px;
-  width: 1px;
-  background: rgba(var(--v-theme-on-surface), 0.16);
+  left: 22.5px;
+  bottom: 50%;
+  height: calc(50% + 1px);
+  width: 12px;
+  border-left: 1px solid var(--haulbot-nav-line);
+  border-bottom: 1px solid var(--haulbot-nav-line);
+  border-bottom-left-radius: 6px;
+  pointer-events: none;
 }
 
-.bot-session-item.active::before {
-  width: 2px;
-  left: 17px;
-  background: rgb(var(--v-theme-primary));
+.bot-session-item + .bot-session-item::after {
+  height: calc(100% + 2px);
 }
 
 .bot-session-item.active .session-title {
-  color: rgb(var(--v-theme-on-surface));
+  color: var(--haulbot-nav-selected);
   font-weight: 500;
 }
 
 .bot-session-tag {
   flex: 0 0 auto;
-  font-size: 11px;
-  color: var(--chat-muted);
+  padding: 1px 8px;
+  border-radius: 6px;
+  border: 1px solid rgb(189 219 255 / 22%);
+  background: rgb(189 219 255 / 10%);
+  color: var(--haulbot-nav-icon);
+  font-size: 10.5px;
+  line-height: 16px;
+}
+
+.bot-session-item.active .bot-session-tag {
+  color: var(--haulbot-nav-selected);
+  background: #00193733;
 }
 
 .bot-empty {
-  padding: 4px 10px;
+  padding: 4px 14px;
   font-size: 12px;
-  color: var(--chat-section-label);
+  color: var(--haulbot-nav-label);
 }
 
 /* Match the input's material and bounds without changing the notice semantics. */
@@ -3361,18 +3181,24 @@ async function stopCurrentSession() {
 }
 
 .session-action-btn:hover {
-  color: rgb(var(--v-theme-on-surface));
+  color: white;
 }
 
 .sidebar-footer {
   margin-top: auto;
-  padding: 10px 16px 14px;
+  padding: 0 15px 14px;
+}
+
+.sidebar-footer::before {
+  content: "";
+  display: block;
+  margin: 0 8px 12px;
+  height: 1px;
+  background: var(--haulbot-nav-line);
 }
 
 .chat-sidebar.collapsed .sidebar-footer {
-  width: 56px;
-  box-sizing: border-box;
-  padding-inline: 10px;
+  padding-inline: 9px;
 }
 
 .chat-main {
@@ -3383,7 +3209,6 @@ async function stopCurrentSession() {
   flex-direction: column;
   position: relative;
   box-sizing: border-box;
-  padding-top: 50px;
 }
 
 .provider-workspace-shell {
@@ -3454,10 +3279,9 @@ async function stopCurrentSession() {
 }
 
 .conversation-stack.is-empty {
-  display: flex;
-  flex-direction: column;
   justify-content: center;
-  gap: 28px;
+  gap: 26px;
+  padding-bottom: min(9vh, 72px);
 }
 .workbench-launcher {
   display: inline-flex;
@@ -3466,7 +3290,7 @@ async function stopCurrentSession() {
   width: 30px;
   height: 30px;
   border-radius: var(--astrbot-radius-control);
-  color: rgb(var(--v-theme-on-surface));
+  color: var(--haulbot-text);
   cursor: pointer;
   -webkit-app-region: no-drag;
 }
@@ -3525,16 +3349,19 @@ async function stopCurrentSession() {
   height: auto;
 }
 
-.welcome-title {
-  font-family: "Outfit", "Noto Sans", sans-serif;
-  font-size: 28px;
-  font-weight: 800;
+.welcome-mark {
+  width: 59px;
+  height: 59px;
+  margin-bottom: 16px;
 }
 
-.welcome-subtitle {
-  margin-top: 8px;
-  color: var(--chat-muted);
-  font-size: 16px;
+.welcome-title {
+  color: var(--haulbot-ink);
+  font-family: "Outfit", "Noto Sans", sans-serif;
+  font-size: clamp(24px, 4vw, 31px);
+  font-weight: 630;
+  line-height: 1.4;
+  letter-spacing: .45px;
 }
 
 .thread-selection-action {
@@ -3581,16 +3408,16 @@ async function stopCurrentSession() {
   display: flex;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgba(var(--v-theme-on-surface), 0.12);
-  border-radius: 50%;
-  background: rgb(var(--v-theme-surface));
-  color: rgb(var(--v-theme-on-surface));
+  border: 1px solid var(--haulbot-line);
+  border-radius: var(--astrbot-radius-control);
+  background: var(--haulbot-card);
+  color: var(--haulbot-ink);
   cursor: pointer;
   pointer-events: auto;
 }
 
 .scroll-to-bottom:hover {
-  background: rgb(var(--v-theme-surface-variant));
+  background: var(--haulbot-blue-bg);
 }
 
 .scroll-running-dots {
@@ -3637,18 +3464,6 @@ async function stopCurrentSession() {
   bottom: 0;
   left: 0;
   pointer-events: none;
-}
-
-.conversation-stack:not(.is-empty) .composer-shell::before {
-  content: "";
-  position: absolute;
-  z-index: 0;
-  top: 32px;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  pointer-events: none;
-  background: var(--chat-page-bg);
 }
 
 .composer-shell :deep(.input-area),

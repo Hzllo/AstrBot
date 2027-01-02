@@ -15,12 +15,6 @@ const { smAndDown: isMobile } = useDisplay();
 const pluginInfoMenuOpen = ref(false);
 const failedIconUrls = ref(new Set());
 
-const itemStyle = computed(() => {
-  const lvl = props.level ?? 0;
-  const indent = props.rail ? '0px' : `${lvl * 24}px`;
-  return { '--indent-padding': indent };
-});
-
 const isItemActive = computed(() => {
   if (!props.item || props.item.type === 'external' || !props.item.to) return false;
   if (typeof props.item.to !== 'string') return false;
@@ -71,11 +65,9 @@ const markIconFailed = (event) => {
   <v-list-group
     v-if="item.children"
     :value="item.value || item.title"
-    :class="{ 'rail-group': rail }"
   >
     <template v-slot:activator="{ props: groupProps }">
-      <v-list-item v-bind="groupProps" rounded class="dashboard-nav-item" color="secondary"
-        :style="{ '--indent-padding': '0px' }" :aria-label="itemTitle">
+      <v-list-item v-bind="groupProps" rounded class="dashboard-nav-item" :aria-label="itemTitle">
         <template #prepend>
           <img v-if="iconUrl" :key="iconUrl" :src="iconUrl" alt="" width="18" height="18"
             class="sidebar-image-icon" @error="markIconFailed" />
@@ -116,8 +108,8 @@ const markIconFailed = (event) => {
     <template v-slot:activator="{ props: tooltipProps }">
       <v-list-item v-bind="tooltipProps" :to="item.type === 'external' ? '' : item.to" :href="item.type === 'external' ? item.to : ''"
         :active="isItemActive" rounded class="dashboard-nav-item"
-        :class="{ 'dashboard-nav-item--child': (level || 0) > 0 }" color="secondary" :disabled="item.disabled"
-        :target="item.type === 'external' ? '_blank' : ''" :style="itemStyle" :aria-label="accessibleTitle">
+        :class="{ 'dashboard-nav-item--child': (level || 0) > 0 }" :disabled="item.disabled"
+        :target="item.type === 'external' ? '_blank' : ''" :aria-label="accessibleTitle">
         <template v-slot:prepend>
           <WorkbenchIcon v-if="item.workbenchApp" :icon="item.workbenchApp.icon" :size="22" class="flex-shrink-0" />
           <img v-else-if="iconUrl" :key="iconUrl" :src="iconUrl" alt="" width="18" height="18"
@@ -230,8 +222,8 @@ const markIconFailed = (event) => {
   font-size: 12px;
   line-height: 20px;
   text-align: center;
-  color: rgb(var(--v-theme-primary));
-  background: rgba(var(--v-theme-primary), .1);
+  color: var(--haulbot-nav-selected);
+  background: rgb(255 255 255 / 14%);
 }
 
 .nav-count-dot {
@@ -241,7 +233,7 @@ const markIconFailed = (event) => {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: rgb(var(--v-theme-primary));
+  background: var(--haulbot-nav-mark);
 }
 
 .dashboard-nav-item__title {
@@ -251,20 +243,15 @@ const markIconFailed = (event) => {
   word-break: break-word;
 }
 
-/* Items under a group sit one step below it: smaller, regular weight, softer. */
 .dashboard-nav-item--child .dashboard-nav-item__title {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 400;
-}
-
-.dashboard-nav-item--child:not(.v-list-item--active) .dashboard-nav-item__title {
-  color: rgba(var(--v-theme-on-surface), 0.7);
 }
 
 .sidebar-lucide-icon {
   flex: 0 0 auto;
   color: currentcolor;
-  stroke-width: 2;
+  stroke-width: 1.8;
 }
 
 .sidebar-image-icon {
@@ -337,7 +324,7 @@ const markIconFailed = (event) => {
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: rgba(var(--v-theme-on-surface), 0.55);
+  color: var(--haulbot-nav-icon);
   cursor: pointer;
 }
 
@@ -374,7 +361,7 @@ const markIconFailed = (event) => {
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: rgba(var(--v-theme-on-surface), 0.45);
+  color: var(--haulbot-nav-icon);
   cursor: pointer;
   opacity: 0;
   transition: opacity 0.15s ease;
@@ -386,24 +373,11 @@ const markIconFailed = (event) => {
 }
 
 .nav-item-pin:hover {
-  color: rgba(var(--v-theme-on-surface), 0.85);
+  color: #fff;
 }
 
 .nav-item-pin--active {
-  color: rgb(var(--v-theme-primary));
+  color: var(--haulbot-nav-mark);
   opacity: 1;
-}
-
-.rail-group {
-  border-radius: 12px;
-  transition: background-color 0.18s ease;
-}
-
-.rail-group.v-list-group--open {
-  background: rgba(var(--v-theme-primary), 0.06);
-}
-
-.rail-group.v-list-group--open > .v-list-group__items {
-  padding-bottom: 2px;
 }
 </style>

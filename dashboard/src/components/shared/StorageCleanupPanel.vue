@@ -191,7 +191,7 @@ onMounted(() => {
 
 .storage-cleanup-card {
     overflow: hidden;
-    border: 1px solid var(--settings-border, rgba(17, 24, 39, 0.13));
+    border: 1px solid var(--haulbot-glass-border);
     border-radius: var(--astrbot-radius-card);
     background: rgb(var(--v-theme-surface));
     box-shadow: none;

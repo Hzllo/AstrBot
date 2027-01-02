@@ -6,7 +6,7 @@
     <header class="overview-header">
       <div>
         <div class="overview-brandline">
-          <span class="overview-brand"><img src="/haulbot-mark.png" alt="" aria-hidden="true" />HaulGo {{ tm('hero.technology') }}</span>
+          <span class="overview-brand"><img src="/haulbot-mark-inverse.png" alt="" aria-hidden="true" />HaulGo {{ tm('hero.technology') }}</span>
           <span class="overview-positioning">{{ tm('hero.positioning') }}</span>
         </div>
         <h1 class="overview-greeting">{{ tm('hero.title') }}</h1>
@@ -25,7 +25,7 @@
     </v-alert>
     <h2 class="overview-section-title">{{ tm('metrics.title') }}</h2>
     <section class="metrics-grid" :aria-label="tm('metrics.title')" :aria-busy="statsLoading">
-      <article v-for="metric in metrics" :key="metric.key" class="metric-card" :class="`metric-card--${metric.tone}`">
+      <article v-for="metric in metrics" :key="metric.key" class="metric-card dashboard-card" :class="`metric-card--${metric.tone}`">
         <div class="metric-icon"><v-icon size="24">{{ metric.icon }}</v-icon></div>
         <div class="metric-content">
           <h2 class="metric-label">{{ tm(`metrics.${metric.key}`) }}</h2>
@@ -42,7 +42,7 @@
     </section>
 
     <div v-if="onboardingLoaded && onboardingSteps.some(step => !step.completed)" class="overview-panels">
-      <section class="overview-panel">
+      <section class="overview-panel dashboard-card">
         <div class="panel-header">
           <div class="panel-icon"><v-icon size="22">mdi-rocket-launch-outline</v-icon></div>
           <div class="panel-heading">
@@ -338,9 +338,8 @@ watch(computerAccessRuntime, async (value, oldValue) => {
   z-index: -1;
   overflow: hidden;
   pointer-events: none;
-  background: linear-gradient(110deg, #061e40 4%, transparent 82%),
-    linear-gradient(180deg, #071e43, #105096 58%, #89caff);
-  mask-image: linear-gradient(#000 42%, transparent);
+  background: linear-gradient(105deg, #061e40 4%, transparent 82%), var(--haulbot-nav-bg);
+  mask-image: linear-gradient(#000 42%, transparent 77%);
 }
 /* Lower 48 cartographic boundaries from US Census Bureau 2017, via us-atlas 3.0.1. */
 .freight-map {
@@ -377,16 +376,16 @@ watch(computerAccessRuntime, async (value, oldValue) => {
 .overview-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 24px; color: white; }
 .overview-brandline { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; margin-bottom: 18px; }
 .overview-brand { display: inline-flex; align-items: center; gap: 8px; font-size: 18px; font-weight: 800; }
-.overview-brand img { width: 22px; height: 22px; }
+.overview-brand img { width: 32px; height: 22px; object-fit: contain; }
 .overview-positioning { padding-inline-start: 16px; border-inline-start: 1px solid #ffffff50; color: #d4e8ff; font-size: 13px; }
 .overview-greeting { font-size: 30px; line-height: 1.3; font-weight: 700; overflow-wrap: anywhere; }
 .overview-intro { max-width: 480px; margin-top: 10px; color: #e7f2ff; line-height: 1.7; text-wrap: pretty; }
 .overview-section-title { margin-bottom: 12px; font-size: 18px; font-weight: 600; }
 .metrics-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-bottom: 20px; }
-.metric-card { --metric-color: var(--v-theme-primary); display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 20px; border-radius: 18px; background: rgba(var(--metric-color), .07); }
+.metric-card { --metric-color: var(--v-theme-primary); display: flex; flex-direction: row-reverse; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 20px; }
 .metric-card--info { --metric-color: var(--v-theme-info); }
 .metric-card--success { --metric-color: var(--v-theme-success); }
-.metric-icon, .panel-icon { display: grid; place-items: center; flex-shrink: 0; width: 44px; height: 44px; border-radius: 50%; background: rgba(var(--metric-color, var(--v-theme-primary)), .09); color: rgb(var(--metric-color, var(--v-theme-primary))); }
+.metric-icon, .panel-icon { display: grid; place-items: center; flex-shrink: 0; width: 44px; height: 44px; border-radius: 12px; background: rgba(var(--metric-color, var(--v-theme-primary)), .09); color: rgb(var(--metric-color, var(--v-theme-primary))); }
 .metric-content { min-width: 0; }
 .metric-label { font-size: 14px; font-weight: 600; line-height: 1.5; }
 .metric-value { font-size: 30px; line-height: 1.25; font-weight: 700; margin: 6px 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -394,11 +393,8 @@ watch(computerAccessRuntime, async (value, oldValue) => {
 .overview-panels { display: grid; grid-template-columns: 1fr; gap: 20px; }
 .overview-panel { min-width: 0; padding: 20px; }
 .welcome-page :is(.metric-card, .overview-panel, .tms-account-card) {
-  border: 1px solid var(--haulbot-glass-border);
-  border-radius: 20px;
   background: var(--haulbot-glass-card);
   backdrop-filter: blur(18px) saturate(135%);
-  box-shadow: inset 0 1px 0 var(--haulbot-glass-border), 0 8px 22px #123f6a0c;
 }
 .metric-card { animation: metric-enter .42s ease-out backwards; }
 .metric-card:nth-child(2) { animation-delay: .06s; }
@@ -411,13 +407,13 @@ watch(computerAccessRuntime, async (value, oldValue) => {
 .panel-header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .panel-heading { flex: 1; min-width: 0; }
 .panel-heading h2 { font-size: 18px; line-height: 1.4; font-weight: 700; }
-.panel-heading p, .step-copy p { color: rgba(var(--v-theme-on-surface), .62); font-size: 13px; line-height: 1.6; margin: 4px 0 0; }
+.panel-heading p, .step-copy p { color: var(--haulbot-sub); font-size: 13px; line-height: 1.6; margin: 4px 0 0; }
 .panel-icon { width: 40px; height: 40px; }
 .onboarding-steps { list-style: none; padding: 0; margin: 0; }
 .onboarding-step { position: relative; display: flex; align-items: center; gap: 12px; padding: 10px 0; min-height: 66px; }
 .onboarding-step:not(:last-child)::after { position: absolute; content: ''; top: calc(50% + 13px); bottom: calc(-50% + 13px); left: 13px; width: 2px; background: rgba(var(--v-theme-primary), .13); }
 .step-marker { display: grid; place-items: center; flex-shrink: 0; width: 28px; height: 28px; border-radius: 50%; color: rgb(var(--v-theme-on-primary)); background: rgb(var(--v-theme-primary)); font-size: 13px; z-index: 1; }
-.step-marker--completed { background: rgb(var(--v-theme-success)); color: #fff; }
+.step-marker--completed { background: rgb(var(--v-theme-success)); color: rgb(var(--v-theme-on-success)); }
 .step-copy { flex: 1; min-width: 0; }
 .step-copy h3 { font-size: 14px; line-height: 1.5; font-weight: 600; }
 .onboarding-step .v-btn { flex-shrink: 0; font-size: 12px; letter-spacing: 0; }
@@ -437,7 +433,7 @@ watch(computerAccessRuntime, async (value, oldValue) => {
   .overview-greeting { font-size: 24px; }
   .overview-header { flex-direction: column; align-items: flex-start; gap: 16px; margin-bottom: 20px; }
   .metrics-grid { grid-template-columns: 1fr; gap: 12px; margin-bottom: 20px; }
-  .metric-card { padding: 16px; border-radius: 16px; }
+  .metric-card { padding: 16px; }
   .metric-value { margin: 6px 0; }
   .overview-panel { padding: 16px; border-radius: 16px; }
   .panel-header { flex-wrap: wrap; gap: 12px; margin-bottom: 20px; }

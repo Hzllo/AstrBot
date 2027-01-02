@@ -2,9 +2,8 @@
 
 :root {
   --astrbot-scrollbar-track: transparent;
-  --astrbot-scrollbar-thumb: rgba(var(--v-theme-primary), 0.72);
-  --astrbot-scrollbar-thumb-hover: rgba(var(--v-theme-primary), 0.84);
-  --astrbot-scrollbar-thumb-active: rgba(var(--v-theme-primary), 0.94);
+  --astrbot-scrollbar-thumb-hover: rgba(var(--v-theme-secondaryText), .55);
+  --astrbot-scrollbar-thumb-active: rgba(var(--v-theme-secondaryText), .72);
 }
 
 /* Keep fading local to each scroll container, including nested scroll areas. */
@@ -24,7 +23,7 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(var(--v-theme-primary), calc(0.72 * var(--astrbot-scrollbar-opacity)));
+  background: rgba(var(--v-theme-secondaryText), calc(.34 * var(--astrbot-scrollbar-opacity)));
   border-radius: 5px;
   border: none;
 }
@@ -49,27 +48,6 @@
   }
 }
 
-/* 聊天区域滚动条 */
-.chat-scrollbar {
-  ::-webkit-scrollbar {
-    width: 6px;
-  }
-
-  ::-webkit-scrollbar-track {
-    background: var(--astrbot-scrollbar-track);
-    border-radius: 4px;
-  }
-
-  ::-webkit-scrollbar-thumb {
-    border-radius: 4px;
-    border: none;
-  }
-
-  ::-webkit-scrollbar-thumb:hover {
-    background: var(--astrbot-scrollbar-thumb-hover);
-  }
-}
-
 /* 隐藏滚动条变体 */
 .hidden-scrollbar {
   ::-webkit-scrollbar {
@@ -86,7 +64,7 @@
 @supports not selector(::-webkit-scrollbar) {
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(var(--v-theme-primary), calc(0.72 * var(--astrbot-scrollbar-opacity))) transparent;
+    scrollbar-color: rgba(var(--v-theme-secondaryText), calc(.34 * var(--astrbot-scrollbar-opacity))) transparent;
   }
 }
 

@@ -103,9 +103,8 @@ test('one pair of accessible sync and add controls stays in the toolbar for empt
     [[manual, tms()], { batchSelectionEnabled: true, selectedMcpServerNames: ['manual'] }],
   ]) {
     const html = await render(app.component, servers, [], data);
-    assert.match(html, /class="mcp-list-header"/);
-    assert.equal([...html.matchAll(/icon="mdi-sync"/g)].length, 1);
-    assert.equal([...html.matchAll(/icon="mdi-plus"/g)].length, 1);
+    assert.equal([...html.matchAll(/prepend-icon="mdi-sync"/g)].length, 1);
+    assert.equal([...html.matchAll(/prepend-icon="mdi-plus"/g)].length, 1);
     for (const action of ['sync', 'add']) {
       assert.ok(html.includes(`aria-label="${messages('zh-CN').mcpServers.buttons[action]}"`));
     }
@@ -129,42 +128,29 @@ test('one pair of accessible sync and add controls stays in the toolbar for empt
     }
   }
   const nodes = [...elements(compiled.ast)];
-  const stacks = nodes.filter(({ node }) => hasClass(node, 'mcp-fab-stack'));
-  assert.equal(stacks.length, 1);
-  assert.ok(stacks[0].ancestors.some(node => hasClass(node, 'mcp-list-actions')));
-  assert.ok(stacks[0].ancestors.some(node => hasClass(node, 'mcp-list-header')));
-  assert.equal(stacks[0].ancestors.some(node => node.type === 9 || node.type === 11), false);
   const handlers = { 'mdi-sync': 'showSyncMcpServerDialog = true', 'mdi-plus': 'openServerDialog()' };
-  for (const { node } of nodes.filter(({ node }) => node.tag === 'v-btn' && hasClass(node, 'mcp-fab'))) {
-    const icon = node.props.find(prop => prop.name === 'icon').value.content;
+  for (const [icon, handler] of Object.entries(handlers)) {
+    const actions = nodes.filter(({ node }) => node.tag === 'v-btn' &&
+      node.props.some(prop => prop.name === 'prepend-icon' && prop.value.content === icon));
+    assert.equal(actions.length, 1);
+    const [{ node, ancestors }] = actions;
+    assert.ok(hasClass(ancestors.at(-1), 'dashboard-tools'));
+    assert.equal(ancestors.some(parent => parent.type === 9 || parent.type === 11), false);
     const click = node.props.find(prop => prop.name === 'on' && prop.arg?.content === 'click');
-    assert.equal(click.exp.loc.source, handlers[icon]);
+    assert.equal(click.exp.loc.source, handler);
   }
   app.close();
 });
 
-test('the existing narrow-screen breakpoint puts actions in normal flow and desktop actions stay below dialog scrims', () => {
-  const style = compileStyle({ source: descriptor.styles[0].content, filename: 'Mcp.vue', id: 'mcp' });
+test('the shared list toolbar wraps in flow on narrow screens', () => {
+  const source = readFileSync(new URL('../src/styles/dashboard-shell.css', import.meta.url), 'utf8');
+  const style = compileStyle({ source, filename: 'dashboard-shell.css', id: 'dashboard' });
   assert.deepEqual(style.errors, []);
-  const rules = [];
-  style.rawResult.root.walkRules(rule => { if (rule.selector === '.mcp-fab-stack') rules.push(rule); });
-  const declarations = rule => Object.fromEntries(rule.nodes.filter(node => node.type === 'decl').map(node => [node.prop, node.value]));
-  const desktop = rules.find(rule => rule.parent.type === 'root');
-  const narrow = rules.find(rule => rule.parent.type === 'atrule' && rule.parent.name === 'media');
-  assert.equal(declarations(desktop).position, 'fixed');
-  assert.equal(declarations(desktop).display, 'flex');
-  assert.equal(declarations(narrow).position, 'static');
-  assert.equal(declarations(narrow)['flex-direction'], 'row');
-  assert.equal(declarations(narrow)['flex-wrap'], 'wrap');
-  assert.equal(declarations(narrow)['z-index'], 'auto');
-  assert.equal(declarations(narrow).right, 'auto');
-  assert.equal(declarations(narrow).bottom, 'auto');
-  for (const selector of ['.mcp-list-header', '.mcp-search-wrap', '.mcp-list-actions']) {
-    assert.ok(narrow.parent.nodes.some(rule => rule.selector === selector));
-  }
-  const overlay = readFileSync(new URL('../node_modules/vuetify/lib/components/VOverlay/VOverlay.mjs', import.meta.url), 'utf8');
-  const overlayZIndex = Number(overlay.match(/zIndex:\s*\{[\s\S]*?default:\s*(\d+)/)[1]);
-  assert.ok(Number(declarations(desktop)['z-index']) < overlayZIndex);
+  const toolbar = style.rawResult.root.nodes.find(node => node.selectors?.includes('.dashboard-tools'));
+  const rules = Object.fromEntries(toolbar.nodes.map(decl => [decl.prop, decl.value]));
+  assert.equal(rules.display, 'flex');
+  assert.equal(rules['flex-wrap'], 'wrap');
+  assert.notEqual(rules.position, 'fixed');
 });
 
 test('tool dialogs reuse the common close translation and official TMS uses an already selected icon', async () => {

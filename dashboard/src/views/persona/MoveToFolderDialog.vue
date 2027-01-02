@@ -12,9 +12,9 @@
 
                 <!-- 文件夹选择树 -->
                 <div class="folder-select-tree">
-                    <v-list density="compact" nav class="tree-list">
+                    <v-list density="compact" nav class="pa-2">
                         <!-- 根目录选项 -->
-                        <v-list-item :active="selectedFolderId === null" @click="selectFolder(null)" rounded="lg"
+                        <v-list-item :active="selectedFolderId === null" @click="selectFolder(null)" rounded="control"
                             class="mb-1">
                             <template v-slot:prepend>
                                 <v-icon>mdi-home</v-icon>
@@ -191,11 +191,7 @@ export default defineComponent({
 .folder-select-tree {
     max-height: 400px;
     overflow-y: auto;
-    border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
-    border-radius: 8px;
-}
-
-.tree-list {
-    padding: 8px;
+    border: 1px solid var(--haulbot-line);
+    border-radius: var(--astrbot-radius-control);
 }
 </style>

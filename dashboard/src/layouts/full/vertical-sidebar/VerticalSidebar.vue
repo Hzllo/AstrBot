@@ -248,7 +248,7 @@ function toggleSidebar() {
             :aria-label="t(isChatNavigation ? 'core.navigation.backToNavigation' : 'core.navigation.expandSidebar')"
             @click.stop="toggleSidebar"
           >
-            <ChatUILogo class="dashboard-sidebar-brand-logo" />
+            <ChatUILogo inverse class="dashboard-sidebar-brand-logo" />
           </button>
           <span class="dashboard-sidebar-brand-copy">
             <span class="dashboard-sidebar-brand-name">HaulBot</span>
@@ -265,11 +265,11 @@ function toggleSidebar() {
           :aria-label="t('core.navigation.collapseSidebar')"
           @click.stop="toggleSidebar"
         >
-          <PanelLeft :size="20" class="dashboard-sidebar-panel-toggle-icon" />
+          <PanelLeft :size="18" class="dashboard-sidebar-panel-toggle-icon" />
         </v-btn>
       </div>
 
-      <v-list :class="['dashboard-sidebar-list', 'listitem', 'flex-grow-1', { 'hidden-scrollbar': isRailSidebar }]" v-model:opened="openedItems" :open-strategy="'multiple'">
+      <v-list :class="['dashboard-sidebar-list', { 'hidden-scrollbar': isRailSidebar }]" v-model:opened="openedItems" :open-strategy="'multiple'">
         <template
           v-for="(item, i) in visibleMenu"
           :key="item.to || item.value || item.header || item.title || `sidebar-item-${i}`"
@@ -319,14 +319,13 @@ function toggleSidebar() {
           <v-list-item
             v-else-if="item.to === '/chat' && customizer.chatNavigationInSidebar"
             class="dashboard-nav-item sidebar-chat-entry"
-            style="--indent-padding: 0px"
             :aria-label="t(isChatNavigation ? 'core.navigation.backToNavigation' : 'core.navigation.chat')"
             @click="openChat"
           >
             <template #prepend>
               <span class="sidebar-chat-icon" :class="{ 'is-back': isChatNavigation }">
-                <MessageCircle :size="20" class="sidebar-chat-symbol" />
-                <ArrowLeft :size="20" class="sidebar-back-symbol" />
+                <MessageCircle :size="18" class="sidebar-chat-symbol" />
+                <ArrowLeft :size="18" class="sidebar-back-symbol" />
               </span>
             </template>
             <v-list-item-title>{{ t('core.navigation.chat') }}</v-list-item-title>
@@ -338,7 +337,6 @@ function toggleSidebar() {
             v-else
             :item="item.to === '/chat' ? { ...item, to: resolveModeRoute(router, 'chat') } : item"
             :count="counts[item.to]"
-            class="leftPadding"
             :rail="isRailSidebar"
             :pinnable="extensionTos.has(item.to) || Boolean(item.children?.some((c) => extensionTos.has(c.to)))"
             :pinned-tos="pinnedItems"
@@ -358,8 +356,6 @@ function toggleSidebar() {
 .leftSidebar {
   top: 0 !important;
   height: 100dvh !important;
-  border-right: 0 !important;
-  background: var(--astrbot-chrome-bg, rgb(var(--v-theme-surface))) !important;
   user-select: none;
 }
 
@@ -374,22 +370,18 @@ function toggleSidebar() {
   font-weight: 500;
 }
 
-.sidebar-page-navigation .dashboard-sidebar-list {
-  margin-top: 8px;
+.sidebar-group-header {
+  height: 41px;
+  flex-shrink: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  padding-block: 9px 0;
+  transition: height var(--navigation-motion), padding var(--navigation-motion), opacity 120ms ease;
 }
 
-.sidebar-group-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 16px 10px 8px;
-  color: rgba(var(--v-theme-on-surface), 0.45);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  line-height: 16px;
-  text-transform: uppercase;
-  user-select: none;
+.sidebar-group-header:first-child {
+  height: 36px;
+  padding-block-start: 6px;
 }
 
 .sidebar-group-header--toggle {
@@ -397,17 +389,19 @@ function toggleSidebar() {
 }
 
 .sidebar-group-header--toggle:hover {
-  color: rgba(var(--v-theme-on-surface), 0.7);
-}
-
-.sidebar-group-header-chevron {
-  flex: 0 0 auto;
+  color: var(--haulbot-nav-text);
 }
 
 .sidebar-group-header-actions {
+  order: 1;
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  color: var(--haulbot-nav-icon);
+}
+
+.sidebar-group-header--toggle .sidebar-group-header-actions {
+  margin-inline-start: 6px;
 }
 
 .sidebar-group-header-icon {
@@ -429,7 +423,7 @@ function toggleSidebar() {
 }
 
 .sidebar-group-header-icon--active {
-  color: rgb(var(--v-theme-primary));
+  color: var(--haulbot-nav-mark);
   opacity: 1;
 }
 
@@ -439,32 +433,11 @@ function toggleSidebar() {
   flex-direction: column;
 }
 
-/* The header draws across the whole width, above the full-height sidebar. */
-:global(.leftSidebar .sidebar-container) {
-  /* Seat the brand's top edge at the content area's top edge, fully below the toolbar. */
+:global(html[data-astrbot-desktop-platform='macos'] .leftSidebar .sidebar-container) {
   padding-top: calc(var(--astrbot-toolbar-height, 42px) - 10px);
-  box-sizing: border-box;
 }
 
-/* Off macOS the sidebar owns the top-left corner, so the brand sits in the toolbar
-   band itself instead of clearing it. */
-:global(html:not([data-astrbot-desktop-platform='macos']) .leftSidebar .sidebar-container) {
-  padding-top: 4px;
-}
-
-:global(html:not([data-astrbot-desktop-platform='macos']) .leftSidebar .dashboard-sidebar-brand) {
-  min-height: var(--astrbot-toolbar-height, 42px);
-}
-
-/* The shared tint is painted behind the sidebar; avoid stacking another layer. */
-:global(html[data-astrbot-desktop-platform='macos'] .leftSidebar) {
-  background: transparent !important;
-}
-
-/* A temporary (mobile) drawer floats above the page, so the vibrancy
-   transparency would let content bleed through; keep it opaque instead. */
 :global(html[data-astrbot-desktop-platform='macos'] .leftSidebar.v-navigation-drawer--temporary) {
-  background: var(--haulbot-glass-overlay, rgb(var(--v-theme-surface))) !important;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16) !important;
   z-index: 1007 !important;
 }
@@ -475,120 +448,83 @@ function toggleSidebar() {
   z-index: 1007 !important;
 }
 
-.dashboard-sidebar-brand {
-  display: flex;
-  min-height: 50px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 0 16px 2px 24px;
-}
-
-/* Force the brand onto its own compositing layer: on the macOS vibrancy window
-   the inline SVG logo can fail to paint after a webview reload. */
-.dashboard-sidebar-brand .dashboard-sidebar-brand-logo {
-  transform: translateZ(0);
-}
-
-.dashboard-sidebar-brand.collapsed {
-  width: 56px;
-  justify-content: center;
-  padding: 0 0 2px;
-}
-
-.dashboard-sidebar-brand-title {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-  color: rgb(var(--v-theme-on-surface));
-  line-height: 1.05;
-}
-
-.dashboard-sidebar-brand-logo {
-  display: block;
-  width: 22px;
-  height: 22px;
-  flex: 0 0 22px;
-}
-
-.dashboard-sidebar-brand-copy {
-  display: inline-flex;
-  min-width: 0;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.dashboard-sidebar-brand-name {
-  font-size: 18px;
-  font-weight: 800;
-}
-
-.dashboard-sidebar-brand-toggle {
-  width: 36px;
-  height: 36px;
-  min-width: 36px;
-  background: transparent !important;
-  box-shadow: none !important;
-  color: rgba(var(--v-theme-on-surface), 0.56);
-}
-
-.dashboard-sidebar-brand-toggle :deep(.v-btn__overlay) {
-  opacity: 0 !important;
-}
-
-.dashboard-sidebar-brand-toggle:hover {
-  background: transparent !important;
-  color: rgba(var(--v-theme-on-surface), 0.9);
-}
-
 .dashboard-sidebar-list {
   flex: 1 1 auto;
+  overflow-x: hidden;
   overflow-y: auto;
-  padding: 2px 16px 12px !important;
+  padding: 0 13px 10px !important;
+  scrollbar-color: var(--haulbot-nav-line) transparent;
+  scrollbar-width: thin;
 }
 
 .leftSidebar :deep(.dashboard-nav-item) {
-  min-height: 36px !important;
-  margin-bottom: 2px !important;
-  padding-inline-start: calc(10px + var(--indent-padding) / 2) !important;
+  --v-activated-opacity: 0;
+  min-height: 34px !important;
+  margin-bottom: 3px;
+  padding-inline: 13px !important;
   border-radius: var(--astrbot-radius-navigation) !important;
-  color: rgba(var(--v-theme-on-surface), 0.76) !important;
+  color: var(--haulbot-nav-text);
 }
 
 .leftSidebar :deep(.dashboard-nav-item:hover) {
-  background: rgba(var(--v-theme-on-surface), 0.05) !important;
-  color: rgb(var(--v-theme-on-surface)) !important;
-}
-
-.leftSidebar :deep(.dashboard-nav-item.v-list-item--active) {
-  background: rgba(var(--v-theme-primary), 0.08) !important;
-  color: rgb(var(--v-theme-primary)) !important;
-}
-
-/* Expandable group headers stay un-highlighted even while the group is open. */
-.leftSidebar :deep(.dashboard-nav-item.v-list-group__header),
-.leftSidebar :deep(.dashboard-nav-item.v-list-group__header.v-list-item--active) {
-  background: transparent !important;
+  background-color: var(--haulbot-nav-hover);
 }
 
 .leftSidebar :deep(.dashboard-nav-item .v-list-item__prepend) {
   min-width: 0;
   width: 20px;
   justify-content: center;
-  margin-inline-end: 12px;
+  margin-inline-end: 13px;
+  color: var(--haulbot-nav-icon);
+}
+
+.leftSidebar :deep(.dashboard-nav-item .v-icon) {
+  opacity: 1;
+}
+
+.leftSidebar :deep(.dashboard-nav-item.v-list-item--active:not(.v-list-group__header) .v-list-item__prepend) {
+  color: #fff;
+}
+
+.v-theme--PurpleThemeDark.leftSidebar :deep(.dashboard-nav-item.v-list-item--active:not(.v-list-group__header) .v-list-item__prepend) {
+  color: var(--haulbot-nav-mark);
+}
+
+.leftSidebar :deep(.dashboard-nav-item.v-list-item--active .v-list-item-title) {
+  font-weight: 600;
 }
 
 .leftSidebar :deep(.dashboard-nav-item .v-list-item__spacer) {
   width: 0;
 }
 
+.leftSidebar:not(.navigation-rail) :deep(.v-list-group__items) {
+  position: relative;
+  padding-inline-start: 34px;
+}
+
+.leftSidebar:not(.navigation-rail) :deep(.v-list-group__items::before) {
+  content: '';
+  position: absolute;
+  inset: 0 auto 13px 23px;
+  width: 1px;
+  background: var(--haulbot-nav-line);
+}
+
+.leftSidebar:not(.navigation-rail) :deep(.dashboard-nav-item--child) {
+  min-height: 32px !important;
+  padding-inline: 7px !important;
+}
+
+.leftSidebar :deep(.dashboard-nav-item--child .v-list-item__prepend) {
+  margin-inline-end: 9px;
+}
+
 .sidebar-footer-version {
   flex-shrink: 0;
-  padding: 10px 26px 14px;
-  text-align: left;
-  color: rgba(var(--v-theme-on-surface), 0.46);
-  font-size: 11px;
+  padding: 10px 27px 14px;
+  color: var(--haulbot-nav-label);
+  font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
 }
@@ -602,16 +538,7 @@ function toggleSidebar() {
 .dashboard-sidebar-list, .dashboard-sidebar-brand {
   transition: padding var(--navigation-motion), opacity 140ms ease, visibility 140ms;
 }
-.dashboard-sidebar-brand {
-  position: relative;
-  flex-shrink: 0;
-  overflow: hidden;
-}
-.dashboard-sidebar-brand.collapsed {
-  width: auto;
-  justify-content: space-between;
-  padding: 0 16px 2px 17px;
-}
+.dashboard-sidebar-brand { overflow: hidden; }
 .dashboard-sidebar-brand-title { flex-shrink: 0; }
 .dashboard-sidebar-logo-button {
   display: grid;
@@ -625,7 +552,7 @@ function toggleSidebar() {
 }
 .dashboard-sidebar-logo-button:disabled { cursor: default; }
 .dashboard-sidebar-logo-button:focus-visible {
-  outline: 2px solid rgb(var(--v-theme-primary));
+  outline: 2px solid var(--haulbot-nav-mark);
   outline-offset: 4px;
 }
 .dashboard-sidebar-brand-toggle { position: absolute; right: 16px; }
@@ -642,13 +569,6 @@ function toggleSidebar() {
   transition: padding var(--navigation-motion), background-color 150ms ease;
 }
 .leftSidebar :deep(.dashboard-nav-item .v-list-item__prepend) { flex-shrink: 0; }
-.sidebar-group-header {
-  height: 40px;
-  flex-shrink: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  transition: height var(--navigation-motion), padding var(--navigation-motion), opacity 120ms ease;
-}
 .sidebar-chat-icon { display: grid; place-items: center; }
 .sidebar-chat-icon > svg {
   grid-area: 1 / 1;
@@ -657,8 +577,9 @@ function toggleSidebar() {
 .sidebar-back-symbol { opacity: 0; transform: translateX(8px); }
 .is-back .sidebar-chat-symbol { opacity: 0; transform: translateX(-8px); }
 .is-back .sidebar-back-symbol { opacity: 1; transform: translateX(0); }
-.navigation-rail .dashboard-sidebar-list { padding: 2px 10px 12px !important; }
-.navigation-rail :deep(.dashboard-nav-item) { padding-inline: 8px !important; }
+.navigation-rail .dashboard-sidebar-list { padding: 2px 9px 12px !important; }
+.navigation-rail :deep(.dashboard-nav-item) { padding-inline: 9px !important; }
+.navigation-rail :deep(.dashboard-nav-item .v-list-item__prepend) { margin-inline-end: 0; }
 .navigation-rail .dashboard-sidebar-brand-copy,
 .navigation-rail .dashboard-sidebar-brand-toggle,
 .navigation-rail .sidebar-footer-version,
@@ -674,19 +595,6 @@ function toggleSidebar() {
   height: 12px;
   padding-block: 0;
   opacity: 0;
-  pointer-events: none;
-}
-html:not([data-astrbot-desktop-platform]) .chat-navigation-rail {
-  border-right: 1px solid rgba(var(--v-theme-on-surface), 0.08) !important;
-}
-
-html[data-astrbot-desktop-platform] .chat-navigation-rail::after {
-  content: '';
-  position: absolute;
-  inset-block: var(--astrbot-toolbar-height, 42px) 0;
-  inset-inline-end: 0;
-  inline-size: 1px;
-  background: rgba(var(--v-theme-on-surface), 0.08);
   pointer-events: none;
 }
 :global(.sidebar-rail-tooltip) { box-shadow: none !important; }

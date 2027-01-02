@@ -1,24 +1,59 @@
-//
-// Light Buttons
-//
-
 .v-btn {
-  &.bg-lightsecondary {
-    &:hover,
-    &:active,
-    &:focus {
-      background-color: rgb(var(--v-theme-secondary)) !important;
-      color: $white !important;
+  text-transform: none;
+  letter-spacing: $btn-letter-spacing;
+  font-weight: 500;
+  border-radius: var(--astrbot-radius-control);
+
+  &.v-btn--size-small:not(.v-btn--icon) {
+    --v-btn-height: 32px;
+    --v-btn-size: 13px;
+  }
+
+  &:is(.v-btn--variant-flat, .v-btn--variant-elevated).bg-primary:not(.v-btn--disabled) {
+    background-image: var(--haulbot-primary-bg);
+    color: white !important;
+    box-shadow: var(--haulbot-primary-shadow);
+    font-weight: 600;
+
+    .v-btn-group--divided > & {
+      box-shadow: none;
+      border-inline-end-color: rgb(255 255 255 / 32%);
     }
+  }
+
+  &.v-btn--variant-outlined {
+    border-color: color-mix(in srgb, currentColor 25%, var(--haulbot-line));
+  }
+
+  &.v-btn--variant-tonal {
+    color: var(--haulbot-text);
+    background: var(--haulbot-subtle);
+    box-shadow: inset 0 0 0 1px var(--haulbot-line);
+  }
+
+  &.v-btn--variant-tonal .v-btn__underlay { opacity: .045; }
+  &.v-btn--variant-tonal.text-primary { color: var(--haulbot-blue-ink) !important; }
+  &.v-btn--variant-tonal.text-error {
+    background: rgb(var(--v-theme-lighterror));
+    box-shadow: none;
   }
 }
 
-.v-btn {
-  text-transform: capitalize;
-  letter-spacing: $btn-letter-spacing;
-  border-radius: var(--astrbot-radius-control);
+.v-btn-group--divided > .v-btn--icon {
+  min-width: 36px;
 }
+
 .v-btn--icon.v-btn--density-default {
-  width: calc(var(--v-btn-height) + 6px);
-  height: calc(var(--v-btn-height) + 6px);
+  width: max(28px, var(--v-btn-height));
+  height: max(28px, var(--v-btn-height));
+}
+
+:is(.dashboard-header, .dashboard-tools) > .v-btn--icon.v-btn--variant-text {
+  background: var(--haulbot-card);
+  box-shadow: inset 0 0 0 1px var(--haulbot-line);
+  color: var(--haulbot-sub);
+}
+
+:is(.dashboard-tools, .message-meta, .dashboard-header) .v-btn--icon.v-btn--variant-text:hover {
+  color: var(--haulbot-link);
 }

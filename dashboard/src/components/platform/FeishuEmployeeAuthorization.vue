@@ -2,8 +2,8 @@
   <section class="bot-editor__section">
     <div :class="{ 'employee-account-summary': statusOnly }">
       <div>
-        <h3>{{ tm("employee.title") }}</h3>
-        <p v-if="!statusOnly" class="mb-3">{{ tm("employee.description") }}</p>
+        <h3 class="dashboard-section-title">{{ tm("employee.title") }}</h3>
+        <p v-if="!statusOnly" class="dashboard-subtitle mb-3">{{ tm("employee.description") }}</p>
         <div role="status" aria-live="polite" :class="statusOnly ? 'mt-2' : 'mb-3'">
           <strong v-if="state.account?.name" class="mr-2">{{
             state.account.name
@@ -64,11 +64,11 @@
         </p>
       </div>
     </div>
-    <div v-if="!statusOnly" class="d-flex ga-2 flex-wrap">
+    <div v-if="!statusOnly" class="dashboard-tools">
       <v-btn
         v-if="canReconnect && state.status !== 'authorizing'"
         type="button"
-        variant="tonal"
+        variant="flat"
         color="primary"
         :loading="busy"
         :disabled="busy || reconnectPending"
@@ -79,7 +79,7 @@
       <v-btn
         v-else-if="state.status !== 'authorizing'"
         type="button"
-        variant="tonal"
+        variant="flat"
         color="primary"
         :loading="busy"
         :disabled="busy"

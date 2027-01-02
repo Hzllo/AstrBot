@@ -4,6 +4,10 @@ import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { nextTick, reactive, watch } from 'vue';
+import { createVuetify } from 'vuetify';
+import { PurpleTheme } from '../src/theme/LightTheme.ts';
+import { PurpleThemeDark } from '../src/theme/DarkTheme.ts';
+import { vueSetup } from './helpers/vueSetup.mjs';
 
 const source = (path) => ts.createSourceFile(path, readFileSync(new URL(path, import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
 const main = source('../src/main.ts');
@@ -102,4 +106,71 @@ test('browser system mode keeps following the OS without a desktop bridge', asyn
   await app.system('dark');
   assert.equal(app.customizer.uiTheme, 'PurpleThemeDark');
   assert.deepEqual(app.calls, []);
+});
+
+test('opening settings preserves both palettes and reset restores their individual defaults', async () => {
+  const { theme } = createVuetify({ theme: { defaultTheme: 'PurpleThemeDark', themes: { PurpleTheme, PurpleThemeDark } } });
+  const saved = new Map();
+  const { binding } = vueSetup('views/Settings.vue', {
+    PurpleTheme, PurpleThemeDark, useTheme: () => theme, watch,
+    useCustomizerStore: () => ({}), useToastStore: () => ({}), useConfirmDialog: () => ({}),
+    useRoute: () => ({ meta: {}, hash: '#settings-appearance' }), useRouter: () => ({}),
+    useModuleI18n: () => ({ tm: key => key }), useI18n: () => ({ t: key => key }),
+    localStorage: { setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) },
+  });
+  const { primaryColor, secondaryColor, resetThemeColors } = binding;
+  assert.equal(primaryColor.value, PurpleThemeDark.colors.primary);
+  theme.global.name.value = 'PurpleTheme';
+  assert.equal(primaryColor.value, PurpleTheme.colors.primary);
+  assert.equal(saved.size, 0);
+
+  primaryColor.value = '#247265';
+  theme.global.name.value = 'PurpleThemeDark';
+  assert.equal(primaryColor.value, '#247265');
+  assert.equal(secondaryColor.value, PurpleThemeDark.colors.secondary);
+  secondaryColor.value = '#457892';
+  assert.equal(saved.get('themePrimary'), '#247265');
+  assert.equal(saved.get('themeSecondary'), '#457892');
+
+  resetThemeColors();
+  await nextTick();
+  assert.equal(saved.size, 0);
+  for (const preset of [PurpleTheme, PurpleThemeDark]) {
+    for (const key of ['primary', 'darkprimary', 'secondary', 'darksecondary']) {
+      assert.equal(theme.themes.value[preset.name].colors[key], preset.colors[key]);
+    }
+  }
+});
+
+test('the light background follows reduced motion and page visibility and releases both listeners', () => {
+  const media = Object.assign(new EventTarget(), { matches: false });
+  const document = Object.assign(new EventTarget(), { hidden: false });
+  let dispose;
+  const { binding: { animate } } = vueSetup('components/shared/BrandFlow.vue', {
+    document,
+    window: { matchMedia(query) {
+      assert.equal(query, '(prefers-reduced-motion: reduce)');
+      return media;
+    } },
+    onBeforeUnmount: cleanup => { dispose = cleanup; },
+  });
+
+  assert.equal(animate.value, true);
+  media.matches = true;
+  media.dispatchEvent(new Event('change'));
+  assert.equal(animate.value, false);
+  document.hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  media.matches = false;
+  media.dispatchEvent(new Event('change'));
+  assert.equal(animate.value, false);
+  document.hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(animate.value, true);
+  dispose();
+  media.matches = true;
+  media.dispatchEvent(new Event('change'));
+  document.hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(animate.value, true);
 });

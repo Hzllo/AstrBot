@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref } from "vue";
-import { ArrowUpRight, MessageCircleQuestion, Paperclip, ShieldCheck, Star, X } from "@lucide/vue";
+import { Archive, ArrowUpRight, Bot, CircleCheck, Paperclip, ShieldCheck, Star, X } from "@lucide/vue";
 import { useMediaHandling } from "@/composables/useMediaHandling";
 import { useRouter } from "vue-router";
 import type { InboxDecisionRequest, InboxItemView } from "@/api/v1";
@@ -95,15 +95,15 @@ function openChat() {
 </script>
 
 <template>
-  <article class="inbox-card" :class="{ 'in-chat': inChat }" :aria-busy="center.state.inbox.busy === item.id">
+  <article class="inbox-card" :class="inChat ? 'in-chat' : 'dashboard-card message-card'" :aria-busy="center.state.inbox.busy === item.id">
     <header v-if="!inChat">
-      <ShieldCheck v-if="approval" :size="16" />
-      <MessageCircleQuestion v-else :size="16" />
+      <ShieldCheck v-if="approval" :size="17" aria-hidden="true" />
+      <Bot v-else :size="17" aria-hidden="true" />
       <span>{{ tm(approval ? "attention.operation" : "attention.botItem") }}</span>
       <time>{{ formattedTime(item.updated) }}</time>
     </header>
     <h3 v-if="!(inChat && writing && outgoing)">{{ summary.title }}</h3>
-    <p v-if="item.target" class="recipient">{{ tm("attention.recipient") }}　{{ item.target }}</p>
+    <p v-if="item.target" class="recipient"><span>{{ tm("attention.recipient") }}</span>　{{ item.target }}</p>
     <dl v-if="summary.fields.length" class="facts">
       <div v-for="field in summary.fields" :key="field.label">
         <dt>{{ field.label }}</dt><dd>{{ field.value }}</dd>
@@ -115,12 +115,9 @@ function openChat() {
       <summary>{{ tm("attention.details") }}</summary>
       <pre>{{ item.title }}{{ item.content && !item.target ? "\n" + item.content : "" }}</pre>
     </details>
-    <p v-if="item.answer">{{ tm(item.target ? "attention.replyBody" : "attention.yourReply", { text: item.answer }) }}</p>
+    <p v-if="item.answer" :class="item.target ? 'reply-body' : 'quoted-reply'">{{ tm(item.target ? "attention.replyBody" : "attention.yourReply", { text: item.answer }) }}</p>
     <p v-if="item.follow_up" class="detail">{{ tm("attention.followUp", { time: formattedTime(item.follow_up) }) }}</p>
-    <p v-if="['unknown', 'expired', 'failed', 'archived', 'done'].includes(item.status)"
-       :class="item.status === 'failed' ? 'text-error' : 'detail'">
-      {{ tm(item.status === 'done' ? 'attention.succeeded' : `attention.${item.status}`) }}
-    </p>
+    <p v-if="item.status === 'unknown' || item.status === 'expired'" class="detail">{{ tm(`attention.${item.status}`) }}</p>
     <template v-if="item.status === 'needs_you'">
       <p v-if="approval" class="detail">
         {{ item.expires ? tm("attention.expires", { time: formattedTime(item.expires) }) : tm("attention.noDeadline") }}
@@ -166,10 +163,15 @@ function openChat() {
       </div>
     </template>
     <footer>
+      <span v-if="['failed', 'archived', 'done'].includes(item.status)" class="result"
+        :class="item.status === 'failed' ? 'text-error' : item.status">
+        <CircleCheck v-if="item.status === 'done'" :size="14" aria-hidden="true" />
+        <Archive v-if="item.status === 'archived'" :size="14" aria-hidden="true" />
+        {{ tm(item.status === 'done' ? 'attention.succeeded' : `attention.${item.status}`) }}
+      </span>
       <button v-if="item.session_id && !inChat" type="button" class="source" @click="openChat">
-        {{ tm("attention.source") }} <ArrowUpRight :size="14" />
+        {{ tm("attention.source") }} <ArrowUpRight :size="15" aria-hidden="true" />
       </button>
-      <v-spacer v-if="!inChat" />
       <v-btn v-if="item.status === 'unknown'" color="primary" variant="tonal" size="small"
         :loading="center.state.inbox.busy === item.id" :disabled="busy" @click="decide('archive')">
         {{ tm("attention.archive") }}
@@ -204,21 +206,22 @@ function openChat() {
 <style scoped>
 .inbox-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; overflow-wrap: anywhere; }
 header, footer, .source, .facts, .facts div, .suggestions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-header, .detail, .source, dt, summary { color: rgba(var(--v-theme-on-surface), .7); font-size: 12px; }
-time { margin-inline-start: auto; }
+.detail, dt, summary { color: var(--haulbot-sub); font-size: 12px; }
+header { font-size: 12.5px; line-height: 20px; font-weight: 500; color: var(--haulbot-blue-ink); }
+time { margin-inline-start: auto; color: var(--haulbot-muted); font-weight: 440; letter-spacing: .18px; }
 summary { width: fit-content; cursor: pointer; }
-.source:hover, summary:hover { color: rgb(var(--v-theme-primary)); }
+summary:hover { color: rgb(var(--v-theme-primary)); }
 h3 { font-size: 15px; font-weight: 600; }
 p { white-space: pre-wrap; font-size: 14px; line-height: 1.6; }
 .facts { gap: 4px 18px; font-size: 13px; }
 .facts div { align-items: baseline; }
 dd, .recipient { font-weight: 500; }
-.preview, pre { max-height: 240px; overflow: auto; padding: 12px; background: rgba(var(--v-theme-on-surface), .045); border-radius: 10px; }
+.preview, pre { max-height: 240px; overflow: auto; padding: 12px; background: var(--haulbot-subtle); border-radius: var(--astrbot-radius-control); }
 pre { margin-top: 6px; font-size: 12px; white-space: pre-wrap; }
 .suggestions button { padding: 6px 12px; border: 1px solid rgba(var(--v-theme-primary), .35); border-radius: 16px; font-size: 13px; color: rgb(var(--v-theme-primary)); text-align: start; }
 .suggestions button:hover { background: rgba(var(--v-theme-primary), .08); }
 .suggestions .recommended, .suggestions small { flex-basis: 100%; }
-.suggestions .recommended { padding: 9px 12px; border-radius: 10px; background: rgba(var(--v-theme-primary), .06); }
+.suggestions .recommended { padding: 9px 12px; border-radius: 10px; background: var(--haulbot-blue-bg); }
 .recommended strong { display: inline-flex; align-items: center; gap: 4px; margin-inline-end: 8px; }
 .recommended span { display: block; margin-top: 3px; }
 .uploads, .uploads button { display: flex; align-items: center; gap: 5px; }
@@ -228,6 +231,57 @@ pre { margin-top: 6px; font-size: 12px; white-space: pre-wrap; }
 .uploads span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .uploads img { width: 40px; height: 40px; object-fit: cover; border-radius: 5px; }
 .suggestions button:disabled { opacity: .55; }
+.message-card {
+  gap: 9px;
+  padding: 14px 20px 12px;
+}
+.message-card h3 { font-size: 16.5px; font-weight: 625; line-height: 24px; color: var(--haulbot-ink); }
+.message-card p { line-height: 23px; }
+.message-card .recipient { line-height: 20px; }
+.message-card .recipient span, .message-card .detail, .message-card dt, .message-card summary { color: var(--haulbot-sub); }
+.message-card .recipient span { font-size: 13.5px; font-weight: 460; }
+.message-card .reply-body { margin-top: 4px; font-size: 14.5px; font-weight: 510; }
+.message-card :is(.preview, .quoted-reply) {
+  position: relative;
+  padding: 8px 15px;
+  border-radius: 9px;
+  background: var(--haulbot-subtle);
+  line-height: 24px;
+  font-weight: 440;
+}
+.message-card .preview { margin-top: 2px; }
+.message-card :is(.preview, .quoted-reply)::before {
+  content: "";
+  position: absolute;
+  inset-block: 8px;
+  inset-inline-start: 1px;
+  width: 3px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--haulbot-link) 55%, var(--haulbot-subtle));
+}
+.message-card footer {
+  justify-content: flex-end;
+  margin-top: 4px;
+  padding-top: 11px;
+  border-top: 1px solid var(--haulbot-line);
+}
+.result {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-inline-end: auto;
+  padding: 3px 10px;
+  border-radius: 8px;
+  color: var(--haulbot-sub);
+  background: var(--haulbot-subtle);
+  font-size: 12px;
+  font-weight: 525;
+  line-height: 18px;
+}
+.result.done { color: var(--haulbot-health-text); background: var(--haulbot-health-bg); }
+.source { color: var(--haulbot-link); font-size: 13px; font-weight: 520; min-height: 24px; }
+.source:not(:last-child) { margin-inline-end: auto; }
+.source:hover { text-decoration: underline; }
 .in-chat { gap: 6px; }
 .in-chat p:not(.detail), .in-chat pre { max-height: min(14dvh, 110px); overflow: auto; }
 .in-chat .preview { padding: 8px 10px; font-size: 13px; }
@@ -240,7 +294,8 @@ pre { margin-top: 6px; font-size: 12px; white-space: pre-wrap; }
 }
 footer:empty { display: none; }
 @media (max-width: 480px) {
-  .source { flex-basis: 100%; }
+  .message-card { padding-inline: 14px; }
+  .source:not(:last-child) { flex-basis: 100%; }
   footer .v-btn { min-width: 0; padding-inline: 8px; }
 }
 </style>

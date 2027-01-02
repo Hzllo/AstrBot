@@ -1,11 +1,18 @@
 {
   "title": "智能大脑",
-  "description": "让 HaulBot 在不同会话中记住重要信息、资料与任务经验。",
+  "description": {
+    "memories": "查看和整理 HaulBot 在对话中记住的信息。",
+    "resources": "管理你的个人资料和文件。",
+    "shared": "浏览和整理团队共享的资料。",
+    "search": "在我的记忆、我的资料和团队资料中查找文件。",
+    "retrieval": "按语义查找相关记忆和资料，查看摘要与来源。"
+  },
   "refresh": "刷新",
   "loading": "正在加载",
   "requestFailed": "请求失败，请重试。",
   "status": "运行状态",
-  "queue": "待处理 {pending} · 失败 {failed}",
+  "pending": "待处理",
+  "failed": "失败",
   "required": "请填写所有必填项。",
   "save": "保存",
   "cancel": "取消",
@@ -21,9 +28,8 @@
     "ready": "智能大脑已就绪。"
   },
   "tabs": {
-    "files": "文件系统",
-    "experiences": "Agent 经验",
-    "retrieval": "检索"
+    "search": "搜索记忆",
+    "retrieval": "检索大脑"
   },
   "files": {
     "new": "新建文件",
@@ -39,26 +45,21 @@
     "delete": "删除 {name}",
     "deleteConfirm": "确认删除“{name}”？目录下的内容也会删除，此操作不可撤销。",
     "discard": "放弃尚未保存的修改？",
-    "readOnly": "此内容经过隐私保护处理，仅可查看，不能在此编辑。"
-  },
-  "experiences": {
-    "description": "从完成的任务中提炼可复用经验。经验的读取记录与真实执行轨迹关联。",
-    "empty": "暂无 Agent 经验",
-    "emptyHint": "完成有价值的任务并提炼后，经验会显示在这里。并非每轮对话都会生成经验。",
-    "select": "选择一条经验查看内容与来源。",
-    "content": "经验内容",
-    "outcomes": "关联任务结果",
-    "noOutcomes": "暂无已记录的任务结果。",
-    "trajectories": "应用轨迹",
-    "noTrajectories": "暂无与真实经验读取关联的轨迹。",
-    "source": "来源轨迹"
-  },
-  "outcomes": {
-    "success": "成功",
-    "failure": "失败",
-    "partial": "部分完成",
-    "unknown": "未知",
-    "unfinished": "未完成"
+    "readOnly": "此内容经过隐私保护处理，仅可查看，不能在此编辑。",
+    "up": "上一级",
+    "enterPath": "输入路径",
+    "name": "名称",
+    "fileName": "文件名称",
+    "type": "类型",
+    "size": "大小",
+    "location": "所在位置",
+    "actions": "操作",
+    "folder": "文件夹",
+    "file": "文件",
+    "markdown": "Markdown 文件",
+    "remove": "删除",
+    "resultCount": "{count} 项结果",
+    "searchHint": "输入内容，搜索记忆和资料。"
   },
   "loadMore": "加载更多",
   "mcp": {
@@ -67,8 +68,11 @@
     "manage": "管理智能大脑"
   },
   "retrieval": {
-    "description": "按语义查找或检索记忆与资料。结果正文以只读方式打开。",
     "mode": "检索模式",
+    "modes": {
+      "find": "语义查找",
+      "search": "关联检索"
+    },
     "modeHints": {
       "find": "按语义查找相关内容。",
       "search": "检索与当前查询相关的记忆与资料。"
@@ -77,7 +81,7 @@
       "find": "查找内容",
       "search": "检索内容"
     },
-    "scope": "范围路径（可选）",
+    "scope": "范围路径",
     "context": "内容类型",
     "contextTypes": {
       "all": "全部",
@@ -91,12 +95,16 @@
     "score": "相关度 {score}",
     "empty": "选择模式并输入查询以开始检索。",
     "content": "查看结果正文",
-    "allScopes": "全部上下文"
+    "allScopes": "全部目录",
+    "results": "检索结果",
+    "readOnly": "只读查看",
+    "view": "查看",
+    "count": "{count} 条"
   },
   "roots": {
     "memories": "我的记忆",
     "resources": "我的资料",
-    "shared": "共享资料",
+    "shared": "团队资料",
     "sessions": "我的会话",
     "all": "全部"
   }

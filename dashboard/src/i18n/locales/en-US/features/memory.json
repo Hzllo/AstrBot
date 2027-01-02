@@ -1,11 +1,18 @@
 {
   "title": "Smart Brain",
-  "description": "Help HaulBot retain important facts, resources and task experience across conversations.",
+  "description": {
+    "memories": "View and organize what HaulBot remembers from your conversations.",
+    "resources": "Manage your personal resources and files.",
+    "shared": "Browse and organize resources shared by your team.",
+    "search": "Find files in My memory, My resources and Team resources.",
+    "retrieval": "Find related memories and resources by meaning, then review summaries and sources."
+  },
   "refresh": "Refresh",
   "loading": "Loading",
   "requestFailed": "The request failed. Please try again.",
   "status": "Status",
-  "queue": "Pending {pending} · Failed {failed}",
+  "pending": "Pending",
+  "failed": "Failed",
   "required": "Complete all required fields.",
   "save": "Save",
   "cancel": "Cancel",
@@ -21,9 +28,8 @@
     "ready": "Smart Brain is ready."
   },
   "tabs": {
-    "files": "Filesystem",
-    "experiences": "Agent Experience",
-    "retrieval": "Retrieval"
+    "search": "Search memory",
+    "retrieval": "Query Smart Brain"
   },
   "files": {
     "new": "New file",
@@ -39,26 +45,21 @@
     "delete": "Delete {name}",
     "deleteConfirm": "Delete “{name}”? All contents of a directory will also be deleted. This cannot be undone.",
     "discard": "Discard unsaved changes?",
-    "readOnly": "This content has a privacy projection and is read-only here."
-  },
-  "experiences": {
-    "description": "Reusable experience extracted from completed tasks. Reading records are linked to actual execution trajectories.",
-    "empty": "No Agent experience yet",
-    "emptyHint": "Experience appears after valuable tasks are completed and extracted. Not every conversation turn produces experience.",
-    "select": "Select an experience to view its content and sources.",
-    "content": "Experience content",
-    "outcomes": "Related task outcomes",
-    "noOutcomes": "No recorded outcomes yet.",
-    "trajectories": "Application trajectories",
-    "noTrajectories": "No trajectories linked to an actual experience read yet.",
-    "source": "Source trajectory"
-  },
-  "outcomes": {
-    "success": "Success",
-    "failure": "Failure",
-    "partial": "Partial",
-    "unknown": "Unknown",
-    "unfinished": "Unfinished"
+    "readOnly": "This content has a privacy projection and is read-only here.",
+    "up": "Up one level",
+    "enterPath": "Enter a path",
+    "name": "Name",
+    "fileName": "File name",
+    "type": "Type",
+    "size": "Size",
+    "location": "Location",
+    "actions": "Actions",
+    "folder": "Folder",
+    "file": "File",
+    "markdown": "Markdown file",
+    "remove": "Delete",
+    "resultCount": "Results ({count})",
+    "searchHint": "Enter a search term to find memories and resources."
   },
   "loadMore": "Load more",
   "mcp": {
@@ -67,8 +68,11 @@
     "manage": "Manage Smart Brain"
   },
   "retrieval": {
-    "description": "Find or search memories and resources by meaning. Result content opens read-only.",
     "mode": "Retrieval mode",
+    "modes": {
+      "find": "Semantic lookup",
+      "search": "Related content search"
+    },
     "modeHints": {
       "find": "Find related content by meaning.",
       "search": "Retrieve memories and resources related to your query."
@@ -77,7 +81,7 @@
       "find": "Find content",
       "search": "Search query"
     },
-    "scope": "Scope path (optional)",
+    "scope": "Scope path",
     "context": "Content type",
     "contextTypes": {
       "all": "All",
@@ -91,12 +95,16 @@
     "score": "Score {score}",
     "empty": "Select a mode and enter a query to start.",
     "content": "View result content",
-    "allScopes": "All contexts"
+    "allScopes": "All folders",
+    "results": "Retrieval results",
+    "readOnly": "Read-only",
+    "view": "View",
+    "count": "{count} results"
   },
   "roots": {
     "memories": "My memory",
     "resources": "My resources",
-    "shared": "Shared resources",
+    "shared": "Team resources",
     "sessions": "My sessions",
     "all": "All"
   }

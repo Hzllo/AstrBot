@@ -1,6 +1,6 @@
 <template>
   <v-card
-    class="base-folder-card"
+    class="base-folder-card dashboard-card h-100"
     :class="{ 'drag-over': isDragOver }"
     variant="flat"
     @click="$emit('click')"
@@ -10,14 +10,14 @@
     @drop.prevent="handleDrop"
   >
     <v-card-text class="d-flex align-center pa-3 px-4">
-      <v-icon size="20" class="mr-3 folder-icon">mdi-folder-outline</v-icon>
+      <v-icon size="20" class="mr-3" color="primary">mdi-folder-outline</v-icon>
       <div class="folder-info flex-grow-1 overflow-hidden">
         <div class="text-subtitle-1 font-weight-medium text-truncate">
           {{ folder.name }}
         </div>
         <div
           v-if="folder.description"
-          class="text-body-2 text-medium-emphasis text-truncate"
+          class="dashboard-section-subtitle mt-0 text-truncate"
         >
           {{ folder.description }}
         </div>
@@ -152,28 +152,12 @@ export default defineComponent({
 </script>
 
 <style scoped>
-.base-folder-card {
-  height: 100%;
-  cursor: pointer;
-  border: 1px solid rgba(var(--v-theme-on-surface), 0.11);
-  border-radius: 10px;
-  transition: background-color 0.12s ease;
-}
-
-.base-folder-card:hover {
-  background: rgba(var(--v-theme-on-surface), 0.025);
-}
-
 .base-folder-card.drag-over {
-  background-color: rgba(var(--v-theme-on-surface), 0.07);
-  border-style: dashed;
+  outline: 1px dashed var(--haulbot-blue-ink);
+  outline-offset: -2px;
 }
 
 .folder-info {
   min-width: 0;
-}
-
-.folder-icon {
-  color: rgba(var(--v-theme-on-surface), 0.58);
 }
 </style>

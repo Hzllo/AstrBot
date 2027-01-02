@@ -164,7 +164,7 @@ async function submitRecoveryStage() {
 </script>
 
 <template>
-  <div class="mt-4 login-form">
+  <div class="login-form">
     <v-alert
       v-if="environmentOverridden"
       type="warning"
@@ -222,73 +222,41 @@ async function submitRecoveryStage() {
 
 <style lang="scss">
 .login-form {
-  .v-text-field .v-field--active input {
-    font-weight: 500;
+  margin-top: 30px;
+
+  .v-text-field .v-field--variant-outlined {
+    --v-input-control-height: 52px;
+    --v-input-padding-top: 14px;
+    --v-field-padding-bottom: 14px;
+    border-radius: 12px;
+    background-color: rgba(var(--v-theme-surface), .9);
   }
 
-  .input-field,
-  .pwd-input {
-    .v-field__field {
-      padding-top: 5px;
-      padding-bottom: 5px;
-    }
-
-    .v-field__outline {
-      opacity: 0.7;
-    }
-
-    &:hover .v-field__outline {
-      opacity: 0.9;
-    }
-
-    .v-field--focused .v-field__outline {
-      opacity: 1;
-    }
-
-    .v-field__prepend-inner {
-      padding-right: 8px;
-      opacity: 0.7;
-    }
+  .v-field__prepend-inner, .v-field__append-inner {
+    color: var(--haulbot-sub);
   }
 
-  .pwd-input {
-    position: relative;
+  .v-field .v-icon {
+    font-size: 18px;
+    opacity: 1;
 
-    .v-input__append {
-      position: absolute;
-      right: 10px;
-      top: 50%;
-      transform: translateY(-50%);
-      opacity: 0.7;
-
-      &:hover {
-        opacity: 1;
-      }
-    }
+    svg { width: 1em; height: 1em; }
   }
 
   .login-btn {
-    margin-top: 12px;
     height: 48px;
-    transition: all 0.3s ease;
-    letter-spacing: 0.5px;
-    border-radius: 8px !important;
-
-    &:hover {
-      transform: translateY(-2px);
-      box-shadow: 0 5px 15px rgba(94, 53, 177, 0.2) !important;
-    }
-
-    .login-btn-text {
-      font-size: 1.05rem;
-      font-weight: 500;
-    }
+    border-radius: 12px;
+    font-size: 16px;
+    font-weight: 600;
   }
 
-  .error-container {
-    .v-alert {
-      border-left-width: 4px !important;
-    }
+  .login-btn.v-btn--disabled {
+    background-image: linear-gradient(180deg,
+      color-mix(in srgb, rgb(var(--v-theme-primary200)) 80%, white),
+      color-mix(in srgb, rgb(var(--v-theme-primary200)) 90%, var(--haulbot-sub)));
+    color: #173f6c !important;
+
+    .v-btn__overlay { opacity: 0; }
   }
 
   .account-stage-header {
@@ -299,9 +267,10 @@ async function submitRecoveryStage() {
   }
 
   .account-stage-user {
+    overflow-wrap: anywhere;
     font-size: 0.95rem;
     font-weight: 600;
-    color: rgba(var(--v-theme-on-surface), 0.85);
+    color: var(--haulbot-ink);
   }
 
 }

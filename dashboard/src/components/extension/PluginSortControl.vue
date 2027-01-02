@@ -42,7 +42,7 @@ const toggleOrder = () => {
 </script>
 
 <template>
-  <div class="plugin-sort-control">
+  <div class="plugin-sort-control dashboard-tools">
     <v-select
       :model-value="modelValue"
       :items="items"
@@ -76,23 +76,9 @@ const toggleOrder = () => {
 </template>
 
 <style scoped>
-.plugin-sort-control {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .plugin-sort-control__select {
   min-width: 180px;
   width: 190px;
   max-width: 220px;
-}
-
-.plugin-sort-control__select :deep(.v-field__input),
-.plugin-sort-control__select :deep(.v-field-label),
-.plugin-sort-control__select :deep(.v-select__selection-text),
-.plugin-sort-control__select :deep(.v-field__prepend-inner) {
-  font-size: 0.875rem;
 }
 </style>

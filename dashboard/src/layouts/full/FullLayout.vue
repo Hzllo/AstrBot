@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { RouterView, useRoute } from "vue-router";
 import { ref, onMounted, onBeforeUnmount, computed, defineAsyncComponent, provide, watch } from "vue";
+import BrandFlow from "@/components/shared/BrandFlow.vue";
 import VerticalSidebarVue from "./vertical-sidebar/VerticalSidebar.vue";
 import VerticalHeaderVue from "./vertical-header/VerticalHeader.vue";
 import { useCustomizerStore } from "@/stores/customizer";
@@ -180,6 +181,7 @@ onBeforeUnmount(() => {
       <VerticalSidebarVue v-if="showSidebar" />
       <VerticalHeaderVue />
       <v-main :class="{ 'chat-main': isCurrentChatRoute }">
+        <BrandFlow v-if="!customizer.isDark" />
         <v-container
           fluid
           class="page-wrapper"
@@ -270,6 +272,7 @@ onBeforeUnmount(() => {
 /* Keep the content offset and both drawers on the same motion curve. */
 :global(.sidebar-navigation-shell .v-main),
 :global(.sidebar-navigation-shell .v-navigation-drawer),
+:global(.sidebar-navigation-shell .brand-flow),
 :global(.sidebar-navigation-shell .app-header-context) {
   transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1),
     left 360ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -280,6 +283,7 @@ onBeforeUnmount(() => {
 @media (prefers-reduced-motion: reduce) {
   :global(.sidebar-navigation-shell .v-main),
   :global(.sidebar-navigation-shell .v-navigation-drawer),
+  :global(.sidebar-navigation-shell .brand-flow),
   :global(.sidebar-navigation-shell .app-header-context) { transition: none; }
 }
 
@@ -298,6 +302,10 @@ onBeforeUnmount(() => {
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
+}
+
+:global(.haulbot-shell > .v-application__wrap) {
+  isolation: isolate;
 }
 
 :global(.v-main) {
@@ -319,8 +327,8 @@ onBeforeUnmount(() => {
   margin: var(--astrbot-content-gap);
   padding: 0 !important;
   overflow: hidden;
-  border: 1px solid var(--haulbot-glass-border);
-  border-radius: 26px;
+  border: 1px solid var(--haulbot-panel-border);
+  border-radius: 22px;
   background: transparent;
   box-shadow: var(--haulbot-panel-shadow);
 }

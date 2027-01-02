@@ -1,15 +1,64 @@
-.v-tabs .v-tab {
-  border-radius: var(--astrbot-radius-control);
+.dashboard-tabs-scroll {
+  flex: 0 0 auto;
+  overflow-x: auto;
+  padding: 4px 12px 8px;
+  scrollbar-width: none;
 }
 
-.theme-tab {
-  &.v-tabs {
-    .v-tab {
-      border-radius: var(--astrbot-radius-control) !important;
-      min-width: auto !important;
-      &.v-slide-group-item--active {
-        background: rgb(var(--v-theme-primary));
-      }
-    }
+.dashboard-tabs-scroll::-webkit-scrollbar { display: none; }
+
+.dashboard-tabs, .v-tabs.v-tabs--horizontal {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--haulbot-tabs-bg);
+  box-shadow: inset 0 0 0 1px var(--haulbot-line);
+}
+
+.dashboard-tabs-scroll .dashboard-tabs { min-width: max-content; }
+
+.v-tabs.v-tabs--horizontal {
+  --v-tabs-height: 32px;
+  height: auto;
+  flex: 0 1 auto;
+
+  &.v-tabs--grow { width: 100%; }
+  .v-tab__slider { display: none; }
+}
+
+.dashboard-tabs > :is(a, button), .v-tabs.v-tabs--horizontal .v-tab.v-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 14px;
+  border-radius: 9px;
+  color: var(--haulbot-sub);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  text-decoration: none;
+  letter-spacing: normal;
+
+  &:hover { background: var(--haulbot-blue-bg); }
+
+  // Vuetify adds an important text-primary utility to selected tabs.
+  &:is([aria-selected=true], [aria-pressed=true], .v-tab--selected) {
+    color: white !important;
+    font-weight: 600;
+    background: var(--haulbot-primary-bg);
+    box-shadow: var(--haulbot-primary-shadow);
+  }
+}
+
+@media (max-width: 600px) {
+  .dashboard-tabs-scroll { padding-inline: 4px; }
+  .dashboard-tabs > :is(a, button), .v-tabs.v-tabs--horizontal .v-tab.v-btn {
+    padding-inline: 9px;
+    font-size: 13px;
   }
 }

@@ -222,125 +222,80 @@ const openMarketPluginDetail = (plugin) => {
 
 <template>
   <v-tab-item v-show="activeTab === 'market'">
-    <div class="mb-6 pt-4 pb-4">
-      <div class="market-header-row d-flex align-center">
-        <div class="market-header-primary d-flex align-center">
-          <v-tabs
-            model-value="market"
-            bg-color="transparent"
-            class="plugin-view-tabs"
-            height="42"
-          >
-            <v-tab
-              value="installed"
-              :to="{ name: 'Extensions' }"
-              class="plugin-view-tab text-none"
-              :ripple="false"
-            >
-              {{ tm("titles.installedAstrBotPlugins") }}
-            </v-tab>
-            <v-tab
-              v-if="showPluginMarket"
-              value="market"
-              :to="{ name: 'ExtensionMarketplace' }"
-              class="plugin-view-tab text-none"
-              :ripple="false"
-            >
-              {{ tm("tabs.market") }}
-            </v-tab>
-          </v-tabs>
-
-          <v-tooltip location="top" :text="tm('market.sourceManagement')">
-            <template v-slot:activator="{ props }">
-              <v-btn
-                v-bind="props"
-                variant="tonal"
-                rounded="md"
-                color="primary"
-                class="market-source-button text-none px-2"
-                @click="openSourceManagerDialog"
-              >
-                <v-icon size="18" class="mr-1">mdi-source-branch</v-icon>
-                <span class="text-truncate" style="max-width: 180px">
-                  {{ currentSourceName }}
-                </span>
-              </v-btn>
-            </template>
-          </v-tooltip>
-
-          <v-tooltip location="top" :text="tm('market.refresh')">
-            <template v-slot:activator="{ props }">
-              <v-btn
-                v-bind="props"
-                icon
-                variant="text"
-                size="small"
-                :loading="loading_ || refreshingMarket"
-                :disabled="loading_ || refreshingMarket"
-                :aria-label="tm('market.refresh')"
-                @click="refreshPluginMarket"
-              >
-                <v-icon>mdi-refresh</v-icon>
-              </v-btn>
-            </template>
-          </v-tooltip>
-        </div>
-
-        <v-text-field
-          :model-value="marketSearch"
-          @update:model-value="marketSearch = normalizeTextInput($event)"
-          class="market-search-field ml-auto"
-          density="compact"
-          :label="tm('search.marketPlaceholder')"
-          prepend-inner-icon="mdi-magnify"
-          clearable
-          variant="solo-filled"
-          flat
-          hide-details
-          single-line
+    <div class="dashboard-tools mb-2">
+      <v-tabs model-value="market">
+        <v-tab
+          value="installed"
+          :to="{ name: 'Extensions' }"
+          :ripple="false"
         >
-        </v-text-field>
-      </div>
+          {{ tm("titles.installedAstrBotPlugins") }}
+        </v-tab>
+        <v-tab
+          v-if="showPluginMarket"
+          value="market"
+          :to="{ name: 'ExtensionMarketplace' }"
+          :ripple="false"
+        >
+          {{ tm("tabs.market") }}
+        </v-tab>
+      </v-tabs>
 
-      <div
-        class="d-flex align-center text-caption text-medium-emphasis mt-2"
-        style="color: grey; line-height: 1.4"
-      >
-        <v-icon size="16" class="mr-1">mdi-alert-outline</v-icon>
-        <span>{{ tm("market.sourceSafetyWarning") }}</span>
-      </div>
+      <v-tooltip location="top" :text="tm('market.sourceManagement')">
+        <template v-slot:activator="{ props }">
+          <v-btn
+            v-bind="props"
+            variant="tonal"
+            color="primary"
+            class="market-source-button text-none px-2"
+            @click="openSourceManagerDialog"
+          >
+            <v-icon size="18" class="mr-1">mdi-source-branch</v-icon>
+            <span class="text-truncate" style="max-width: 180px">
+              {{ currentSourceName }}
+            </span>
+          </v-btn>
+        </template>
+      </v-tooltip>
+
+      <v-tooltip location="top" :text="tm('market.refresh')">
+        <template v-slot:activator="{ props }">
+          <v-btn
+            v-bind="props"
+            icon
+            variant="text"
+            size="small"
+            :loading="loading_ || refreshingMarket"
+            :disabled="loading_ || refreshingMarket"
+            :aria-label="tm('market.refresh')"
+            @click="refreshPluginMarket"
+          >
+            <v-icon>mdi-refresh</v-icon>
+          </v-btn>
+        </template>
+      </v-tooltip>
+
+      <v-text-field
+        :model-value="marketSearch"
+        @update:model-value="marketSearch = normalizeTextInput($event)"
+        class="dashboard-search ml-auto"
+        density="compact"
+        :label="tm('search.marketPlaceholder')"
+        prepend-inner-icon="mdi-magnify"
+        clearable
+        variant="outlined"
+        hide-details
+        single-line
+      />
+      <v-btn color="primary" prepend-icon="mdi-plus" variant="flat" @click="openInstallDialog">
+        {{ tm("market.installPlugin") }}
+      </v-btn>
     </div>
 
-    <!-- <small style="color: var(--v-theme-secondaryText);">每个插件都是作者无偿提供的的劳动成果。如果您喜欢某个插件，请 Star！</small> -->
-
-    <!-- FAB Button -->
-    <v-tooltip :text="tm('market.installPlugin')" location="left">
-      <template v-slot:activator="{ props }">
-        <button
-          v-bind="props"
-          type="button"
-          class="v-btn v-btn--elevated v-btn--icon v-theme--PurpleThemeDark bg-darkprimary v-btn--density-default v-btn--size-x-large v-btn--variant-elevated fab-button"
-          style="
-            position: fixed;
-            right: 52px;
-            bottom: 52px;
-            z-index: 10000;
-            border-radius: 16px;
-          "
-          @click="openInstallDialog"
-        >
-          <span class="v-btn__overlay"></span>
-          <span class="v-btn__underlay"></span>
-          <span class="v-btn__content" data-no-activator="">
-            <i
-              class="mdi-plus mdi v-icon notranslate v-theme--PurpleThemeDark v-icon--size-default"
-              aria-hidden="true"
-              style="font-size: 32px"
-            ></i>
-          </span>
-        </button>
-      </template>
-    </v-tooltip>
+    <div class="d-flex align-center text-caption text-medium-emphasis">
+      <v-icon size="16" class="mr-1">mdi-alert-outline</v-icon>
+      <span>{{ tm("market.sourceSafetyWarning") }}</span>
+    </div>
 
     <div class="mt-4">
       <div class="market-category-row">
@@ -437,11 +392,8 @@ const openMarketPluginDetail = (plugin) => {
 
       <v-expand-transition>
         <div v-if="randomPlugins.length > 0">
-          <div
-            class="d-flex align-center mb-2 mt-4"
-            style="justify-content: space-between; flex-wrap: wrap; gap: 8px"
-          >
-            <h2>
+          <div class="dashboard-tools justify-space-between mb-2 mt-4">
+            <h2 class="dashboard-section-title">
               {{ tm("market.randomPlugins") }}
             </h2>
             <v-btn
@@ -480,49 +432,8 @@ const openMarketPluginDetail = (plugin) => {
 </template>
 
 <style scoped>
-.plugin-view-tabs {
-  background: transparent;
-  flex: 0 0 auto;
-}
-
-.plugin-view-tab {
-  color: rgba(var(--v-theme-on-surface), 0.54);
-  font-size: 1.25rem;
-  font-weight: 650;
-  min-width: 0;
-  padding: 0 10px;
-}
-
-.plugin-view-tab:first-child {
-  padding-left: 0;
-}
-
-.plugin-view-tab.v-tab--selected {
-  color: rgba(var(--v-theme-on-surface), 0.92);
-}
-
-.plugin-view-tabs :deep(.v-tabs-slider) {
-  background: rgba(var(--v-theme-on-surface), 0.5);
-  height: 2px;
-}
-
-.market-header-row,
-.market-header-primary {
-  gap: 12px;
-}
-
-.market-header-primary {
-  min-width: 0;
-}
-
 .market-source-button {
   max-width: 220px;
-}
-
-.market-search-field {
-  flex: 0 1 340px;
-  max-width: 340px;
-  min-width: 220px;
 }
 
 .market-category-row {
@@ -574,17 +485,17 @@ const openMarketPluginDetail = (plugin) => {
 .market-category-chip {
   flex: 0 0 auto;
   padding: 4px 12px;
-  border: 1px solid rgba(var(--v-theme-on-surface), 0.16);
-  border-radius: 999px;
+  border: 1px solid var(--haulbot-line);
+  border-radius: var(--astrbot-radius-control);
   background: transparent;
-  color: rgba(var(--v-theme-on-surface), 0.75);
+  color: var(--haulbot-sub);
   font-size: 0.8125rem;
   white-space: nowrap;
   cursor: pointer;
 }
 
 .market-category-chip:hover {
-  background: rgba(var(--v-theme-on-surface), 0.05);
+  background: var(--haulbot-subtle);
 }
 
 .market-category-chip:focus-visible {
@@ -609,24 +520,6 @@ const openMarketPluginDetail = (plugin) => {
 }
 
 @media (max-width: 700px) {
-  .market-header-row {
-    align-items: stretch !important;
-    flex-direction: column;
-  }
-
-  .market-header-primary {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .market-search-field {
-    flex: none;
-    margin-left: 0 !important;
-    max-width: none;
-    min-width: 0;
-    width: 100%;
-  }
-
   /* Small screens: categories keep the first line to themselves and the sort
      control drops to a second line, keeping its natural width. */
   .market-category-row {
@@ -647,11 +540,6 @@ const openMarketPluginDetail = (plugin) => {
 
   .market-category-row-sort :deep(.plugin-sort-control) {
     flex-wrap: nowrap;
-  }
-
-  .plugin-view-tab {
-    font-size: 1.125rem;
-    padding-inline: 8px;
   }
 }
 </style>

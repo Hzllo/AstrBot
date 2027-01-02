@@ -455,18 +455,6 @@ function hasVisibleItemsAfter(entries, currentIndex, entry) {
   margin-bottom: 12px;
 }
 
-.config-title {
-  font-weight: 600;
-  font-size: 1rem;
-  color: var(--v-theme-primaryText);
-}
-
-.config-hint {
-  font-size: 0.75rem;
-  color: var(--v-theme-secondaryText);
-  margin-top: 2px;
-}
-
 .template-entry-body {
   margin-top: 4px;
 }
@@ -475,31 +463,19 @@ function hasVisibleItemsAfter(entries, currentIndex, entry) {
   margin: 0;
   align-items: center;
   padding: 4px 8px;
-  border-radius: 4px;
+  border-radius: var(--astrbot-radius-control);
 }
 
 .config-row:hover {
-  background-color: rgba(0, 0, 0, 0.03);
+  background-color: var(--haulbot-subtle);
 }
 
 .property-info {
   padding: 0;
 }
 
-.property-name {
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--v-theme-primaryText);
-}
-
-.property-hint {
-  font-size: 0.75rem;
-  color: var(--v-theme-secondaryText);
-  margin-top: 2px;
-}
-
 .entry-display-text {
-  color: var(--v-theme-primary);
+  color: var(--haulbot-link);
   font-weight: 500;
 }
 

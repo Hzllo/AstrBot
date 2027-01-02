@@ -30,7 +30,7 @@
             <h3 v-if="!embedded">
               {{ tm("createDialog.step1Title") }}
             </h3>
-            <small v-if="!embedded" style="color: grey">{{
+            <small v-if="!embedded" class="dashboard-section-subtitle">{{
               tm("createDialog.step1Hint")
             }}</small>
             <div>
@@ -126,7 +126,6 @@
                     </div>
                     <v-radio-group
                       v-model="dingtalkCreationMode"
-                      class="creation-mode-group"
                       hide-details
                     >
                       <v-radio
@@ -181,7 +180,6 @@
                     </div>
                     <v-radio-group
                       v-model="qqOfficialCreationMode"
-                      class="creation-mode-group"
                       hide-details
                     >
                       <v-radio
@@ -332,10 +330,10 @@
                     >{{ tm("createDialog.optional") }}</v-chip
                   >
                 </div>
-                <small style="color: grey">{{
+                <small class="dashboard-section-subtitle">{{
                   tm("createDialog.configHint")
                 }}</small>
-                <small style="color: grey" v-if="!updatingMode">{{
+                <small class="dashboard-section-subtitle" v-if="!updatingMode">{{
                   tm("createDialog.configDefaultHint")
                 }}</small>
               </div>
@@ -426,7 +424,7 @@
                     <AstrBotCoreConfigWrapper :metadata="selectedConfigMetadata" :config_data="selectedConfigData"
                       readonly="true" />
                   </div>
-                  <div v-else class="text-center py-4 text-grey">
+                  <div v-else class="text-center py-4 text-medium-emphasis">
                     <v-icon>mdi-information-outline</v-icon>
                     <p class="mt-2">无法加载配置文件预览</p>
                   </div>
@@ -455,7 +453,7 @@
                       :config_data="newConfigData"
                     />
                   </div>
-                  <div v-else class="text-center py-4 text-grey">
+                  <div v-else class="text-center py-4 text-medium-emphasis">
                     <v-icon>mdi-information-outline</v-icon>
                     <p class="mt-2">
                       {{ tm("createDialog.newConfigLoadFailed") }}
@@ -601,8 +599,7 @@
                           (c) => c.id === item.configId,
                         ) === -1
                       "
-                      style="color: red"
-                      class="ml-2"
+                      class="ml-2 text-error"
                       >{{ tm("createDialog.configMissing") }}</small
                     >
                   </template>
@@ -637,10 +634,10 @@
                         <v-icon>mdi-delete</v-icon>
                       </v-btn>
                     </div>
-                    <span v-else class="text-grey">-</span>
+                    <span v-else class="text-medium-emphasis">-</span>
                   </template>
                 </v-data-table>
-                <small class="ml-2 mt-2 d-block" style="color: grey">{{
+                <small class="ml-2 mt-2 d-block dashboard-section-subtitle">{{
                   tm("createDialog.routeHint")
                 }}</small>
               </div>
@@ -1876,26 +1873,11 @@ export default {
 };
 </script>
 
-<style>
-.v-select__selection-text {
-  font-size: 12px;
-}
-
-.platform-action-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.creation-mode-group .v-label {
-  opacity: 0.9;
-}
-
+<style scoped>
 .creation-mode-title {
   font-size: 14px;
   font-weight: 600;
-  color: rgba(var(--v-theme-on-surface), 0.88);
+  color: var(--haulbot-ink);
 }
 
 .route-source-cell {
@@ -1911,15 +1893,11 @@ export default {
 }
 
 .route-source-mode-link {
-  color: #0000ee;
+  color: var(--haulbot-link);
   cursor: pointer;
   font-size: 12px;
   line-height: 1;
   padding: 2px 0;
-  text-decoration: underline;
-}
-
-.route-source-mode-link:hover {
   text-decoration: underline;
 }
 
@@ -1942,7 +1920,7 @@ export default {
   min-width: 0;
 }
 
-.platform-embedded .v-input,
+.platform-embedded :deep(.v-input),
 .platform-embedded .registration-inline,
 .platform-embedded .registration-platform-id-field {
   min-width: 0 !important;

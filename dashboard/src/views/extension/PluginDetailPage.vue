@@ -969,7 +969,7 @@ onBeforeUnmount(() => {
       class="detail-header"
       :class="{ 'detail-header--stuck': isHeaderStuck }"
     >
-      <h2 class="detail-title">
+      <h2 class="dashboard-title detail-title">
         <button class="detail-title__parent" type="button" @click="goBack">
           {{ detailParentTitle }}
         </button>
@@ -978,7 +978,7 @@ onBeforeUnmount(() => {
       </h2>
     </div>
 
-    <v-card class="plugin-summary-card rounded-lg" variant="outlined">
+    <v-card variant="outlined">
       <v-card-text class="plugin-summary-card__body">
         <img
           :src="logoSrc"
@@ -988,7 +988,7 @@ onBeforeUnmount(() => {
           height="72"
           @error="logoLoadFailed = true"
         />
-        <h1 class="plugin-summary-card__title">{{ displayName }}</h1>
+        <h1 class="dashboard-title">{{ displayName }}</h1>
         <p v-if="pluginDesc" class="plugin-summary-card__desc">
           {{ pluginDesc }}
         </p>
@@ -1000,7 +1000,7 @@ onBeforeUnmount(() => {
       id="plugin-components"
       class="detail-section"
     >
-      <h3 class="detail-section__title">{{ tm("detail.contents") }}</h3>
+      <h3 class="dashboard-section-title mb-3">{{ tm("detail.contents") }}</h3>
       <div class="handler-groups">
         <div
           v-for="group in groupedComponentSections"
@@ -1014,7 +1014,7 @@ onBeforeUnmount(() => {
               group.components.length
             }}</span>
           </div>
-          <v-card class="rounded-lg handler-card" variant="outlined">
+          <v-card variant="outlined">
             <v-table
               v-if="group.key === 'command'"
               class="detail-info-table detail-handler-table"
@@ -1140,8 +1140,8 @@ onBeforeUnmount(() => {
     </section>
 
     <section class="detail-section">
-      <h3 class="detail-section__title">{{ tm("detail.info.title") }}</h3>
-      <v-card class="rounded-lg" variant="outlined">
+      <h3 class="dashboard-section-title mb-3">{{ tm("detail.info.title") }}</h3>
+      <v-card variant="outlined">
         <v-table class="detail-info-table">
           <tbody>
             <tr v-for="row in infoRows" :key="row.label">
@@ -1233,8 +1233,8 @@ onBeforeUnmount(() => {
     </section>
 
     <section v-if="showDocsSection" class="detail-section">
-      <h3 class="detail-section__title">{{ tm("detail.docsTitle") }}</h3>
-      <v-card class="rounded-lg docs-card" variant="outlined">
+      <h3 class="dashboard-section-title mb-3">{{ tm("detail.docsTitle") }}</h3>
+      <v-card variant="outlined">
         <v-card-text>
           <div v-if="readmeLoading" class="docs-state">
             <v-progress-circular indeterminate color="primary" />
@@ -1256,10 +1256,10 @@ onBeforeUnmount(() => {
     </section>
 
     <section v-if="showChangelogSection" class="detail-section">
-      <h3 class="detail-section__title">
+      <h3 class="dashboard-section-title mb-3">
         {{ tm("detail.changelogTitle") }}
       </h3>
-      <v-card class="rounded-lg docs-card" variant="outlined">
+      <v-card variant="outlined">
         <v-card-text>
           <div v-if="changelogLoading" class="docs-state">
             <v-progress-circular indeterminate color="primary" />
@@ -1304,7 +1304,7 @@ onBeforeUnmount(() => {
 
 .detail-header--stuck::before {
   background: rgb(var(--v-theme-background));
-  box-shadow: 0 1px 0 rgba(var(--v-border-color), var(--v-border-opacity));
+  box-shadow: 0 1px 0 var(--haulbot-line);
   content: "";
   inset: -10px calc(50% - 50vw) 0;
   position: absolute;
@@ -1315,11 +1315,7 @@ onBeforeUnmount(() => {
   align-items: center;
   display: flex;
   flex-wrap: wrap;
-  font-size: 1.5rem;
-  font-weight: 700;
   gap: 2px;
-  letter-spacing: 0;
-  margin: 0;
   min-width: 0;
 }
 
@@ -1343,11 +1339,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.plugin-summary-card {
-  background: rgb(var(--v-theme-surface));
-  color: rgba(var(--v-theme-on-surface), 0.9);
-}
-
 .plugin-summary-card__body {
   align-items: flex-start;
   display: flex;
@@ -1357,22 +1348,14 @@ onBeforeUnmount(() => {
 }
 
 .plugin-summary-card__icon {
-  border-radius: 16px;
+  border-radius: var(--astrbot-radius-card);
   height: 72px;
   object-fit: contain;
   width: 72px;
 }
 
-.plugin-summary-card__title {
-  font-size: 1.75rem;
-  font-weight: 700;
-  letter-spacing: 0;
-  line-height: 1.25;
-  margin: 0;
-}
-
 .plugin-summary-card__desc {
-  color: rgba(var(--v-theme-on-surface), 0.62);
+  color: var(--haulbot-sub);
   font-size: 0.9rem;
   line-height: 1.6;
   margin: 0;
@@ -1381,12 +1364,6 @@ onBeforeUnmount(() => {
 
 .detail-section {
   margin-top: 28px;
-}
-
-.detail-section__title {
-  font-size: 1.25rem;
-  font-weight: 700;
-  margin: 0 0 12px;
 }
 
 .handler-row__desc {
@@ -1401,7 +1378,7 @@ onBeforeUnmount(() => {
 }
 
 .handler-row__timing {
-  color: rgba(var(--v-theme-on-surface), 0.54);
+  color: var(--haulbot-muted);
   flex-shrink: 0;
   font-size: 0.85rem;
   font-weight: 600;
@@ -1423,21 +1400,13 @@ onBeforeUnmount(() => {
 }
 
 .handler-group__count {
-  color: rgba(var(--v-theme-on-surface), 0.48);
+  color: var(--haulbot-muted);
   font-size: 0.85rem;
   font-weight: 600;
 }
 
-.handler-card,
-.handler-card :deep(.v-table),
-.handler-card :deep(tbody),
-.handler-card :deep(tr),
-.handler-card :deep(td) {
-  background: rgb(var(--v-theme-surface));
-}
-
 .detail-info-table__label {
-  color: rgba(var(--v-theme-on-surface), 0.62);
+  color: var(--haulbot-sub);
   font-weight: 600;
   width: 200px;
 }
@@ -1451,7 +1420,7 @@ onBeforeUnmount(() => {
 }
 
 .detail-handler-table__name div {
-  color: rgba(var(--v-theme-on-surface), 0.72);
+  color: var(--haulbot-sub);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1523,11 +1492,6 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
-.docs-card {
-  background: rgb(var(--v-theme-surface));
-  color: rgba(var(--v-theme-on-surface), 0.9);
-}
-
 .docs-state {
   align-items: center;
   display: flex;
@@ -1536,7 +1500,7 @@ onBeforeUnmount(() => {
 }
 
 .docs-markdown {
-  color: rgba(var(--v-theme-on-surface), 0.9);
+  color: var(--haulbot-text);
   font-size: 0.95rem;
   line-height: 1.65;
 }
@@ -1547,7 +1511,7 @@ onBeforeUnmount(() => {
 .docs-markdown :deep(h4),
 .docs-markdown :deep(h5),
 .docs-markdown :deep(h6) {
-  color: rgba(var(--v-theme-on-surface), 0.9);
+  color: var(--haulbot-ink);
   font-weight: 700;
   line-height: 1.3;
   margin: 1.4em 0 0.6em;
@@ -1589,14 +1553,14 @@ onBeforeUnmount(() => {
 }
 
 .docs-markdown :deep(pre) {
-  background: rgba(var(--v-theme-on-surface), 0.06);
+  background: var(--haulbot-subtle);
   border-radius: 8px;
   overflow-x: auto;
   padding: 12px;
 }
 
 .docs-markdown :deep(code) {
-  background: rgba(var(--v-theme-on-surface), 0.06);
+  background: var(--haulbot-subtle);
   border-radius: 4px;
   font-size: 0.9em;
   padding: 0.15em 0.35em;
@@ -1608,8 +1572,8 @@ onBeforeUnmount(() => {
 }
 
 .docs-markdown :deep(blockquote) {
-  border-left: 4px solid rgba(var(--v-border-color), var(--v-border-opacity));
-  color: rgba(var(--v-theme-on-surface), 0.62);
+  border-left: 4px solid var(--haulbot-line);
+  color: var(--haulbot-sub);
   padding-left: 12px;
 }
 
@@ -1626,12 +1590,12 @@ onBeforeUnmount(() => {
 
 .docs-markdown :deep(th),
 .docs-markdown :deep(td) {
-  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  border: 1px solid var(--haulbot-line);
   padding: 6px 10px;
 }
 
 .docs-markdown :deep(th) {
-  background: rgba(var(--v-theme-on-surface), 0.06);
+  background: var(--haulbot-subtle);
 }
 
 @media (max-width: 700px) {

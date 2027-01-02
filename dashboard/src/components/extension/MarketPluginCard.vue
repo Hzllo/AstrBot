@@ -64,9 +64,8 @@ const handleOpen = () => {
 
 <template>
   <v-card
-    class="rounded-lg d-flex flex-column plugin-card"
+    class="d-flex flex-column"
     variant="outlined"
-    elevation="0"
     :ripple="false"
     @click="handleOpen"
   >
@@ -83,7 +82,7 @@ const handleOpen = () => {
 
       <div class="plugin-info">
         <div class="d-flex align-center plugin-title-row">
-          <div class="font-weight-bold plugin-title">
+          <div class="dashboard-section-title text-truncate">
             {{
               plugin.display_name?.length
                 ? plugin.display_name
@@ -116,33 +115,20 @@ const handleOpen = () => {
           <v-icon
             icon="mdi-account"
             size="x-small"
-            style="color: rgba(var(--v-theme-on-surface), 0.5)"
+            class="text-medium-emphasis"
           ></v-icon>
           <a
             v-if="plugin?.social_link"
             :href="plugin.social_link"
             target="_blank"
             @click.stop
-            class="text-subtitle-2 font-weight-medium"
-            style="
-              text-decoration: none;
-              color: rgb(var(--v-theme-primary));
-              white-space: nowrap;
-              overflow: hidden;
-              text-overflow: ellipsis;
-            "
+            class="text-subtitle-2 text-truncate text-primary text-decoration-none"
           >
             {{ plugin.author }}
           </a>
           <span
             v-else
-            class="text-subtitle-2 font-weight-medium"
-            style="
-              color: rgb(var(--v-theme-primary));
-              white-space: nowrap;
-              overflow: hidden;
-              text-overflow: ellipsis;
-            "
+            class="text-subtitle-2 text-truncate text-primary text-decoration-none"
           >
             {{ plugin.author }}
           </span>
@@ -173,13 +159,11 @@ const handleOpen = () => {
         <div class="text-caption plugin-description">
           {{ cardDescription }}
         </div>
-
-        <div class="plugin-stats"></div>
       </div>
     </v-card-text>
 
     <v-card-actions
-      style="gap: 6px; padding: 8px 12px; padding-top: 0"
+      class="dashboard-tools px-3 pb-3 pt-0"
       @click.stop
     >
       <div v-if="platformDisplayList.length" class="plugin-badges">
@@ -195,10 +179,8 @@ const handleOpen = () => {
         color="secondary"
         size="small"
         variant="tonal"
-        class="market-action-btn"
         :href="plugin.repo"
         target="_blank"
-        style="height: 32px"
       >
         <v-icon icon="mdi-github" start size="small"></v-icon>
         {{ tm("buttons.viewRepo") }}
@@ -218,8 +200,6 @@ const handleOpen = () => {
               size="small"
               @click="handleInstall(plugin)"
               variant="flat"
-              class="market-action-btn"
-              style="height: 32px"
               :disabled="!canInstallPlugin"
             >
               {{ tm("buttons.install") }}
@@ -233,8 +213,6 @@ const handleOpen = () => {
         size="small"
         variant="flat"
         disabled
-        class="market-action-btn"
-        style="height: 32px"
       >
         ✓ {{ tm("status.installed") }}
       </v-btn>
@@ -243,22 +221,6 @@ const handleOpen = () => {
 </template>
 
 <style scoped>
-.plugin-card {
-  background: rgb(var(--v-theme-surface));
-  cursor: pointer;
-  transition: background-color 0.16s ease;
-}
-
-.plugin-card:hover,
-.plugin-card:focus-within {
-  background: rgba(var(--v-theme-on-surface), 0.04);
-}
-
-.plugin-card :deep(.v-card__overlay),
-.plugin-card :deep(.v-ripple__container) {
-  display: none;
-}
-
 .plugin-card-content {
   padding: 12px;
   padding-bottom: 8px;
@@ -278,14 +240,14 @@ const handleOpen = () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
+  border-radius: var(--astrbot-radius-control);
   background: transparent;
 }
 
 .plugin-cover__image {
   width: 76px;
   height: 76px;
-  border-radius: 8px;
+  border-radius: var(--astrbot-radius-control);
   object-fit: contain;
 }
 
@@ -301,24 +263,11 @@ const handleOpen = () => {
   gap: 8px;
 }
 
-.market-recommended-chip {
-  flex-shrink: 0;
-  font-weight: bold;
-  height: 20px;
-}
-
+.market-recommended-chip,
 .market-unsupported-chip {
   flex-shrink: 0;
   font-weight: 700;
   height: 20px;
-}
-
-.plugin-title {
-  line-height: 1.3;
-  font-size: 1rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .plugin-meta {
@@ -328,12 +277,12 @@ const handleOpen = () => {
 }
 
 .market-stat {
-  color: rgba(var(--v-theme-on-surface), 0.7);
+  color: var(--haulbot-sub);
   flex-shrink: 0;
 }
 
 .plugin-description {
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: var(--haulbot-sub);
   line-height: 1.3;
   margin-bottom: 6px;
   flex: 1;
@@ -353,37 +302,5 @@ const handleOpen = () => {
   gap: 4px;
   margin-top: 4px;
   margin-bottom: 4px;
-}
-
-.plugin-stats {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: auto;
-}
-
-.plugin-description::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-.plugin-description::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.plugin-description::-webkit-scrollbar-thumb {
-  background-color: rgba(var(--v-theme-primary-rgb), 0.4);
-  border-radius: 4px;
-  border: 2px solid transparent;
-  background-clip: content-box;
-}
-
-.plugin-description::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(var(--v-theme-primary-rgb), 0.6);
-}
-
-.market-action-btn {
-  font-size: 0.9rem;
-  font-weight: 600;
 }
 </style>

@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import AuthLogin from '../authForms/AuthLogin.vue';
+import { Moon, Sun, SunMoon } from '@lucide/vue';
+import BrandFlow from '@/components/shared/BrandFlow.vue';
+import StyledMenu from '@/components/shared/StyledMenu.vue';
 import LanguageSwitcher from '@/components/shared/LanguageSwitcher.vue';
 import { computed, onMounted, ref } from 'vue';
 import { useAuthStore } from '@/stores/auth';
 import { useRouter } from 'vue-router';
 import { useCustomizerStore } from "@/stores/customizer";
-import { useModuleI18n } from '@/i18n/composables';
+import { useI18n, useModuleI18n } from '@/i18n/composables';
 import { useTheme } from 'vuetify';
 import { authApi, publicApi, type PublicVersionData } from '@/api/v1';
 import { getPluginInstallReturnUrl } from '@/utils/pluginInstallLink.mjs';
 
-const cardVisible = ref(false);
+const { t: translate } = useI18n();
 const router = useRouter();
 const authStore = useAuthStore();
 const customizer = useCustomizerStore();
@@ -22,29 +25,12 @@ const versionDialogVisible = ref(false);
 type VersionItem = { key: string; label: string; value: string };
 type VersionWarning = { key: string; title: string; message: string };
 
-const logoTitle = computed(() => {
-  if (authLoginRef.value?.stage === 'totp' || authLoginRef.value?.stage === 'recovery') {
-    return t('logo.totpTitle');
-  }
-  return t('logo.title');
-});
-
-const themeOptions = [
-  { mode: 'light'  as const, icon: 'mdi-white-balance-sunny', labelKey: 'theme.light'  },
-  { mode: 'dark'   as const, icon: 'mdi-weather-night',       labelKey: 'theme.dark'   },
-  { mode: 'system' as const, icon: 'mdi-sync',                labelKey: 'theme.system' },
-] as const;
+const themeIcons = { light: Sun, dark: Moon, system: SunMoon };
 
 function setThemeMode(mode: 'light' | 'dark' | 'system') {
   customizer.SET_THEME_MODE(mode);
   theme.global.name.value = customizer.uiTheme;
 }
-
-const currentThemeIcon = computed(() => {
-  if (customizer.themeMode === 'dark') return 'mdi-weather-night';
-  if (customizer.themeMode === 'system') return 'mdi-sync';
-  return 'mdi-white-balance-sunny';
-});
 
 const versionValues = computed(() => {
   const versions = publicVersions.value;
@@ -131,86 +117,44 @@ onMounted(async () => {
   } catch {
     // Keep the normal login flow if setup status is unavailable.
   }
-
-  // 添加一个小延迟以获得更好的动画效果
-  setTimeout(() => {
-    cardVisible.value = true;
-  }, 100);
 });
 </script>
 
 <template>
-  <div class="login-page-container haulbot-shell" data-tauri-drag-region>
-    <v-card class="login-card" elevation="1">
-      <v-card-title>
-        <div class="d-flex justify-space-between align-center w-100">
-          <img width="156" src="/haulgo-logo.png" alt="HAULGO LOGISTICS" class="haulbot-login-logo">
-          <div class="d-flex align-center gap-1">
-            <LanguageSwitcher />
-            <v-divider vertical class="mx-1"
-              style="height: 24px !important; opacity: 0.9 !important; align-self: center !important; border-color: rgba(var(--v-theme-primary), 0.45) !important;"></v-divider>
-
-            <!-- 主题切换下拉菜单 -->
-            <v-menu
-              open-on-click
-              location="bottom center"
-              offset="6"
+  <div class="login-page-container haulbot-shell" :class="{ 'is-dark': theme.current.value.dark }" data-tauri-drag-region>
+    <BrandFlow v-if="!theme.current.value.dark" login />
+    <v-card class="login-card" variant="flat">
+      <header class="login-header">
+        <img src="/haulgo-logo.png" alt="HAULGO LOGISTICS" class="haulbot-login-logo">
+        <div class="login-tools">
+          <LanguageSwitcher :activator-props="{ 'aria-label': translate('core.common.language') }" />
+          <StyledMenu location="bottom center" offset="12">
+            <template #activator="{ props }">
+              <v-btn v-bind="props" icon variant="text" size="small" :aria-label="t('theme.title')">
+                <component :is="themeIcons[customizer.themeMode]" :size="18" aria-hidden="true" />
+                <v-tooltip activator="parent" location="top">{{ t('theme.title') }}</v-tooltip>
+              </v-btn>
+            </template>
+            <v-list-item
+              v-for="(icon, mode) in themeIcons"
+              :key="mode"
+              class="styled-menu-item"
+              :class="{ 'styled-menu-item-active': customizer.themeMode === mode }"
+              :active="customizer.themeMode === mode"
+              @click="setThemeMode(mode)"
             >
-              <template v-slot:activator="{ props: themeMenuProps }">
-                <v-btn
-                  v-bind="themeMenuProps"
-                  class="theme-toggle-btn"
-                  icon
-                  variant="text"
-                  size="small"
-                >
-                  <v-icon size="18" :color="'rgb(var(--v-theme-primary))'">
-                    {{ currentThemeIcon }}
-                  </v-icon>
-                  <v-tooltip activator="parent" location="top">
-                    {{ t('theme.title') }}
-                  </v-tooltip>
-                </v-btn>
+              <template #prepend>
+                <component :is="icon" :size="16" class="mr-3" aria-hidden="true" />
               </template>
-
-              <v-card
-                class="styled-menu-card"
-                style="min-width: 150px"
-                elevation="8"
-                rounded="lg"
-              >
-                <v-list density="compact" class="styled-menu-list pa-1">
-                  <v-list-item
-                    v-for="option in themeOptions"
-                    :key="option.mode"
-                    @click="setThemeMode(option.mode)"
-                    :class="{
-                      'styled-menu-item-active': customizer.themeMode === option.mode,
-                    }"
-                    class="styled-menu-item"
-                    rounded="md"
-                  >
-                    <template v-slot:prepend>
-                      <v-icon size="16" style="margin-right: 8px; opacity: 0.85;">{{ option.icon }}</v-icon>
-                    </template>
-                    <v-list-item-title>{{ t(option.labelKey) }}</v-list-item-title>
-                  </v-list-item>
-                </v-list>
-              </v-card>
-            </v-menu>
-          </div>
+              <v-list-item-title>{{ t(`theme.${mode}`) }}</v-list-item-title>
+            </v-list-item>
+          </StyledMenu>
         </div>
-        <div
-          v-if="authLoginRef?.stage === 'totp' || authLoginRef?.stage === 'recovery'"
-          class="ml-2"
-          style="font-size: 26px;"
-        >
-          {{ logoTitle }}
-        </div>
-      </v-card-title>
-      <v-card-text>
-        <AuthLogin ref="authLoginRef" />
-      </v-card-text>
+      </header>
+      <h1 v-if="authLoginRef?.stage === 'totp' || authLoginRef?.stage === 'recovery'" class="text-h3 mt-6">
+        {{ t('logo.totpTitle') }}
+      </h1>
+      <AuthLogin ref="authLoginRef" />
       <div v-if="versionItems.length" class="login-version-info">
         <span v-for="item in versionItems" :key="item.key" class="login-version-item">
           <span class="login-version-label">{{ item.label }}</span>
@@ -259,40 +203,98 @@ onMounted(async () => {
   </div>
 </template>
 
-<style lang="scss">
-.haulbot-login-logo {
-  background: #fff;
-  border-radius: 8px;
-  height: auto;
-  max-width: 48%;
-  padding: 8px;
-}
-
+<style lang="scss" scoped>
 .login-page-container {
   position: relative;
-  width: 100vw;
-  height: 100vh;
-  overflow: hidden;
+  isolation: isolate;
   display: flex;
-  justify-content: center;
+  width: 100%;
+  height: 100dvh;
+  padding: 24px 16px;
+  overflow: auto;
+}
+
+.login-page-container:not(.is-dark) {
+  background: var(--haulbot-card);
+}
+
+.login-page-container .login-card {
+  flex: none;
+  width: min(410px, 100%);
+  margin: auto;
+  padding: 34px clamp(18px, 6vw, 29px);
+  border: 1px solid;
+  border-color: #fffe #fff8 #fff7 #fffd;
+  border-radius: 24px;
+  color: var(--haulbot-text);
+  background: linear-gradient(140deg, #ffffff42, transparent 56%),
+    rgba(var(--v-theme-surface), .64);
+  -webkit-backdrop-filter: blur(24px) saturate(135%);
+  backdrop-filter: blur(24px) saturate(135%);
+  box-shadow: inset 1px 1px 0 #fffb, inset -1px -1px 2px #a9cffa4a,
+    0 3px 8px #153c710d, 0 16px 52px #133a6a24;
+}
+
+.login-header, .login-tools {
+  display: flex;
   align-items: center;
 }
 
-.login-card {
-  width: 400px;
-  padding: 8px;
-  border: 1px solid var(--haulbot-glass-border);
+.login-header {
+  justify-content: space-between;
+  height: 34px;
+}
+
+.haulbot-login-logo {
+  width: min(172px, 56%);
+  height: auto;
+  margin-inline-start: -4%;
+}
+
+.login-tools {
+  gap: 9px;
+}
+
+.login-tools :deep(.v-btn.v-btn--icon) {
+  width: 34px !important;
+  height: 34px !important;
+  margin: 0;
+  border: 1px solid var(--haulbot-line);
+  border-radius: var(--astrbot-radius-control) !important;
+  background: rgba(var(--v-theme-lightprimary), .75);
+  color: rgb(var(--v-theme-secondary));
+}
+
+.is-dark .login-card {
+  background: rgba(var(--v-theme-surface), .78);
+  border-color: #b0dfff66 #80bbff33 #80bbff22 #b0dfff55;
+  box-shadow: inset 1px 1px 0 #b0dfff22, 0 16px 52px #020b1b66;
+}
+
+.is-dark .haulbot-login-logo {
+  background: white;
+  border-radius: var(--astrbot-radius-control);
+  margin: 0;
+  width: min(152px, 56%);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .login-page-container .login-card {
+    background: var(--haulbot-card);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 .login-version-info {
   align-items: center;
-  color: rgba(var(--v-theme-on-surface), 0.56);
+  color: var(--haulbot-sub);
   display: flex;
   flex-wrap: wrap;
   gap: 4px 8px;
   justify-content: center;
   line-height: 1.45;
-  padding: 0 14px 10px;
+  margin-top: 34px;
   text-align: center;
   font-size: 12px;
 }

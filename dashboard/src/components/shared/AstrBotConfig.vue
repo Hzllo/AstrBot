@@ -525,12 +525,6 @@ function toggleSection() {
   transition: margin-bottom 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.config-title {
-  font-weight: 600;
-  font-size: 1rem;
-  color: var(--v-theme-primaryText);
-}
-
 .config-section-head {
   display: flex;
   align-items: flex-start;
@@ -585,19 +579,13 @@ function toggleSection() {
 
 .config-section-head__chevron {
   margin-top: 4px;
-  color: var(--v-theme-secondaryText);
+  color: var(--haulbot-sub);
   flex-shrink: 0;
 }
 
 .config-section-head__text {
   flex: 1;
   min-width: 0;
-}
-
-.config-hint {
-  font-size: 0.75rem;
-  color: var(--v-theme-secondaryText);
-  margin-top: 2px;
 }
 
 .metadata-key, .property-key {

@@ -1,7 +1,7 @@
 <template>
   <div>
     <FeishuEmployeeAuthorization status-only @status="accountStatus = $event" @open-connection="openConnection" />
-    <p class="mt-4 mb-3">{{ tm("employee.setupDescription") }}</p>
+    <p class="dashboard-subtitle mt-4 mb-3">{{ tm("employee.setupDescription") }}</p>
     <v-switch
       :model-value="modelValue.enable === true"
       :label="tm('workspace.enabled')"
@@ -35,7 +35,7 @@
         update('reply_delay_seconds', Math.max(0, Math.trunc(Number($event) || 0)))
       "
     />
-    <p v-if="!accountKey" class="mt-3">{{ tm("employee.connectToChoose") }}</p>
+    <p v-if="!accountKey" class="dashboard-subtitle mt-3">{{ tm("employee.connectToChoose") }}</p>
     <div v-for="kind in ['group', 'user']" :key="kind" class="mt-4">
       <v-autocomplete
         :model-value="
@@ -77,7 +77,7 @@
       </v-autocomplete>
       <p
         v-if="accountKey && !canSearch[kind]"
-        class="mt-2 text-medium-emphasis"
+        class="dashboard-section-subtitle mt-2"
       >
         {{ tm(`employee.targets.${kind}.permission`) }}
       </p>
@@ -102,7 +102,7 @@
       >
         {{ tm(`employee.targets.${kind}.more`) }}
       </v-btn>
-      <p v-else-if="searches[kind].hasMore" class="mt-2 text-medium-emphasis">
+      <p v-else-if="searches[kind].hasMore" class="dashboard-section-subtitle mt-2">
         {{ tm("employee.narrowSearch") }}
       </p>
     </div>
@@ -112,7 +112,7 @@
         !modelValue.group_targets?.length &&
         !modelValue.private_targets?.length
       "
-      class="mt-3 text-medium-emphasis"
+      class="dashboard-section-subtitle mt-3"
     >
       {{ tm("employee.chooseTarget") }}
     </p>

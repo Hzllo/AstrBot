@@ -61,31 +61,14 @@
         </div>
 
         <template #actions>
-          <v-tooltip v-if="!kb.init_error" :text="t('card.edit')" location="top">
-            <template #activator="{ props }">
-              <v-btn
-                v-bind="props"
-                icon="mdi-pencil-outline"
-                variant="text"
-                size="small"
-                class="list-action-icon-btn"
-                @click.stop="editKB(kb)"
-              />
-            </template>
-          </v-tooltip>
-
-          <v-tooltip :text="t('card.delete')" location="top">
-            <template #activator="{ props }">
-              <v-btn
-                v-bind="props"
-                icon="mdi-delete-outline"
-                variant="text"
-                size="small"
-                class="list-action-icon-btn"
-                @click.stop="confirmDelete(kb)"
-              />
-            </template>
-          </v-tooltip>
+          <v-btn v-if="!kb.init_error" size="small" variant="tonal" color="primary"
+            prepend-icon="mdi-pencil-outline" @click.stop="editKB(kb)">
+            {{ t('card.edit') }}
+          </v-btn>
+          <v-btn size="small" variant="tonal" color="error"
+            prepend-icon="mdi-delete-outline" @click.stop="confirmDelete(kb)">
+            {{ t('card.delete') }}
+          </v-btn>
         </template>
       </OutlinedActionListItem>
 
@@ -539,15 +522,6 @@ onMounted(() => {
   gap: 6px;
   font-size: 0.875rem;
   color: rgba(var(--v-theme-on-surface), 0.62);
-}
-
-.list-action-icon-btn {
-  color: rgba(var(--v-theme-on-surface), 0.78);
-}
-
-.list-action-icon-btn:hover {
-  background: rgba(var(--v-theme-on-surface), 0.08);
-  color: rgb(var(--v-theme-on-surface));
 }
 
 .kb-fab-stack {

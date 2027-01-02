@@ -1,5 +1,5 @@
 <template>
-  <section v-if="account" class="tms-account-card">
+  <section v-if="account" class="tms-account-card dashboard-card">
     <h2 class="tms-account-greeting">{{ tm('account.greeting', { greeting: tm(`greeting.${greetingPeriod}`), name: accountName }) }}</h2>
     <v-dialog
       v-if="user"
@@ -62,13 +62,13 @@ onUnmounted(() => clearInterval(clockTimer));
 </script>
 
 <style scoped>
-.tms-account-card { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; padding: 12px 16px; border: 1px solid rgba(var(--v-theme-primary), .08); border-radius: 18px; background: rgb(var(--v-theme-surface)); }
+.tms-account-card { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; padding: 12px 16px; }
 .tms-account-greeting { min-width: 0; overflow-wrap: anywhere; font-size: 16px; font-weight: 600; }
-.tms-permission-count { margin-inline-start: 10px; color: rgba(var(--v-theme-on-surface), .62); font-weight: 400; }
+.tms-permission-count { margin-inline-start: 10px; color: var(--haulbot-sub); font-weight: 400; }
 .tms-permissions-dialog { max-height: min(700px, calc(100dvh - 48px)); }
 .tms-permissions-heading { display: flex; align-items: center; justify-content: space-between; flex: 0 0 auto; gap: 16px; }
 .tms-permissions-title { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; min-width: 0; white-space: normal; }
-.tms-permissions-account { flex: 0 0 auto; margin: 4px 24px 16px; color: rgba(var(--v-theme-on-surface), .62); overflow-wrap: anywhere; }
+.tms-permissions-account { flex: 0 0 auto; margin: 4px 24px 16px; color: var(--haulbot-sub); overflow-wrap: anywhere; }
 .tms-permissions-scroll { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .tms-permissions-scroll:focus-visible { outline: 2px solid rgb(var(--v-theme-primary)); outline-offset: -2px; }
 .tms-account-permissions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 0; padding: 0; list-style: none; }

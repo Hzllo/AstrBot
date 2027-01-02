@@ -1,9 +1,9 @@
 <template>
   <div class="provider-page" :class="{ 'provider-page--embedded': embedded }">
     <v-container fluid class="pa-0">
-      <div v-if="!embedded" class="provider-tabs-scroll">
+      <div v-if="!embedded" class="dashboard-tabs-scroll">
         <div
-          class="provider-tabs"
+          class="dashboard-tabs"
           role="tablist"
           :aria-label="tm('providerTypes.title')"
         >
@@ -11,8 +11,6 @@
             v-for="type in providerTypes"
             :key="type.value"
             type="button"
-            class="provider-tab"
-            :class="{ 'provider-tab--active': selectedProviderType === type.value }"
             role="tab"
             :aria-selected="selectedProviderType === type.value"
             @click="selectedProviderType = type.value"
@@ -64,7 +62,7 @@
 
           <div class="provider-workbench__main">
             <template v-if="selectedProviderType === 'chat_completion'">
-            <v-card v-if="selectedProviderSource?.builtin" variant="outlined" class="ma-4 pa-6 rounded-lg">
+            <v-card v-if="selectedProviderSource?.builtin" variant="outlined" class="ma-4 pa-6">
               <h3 class="text-h4 mb-1">{{ tm('providers.tmsManaged.title') }}</h3>
               <p class="text-body-2 text-medium-emphasis mb-4">{{ tm('providers.tmsManaged.hint') }}</p>
               <dl class="tms-provider-fields text-body-2">
@@ -101,9 +99,9 @@
             <div v-else-if="selectedProviderSource" class="provider-config-shell">
               <div class="provider-config-header">
                 <div class="provider-config-headline">
-                  <div class="provider-config-title">{{ selectedProviderSource.id }}</div>
+                  <div class="dashboard-title text-break">{{ selectedProviderSource.id }}</div>
                   <ProviderSourceSubtitle
-                    class="provider-config-subtitle"
+                    class="dashboard-subtitle text-truncate"
                     :api-base="selectedProviderSource.api_base"
                     :sponsor="selectedSponsor"
                     :tm="tm"
@@ -197,7 +195,7 @@
             </template>
 
             <template v-else>
-            <v-card v-if="selectedLegacyProvider?.builtin" variant="outlined" class="ma-4 pa-6 rounded-lg">
+            <v-card v-if="selectedLegacyProvider?.builtin" variant="outlined" class="ma-4 pa-6">
               <h3 class="text-h4 mb-3">{{ tm('providers.builtInEmbedding') }}</h3>
               <p class="text-body-1 mb-2">{{ selectedLegacyProvider.embedding_model }} · {{ tm('providers.builtInEmbeddingDimensions', { count: selectedLegacyProvider.embedding_dimensions }) }}</p>
               <p class="text-body-2 text-medium-emphasis">{{ tm('providers.builtInEmbeddingHint') }}</p>
@@ -205,10 +203,10 @@
             <div v-else-if="selectedLegacyProvider" class="provider-config-shell">
               <div class="provider-config-header">
                 <div class="provider-config-headline">
-                  <div class="provider-config-title">
+                  <div class="dashboard-title text-break">
                     {{ newSelectedProviderConfig.id || selectedLegacyProvider.id }}
                   </div>
-                  <div class="provider-config-subtitle">
+                  <div class="dashboard-subtitle text-truncate">
                     {{
                       newSelectedProviderConfig.api_base ||
                       newSelectedProviderConfig.embedding_api_base ||
@@ -850,8 +848,7 @@ async function testSingleProvider(provider) {
 }
 
 .provider-page {
-  --provider-surface: rgb(var(--v-theme-surface));
-  --provider-border: rgba(var(--v-theme-on-surface), 0.08);
+  --provider-border: var(--haulbot-line);
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -877,56 +874,6 @@ async function testSingleProvider(provider) {
   border-radius: 0;
 }
 
-.provider-tabs-scroll {
-  flex: 0 0 auto;
-  overflow-x: auto;
-  padding: 4px 12px 8px;
-  scrollbar-width: none;
-}
-
-.provider-tabs-scroll::-webkit-scrollbar {
-  display: none;
-}
-
-.provider-tabs {
-  align-items: center;
-  display: inline-flex;
-  gap: 2px;
-  min-width: max-content;
-}
-
-.provider-tab {
-  align-items: center;
-  background: transparent;
-  border: 0;
-  border-radius: var(--astrbot-radius-control);
-  color: rgba(var(--v-theme-on-surface), 0.58);
-  cursor: pointer;
-  display: inline-flex;
-  font: inherit;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  gap: 6px;
-  height: 34px;
-  padding: 0 12px;
-  white-space: nowrap;
-}
-
-.provider-tab:hover {
-  background: rgba(var(--v-theme-on-surface), 0.045);
-  color: rgba(var(--v-theme-on-surface), 0.78);
-}
-
-.provider-tab--active {
-  background: rgba(var(--v-theme-on-surface), 0.065);
-  color: rgba(var(--v-theme-on-surface), 0.86);
-}
-
-.provider-tab--active:hover {
-  background: rgba(var(--v-theme-on-surface), 0.09);
-  color: rgba(var(--v-theme-on-surface), 0.9);
-}
-
 .provider-content {
   container: provider-workbench / inline-size;
   display: flex;
@@ -941,7 +888,6 @@ async function testSingleProvider(provider) {
 .provider-workbench {
   border: 1px solid var(--provider-border);
   border-radius: var(--astrbot-radius-card);
-  background: var(--provider-surface);
   display: grid;
   flex: 1;
   grid-template-columns: minmax(280px, 320px) 1px minmax(0, 1fr);
@@ -976,7 +922,6 @@ async function testSingleProvider(provider) {
 }
 
 .provider-config-header {
-  background: var(--provider-surface);
   display: flex;
   flex-wrap: wrap;
   flex: 0 0 auto;
@@ -994,22 +939,6 @@ async function testSingleProvider(provider) {
 
 .provider-config-headline {
   min-width: 0;
-}
-
-.provider-config-title {
-  font-size: 21px;
-  line-height: 1.1;
-  font-weight: 680;
-  letter-spacing: -0.03em;
-  overflow-wrap: anywhere;
-}
-
-.provider-config-subtitle {
-  margin-top: 6px;
-  color: rgba(var(--v-theme-on-surface), 0.62);
-  font-size: 13px;
-  line-height: 1.6;
-  overflow-wrap: anywhere;
 }
 
 .provider-config-actions {
@@ -1114,18 +1043,6 @@ async function testSingleProvider(provider) {
 }
 
 @media (max-width: 600px) {
-  .provider-tabs-scroll {
-    padding-inline: 4px;
-  }
-
-  .provider-tab {
-    padding-inline: 11px;
-  }
-
-  .provider-config-title {
-    font-size: 18px;
-  }
-
   .provider-empty-state {
     min-height: 260px;
     padding: 24px;

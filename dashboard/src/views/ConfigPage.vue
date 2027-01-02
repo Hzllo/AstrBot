@@ -1,6 +1,6 @@
 <template>
   <div class="config-workspace-shell">
-    <div class="config-toolbar-header config-toolbar-header--profiles">
+    <div class="config-toolbar-header">
       <div class="config-toolbar">
         <div class="config-toolbar-controls">
           <ConfigProfileMenu
@@ -34,13 +34,32 @@
           :aria-label="tm('search.placeholder')"
           @click="configSearchExpanded = true; $nextTick(() => $refs.configSearchInput?.focus())"
         />
-        <v-btn
-          v-if="!initialConfigId && !isSystemConfig"
-          class="config-mappings-trigger"
-          variant="text"
-          prepend-icon="mdi-sitemap-outline"
-          @click="mappingsDialog = true"
-        >{{ tm('mappings.title') }}</v-btn>
+        <div class="dashboard-tools ms-auto">
+          <v-btn
+            v-if="!initialConfigId && !isSystemConfig"
+            variant="tonal"
+            prepend-icon="mdi-sitemap-outline"
+            @click="mappingsDialog = true"
+          >{{ tm('mappings.title') }}</v-btn>
+          <template v-if="(selectedConfigID || isSystemConfig) && fetched">
+            <v-tooltip v-if="!isSystemConfig" text="测试当前配置" location="bottom">
+              <template #activator="{ props }">
+                <v-btn v-bind="props" icon="mdi-chat-processing" variant="text" size="small"
+                  aria-label="测试当前配置" @click="openTestChat" />
+              </template>
+            </v-tooltip>
+            <v-tooltip :text="tm('codeEditor.title')" location="bottom">
+              <template #activator="{ props }">
+                <v-btn v-bind="props" icon="mdi-code-json" variant="text" size="small"
+                  :aria-label="tm('codeEditor.title')" @click="configToString(); codeEditorDialog = true" />
+              </template>
+            </v-tooltip>
+            <v-btn prepend-icon="mdi-content-save" variant="flat" color="primary"
+              :loading="configSaving" :disabled="configSaving" @click="updateConfig">
+              {{ tm('actions.save') }}
+            </v-btn>
+          </template>
+        </div>
       </div>
       <div class="config-toolbar-separator">
         <v-progress-linear v-if="!fetched" indeterminate color="primary" class="config-loading" />
@@ -49,15 +68,9 @@
 
     <SessionMappingsDialog ref="mappingsDialogRef" :model-value="mappingsDialog" @update:model-value="onMappingsChange" />
 
-    <div class="config-page-shell">
-    <div
-      v-if="selectedConfigID || isSystemConfig"
-      class="config-panel"
-    >
-
+    <div v-if="selectedConfigID || isSystemConfig" class="config-panel">
       <v-slide-y-transition mode="out-in">
-        <v-form v-if="(selectedConfigID || isSystemConfig) && fetched" ref="configForm" :key="configContentKey" class="config-content" style="width: 100%;" @submit.prevent>
-          <!-- 可视化编辑 -->
+        <v-form v-if="(selectedConfigID || isSystemConfig) && fetched" ref="configForm" :key="configContentKey" class="config-content" @submit.prevent>
           <AstrBotCoreConfigWrapper
             :metadata="metadata"
             :config_data="config_data"
@@ -65,37 +78,7 @@
           />
         </v-form>
       </v-slide-y-transition>
-
-      <!-- 浮动按钮放在 transition 外部 -->
-      <template v-if="(selectedConfigID || isSystemConfig) && fetched">
-        <v-tooltip :text="tm('actions.save')" location="left">
-          <template v-slot:activator="{ props }">
-            <v-btn v-bind="props" icon="mdi-content-save" size="x-large" style="position: fixed; right: 52px; bottom: 52px;"
-              color="darkprimary" :loading="configSaving" :disabled="configSaving" @click="updateConfig">
-            </v-btn>
-          </template>
-        </v-tooltip>
-
-        <v-tooltip :text="tm('codeEditor.title')" location="left">
-          <template v-slot:activator="{ props }">
-            <v-btn v-bind="props" icon="mdi-code-json" size="x-large" style="position: fixed; right: 52px; bottom: 124px;" color="primary"
-              @click="configToString(); codeEditorDialog = true">
-            </v-btn>
-          </template>
-        </v-tooltip>
-
-        <v-tooltip text="测试当前配置" location="left" v-if="!isSystemConfig">
-          <template v-slot:activator="{ props }">
-            <v-btn v-bind="props" icon="mdi-chat-processing" size="x-large"
-              style="position: fixed; right: 52px; bottom: 196px;" color="primary"
-              @click="openTestChat">
-            </v-btn>
-          </template>
-        </v-tooltip>
-      </template>
-
     </div>
-  </div>
 
   <v-slide-y-reverse-transition>
     <div
@@ -223,7 +206,7 @@
       <div class="test-chat-header">
         <div>
           <span class="text-h6">测试配置</span>
-          <div v-if="selectedConfigInfo.name" class="text-caption text-grey">
+          <div v-if="selectedConfigInfo.name" class="text-caption text-medium-emphasis">
             {{ configDisplayName(selectedConfigInfo) }} ({{ testConfigId }})
           </div>
         </div>
@@ -1021,60 +1004,53 @@ export default {
 </script>
 
 <style>
-.config-page-shell {
+.config-workspace-shell {
   display: flex;
   flex-direction: column;
-  align-items: center;
-  width: 100%;
-  flex: 1;
+  width: min(100%, 876px);
+  height: 100%;
   min-height: 0;
+  margin-inline: auto;
+  padding: 8px 18px;
+}
+
+.config-toolbar-header {
+  margin-bottom: 20px;
+}
+
+.config-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.config-toolbar-controls {
+  min-width: 0;
+}
+
+.config-search-input {
+  flex: 1 1 160px;
+  min-width: 0;
+  max-width: 320px;
+}
+
+.config-toolbar-separator {
+  position: relative;
+  height: 1px;
+  margin-top: 12px;
+  background: var(--haulbot-line);
+}
+
+.config-loading {
+  position: absolute;
+  inset: 0;
 }
 
 .config-panel {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  width: min(100%, 940px);
-  height: 100%;
+  flex: 1;
   min-height: 0;
-  padding: 0 18px 8px;
-}
-
-.config-workspace-shell {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-
-.config-workspace-shell > .config-toolbar-header {
-  flex: 0 0 auto;
-  width: min(100%, 940px);
-  margin: 8px auto 24px;
-  padding: 0 18px;
-}
-
-.config-workspace-shell > .config-toolbar-header .config-profile-trigger {
-  padding: 8px 0;
-  max-width: 220px;
-  font-size: 16px;
-  font-weight: 600;
-}
-.config-workspace-shell > .config-toolbar-header .config-profile-trigger__title {
-  font-size: 16px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.config-toolbar-header--profiles :is(.config-toolbar, .config-toolbar-separator) {
-  max-width: 840px;
-}
-.config-toolbar-separator { background: rgba(var(--v-theme-on-surface), .1); margin-top: 12px; }
-.config-mappings-trigger { margin-left: auto; flex: 0 0 auto; font-size: 13px; color: rgba(var(--v-theme-on-surface), .7); }
-@media (max-width: 720px) {
-  .config-workspace-shell > .config-toolbar-header { padding: 0; margin-bottom: 16px; }
-  .config-toolbar { flex-wrap: wrap; }
-  .config-mappings-trigger { margin-left: auto; }
 }
 
 /* Pin the toolbar and navigation while the right configuration form scrolls. */
@@ -1113,50 +1089,6 @@ export default {
   }
 }
 
-.config-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 16px;
-  width: 100%;
-  padding: 0;
-}
-
-.config-toolbar-controls {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-}
-
-.config-search-input {
-  flex: 1 1 200px;
-  max-width: 320px;
-  min-width: 140px;
-}
-
-.config-toolbar :is(.v-field) {
-  border-radius: var(--astrbot-radius-control);
-}
-
-.config-toolbar-separator {
-  position: relative;
-  width: 100%;
-  height: 1px;
-  margin-left: 0;
-}
-
-.config-toolbar-separator :is(.v-divider) {
-  border-color: rgba(var(--v-theme-on-surface), 0.1);
-  opacity: 1;
-}
-
-.config-loading {
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-}
-
 .unsaved-changes-pill {
   position: fixed;
   left: calc(var(--v-layout-left, 0px) + 32px);
@@ -1165,87 +1097,29 @@ export default {
   display: flex;
   align-items: center;
   gap: 8px;
-  max-width: min(440px, calc(100vw - var(--v-layout-left, 0px) - 160px));
-  padding: 9px 14px 9px 12px;
-  border-radius: 999px;
-  background: rgba(var(--v-theme-surface), 0.94);
-  color: rgba(var(--v-theme-on-surface), 0.82);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
-  backdrop-filter: blur(16px);
+  max-width: min(440px, calc(100vw - var(--v-layout-left, 0px) - 64px));
+  padding: 9px 14px;
+  border: 1px solid var(--haulbot-line);
+  border-radius: var(--astrbot-radius-pill);
+  background: var(--haulbot-card);
+  color: var(--haulbot-text);
+  box-shadow: var(--haulbot-card-shadow);
   font-size: 0.8125rem;
   line-height: 1.25rem;
-  white-space: nowrap;
   pointer-events: none;
 }
 
-/* 按钮切换样式优化 */
-.v-btn-toggle .v-btn {
-  transition: all 0.3s ease !important;
-}
-
-.v-btn-toggle .v-btn:not(.v-btn--active) {
-  opacity: 0.7;
-}
-
-.v-btn-toggle .v-btn.v-btn--active {
-  opacity: 1;
-  font-weight: 600;
-}
-
-/* 冲突消息样式 */
-.text-warning code {
-  background-color: rgba(255, 193, 7, 0.1);
-  color: #e65100;
-  padding: 2px 4px;
-  border-radius: 4px;
-  font-size: 0.8rem;
-  font-weight: 500;
-}
-
-.text-warning strong {
-  color: #f57c00;
-}
-
-.text-warning small {
-  color: #6c757d;
-  font-style: italic;
-}
-
-@media (max-width: 767px) {
-  .v-container {
-    padding: 4px;
-  }
-
-  .config-panel {
-    width: 100%;
-    padding: 0 14px 8px;
-  }
-
-  .config-toolbar {
-    flex-wrap: wrap;
-    padding: 4px 0;
-    padding-right: 0 !important;
-  }
-
-  .config-toolbar-controls {
-    flex: 0 1 auto;
-    width: auto;
-  }
-
-  .config-search-input {
-    min-width: 0 !important;
+@media (max-width: 720px) {
+  .config-workspace-shell {
+    padding-inline: 0;
   }
 
   .unsaved-changes-pill {
-    right: 16px;
-    bottom: 16px;
-    left: 16px;
+    inset: auto 16px 16px;
     max-width: none;
-    white-space: normal;
   }
 }
 
-/* 测试聊天抽屉样式 */
 .test-chat-overlay {
   align-items: stretch;
   justify-content: flex-end;
@@ -1270,6 +1144,6 @@ export default {
   flex: 1;
   overflow: hidden;
   padding: 0;
-  border-radius: 0 0 16px 16px;
+  border-radius: 0 0 var(--astrbot-radius-card) var(--astrbot-radius-card);
 }
 </style>

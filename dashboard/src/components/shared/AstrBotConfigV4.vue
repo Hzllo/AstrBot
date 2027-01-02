@@ -266,12 +266,9 @@ function getSpecialSubtype(value) {
 </script>
 
 <template>
-
-
-  <v-card v-if="shouldShowSection()" style="margin-bottom: 16px; padding-bottom: 8px; background-color: rgb(var(--v-theme-background));"
-    rounded="md" variant="outlined">
-    <v-card-text class="config-section" v-if="metadata[metadataKey]?.type === 'object'" style="padding-bottom: 8px;">
-      <v-list-item-title class="config-title">
+  <v-card v-if="shouldShowSection()" class="mb-4 pb-2 overflow-hidden" variant="outlined">
+    <v-card-text class="config-section pa-4 pb-2" v-if="metadata[metadataKey]?.type === 'object'">
+      <v-list-item-title class="dashboard-section-title">
         {{ translateIfKey(metadata[metadataKey]?.description) }}
       </v-list-item-title>
       <v-list-item-subtitle class="config-hint">
@@ -331,7 +328,7 @@ function getSpecialSubtype(value) {
             <div v-if="createSelectorModel(itemKey).value && createSelectorModel(itemKey).value.length > 0"
               class="selected-plugins-full-width">
               <div class="plugins-header">
-                <small class="text-grey">{{ t('core.shared.pluginSetSelector.selectedPluginsLabel') }}</small>
+                <small class="text-medium-emphasis">{{ t('core.shared.pluginSetSelector.selectedPluginsLabel') }}</small>
               </div>
               <div class="d-flex flex-wrap ga-2 mt-2">
                 <v-chip v-for="plugin in (createSelectorModel(itemKey).value || [])" :key="plugin" size="small" label
@@ -418,7 +415,7 @@ function getSpecialSubtype(value) {
                   <div v-if="createSelectorModel(itemKey).value && createSelectorModel(itemKey).value.length > 0"
                     class="selected-plugins-full-width">
                     <div class="plugins-header">
-                      <small class="text-grey">{{ t('core.shared.pluginSetSelector.selectedPluginsLabel') }}</small>
+                      <small class="text-medium-emphasis">{{ t('core.shared.pluginSetSelector.selectedPluginsLabel') }}</small>
                     </div>
                     <div class="d-flex flex-wrap ga-2 mt-2">
                       <v-chip v-for="plugin in (createSelectorModel(itemKey).value || [])" :key="plugin" size="small" label
@@ -473,160 +470,45 @@ function getSpecialSubtype(value) {
 
 
 <style scoped>
-.config-section {
-  margin-bottom: 4px;
-}
-
-.config-title {
-  /* font-weight: 600; */
-  font-size: 1.3rem;
-  color: var(--v-theme-primaryText);
-}
-
-.config-hint {
-  font-size: 0.75rem;
-  color: var(--v-theme-secondaryText);
-  margin-top: 2px;
-}
-
-.config-hint :deep(a),
-.property-hint :deep(a) {
-  color: var(--v-theme-primary);
-  text-decoration: underline;
-}
-
-.metadata-key,
 .property-key {
-  color: rgba(var(--v-theme-on-surface), 0.45);
+  color: var(--haulbot-muted);
   font-size: 0.82em;
   font-weight: normal;
   margin-left: 4px;
 }
 
 .important-hint {
-  opacity: 1;
   margin-right: 4px;
-}
-
-.object-config,
-.simple-config {
-  width: 100%;
-}
-
-.nested-object {
-  padding-left: 16px;
-}
-
-.nested-container {
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  border-radius: 8px;
-  padding: 12px;
-  margin: 12px 0;
-  background-color: rgba(0, 0, 0, 0.02);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
-}
-
-.config-row {
-  margin: 0;
-  align-items: center;
-  padding: 8px 8px;
-  border-radius: 4px;
-}
-
-.config-row:hover {
-  background-color: rgba(0, 0, 0, 0.03);
-}
-
-.property-info {
-  padding: 0;
-}
-
-.property-name {
-  font-size: 0.875rem;
-  /* font-weight: 600; */
-  color: var(--v-theme-primaryText);
-}
-
-.property-hint {
-  font-size: 0.75rem;
-  color: var(--v-theme-secondaryText);
-  margin-top: 2px;
-}
-
-.type-indicator {
-  display: flex;
-  justify-content: center;
-}
-
-.config-input {
-  padding: 4px 8px;
 }
 
 .config-field {
   margin-bottom: 0;
 }
 
-.config-divider {
-  border-color: rgba(0, 0, 0, 0.1);
-  margin-left: 24px;
-}
-
-.editor-container {
-  position: relative;
-  display: flex;
-  width: 100%;
-}
-
-.editor-fullscreen-btn {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  z-index: 10;
-  background-color: rgba(0, 0, 0, 0.3);
-  border-radius: 4px;
-}
-
-.editor-fullscreen-btn:hover {
-  background-color: rgba(0, 0, 0, 0.5);
-}
-
-.plugin-set-display-row {
-  margin: 16px;
-  margin-top: 0;
-}
-
-.plugin-set-display {
-  padding: 0 8px;
-}
-
+.plugin-set-display-row,
 .persona-preview-row {
-  margin: 16px;
-  margin-top: 0;
+  margin: 0 16px 16px;
 }
 
+.plugin-set-display,
 .persona-preview-display {
   padding: 0 8px;
 }
 
 .selected-plugins-full-width {
-  background-color: rgba(var(--v-theme-primary), 0.05);
-  border: 1px solid rgba(var(--v-theme-primary), 0.1);
-  border-radius: 8px;
+  background: var(--haulbot-blue-bg);
+  border: 1px solid var(--haulbot-line);
+  border-radius: var(--astrbot-radius-control);
   padding: 12px;
 }
 
-.collapsed-config-section {
-  width: 100%;
-}
-
 .collapsed-config-toggle-row {
-  padding: 8px 8px 4px;
+  padding: 12px 16px 6px;
 }
 
 .collapsed-config-toggle {
-  min-height: auto;
+  color: var(--haulbot-link);
   cursor: pointer;
-  margin-left: 16px;
   font-size: 0.875rem;
 }
 
@@ -635,23 +517,6 @@ function getSpecialSubtype(value) {
 }
 
 @media (max-width: 600px) {
-  .nested-object {
-    padding-left: 8px;
-  }
-
-  .config-row {
-    padding: 8px 0;
-  }
-
-  .type-indicator {
-    padding: 4px 8px;
-  }
-
-  .config-input {
-    padding-left: 16px;
-    padding-right: 16px;
-  }
-
   .config-divider {
     display: none;
   }

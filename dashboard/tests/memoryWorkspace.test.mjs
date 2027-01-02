@@ -22,6 +22,7 @@ const context = {
 };
 vm.runInNewContext(compiled, context);
 const {
+  canDeleteMemoryFile,
   createMemoryRequest,
   displayMemoryPath,
   memoryData,
@@ -84,12 +85,18 @@ test("the memory route and workspace are available in all locales", () => {
         "utf8",
       ),
     );
-    assert.deepEqual(Object.keys(values.tabs).sort(), [
-      "experiences",
-      "files",
-      "retrieval",
-    ]);
-    assert.ok(values.files.deleteConfirm && values.experiences.noOutcomes);
+    for (const key of ["memories", "resources", "shared"]) {
+      assert.ok(values.roots[key] && values.description[key]);
+    }
+    for (const key of ["search", "retrieval"]) {
+      assert.ok(values.tabs[key] && values.description[key]);
+    }
+    assert.ok(
+      values.files.deleteConfirm && values.files.up && values.files.enterPath,
+    );
+    assert.ok(values.retrieval.modes.find && values.retrieval.modes.search);
+    assert.ok(values.retrieval.results && values.retrieval.readOnly);
+    assert.equal(values.experiences, undefined);
     assert.equal(values.arranger, undefined);
     assert.equal(values.stats, undefined);
   }
@@ -142,7 +149,7 @@ function fileEditorSave({ editable = true, fail = false } = {}) {
     memoryError,
     memoryPathUri,
     roots: { value: [] },
-    load: async () => {},
+    refresh: async () => {},
     memoryApi: {
       writeFile: async (payload) => {
         calls.push(payload);
@@ -257,9 +264,30 @@ test("memory alerts stay readable on light surfaces and can be closed", () => {
     page,
     /\.memory-alert--light :deep\(\.v-alert__content\) \{\s*color: rgba\(var\(--v-theme-on-surface\), 0\.87\)/,
   );
-  assert.match(page, /icon="mdi-delete-outline"\s+variant="text"\s+density="comfortable"/);
 });
 
+test("delete is only offered for entries inside the active personal directory", () => {
+  const page = fs.readFileSync(
+    new URL("../src/views/memory/MemoryFiles.vue", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    page,
+    /<v-btn[^>]*v-if="canDeleteMemoryFile\(tab, item\.uri, userRoot\)"[^>]*@click\.stop="remove\(item\)"/,
+  );
+  const user = "viking://user/a";
+  for (const tab of ["memories", "resources"]) {
+    const root = `${user}/${tab}`;
+    const file = `${root}/example.md`;
+    assert.equal(canDeleteMemoryFile(tab, file, user), true);
+    assert.equal(canDeleteMemoryFile(tab, root, user), false);
+    assert.equal(canDeleteMemoryFile("search", file, user), false);
+  }
+  assert.equal(
+    canDeleteMemoryFile("shared", "viking://resources/team.md", user),
+    false,
+  );
+});
 
 test("filesystem uses standard listing and resets when the account changes", () => {
   const page = fs.readFileSync(

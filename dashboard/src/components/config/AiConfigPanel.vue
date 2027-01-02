@@ -1,12 +1,12 @@
 <template>
   <section class="ai-config-panel">
-    <header class="ai-config-panel__header">
-      <div class="ai-config-panel__heading">
-        <h2 class="ai-config-panel__title">{{ tm('aiSettings.title') }}</h2>
-        <p class="ai-config-panel__subtitle">{{ currentRunner.summary }}</p>
+    <header class="dashboard-header">
+      <div class="dashboard-header-main">
+        <h2 class="dashboard-title">{{ tm('aiSettings.title') }}</h2>
+        <p class="dashboard-subtitle">{{ currentRunner.summary }}</p>
       </div>
 
-      <div class="ai-config-panel__actions">
+      <div class="dashboard-tools">
         <label class="ai-enable-control">
           <v-switch
             v-model="aiEnabled"
@@ -42,38 +42,36 @@
 
     <template v-if="aiEnabled">
       <section class="ai-config-panel__section">
-        <div class="ai-config-panel__section-heading">
-          <div>
-            <h3 class="ai-config-panel__section-title">
-              <span>{{ runnerSettingsTitle }}</span>
-              <AstrBotLogo
-                v-if="runnerType === 'astrbot'"
-                class="ai-config-panel__brand-logo"
-              />
-            </h3>
-            <p class="ai-config-panel__section-subtitle">
-              {{ currentRunner.description }}
-            </p>
-          </div>
+        <div class="mb-3">
+          <h3 class="dashboard-section-title d-flex align-center ga-2">
+            <span>{{ runnerSettingsTitle }}</span>
+            <AstrBotLogo
+              v-if="runnerType === 'astrbot'"
+              class="ai-config-panel__brand-logo"
+            />
+          </h3>
+          <p class="dashboard-section-subtitle">
+            {{ currentRunner.description }}
+          </p>
         </div>
 
         <template v-if="runnerType === 'astrbot'">
-          <div class="ai-config-tabs" role="tablist" :aria-label="runnerSettingsTitle">
-            <button
-              v-for="item in localTabs"
-              :key="item.value"
-              type="button"
-              class="ai-config-tabs__item"
-              :class="{ 'ai-config-tabs__item--active': activeLocalTab === item.value }"
-              role="tab"
-              :aria-selected="activeLocalTab === item.value"
-              @click="activeLocalTab = item.value"
-            >
-              {{ item.label }}
-            </button>
+          <div class="dashboard-tabs-scroll px-0 mb-2">
+            <div class="dashboard-tabs" role="tablist" :aria-label="runnerSettingsTitle">
+              <button
+                v-for="item in localTabs"
+                :key="item.value"
+                type="button"
+                role="tab"
+                :aria-selected="activeLocalTab === item.value"
+                @click="activeLocalTab = item.value"
+              >
+                {{ item.label }}
+              </button>
+            </div>
           </div>
 
-          <div class="config-product-groups">
+          <div>
             <AstrBotConfigV4
               v-for="group in activeLocalGroups"
               :key="group.key"
@@ -85,7 +83,7 @@
           </div>
         </template>
 
-        <div v-else class="config-product-groups">
+        <div v-else>
           <AstrBotConfigV4
             v-if="thirdPartyRunnerGroup"
             :metadata="{ [thirdPartyRunnerGroup.key]: thirdPartyRunnerGroup.metadata }"
@@ -97,16 +95,14 @@
       </section>
 
       <section v-if="commonGroups.length" class="ai-config-panel__section ai-config-panel__section--common">
-        <div class="ai-config-panel__section-heading">
-          <div>
-            <h3 class="ai-config-panel__section-title">{{ tm('aiSettings.common.title') }}</h3>
-            <p class="ai-config-panel__section-subtitle">
-              {{ tm('aiSettings.common.subtitle') }}
-            </p>
-          </div>
+        <div class="mb-3">
+          <h3 class="dashboard-section-title">{{ tm('aiSettings.common.title') }}</h3>
+          <p class="dashboard-section-subtitle">
+            {{ tm('aiSettings.common.subtitle') }}
+          </p>
         </div>
 
-        <div class="config-product-groups">
+        <div>
           <AstrBotConfigV4
             v-for="group in commonGroups"
             :key="group.key"
@@ -119,21 +115,21 @@
       </section>
     </template>
 
-    <div v-else class="ai-disabled-state">
+    <div v-else class="dashboard-card ai-disabled-state">
       <v-icon size="30">mdi-robot-off-outline</v-icon>
       <div>
-        <div class="ai-disabled-state__title">{{ tm('aiSettings.disabled.title') }}</div>
-        <div class="ai-disabled-state__subtitle">{{ tm('aiSettings.disabled.subtitle') }}</div>
+        <div class="dashboard-section-title">{{ tm('aiSettings.disabled.title') }}</div>
+        <div class="dashboard-section-subtitle">{{ tm('aiSettings.disabled.subtitle') }}</div>
       </div>
     </div>
 
     <v-dialog v-model="runnerDialog" max-width="560">
-      <v-card class="runner-dialog-card">
+      <v-card>
         <v-card-title class="text-h3 pa-4 pb-0 pl-6">
           {{ tm('aiSettings.runnerDialog.title') }}
         </v-card-title>
         <v-card-text class="px-6 pt-3 pb-2">
-          <p class="runner-dialog-description">
+          <p class="dashboard-subtitle mb-4">
             {{ tm('aiSettings.runnerDialog.subtitle') }}
           </p>
 
@@ -143,14 +139,13 @@
               :key="runner.value"
               type="button"
               class="runner-option"
-              :class="{ 'runner-option--active': pendingRunnerType === runner.value }"
               role="radio"
               :aria-checked="pendingRunnerType === runner.value"
               @click="pendingRunnerType = runner.value"
             >
               <div class="runner-option__copy">
                 <div class="runner-option__title">{{ runner.title }}</div>
-                <div class="runner-option__description">{{ runner.description }}</div>
+                <div class="dashboard-section-subtitle">{{ runner.description }}</div>
               </div>
               <v-icon v-if="pendingRunnerType === runner.value" color="primary" size="20">
                 mdi-check-circle
@@ -403,42 +398,6 @@ function confirmRunnerChange() {
   min-width: 0;
 }
 
-.ai-config-panel__header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 20px;
-  margin-bottom: 30px;
-}
-
-.ai-config-panel__heading {
-  min-width: 0;
-}
-
-.ai-config-panel__title {
-  margin: 0;
-  color: rgb(var(--v-theme-on-surface));
-  font-size: 1.34rem;
-  font-weight: 780;
-  letter-spacing: 0;
-  line-height: 1.25;
-}
-
-.ai-config-panel__subtitle,
-.ai-config-panel__section-subtitle {
-  margin: 5px 0 0;
-  color: rgba(var(--v-theme-on-surface), 0.62);
-  font-size: 0.78rem;
-  line-height: 1.45;
-}
-
-.ai-config-panel__actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex: 0 0 auto;
-}
-
 .ai-enable-control {
   display: flex;
   align-items: center;
@@ -456,26 +415,7 @@ function confirmRunnerChange() {
 .ai-config-panel__section--common {
   margin-top: 32px;
   padding-top: 28px;
-  border-top: 1px solid rgba(17, 24, 39, 0.09);
-}
-
-.ai-config-panel__section-heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 12px;
-}
-
-.ai-config-panel__section-title {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin: 0;
-  color: rgb(var(--v-theme-on-surface));
-  font-size: 1.04rem;
-  font-weight: 760;
-  line-height: 1.32;
+  border-top: 1px solid var(--haulbot-line);
 }
 
 .ai-config-panel__brand-logo {
@@ -484,77 +424,18 @@ function confirmRunnerChange() {
   height: 18px;
 }
 
-.ai-config-tabs {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-bottom: 14px;
-  overflow-x: auto;
-}
-
-.ai-config-tabs__item {
-  flex: 0 0 auto;
-  min-height: 30px;
-  padding: 5px 12px;
-  border: 0;
-  border-radius: var(--astrbot-radius-control);
-  background: transparent;
-  color: rgba(var(--v-theme-on-surface), 0.58);
-  cursor: pointer;
-  font: inherit;
-  font-size: 0.78rem;
-  font-weight: 650;
-}
-
-.ai-config-tabs__item:hover {
-  color: rgb(var(--v-theme-on-surface));
-  background: rgba(var(--v-theme-on-surface), 0.045);
-}
-
-.ai-config-tabs__item--active {
-  color: rgb(var(--v-theme-on-surface));
-  background: rgba(var(--v-theme-on-surface), 0.08);
-  font-weight: 740;
-}
-
 .ai-disabled-state {
   display: flex;
   align-items: center;
   gap: 14px;
   min-height: 88px;
   padding: 16px 18px;
-  border: 1px solid rgba(17, 24, 39, 0.13);
-  border-radius: var(--astrbot-radius-card);
-  color: rgba(var(--v-theme-on-surface), 0.5);
-  background: rgb(var(--v-theme-surface));
-}
-
-.ai-disabled-state__title {
-  color: rgba(var(--v-theme-on-surface), 0.78);
-  font-size: 0.88rem;
-  font-weight: 700;
-}
-
-.ai-disabled-state__subtitle {
-  margin-top: 3px;
-  font-size: 0.78rem;
-  line-height: 1.45;
-}
-
-.runner-dialog-card {
-  border-radius: var(--astrbot-radius-dialog) !important;
-}
-
-.runner-dialog-description {
-  margin: 0 0 16px;
-  color: rgba(var(--v-theme-on-surface), 0.64);
-  font-size: 0.84rem;
-  line-height: 1.5;
+  color: var(--haulbot-sub);
 }
 
 .runner-option-list {
   overflow: hidden;
-  border: 1px solid rgba(17, 24, 39, 0.13);
+  border: 1px solid var(--haulbot-line);
   border-radius: var(--astrbot-radius-card);
 }
 
@@ -567,7 +448,7 @@ function confirmRunnerChange() {
   min-height: 64px;
   padding: 11px 14px;
   border: 0;
-  border-bottom: 1px solid rgba(17, 24, 39, 0.09);
+  border-bottom: 1px solid var(--haulbot-line);
   background: transparent;
   color: inherit;
   cursor: pointer;
@@ -580,8 +461,8 @@ function confirmRunnerChange() {
 }
 
 .runner-option:hover,
-.runner-option--active {
-  background: rgba(var(--v-theme-primary), 0.055);
+.runner-option[aria-checked="true"] {
+  background: var(--haulbot-blue-bg);
 }
 
 .runner-option__copy {
@@ -589,20 +470,13 @@ function confirmRunnerChange() {
 }
 
 .runner-option__title {
-  color: rgb(var(--v-theme-on-surface));
-  font-size: 0.86rem;
-  font-weight: 700;
-}
-
-.runner-option__description {
-  margin-top: 3px;
-  color: rgba(var(--v-theme-on-surface), 0.58);
-  font-size: 0.76rem;
-  line-height: 1.4;
+  color: var(--haulbot-ink);
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 
 .runner-option__empty-icon {
-  color: rgba(var(--v-theme-on-surface), 0.28);
+  color: var(--haulbot-muted);
 }
 
 .runner-dialog-acknowledgement {
@@ -610,8 +484,8 @@ function confirmRunnerChange() {
 }
 
 .runner-dialog-acknowledgement__label {
-  color: rgba(var(--v-theme-on-surface), 0.58);
-  font-size: 0.76rem;
+  color: var(--haulbot-sub);
+  font-size: 0.8125rem;
   line-height: 1.45;
 }
 
@@ -619,19 +493,4 @@ function confirmRunnerChange() {
   font-weight: 700;
 }
 
-@media (max-width: 600px) {
-  .ai-config-panel__header {
-    align-items: stretch;
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .ai-config-panel__actions {
-    justify-content: space-between;
-  }
-
-  .ai-enable-control {
-    flex: 1;
-  }
-}
 </style>

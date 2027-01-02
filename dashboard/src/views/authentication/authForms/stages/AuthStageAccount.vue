@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from "vue";
+import { Eye, EyeOff, LockKeyhole, UserRound } from "@lucide/vue";
 import { useModuleI18n } from "@/i18n/composables";
 
 const { tm: t } = useModuleI18n("features/auth");
@@ -31,11 +32,10 @@ function onSubmit() {
       :label="props.tms ? t('tms.account') : t('username')"
       name="username"
       autocomplete="username"
-      class="mb-6 input-field"
       required
       hide-details="auto"
       variant="outlined"
-      prepend-inner-icon="mdi-account"
+      :prepend-inner-icon="UserRound"
       :disabled="props.loading"
       @update:model-value="(value: string) => emit('update:username', value)"
     ></v-text-field>
@@ -48,26 +48,32 @@ function onSubmit() {
       required
       variant="outlined"
       hide-details="auto"
-      :append-inner-icon="showPassword ? 'mdi-eye' : 'mdi-eye-off'"
+      :append-inner-icon="showPassword ? Eye : EyeOff"
       :type="showPassword ? 'text' : 'password'"
       @click:append-inner="showPassword = !showPassword"
-      class="pwd-input"
-      prepend-inner-icon="mdi-lock"
+      class="password-input"
+      :prepend-inner-icon="LockKeyhole"
       :disabled="props.loading"
       @update:model-value="(value: string) => emit('update:password', value)"
     ></v-text-field>
 
     <v-btn
       type="submit"
-      color="secondary"
+      color="primary"
       block
-      class="login-btn mt-8"
+      class="login-btn"
       variant="flat"
       size="large"
       :loading="props.loading"
       :disabled="props.loading || !props.username || !props.password"
     >
-      <span class="login-btn-text">{{ t("login") }}</span>
+      {{ t("login") }}
     </v-btn>
   </form>
 </template>
+
+<style scoped>
+.password-input {
+  margin-block: 18px 26px;
+}
+</style>

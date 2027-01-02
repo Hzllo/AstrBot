@@ -1,27 +1,80 @@
-// Shared materials also reach teleported menus and dialogs through their theme.
+// The same colors apply inside the shell and in teleported overlays.
+.v-theme--PurpleTheme, .v-theme--PurpleThemeDark {
+  --haulbot-ink: rgb(var(--v-theme-primaryText));
+  --haulbot-text: rgb(var(--v-theme-on-surface));
+  --haulbot-sub: rgb(var(--v-theme-secondaryText));
+  --haulbot-card: rgb(var(--v-theme-surface));
+  --haulbot-line: rgb(var(--v-theme-border));
+  --haulbot-subtle: rgb(var(--v-theme-lightsecondary));
+  --haulbot-blue-bg: rgb(var(--v-theme-lightprimary));
+  --haulbot-primary-shadow: inset 0 0 0 1px #48b3ff5c, 0 2px 8px #063d942b;
+  --haulbot-glass-card: rgba(var(--v-theme-surface), .96);
+  --haulbot-glass-overlay: rgba(var(--v-theme-surface), .98);
+}
+
 .v-theme--PurpleTheme {
-  --haulbot-glass-panel: rgba(247, 251, 255, .68);
-  --haulbot-glass-card: rgba(255, 255, 255, .74);
-  --haulbot-glass-overlay: rgba(250, 253, 255, .94);
-  --haulbot-glass-border: rgba(255, 255, 255, .78);
-  --haulbot-health-text: #076b3b;
-  --haulbot-health-bg: #e7f8eb;
-  --haulbot-panel-shadow: inset 0 1px 0 #ffffffc0, 0 12px 34px #19466b20;
-  --haulbot-shell-background: radial-gradient(ellipse at 87% 13%, #fff0c6b0, transparent 43%),
-    radial-gradient(ellipse at 25% 98%, #86bce5a0, transparent 54%),
-    linear-gradient(130deg, #cde6f6, #dcecf7 45%, #e4eaf1 75%, #f0e7d4);
+  --haulbot-nav-bg: radial-gradient(ellipse at 80% 0%, #0171e247, transparent 52%),
+    linear-gradient(162deg, #083f83, #072e65 52%, #061f46);
+  --haulbot-nav-text: #e6f2ff;
+  --haulbot-nav-icon: #bddbff;
+  --haulbot-nav-label: #aad0f8;
+  --haulbot-nav-line: #28528b;
+  --haulbot-nav-active: linear-gradient(100deg, #0e6de1, #1164ce);
+  --haulbot-nav-mark: #ffba28;
+  --haulbot-nav-selected: #fff;
+  --haulbot-nav-border: #65b4ff61;
+  --haulbot-tabs-bg: #dbe8f8c4;
+  --haulbot-muted: #536c89;
+  --haulbot-link: #005bcc;
+  --haulbot-primary-bg: linear-gradient(160deg, #086ce0, #0755bf);
+  --haulbot-blue-ink: #0059bb;
+  --haulbot-glass-panel: radial-gradient(ellipse at center, #f4f9ffc2, transparent 76%),
+    linear-gradient(155deg, #f9fcffb8, #edf5ffbf);
+  --haulbot-panel-border: #fff;
+  --haulbot-glass-border: #d7e5f5;
+  --haulbot-health-text: #057956;
+  --haulbot-health-bg: #e4f8f0;
+  --haulbot-card-shadow: 0 4px 16px #164c8d0d;
+  --haulbot-panel-shadow: inset 0 1px 0 #fff, 0 5px 24px #164c8d13;
+  --haulbot-shell-background: radial-gradient(ellipse at 50% 36%, #fff, transparent 72%),
+    linear-gradient(120deg, #b9ddff, #f4f8ff 48%, #ffe7b0);
+  --haulbot-chat-bg: radial-gradient(ellipse at 50% 34%, #fff, #f8fbff80 58%, #edf6ff29);
+  --haulbot-route-opacity: .35;
 }
 
 .v-theme--PurpleThemeDark {
-  --haulbot-glass-panel: rgba(20, 35, 50, .86);
-  --haulbot-glass-card: rgba(34, 52, 69, .78);
-  --haulbot-glass-overlay: rgba(28, 44, 60, .96);
-  --haulbot-glass-border: rgba(192, 220, 245, .14);
-  --haulbot-health-text: #96e5b6;
-  --haulbot-health-bg: #173c2a;
-  --haulbot-panel-shadow: inset 0 1px 0 #c5e3ff12, 0 12px 34px #0004;
-  --haulbot-shell-background: radial-gradient(ellipse at 20% 95%, #23465d, transparent 60%),
-    linear-gradient(130deg, #152a3c, #102131 65%, #26333c);
+  --haulbot-nav-bg: radial-gradient(ellipse at 80% 0%, #0441833b, transparent 52%),
+    linear-gradient(162deg, #091d38, #061328 52%, #050f20);
+  --haulbot-nav-text: #d7e5f7;
+  --haulbot-nav-icon: #a1bbda;
+  --haulbot-nav-label: #86a3c7;
+  --haulbot-nav-line: #233851;
+  --haulbot-nav-active: linear-gradient(100deg, #103959, #0d2742);
+  --haulbot-nav-mark: #49d1ff;
+  --haulbot-nav-selected: #e5f8ff;
+  --haulbot-nav-border: #42bdfc6e;
+  --haulbot-tabs-bg: #0a162b;
+  --haulbot-muted: #9bb3d0;
+  --haulbot-link: rgb(var(--v-theme-primary));
+  --haulbot-primary-bg: linear-gradient(160deg, #0576ce, #0869c2);
+  --haulbot-blue-ink: #69cdfb;
+  --haulbot-glass-panel: radial-gradient(ellipse 75% 45% at 65% 0, #08488840, transparent),
+    radial-gradient(ellipse 40% 54% at 100% 0, #0483c22b, transparent),
+    linear-gradient(150deg, #0b1c34ec, #08182eeb 52%, #07152bf2);
+  --haulbot-panel-border: #1e4261;
+  --haulbot-glass-border: #254361;
+  --haulbot-health-text: #4adab3;
+  --haulbot-health-bg: #0d383b;
+  --haulbot-card-shadow: 0 4px 16px #01091524;
+  --haulbot-panel-shadow: inset 0 1px 0 #3a72a226, 0 5px 24px #01091531;
+  --haulbot-shell-background: radial-gradient(ellipse 800px 500px at 32% 0%, #0a539b4a, transparent),
+    radial-gradient(ellipse 610px 370px at 94% 0%, #064a8263, transparent),
+    linear-gradient(130deg, #071a34, #071326, #041125);
+  --haulbot-chat-bg: radial-gradient(ellipse 50% 62% at 100% 0, #048fd82b, transparent),
+    radial-gradient(ellipse 48% 72% at 0 52%, #005ed038, transparent),
+    radial-gradient(ellipse 45% 55% at 88% 96%, #009be71f, transparent),
+    radial-gradient(ellipse at 50% 34%, #10315c, #091c36 58%, #07162e);
+  --haulbot-route-opacity: .42;
 }
 
 .haulbot-shell.v-application, .haulbot-shell.login-page-container {
@@ -30,55 +83,42 @@
 }
 
 .haulbot-shell.v-application, .haulbot-shell.login-page-container {
-  .leftSidebar, .chat-sidebar {
-    background: transparent !important;
-  }
-
-  .v-navigation-drawer--temporary {
+  .v-navigation-drawer--temporary:not(.leftSidebar, .chat-sidebar) {
     background: var(--haulbot-glass-overlay) !important;
     backdrop-filter: blur(24px);
   }
 
   .dashboard-nav-item, .session-item, .provider-source-item, .bot-list-item,
-  .provider-tab, .plugin-tab, .plugin-view-tab, .workbench-tab, .data-tab,
-  .range-chip, .settings-nav__item, .type-option, .memory-page .v-list-item {
+  .dashboard-tabs > a, .workbench-tab,
+  .range-chip, .type-option, .memory-page .v-list-item {
     transition: background-color 200ms ease-out, border-color 200ms ease-out,
       color 200ms ease-out, box-shadow 200ms ease-out;
   }
 
-  .dashboard-nav-item.v-list-item--active, .session-item.active {
-    background: var(--haulbot-glass-card) !important;
-    box-shadow: inset 0 0 0 1px var(--haulbot-glass-border), 0 2px 12px #12436708;
+  .v-navigation-drawer:is(.leftSidebar, .chat-sidebar) {
+    background: var(--haulbot-nav-bg) !important;
+    color: var(--haulbot-nav-text);
+    border-inline-end: 1px solid var(--haulbot-nav-line);
+    backdrop-filter: none;
   }
 
-  .v-card:not(.styled-menu-card), .tms-account-card, .metric-card,
-  .overview-panel, .feishu-employee-page__account,
-  .virtual-person-card, .outlined-action-list-item {
+  .feishu-employee-page__account,
+  .virtual-person-card {
     background: var(--haulbot-glass-card);
     border-color: var(--haulbot-glass-border);
     border-radius: var(--astrbot-radius-card);
-    box-shadow: 0 3px 14px #18466906;
-  }
-
-  .v-card:not(.styled-menu-card) { border-radius: var(--astrbot-radius-card) !important; }
-
-  .provider-page { --provider-surface: transparent; }
-
-  .provider-workbench {
-    background: transparent;
-    border-color: rgba(var(--v-theme-on-surface), .08);
-    border-radius: var(--astrbot-radius-card);
+    box-shadow: var(--haulbot-card-shadow);
   }
 
   .platform-workbench__sidebar, .provider-sources-panel {
-    background: rgba(var(--v-theme-surface), .25);
+    background: var(--haulbot-subtle);
   }
 
   .platform-workbench__main, .provider-workbench__main {
-    background: rgba(var(--v-theme-surface), .48);
+    background: var(--haulbot-card);
   }
 
-  .provider-source-item__subtitle, .provider-config-subtitle {
+  .provider-source-item__subtitle {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -86,16 +126,12 @@
 
   .provider-source-item__content { min-width: 0; }
 
-  .plugin-tabs, .provider-tabs, .config-toolbar-header {
-    background: transparent;
-  }
-
   .v-table {
     background: transparent;
     border-radius: 12px;
   }
 
-  .v-table th { background: rgba(var(--v-theme-primary), .045); }
+  .v-table th { background: var(--haulbot-subtle); color: var(--haulbot-ink); }
 
   .custom-workbench-page__frame {
     background: transparent;
@@ -105,7 +141,7 @@
 
   .plugin-view-state {
     padding: 24px;
-    color: rgba(var(--v-theme-on-surface), .72);
+    color: var(--haulbot-sub);
   }
 
   .detail-header--stuck::before {
@@ -113,22 +149,47 @@
     backdrop-filter: blur(24px);
   }
 
-  .chat-ui, .chat-ui.is-dark {
-    --chat-page-bg: transparent;
-    --chat-border: rgba(var(--v-theme-on-surface), .08);
-    background: transparent;
+  .input-area .input-container, .input-area.is-dark .input-container {
+    backdrop-filter: blur(24px) saturate(130%);
   }
 
-  .input-area .input-container, .input-area.is-dark .input-container {
-    background: var(--haulbot-glass-card) !important;
-    border: 1px solid var(--haulbot-glass-border) !important;
-    backdrop-filter: blur(24px) saturate(130%);
-    box-shadow: inset 0 1px 0 var(--haulbot-glass-border), 0 12px 30px #163b5b12 !important;
+  .conversation-stack {
+    isolation: isolate;
+    background: var(--haulbot-chat-bg);
   }
+
+  .conversation-stack::before, .page-wrapper:has(.attention-page.inbox)::after {
+    content: '';
+    position: absolute;
+    pointer-events: none;
+    background: url('../assets/images/routes.svg') center bottom / 100% auto no-repeat;
+    opacity: var(--haulbot-route-opacity);
+    aspect-ratio: 1200 / 288;
+  }
+
+  .conversation-stack::before {
+    z-index: -1;
+    inset: auto 0 0;
+    max-height: 38%;
+    mask-image: linear-gradient(transparent, black 52%);
+  }
+
+  .conversation-stack:not(.is-empty)::before {
+    mask-image: radial-gradient(ellipse at bottom, transparent 42%, #0005 90%);
+  }
+
+  .page-wrapper:has(.attention-page.inbox)::after {
+    top: -3%;
+    right: -4%;
+    width: 54%;
+    mask-image: linear-gradient(black 32%, transparent);
+  }
+
+  .page-content:has(.attention-page.inbox) { z-index: 1; }
 
   .input-area .input-container:focus-within {
-    outline: 2px solid rgb(var(--v-theme-primary));
-    outline-offset: 3px;
+    outline: 2px solid var(--haulbot-link);
+    outline-offset: -2px;
   }
 
   .v-btn, button:not(.session-item) {
@@ -144,8 +205,12 @@
     outline-offset: 3px;
   }
 
-  // Selection colors use M01's 200ms even on native button elements.
-  .settings-nav .settings-nav__item {
+  :is(.leftSidebar, .chat-sidebar) :focus-visible {
+    outline-color: var(--haulbot-nav-mark);
+  }
+
+  // Keep the same transition on native navigation and Vuetify tabs.
+  .dashboard-nav-list > button, .dashboard-tabs > button, .v-tabs .v-tab {
     transition: background-color 200ms ease-out, border-color 200ms ease-out,
       color 200ms ease-out, box-shadow 200ms ease-out, scale 160ms ease;
   }
@@ -169,13 +234,13 @@
   }
 
   .stat-card, .workspace-card, .console-displayer-wrapper--workspace,
-  .trace-explorer-body, .settings-list-card, .knowledge-base-view .legacy-kb-panel {
+  .trace-explorer-body, .knowledge-base-view .legacy-kb-panel {
     border: 1px solid var(--haulbot-glass-border);
     border-radius: var(--astrbot-radius-card);
-    box-shadow: 0 3px 14px #18466906;
+    box-shadow: var(--haulbot-card-shadow);
   }
 
-  .trace-explorer-body, .settings-list-card, .knowledge-base-view .legacy-kb-panel {
+  .trace-explorer-body, .knowledge-base-view .legacy-kb-panel {
     background: var(--haulbot-glass-card);
   }
 
@@ -183,35 +248,11 @@
     background: var(--haulbot-glass-overlay);
   }
 
-  .kb-detail-page .v-card--variant-outlined,
-  .document-detail-page .v-card--variant-outlined {
-    background: var(--haulbot-glass-card);
-  }
-
-  .memory-page .v-list { background: transparent; }
-
-  .memory-file-list .v-list-item, .retrieval-results .v-list-item,
-  .experience-list .v-list-item {
-    margin-bottom: 10px;
-    border: 1px solid var(--haulbot-glass-border);
-    border-radius: var(--astrbot-radius-control);
-    background: var(--haulbot-glass-card);
-  }
-
-  .data-tab--active, .settings-nav__item--active, .range-chip.active,
+  .range-chip.active,
   .type-option--selected, .memory-page .v-list-item--active {
     background: rgba(var(--v-theme-primary), .09);
     color: rgb(var(--v-theme-primary));
     box-shadow: inset 0 0 0 1px rgba(var(--v-theme-primary), .1);
-  }
-
-  .settings-nav__item--active .settings-nav__icon {
-    color: inherit;
-  }
-
-  .settings-page {
-    --settings-border: rgba(var(--v-theme-on-surface), .13);
-    --settings-divider: rgba(var(--v-theme-on-surface), .09);
   }
 
   .knowledge-base-view .legacy-kb-panel {
@@ -243,6 +284,12 @@
   }
 }
 
+// Keep the focus ring inside scrollable tab strips and menus attached to the overlay root.
+:is(.haulbot-shell.v-application, .v-overlay) :is(.dashboard-nav-list, .dashboard-tabs, .v-tabs) :focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -3px;
+}
+
 // Native editors share control corners without overriding component-owned shapes.
 :where(.haulbot-shell) :where(input, textarea, select):not(:where(.chat-textarea, .v-field input, .v-field textarea)) {
   border-radius: var(--astrbot-radius-control);
@@ -251,7 +298,7 @@
 .haulbot-chatbox #container {
   overflow: hidden;
   border: 1px solid var(--haulbot-glass-border);
-  border-radius: 26px;
+  border-radius: 22px;
   background: var(--haulbot-glass-panel);
 }
 
@@ -260,10 +307,6 @@
   background: var(--haulbot-glass-overlay) !important;
   backdrop-filter: blur(28px) saturate(135%);
   box-shadow: var(--haulbot-panel-shadow) !important;
-}
-
-.v-overlay.v-dialog .v-overlay__content > .v-card {
-  border-radius: var(--astrbot-radius-dialog) !important;
 }
 
 // Animate mounted content without changing RouterView reuse or unsaved drafts.
@@ -298,7 +341,7 @@
     backdrop-filter: none;
   }
   .haulbot-shell.v-application, .haulbot-shell.login-page-container {
-    .v-navigation-drawer.v-navigation-drawer--temporary, .detail-header--stuck::before {
+    .v-navigation-drawer--temporary:not(.leftSidebar, .chat-sidebar), .detail-header--stuck::before {
       background: rgb(var(--v-theme-surface)) !important;
       backdrop-filter: none;
     }

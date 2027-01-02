@@ -1,22 +1,17 @@
 <template>
   <div class="persona-manager">
-    <div class="persona-page-header">
+    <div class="dashboard-header">
       <div>
-        <h1 class="text-h2 mb-1">
+        <h1 class="dashboard-title">
           {{ t("core.navigation.persona") }}
         </h1>
-        <p class="text-body-2 text-medium-emphasis mb-0">
+        <p class="dashboard-subtitle">
           {{ tm("page.description") }}
         </p>
       </div>
 
-      <div class="toolbar-actions d-flex ga-1">
-        <v-btn-group
-          class="create-persona-button-group"
-          color="primary"
-          variant="tonal"
-          divided
-        >
+      <div class="dashboard-header-actions">
+        <v-btn-group color="primary" variant="flat" density="compact" divided>
           <v-btn prepend-icon="mdi-plus" @click="openCreatePersonaDialog">
             {{ tm("buttons.create") }}
           </v-btn>
@@ -65,7 +60,7 @@
     <div class="manager-layout">
       <!-- 左侧边栏 - 仅桌面端显示 -->
       <div v-if="hasFolders" class="sidebar d-none d-md-flex">
-        <div class="sidebar-header d-flex justify-space-between align-center">
+        <div class="dashboard-section-subtitle d-flex justify-space-between align-center pb-2">
           <span>{{ tm("folder.sidebarTitle") }}</span>
           <v-btn
             icon="mdi-folder-plus"
@@ -97,7 +92,7 @@
                 v-for="n in 4"
                 :key="n"
                 type="card"
-                rounded="lg"
+                rounded="card"
               />
             </div>
           </div>
@@ -107,9 +102,9 @@
         <div v-if="!loading">
           <!-- 子文件夹区域 -->
           <div v-if="currentFolders.length > 0" class="folders-section mb-7">
-            <div class="section-heading mb-2">
+            <div class="dashboard-section-title d-flex align-center ga-2 mb-2">
               <span>{{ tm("folder.foldersTitle") }}</span>
-              <span class="section-count">{{ currentFolders.length }}</span>
+              <span class="dashboard-card-note mt-0">{{ currentFolders.length }}</span>
             </div>
             <div class="card-grid folder-grid">
               <FolderCard
@@ -128,9 +123,9 @@
 
           <!-- Persona 区域 -->
           <div v-if="currentPersonas.length > 0" class="personas-section">
-            <div v-if="currentFolders.length > 0" class="section-heading mb-2">
+            <div v-if="currentFolders.length > 0" class="dashboard-section-title d-flex align-center ga-2 mb-2">
               <span>{{ tm("persona.personasTitle") }}</span>
-              <span class="section-count">{{ currentPersonas.length }}</span>
+              <span class="dashboard-card-note mt-0">{{ currentPersonas.length }}</span>
             </div>
             <div class="card-grid">
               <PersonaCard
@@ -151,25 +146,25 @@
             v-if="currentFolders.length === 0 && currentPersonas.length === 0"
             class="empty-state"
           >
-            <v-card class="text-center pa-8" elevation="0">
-              <v-icon size="64" color="grey-lighten-1" class="mb-4"
+            <v-card class="text-center pa-8" variant="outlined">
+              <v-icon size="48" color="primary" class="mb-4"
                 >mdi-folder-open-outline</v-icon
               >
-              <h3 class="text-h5 mb-2">{{ tm("empty.folderEmpty") }}</h3>
-              <p class="text-body-1 text-medium-emphasis mb-4">
+              <h3 class="dashboard-section-title mb-2">{{ tm("empty.folderEmpty") }}</h3>
+              <p class="dashboard-section-subtitle mb-4">
                 {{ tm("empty.folderEmptyDescription") }}
               </p>
-              <div class="d-flex justify-center ga-2">
+              <div class="d-flex flex-wrap justify-center ga-2">
                 <v-btn
                   color="primary"
-                  variant="tonal"
+                  variant="flat"
                   prepend-icon="mdi-plus"
                   @click="openCreatePersonaDialog"
                 >
                   {{ tm("buttons.create") }}
                 </v-btn>
                 <v-btn
-                  variant="outlined"
+                  variant="tonal"
                   prepend-icon="mdi-folder-plus"
                   @click="showCreateFolderDialog = true"
                 >
@@ -258,7 +253,7 @@
                     : tm("form.assistantMessage")
                 }}
               </v-chip>
-              <div class="dialog-content ml-2">{{ dialog }}</div>
+              <div class="dialog-content ml-2 mb-2">{{ dialog }}</div>
             </div>
           </div>
 
@@ -865,17 +860,9 @@ export default defineComponent({
   height: 100%;
 }
 
-.persona-page-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 0 24px;
-}
-
 .manager-layout {
   display: flex;
-  gap: 28px;
+  gap: 24px;
   height: 100%;
 }
 
@@ -889,93 +876,31 @@ export default defineComponent({
   flex-direction: column;
 }
 
-.sidebar-header {
-  min-height: 36px;
-  padding: 0 0 8px;
-  color: rgba(var(--v-theme-on-surface), 0.52);
-  font-size: 0.75rem;
-  font-weight: 500;
-}
-
 .main-content {
   flex: 1;
   min-width: 0;
 }
 
-.create-persona-button-group,
-.create-persona-button-group :deep(.v-btn) {
-  height: 36px !important;
-}
-
-.section-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  font-size: 0.95rem;
-  font-weight: 600;
-}
-
-.section-count {
-  color: rgba(var(--v-theme-on-surface), 0.46);
-  font-size: 0.75rem;
-  font-weight: 500;
-}
-
 .card-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 16px;
+}
+
+.system-prompt-content,
+.dialog-content {
+  padding: 12px;
+  border-radius: var(--astrbot-radius-control);
+  background: var(--haulbot-subtle);
+  font-size: 14px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .system-prompt-content {
   max-height: 400px;
   overflow: auto;
-  padding: 12px;
-  border-radius: 8px;
-  font-size: 14px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
-  background: rgba(var(--v-theme-on-surface), 0.035);
-}
-
-.dialog-content {
-  background-color: rgba(var(--v-theme-on-surface), 0.035);
-  padding: 8px 12px;
-  border-radius: 8px;
-  font-size: 14px;
-  line-height: 1.4;
-  margin-bottom: 8px;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-@media (max-width: 960px) {
-  .manager-layout {
-    flex-direction: column;
-    gap: 16px;
-  }
-
-  .sidebar {
-    display: none;
-  }
-
-  .toolbar {
-    align-items: flex-start !important;
-  }
-
-  .toolbar-actions {
-    width: 100%;
-    overflow-x: auto;
-  }
-}
-
-@media (max-width: 600px) {
-  .persona-page-header {
-    align-items: flex-start;
-    flex-wrap: wrap;
-  }
 }
 
 @media (max-width: 700px) {

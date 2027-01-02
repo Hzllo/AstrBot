@@ -26,7 +26,7 @@
         }}</v-icon>
       </button>
       <span v-else class="expand-placeholder"></span>
-      <v-icon size="17" class="folder-icon">
+      <v-icon size="17" class="mr-2">
         {{ isExpanded ? "mdi-folder-open-outline" : "mdi-folder-outline" }}
       </v-icon>
       <span class="folder-name text-truncate">{{ folder.name }}</span>
@@ -173,28 +173,6 @@ export default defineComponent({
   padding-top: 4px;
 }
 
-.folder-item {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  min-height: 32px;
-  padding-right: 8px;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 13px;
-  transition: none;
-}
-
-.folder-item:hover,
-.folder-item--active {
-  background: rgba(var(--v-theme-on-surface), 0.045);
-}
-
-.folder-item.drag-over {
-  background-color: rgba(var(--v-theme-on-surface), 0.09);
-  outline: 1px dashed rgba(var(--v-theme-on-surface), 0.4);
-}
-
 .expand-btn {
   display: inline-flex;
   align-items: center;
@@ -211,11 +189,6 @@ export default defineComponent({
 .expand-placeholder {
   width: 22px;
   flex-shrink: 0;
-}
-
-.folder-icon {
-  margin-right: 8px;
-  color: rgba(var(--v-theme-on-surface), 0.55);
 }
 
 .folder-name {

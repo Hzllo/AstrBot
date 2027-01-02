@@ -1,7 +1,28 @@
 .v-label {
-  font-size: 0.975rem;
+  font-size: 0.875rem;
 }
 .v-switch .v-label,
 .v-checkbox .v-label {
   opacity: 1;
+}
+
+.haulbot-shell, .v-overlay {
+  .property-name, .config-title {
+    color: var(--haulbot-ink);
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: normal;
+  }
+
+  .property-name { font-size: 14px; }
+  .config-title { font-size: 16px; }
+
+  .property-hint, .config-hint {
+    margin-top: 4px;
+    color: var(--haulbot-sub);
+    font-size: 13px;
+    line-height: 1.5;
+    opacity: 1;
+    white-space: normal;
+  }
 }

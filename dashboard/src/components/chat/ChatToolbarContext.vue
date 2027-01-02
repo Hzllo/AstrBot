@@ -163,7 +163,7 @@ function onTitleMousemove(event: MouseEvent) {
 .chat-toolbar-bot-model {
   flex: 0 0 auto;
   font-size: 13px;
-  color: rgba(var(--v-theme-on-surface), 0.6);
+  color: var(--haulbot-sub);
 }
 
 .chat-onboarding-brand {
@@ -192,7 +192,6 @@ function onTitleMousemove(event: MouseEvent) {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 20px;
   color: rgb(var(--v-theme-on-surface));
   font-size: 0.8125rem;
   font-weight: 600;
@@ -207,29 +206,19 @@ function onTitleMousemove(event: MouseEvent) {
   gap: 2px;
 }
 
-/* Keep the selector compact enough to stack with the title on narrow screens. */
 .chat-toolbar-context :deep(.provider-select-menu) {
-  height: 20px;
   display: flex;
-}
-
-.chat-toolbar-context :deep(.provider-trigger--header) {
-  height: 20px;
+  min-width: 0;
 }
 
 .chat-toolbar-context :deep(.provider-trigger--header .provider-trigger-title) {
-  font-size: 0.8125rem;
+  font-size: inherit;
   line-height: 20px;
-}
-
-.chat-toolbar-context
-  :deep(.provider-trigger--header .provider-trigger-chevron) {
-  font-size: 16px;
 }
 
 .chat-toolbar-context-title {
   max-width: 32vw;
-  color: rgba(var(--v-theme-on-surface), 0.62);
+  color: var(--haulbot-muted);
   font-size: 0.6875rem;
   font-weight: 500;
   line-height: 1.2;

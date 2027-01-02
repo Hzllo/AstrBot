@@ -1,6 +1,6 @@
 <template>
   <v-card
-    class="persona-card"
+    class="persona-card dashboard-card pa-4"
     :class="{ dragging: isDragging }"
     variant="flat"
     @click="$emit('view')"
@@ -8,12 +8,12 @@
     @dragstart="handleDragStart"
     @dragend="handleDragEnd"
   >
-    <div class="persona-card-content">
+    <div class="d-flex align-start ga-3 mb-3">
       <div class="persona-main">
-        <div class="persona-name text-truncate">
+        <div class="dashboard-section-title text-truncate">
           {{ personaDisplayName(persona) }}
         </div>
-        <div class="system-prompt-preview">
+        <div class="dashboard-section-subtitle system-prompt-preview">
           {{ truncateText(persona.system_prompt, 160) }}
         </div>
       </div>
@@ -22,6 +22,7 @@
         <template v-slot:activator="{ props }">
           <v-btn
             icon="mdi-dots-vertical"
+            :aria-label="tm('buttons.more')"
             variant="text"
             size="small"
             v-bind="props"
@@ -64,14 +65,14 @@
       </v-menu>
     </div>
 
-    <div class="persona-meta">
+    <div class="d-flex flex-column align-start ga-2">
       <div class="d-flex flex-wrap ga-1">
         <v-chip
           v-if="persona.begin_dialogs && persona.begin_dialogs.length > 0"
           size="small"
           variant="tonal"
           prepend-icon="mdi-chat-outline"
-          class="persona-chip"
+          color="primary"
         >
           {{
             tm("labels.presetDialogs", {
@@ -84,7 +85,7 @@
           size="small"
           variant="tonal"
           prepend-icon="mdi-tools"
-          class="persona-chip"
+          color="primary"
         >
           {{ tm("form.allToolsAvailable") }}
         </v-chip>
@@ -93,7 +94,7 @@
           size="small"
           variant="tonal"
           prepend-icon="mdi-tools"
-          class="persona-chip"
+          color="primary"
         >
           {{ persona.tools.length }} {{ tm("persona.toolsCount") }}
         </v-chip>
@@ -102,7 +103,7 @@
           size="small"
           variant="tonal"
           prepend-icon="mdi-lightning-bolt"
-          class="persona-chip"
+          color="primary"
         >
           {{ tm("form.allSkillsAvailable") }}
         </v-chip>
@@ -111,20 +112,20 @@
           size="small"
           variant="tonal"
           prepend-icon="mdi-lightning-bolt"
-          class="persona-chip"
+          color="primary"
         >
           {{ persona.skills.length }} {{ tm("persona.skillsCount") }}
         </v-chip>
       </div>
 
-      <div class="persona-created-at text-caption text-medium-emphasis">
+      <div class="dashboard-card-note mt-0">
         {{ tm("labels.createdAt") }}: {{ formatDate(persona.created_at) }}
       </div>
     </div>
   </v-card>
 
   <!-- Custom Drag Preview -->
-  <div ref="dragPreview" class="drag-preview">
+  <div ref="dragPreview" class="drag-preview dashboard-card d-flex align-center py-3 px-5">
     <v-icon size="small" class="mr-2">mdi-account</v-icon>
     <span class="text-subtitle-2">{{ personaDisplayName(persona) }}</span>
   </div>
@@ -256,19 +257,8 @@ export default defineComponent({
 
 <style scoped>
 .persona-card {
-  background: rgb(var(--v-theme-surface));
   height: 100%;
   cursor: grab;
-  border: 1px solid rgba(var(--v-theme-on-surface), 0.11);
-  border-radius: 12px;
-  transition:
-    background-color 0.12s ease,
-    opacity 0.2s ease;
-}
-
-.persona-card:hover,
-.persona-card:focus-within {
-  background: rgba(var(--v-theme-on-surface), 0.018);
 }
 
 .persona-card:active {
@@ -279,28 +269,12 @@ export default defineComponent({
   opacity: 0.5;
 }
 
-.persona-card-content {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 16px 12px 6px 18px;
-}
-
 .persona-main {
   min-width: 0;
   flex: 1;
 }
 
-.persona-name {
-  margin-bottom: 3px;
-  font-size: 0.95rem;
-  font-weight: 600;
-}
-
 .system-prompt-preview {
-  font-size: 0.82rem;
-  line-height: 1.45;
-  color: rgba(var(--v-theme-on-surface), 0.58);
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -308,34 +282,10 @@ export default defineComponent({
   -webkit-box-orient: vertical;
 }
 
-.persona-meta {
-  display: flex;
-  align-items: flex-start;
-  flex-direction: column;
-  gap: 9px;
-  padding: 4px 18px 16px;
-}
-
-.persona-chip {
-  background: rgba(var(--v-theme-on-surface), 0.045);
-  color: rgba(var(--v-theme-on-surface), 0.6);
-}
-
-.persona-created-at {
-  color: rgba(var(--v-theme-on-surface), 0.46) !important;
-}
-
 .drag-preview {
   position: fixed;
   top: -1000px;
   left: -1000px;
-  background: rgb(var(--v-theme-surface));
-  padding: 12px 20px;
-  border-radius: 8px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-  display: flex;
-  align-items: center;
-  border: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
   z-index: 9999;
   pointer-events: none;
 }

@@ -212,14 +212,13 @@
                 :aria-label="tm('input.upload')"
                 :disabled="disabled || !!recordingMode"
               >
-                <Plus :size="18" :stroke-width="1.75" />
+                <Plus :size="18" :stroke-width="1.9" />
               </v-btn>
             </template>
 
             <!-- Upload Files -->
             <v-list-item
               class="styled-menu-item"
-              rounded="md"
               @click="triggerImageInput"
             >
               <template v-slot:prepend>
@@ -242,7 +241,6 @@
             <v-list-item
               v-if="showSettings"
               class="styled-menu-item"
-              rounded="md"
               @click="$emit('openSettings')"
             >
               <template #prepend>
@@ -388,7 +386,7 @@
               :size="18"
               :stroke-width="1.75"
             />
-            <ArrowUp v-else :size="18" :stroke-width="1.75" />
+            <ArrowUp v-else :size="20" :stroke-width="2.25" />
           </v-btn>
           <v-btn
             icon
@@ -413,7 +411,7 @@
             :aria-label="tm('input.send')"
             class="send-btn input-action-btn"
           >
-            <ArrowUp :size="18" :stroke-width="1.75" />
+            <ArrowUp :size="20" :stroke-width="2.25" />
           </v-btn>
         </div>
       </div>
@@ -1075,38 +1073,43 @@ defineExpose({
   padding: 0 16px;
   background-color: transparent;
   position: relative;
-  border-top: 1px solid var(--v-theme-border);
+  border-top: 1px solid var(--haulbot-line);
   flex-shrink: 0;
 }
 
-.input-action-btn,
-.input-icon-btn {
-  width: 28px !important;
-  height: 28px !important;
-  min-width: 28px !important;
+.v-btn.input-action-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background-image: var(--haulbot-primary-bg);
+  color: #fff !important;
 }
 
-.input-area.is-dark .input-action-btn:not(.v-btn--disabled) {
-  background-color: color-mix(
-    in srgb,
-    rgb(var(--v-theme-primary)) 85%,
-    #000
-  ) !important;
+.input-action-btn.v-btn--disabled {
+  background-image: linear-gradient(135deg, #86bffa, #679eea);
 }
 
-.input-icon-btn {
-  background: transparent !important;
-  color: rgb(var(--v-theme-on-surface)) !important;
-  margin-right: 0;
+.input-area.is-dark .input-action-btn.v-btn--disabled {
+  background-image: linear-gradient(135deg, #275780, #20476f);
+  color: #c0d9f1 !important;
+}
+
+.input-action-btn.v-btn--disabled :deep(.v-btn__overlay) {
+  opacity: 0;
+}
+
+.v-btn.input-icon-btn {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--haulbot-line);
+  border-radius: 10px;
+  background: var(--haulbot-subtle);
+  color: var(--haulbot-text);
 }
 
 /* Keep the recording controls aligned while the upload menu is locked. */
 .recording-upload-btn.v-btn--disabled {
   opacity: 1;
-}
-
-.input-icon-btn:hover {
-  background: rgba(var(--v-theme-on-surface), 0.04) !important;
 }
 
 .token-usage-indicator {
@@ -1141,17 +1144,20 @@ defineExpose({
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  padding: 8px 14px !important;
-  border: 1px solid #d9d9d9;
-  border-radius: 20px !important;
-  background: #fff !important;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08) !important;
+  padding: 16px;
+  border: 1px solid transparent;
+  border-radius: 22px;
+  background:
+    linear-gradient(135deg, #fff, #fcfeff) padding-box,
+    linear-gradient(135deg, #84bbff, #7cd7ff, #bddbfa, #76b2f9) border-box;
+  box-shadow: 0 12px 44px #1165b51f, 0 3px 12px #165bcd0e;
 }
 
 .input-area.is-dark .input-container {
-  border: 1px solid rgba(255, 255, 255, 0.06) !important;
-  background: #242424 !important;
-  box-shadow: none !important;
+  background:
+    linear-gradient(135deg, #102b4b, #0f2440, #0e243d) padding-box,
+    linear-gradient(135deg, #2683da, #3eb8e8, #31628a, #3579b5) border-box;
+  box-shadow: 0 12px 44px #0007116e, 0 3px 12px #079bee13;
 }
 
 .reply-preview,
@@ -1164,7 +1170,7 @@ defineExpose({
   width: 100%;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-rows: auto 28px;
+  grid-template-rows: auto 36px;
   grid-template-areas:
     "field field field"
     "left waveform right";
@@ -1189,40 +1195,32 @@ defineExpose({
   min-height: 48px;
   max-height: min(48vh, 420px);
   margin: 0;
-  padding: 4px 2px;
+  padding: 0 5px;
   border: 0;
   border-radius: 0;
   background: transparent;
   box-shadow: none;
   resize: none;
   outline: none;
+  color: var(--haulbot-ink);
   font-family: inherit;
-  font-size: 14px;
+  font-size: 16px;
   line-height: 22px;
   overflow-y: auto;
   overflow-wrap: break-word;
 }
 
 .chat-textarea::placeholder {
-  color: rgba(var(--v-theme-on-surface), 0.56);
+  color: var(--haulbot-muted);
   opacity: 1;
-}
-
-.input-area.is-dark .chat-textarea::placeholder {
-  color: rgba(var(--v-theme-on-surface), 0.4);
 }
 
 .input-left-actions {
   grid-area: left;
-  margin-inline-start: -6px;
   display: flex;
   align-items: center;
-  flex: 0 0 auto !important;
-  justify-content: center !important;
-  gap: 0 !important;
+  gap: 10px;
   min-width: 0;
-  margin-top: 0 !important;
-  overflow: visible !important;
 }
 
 .input-right-actions {
@@ -1553,16 +1551,10 @@ defineExpose({
 
   .input-left-actions,
   .input-right-actions {
-    margin-top: 0 !important;
-    align-items: center !important;
-  }
-
-  .input-right-actions {
     gap: 6px;
   }
 
   .chat-textarea {
-    font-size: 16px;
     max-height: min(42vh, 220px);
   }
 

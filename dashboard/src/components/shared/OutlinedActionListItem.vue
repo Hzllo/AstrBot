@@ -1,6 +1,6 @@
 <template>
   <v-card
-    class="outlined-action-list-item rounded-lg"
+    class="outlined-action-list-item"
     :class="{ 'outlined-action-list-item--clickable': clickable }"
     variant="outlined"
     :ripple="false"
@@ -57,16 +57,6 @@ const handleClick = (event) => {
 </script>
 
 <style scoped>
-.outlined-action-list-item {
-  background: rgb(var(--v-theme-surface));
-  transition: background-color 0.16s ease;
-}
-
-.outlined-action-list-item:hover,
-.outlined-action-list-item:focus-within {
-  background: rgba(var(--v-theme-on-surface), 0.04);
-}
-
 .outlined-action-list-item--clickable {
   cursor: pointer;
 }
@@ -99,7 +89,8 @@ const handleClick = (event) => {
 
 .outlined-action-list-item__title {
   font-size: 1rem;
-  font-weight: 700;
+  color: var(--haulbot-ink);
+  font-weight: 600;
   line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;

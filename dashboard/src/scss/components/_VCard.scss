@@ -1,10 +1,23 @@
-// Outline Card
-.v-card--variant-outlined {
-  border-color: rgba(var(--v-theme-borderLight), 0.36);
-  .v-divider {
-    border-color: rgba(var(--v-theme-borderLight), 0.36);
-  }
+// Regular cards share their surface with semantic article and section cards.
+.dashboard-card, .haulbot-shell .v-card:not(.styled-menu-card).v-card--variant-outlined {
+  border: 1px solid var(--haulbot-glass-border);
+  border-radius: var(--astrbot-radius-card);
+  background: var(--haulbot-card);
+  box-shadow: var(--haulbot-card-shadow);
+  color: var(--haulbot-text);
 }
+
+.haulbot-shell .v-card.v-card--variant-elevated {
+  background: var(--haulbot-card);
+  box-shadow: var(--haulbot-card-shadow);
+}
+
+.haulbot-shell .v-card--link:is(:hover, :focus-within),
+.dashboard-card:is(a, button, .v-card--link):is(:hover, :focus-within) {
+  border-color: color-mix(in srgb, var(--haulbot-link) 35%, var(--haulbot-line));
+}
+
+.v-card-title { color: var(--haulbot-ink); }
 
 .v-card-text {
   padding: $card-text-spacer;

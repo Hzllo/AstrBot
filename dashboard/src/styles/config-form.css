@@ -18,31 +18,9 @@
   padding: 0;
 }
 
-.config-form :deep(.property-name) {
-  color: rgb(var(--v-theme-on-surface));
-  font-size: 0.88rem;
-  font-weight: 700;
-  letter-spacing: 0;
-  line-height: 1.4;
-  white-space: normal;
-}
-
-.config-form :deep(.property-hint) {
-  margin-top: 4px;
-  color: rgba(var(--v-theme-on-surface), 0.76) !important;
-  font-size: 0.78rem;
-  line-height: 1.45;
-  opacity: 1 !important;
-  white-space: normal;
-}
-
-.config-form :deep(.property-hint *) {
-  opacity: 1 !important;
-}
-
-.config-form :deep(.property-hint a) {
-  color: rgb(var(--v-theme-primary)) !important;
-  text-decoration: none;
+.config-form :deep(.property-hint a),
+.config-form :deep(.config-hint a) {
+  color: var(--haulbot-link);
 }
 
 .config-form :deep(.config-input) {
@@ -73,14 +51,9 @@
   justify-content: flex-end;
 }
 
-.config-form :deep(.v-field) {
-  border-radius: var(--astrbot-radius-control);
-  background: transparent;
-}
-
 .config-form :deep(.config-divider) {
   margin: 0;
-  border-color: var(--config-form-divider, rgba(var(--v-theme-on-surface), 0.09));
+  border-color: var(--haulbot-line);
 }
 
 @media (max-width: 720px) {
