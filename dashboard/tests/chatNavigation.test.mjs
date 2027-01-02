@@ -493,7 +493,10 @@ test('leaving a ChatUI workspace restores ordinary chat or the last conversation
     sidebarItems: sidebar.default,
     SYSTEM_FUNCTIONS_GROUP_KEY: sidebar.SYSTEM_FUNCTIONS_GROUP_KEY,
     customWorkbenchItem: sidebar.customWorkbenchItem,
-    customWorkbenchApps: { value: [{ id: 'saved-app', name: 'My app' }] },
+    customWorkbenchApps: { value: [
+      { id: 'saved-app', name: 'My app', icon: [{ d: 'M0 0H50V50Z', fill: '#91D7FF' }] },
+      { id: 'older-app', name: 'Older app' },
+    ] },
     groupByPlugin: { value: false },
     pluginItems: { value: { children: [pluginView] } },
     pluginGroups: { value: [{ title: 'Demo', children: [pluginView] }] },
@@ -513,6 +516,11 @@ test('leaving a ChatUI workspace restores ordinary chat or the last conversation
     assert.equal(groups.get(sidebar.SYSTEM_FUNCTIONS_GROUP_KEY).map(item => item.to).join(','), '/config,/extension,/data');
     assert.ok(groups.get(sidebar.EXTENSION_GROUP_KEY).some(item => item.to === pluginView.to || item.children?.includes(pluginView)));
     assert.equal(groups.get(sidebar.SYSTEM_GROUP_KEY).map(item => item.to || item.value).join(','), '/welcome,/chat,custom-workbench,/inbox,/today-reminders,/platforms');
+    const [all, saved, older] = items.find(item => item.value === 'custom-workbench').children;
+    assert.equal(all.icon, 'mdi-apps');
+    assert.equal(all.workbenchApp, undefined);
+    assert.equal(saved.workbenchApp.icon, sidebarContext.customWorkbenchApps.value[0].icon);
+    assert.equal(older.workbenchApp.id, 'older-app');
   }
   const { LAST_BOT_ROUTE_KEY, LAST_CHAT_ROUTE_KEY, resolveModeRoute } = navigation;
   const router = createRouter({

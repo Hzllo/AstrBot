@@ -97,7 +97,7 @@ async function session({
     },
   });
   vm.runInContext(
-    `${script}\nglobalThis.binding = { state, error, busy, reconnectPending, authorization, authorizationError, authorizationUrl, canReconnect, applicationAuthorization, employeeAuthorization, applicationQrUrl, employeeQrUrl, connect, reconnect };`,
+    `${script}\nglobalThis.binding = { state, error, busy, reconnectPending, authorization, authorizationError, authorizationUrl, canReconnect, applicationAuthorization, applicationQrUrl, employeeQrUrl, connect, reconnect };`,
     context,
   );
   await settle();
@@ -189,6 +189,10 @@ test("an initialized app never starts employee authorization until the user requ
     app.authorizationUrl.value,
     "https://accounts.feishu.cn/employee",
   );
+  const pending = await render(app, (key) => key);
+  assert.match(pending, /<QrCodeViewer[^>]+\/employee/i);
+  assert.doesNotMatch(pending, /employee.stages.application/);
+  app.unmount();
 });
 
 for (const [locale, permission] of [
@@ -420,16 +424,18 @@ test("reconnect is available for connected and partial accounts only", async () 
   unconnected.unmount();
 });
 
-test("reconnect confirms before posting restart and starts with application QR", async () => {
+test("confirmed reconnect clears both QR codes on the same page after employee authorization", async () => {
   const confirmations = [];
+  const connected = {
+    status: "authorized",
+    app_ready: true,
+    account: { open_id: "ou_employee" },
+    missing_scopes: [],
+    authorization: null,
+  };
+  const states = [connected, qr("employee"), connected];
   const app = await session({
-    get: () =>
-      response({
-        status: "authorized",
-        app_ready: true,
-        account: { open_id: "ou_employee" },
-        missing_scopes: [],
-      }),
+    get: () => response(states.shift()),
     post: (_path, payload) => {
       assert.deepEqual(JSON.parse(JSON.stringify(payload)), { restart: true });
       return response(qr("application"));
@@ -448,6 +454,15 @@ test("reconnect confirms before posting restart and starts with application QR",
   assert.deepEqual(JSON.parse(JSON.stringify(app.payloads)), [{ restart: true }]);
   assert.equal(app.state.value.status, "authorizing", app.error.value);
   assert.equal(app.authorizationUrl.value, "https://accounts.feishu.cn/application");
+  await app.poll();
+  const pending = await render(app, (key) => key);
+  assert.match(pending, /feishu-employee-qr-complete/);
+  assert.match(pending, /<QrCodeViewer[^>]+\/employee/i);
+  await app.poll();
+  const done = await render(app, (key) => key);
+  assert.match(done, /employee.status.authorized/);
+  assert.doesNotMatch(done, /QrCodeViewer|test-code/i);
+  assert.equal(app.timers.size, 0);
   app.unmount();
 });
 

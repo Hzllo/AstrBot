@@ -1182,8 +1182,36 @@ test("page actions use the current draft and can rerun after a failure", async (
   assert.equal(shell.api[1][1].draft_id, "draft-a");
   await shell.message({ channel: "haulbot-app", generation: 1, type: "run", id: 2, button: "read", args: {} });
   assert.equal(shell.nodes.get("notice").textContent, "Refresh已完成");
+  assert.deepEqual(shell.actions, []);
   assert.deepEqual(shell.api.map(item => typeof item === "string" ? item : item[0]),
     ["apps/id/current", "apps/id/actions", "apps/id/actions"]);
+});
+
+test("cockpit actions move short statuses to the header while errors stay in the page", async () => {
+  const context = { instance: "id", workbenchHeaderStatus: true, workbenchLinkToken: "token" };
+  const shell = await workbenchShell(context, {
+    app: { buttons: [{ id: "read", label: "Refresh" }] }, html: "<p>Ready</p>",
+  }, (path, body) => body.button ? { accepted: true, run_id: "refresh" } : {});
+  const notice = shell.nodes.get("notice");
+  const run = { channel: "haulbot-app", generation: 1, type: "run", id: 1, button: "read" };
+  const pending = shell.message(run);
+  const { channel, kind, app_id, token, status } = shell.actions.at(-1);
+  assert.deepEqual([channel, kind, app_id, token], ["astrbot-plugin-page", "workbench:status", "id", "token"]);
+  assert.deepEqual({ ...status }, { kind: "running", label: "Refresh" });
+  assert.equal(notice.textContent, "");
+  await new Promise(resolve => setImmediate(resolve));
+  shell.event({ type: "run", run_id: "refresh", status: "success", result: { ok: true, data: [] } });
+  await pending;
+  assert.deepEqual({ ...shell.actions.at(-1).status }, { kind: "done", label: "Refresh" });
+  assert.equal(notice.textContent, "");
+  shell.bridge.apiPost = async () => ({ ok: true, has_new_data: false });
+  await shell.message({ ...run, id: 2 });
+  assert.equal(shell.actions.at(-1).status.kind, "empty");
+  assert.equal(notice.textContent, "");
+  shell.bridge.apiPost = async () => ({ ok: false, error: "Stopped" });
+  await shell.message({ ...run, id: 3 });
+  assert.equal(shell.actions.at(-1).status, null);
+  assert.equal(notice.textContent, "Stopped");
 });
 
 test("an old reconnect timer cannot block retries on the next render", async () => {

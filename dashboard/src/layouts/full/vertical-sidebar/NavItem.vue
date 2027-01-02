@@ -1,6 +1,7 @@
 <script setup>
 import { useI18n } from '@/i18n/composables';
 import { refreshSidebarLogos } from '@/composables/usePluginSidebarItems';
+import WorkbenchIcon from '@/components/shared/WorkbenchIcon.vue';
 import { computed, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { AppWindow, CircleHelp, Pin, PinOff, Puzzle, User, X } from '@lucide/vue';
@@ -126,7 +127,8 @@ const markIconFailed = (event) => {
         :class="{ 'dashboard-nav-item--child': (level || 0) > 0, 'dashboard-nav-item--rail-initial': showRailInitial }" color="secondary" :disabled="item.disabled"
         :target="item.type === 'external' ? '_blank' : ''" :style="itemStyle" :aria-label="accessibleTitle">
         <template v-slot:prepend>
-          <img v-if="iconUrl" :key="iconUrl" :src="iconUrl" alt="" width="18" height="18"
+          <WorkbenchIcon v-if="item.workbenchApp && !rail" :icon="item.workbenchApp.icon" :size="22" class="flex-shrink-0" />
+          <img v-else-if="iconUrl" :key="iconUrl" :src="iconUrl" alt="" width="18" height="18"
             class="sidebar-image-icon hide-menu" @error="markIconFailed" />
           <v-icon v-else-if="item.icon && isVuetifyIcon" size="18" class="hide-menu" :icon="item.icon" />
           <component :is="item.icon" v-else-if="item.icon" :size="18" class="sidebar-lucide-icon hide-menu" />

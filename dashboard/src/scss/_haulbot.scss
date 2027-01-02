@@ -98,23 +98,10 @@
 
   .v-table th { background: rgba(var(--v-theme-primary), .045); }
 
-  .custom-workbench-page > .v-list {
-    background: transparent;
-    padding: 0;
-  }
-
   .custom-workbench-page__frame {
     background: transparent;
     border-radius: var(--astrbot-radius-card);
     overflow: hidden;
-  }
-
-  .custom-workbench-page > .v-list > .v-list-item {
-    margin-bottom: 12px;
-    padding: 16px 20px;
-    background: var(--haulbot-glass-card);
-    border: 1px solid var(--haulbot-glass-border);
-    border-radius: var(--astrbot-radius-card) !important;
   }
 
   .plugin-view-state {

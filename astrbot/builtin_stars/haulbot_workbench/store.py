@@ -97,13 +97,44 @@ def _name(value: object) -> str:
     return name
 
 
+def _icon(value: object) -> list[dict[str, str]]:
+    """Keep only vector path data and solid colors for the card and sidebar."""
+    paths = []
+    if not isinstance(value, list):
+        return paths
+    for layer in value:
+        if not isinstance(layer, dict):
+            return []
+        d, fill = layer.get("d"), layer.get("fill")
+        if (
+            not isinstance(d, str)
+            or not re.fullmatch(
+                r"[Mm]\s*[+-]?\.?[0-9][0-9MmLlHhVvCcSsQqTtAaZzEe,.\s+-]*", d.strip()
+            )
+            or not isinstance(fill, str)
+            or not re.fullmatch(r"#[0-9a-fA-F]{6}", fill)
+        ):
+            return []
+        paths.append({"d": d.strip(), "fill": fill})
+    return paths
+
+
 def normalize_manifest(
-    *, name: object, scripts: object, buttons: object, tools: object, schedule: object
+    *,
+    name: object,
+    scripts: object,
+    buttons: object,
+    tools: object,
+    schedule: object,
+    description: str | None = None,
+    icon: object = None,
 ) -> dict:
     """Validate what an app may run: its scripts, buttons, tools and schedule.
 
     Args:
         name: Display name.
+        description: Short plain-text description of the app.
+        icon: Vector layers in a 100 by 100 view box.
         scripts: Mapping of script file name to source code.
         buttons: Page buttons, each naming one registered script.
         tools: HaulBot tools the scripts may call, each marked read or write.
@@ -198,13 +229,18 @@ def normalize_manifest(
         if not isinstance(args, dict):
             raise AppError("定时参数需是对象。")
         normalized_schedule = {"script": schedule["script"], "cron": cron, "args": args}
-    return {
+    manifest = {
         "name": _name(name),
         "scripts": sorted(scripts),
         "buttons": normalized_buttons,
         "tools": list(normalized_tools.values()),
         "schedule": normalized_schedule,
     }
+    if isinstance(description, str) and description.strip():
+        manifest["description"] = description.strip()
+    if paths := _icon(icon):
+        manifest["icon"] = paths
+    return manifest
 
 
 type ChatScope = tuple[str, str, str, str]
@@ -224,6 +260,15 @@ class Draft:
     def changes_since(self, previous: "Draft | None") -> dict:
         sources = previous.sources if previous else {}
         manifest = previous.manifest if previous else {}
+        fields = (
+            "name",
+            "description",
+            "icon",
+            "buttons",
+            "tools",
+            "schedule",
+            "workflows",
+        )
         return {
             "html": previous is None or previous.html != self.html,
             "updated_scripts": sorted(
@@ -233,9 +278,7 @@ class Draft:
             ),
             "deleted_scripts": sorted(sources.keys() - self.sources.keys()),
             "fields": [
-                key
-                for key in ("name", "buttons", "tools", "schedule", "workflows")
-                if manifest.get(key) != self.manifest.get(key)
+                key for key in fields if manifest.get(key) != self.manifest.get(key)
             ],
         }
 

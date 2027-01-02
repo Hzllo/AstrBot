@@ -1,4 +1,10 @@
 {
+  "details": "Details",
+  "noDescription": "No description yet.",
+  "running": "Running: {label}",
+  "done": "{label} completed",
+  "finished": "Run complete",
+  "noNewData": "No new data",
   "description": "Ask the AI in local user chat to write small apps with a page and scripts. Once saved, apps appear here and under New workbench in the chat workbench.",
   "empty": "No saved apps yet.",
   "missing": "This app does not exist or was deleted.",

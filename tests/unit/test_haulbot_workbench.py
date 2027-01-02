@@ -125,6 +125,50 @@ def tool_failure(result):
 
 
 @pytest.mark.asyncio
+async def test_card_metadata_survives_preview_save_and_edits(plugin):
+    icon = [
+        {"d": "M10 10H90V90H10Z", "fill": "#2788FF"},
+        {"d": "M20 40L50 20L80 40Z", "fill": "#a4d3ff"},
+    ]
+    preview = await plugin.workbench_preview_app(
+        event(True), "Report", "<p>Summary</p>", description="Daily totals", icon=icon
+    )
+    app_id = preview["data"]["app_id"]
+    saved = await plugin.workbench_save_app(event(True), app_id=app_id)
+    fields = json.loads(saved["text"])["changes"]["fields"]
+    assert "icon" in fields and "description" in fields
+    updated = await plugin.workbench_save_app(
+        event(True), app_id=app_id, description="Weekly totals"
+    )
+    assert json.loads(updated["text"])["changes"]["fields"] == ["description"]
+    plugin.store.rename(app_id, "Weekly")
+    record = AppStore(plugin.store.root).get(app_id)
+    assert record["icon"] == icon and record["description"] == "Weekly totals"
+    new_icon = [{"d": "M10 50L50 10L90 50L50 90Z", "fill": "#17ABA0"}]
+    await plugin.workbench_save_app(event(True), app_id=app_id, icon=new_icon)
+    changed = plugin.store.get(app_id)
+    assert changed["icon"] == new_icon and changed["name"] == "Weekly"
+    assert changed["description"] == "Weekly totals"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "icon",
+    [
+        "<svg/>",
+        [{"d": "M0 0H100V100Z", "fill": "url(#foo)"}],
+        [{"d": "M0 0H100V100Z", "fill": "#123456"}, {"d": "<svg/>", "fill": "#aaaaaa"}],
+    ],
+)
+async def test_unusable_icon_does_not_block_app_save(plugin, icon):
+    saved = await plugin.workbench_save_app(
+        event(True), "App", "<p>Test</p>", icon=icon
+    )
+    assert saved["data"]["saved"]
+    assert "icon" not in plugin.store.get(saved["data"]["app_id"])
+
+
+@pytest.mark.asyncio
 async def test_incremental_preview_save_and_explicit_deletion(plugin):
     app_id = json.loads(await save(plugin))["app_id"]
     previous = plugin.store.current(app_id)
@@ -977,8 +1021,9 @@ async def test_dashboard_api_accepts_only_the_login_session(plugin, monkeypatch)
 
     from astrbot.api.web import PluginRequest, bind_request_context
 
+    icon = [{"d": "M10 10H90V90H10Z", "fill": "#2788FF"}]
     original = await plugin.workbench_save_app(
-        event(True), "群消息日报", "<p>Local</p>"
+        event(True), "群消息日报", "<p>Local</p>", description="群消息汇总", icon=icon
     )
     app_id = original["data"]["app_id"]
 
@@ -1024,7 +1069,9 @@ async def test_dashboard_api_accepts_only_the_login_session(plugin, monkeypatch)
     assert app["name"] == "群消息日报" and plugin.store.read_data(app_id) == []
 
     response = await call(plugin.list_apps, "jwt", "haulbot")
-    assert json.loads(response.body)["data"][0]["id"] == app_id
+    listed = json.loads(response.body)["data"][0]
+    assert listed["id"] == app_id and listed["description"] == "群消息汇总"
+    assert listed["icon"] == icon
     view = await plugin.workbench_preview_app(
         event(True), "No buttons", "<p>A</p>", scripts={"r.py": REPORT}
     )
@@ -1949,11 +1996,8 @@ async def test_flow_save_rejects_invalid_or_recursive_references(plugin, mutatio
     assert len(plugin.store.all()) == 4
 
 
-@pytest.mark.asyncio
-async def test_flow_api_keeps_original_envelope_and_rejects_client_target_replacement(
-    plugin,
-    monkeypatch,
-):
+@pytest.fixture
+def post_flow_action(plugin, monkeypatch):
     from starlette.requests import Request
 
     monkeypatch.setattr(
@@ -1962,9 +2006,7 @@ async def test_flow_api_keeps_original_envelope_and_rejects_client_target_replac
 
     from astrbot.api.web import PluginRequest, bind_request_context
 
-    flow = await flow_setup(plugin)
-
-    async def post(body, user="user-a", via="jwt"):
+    async def post(app_id, body, user="user-a", via="jwt"):
         async def receive():
             return {"type": "http.request", "body": json.dumps(body).encode()}
 
@@ -1983,7 +2025,17 @@ async def test_flow_api_keeps_original_envelope_and_rejects_client_target_replac
             auth_via=via,
         )
         with bind_request_context(req):
-            return await plugin.run_action(flow.id)
+            return await plugin.run_action(app_id)
+
+    return post
+
+
+@pytest.mark.asyncio
+async def test_flow_api_keeps_original_envelope_and_rejects_client_target_replacement(
+    plugin, post_flow_action
+):
+    flow = await flow_setup(plugin)
+    post = partial(post_flow_action, flow.id)
 
     forbidden = await post({"button": "run"}, via="api_key")
     assert forbidden.status_code == 403 and flow.calls == []
@@ -1995,6 +2047,35 @@ async def test_flow_api_keeps_original_envelope_and_rejects_client_target_replac
     assert (await post({**body, "args": {"forged": True}})).status_code == 400
     assert (await post(body, user="user-b")).status_code == 400
     assert (await post(body)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_background_workflows_wait_and_resume_independently(
+    plugin, post_flow_action
+):
+    first = await flow_setup(plugin)
+    second = await plugin.workbench_save_app(
+        event(True), **(first.arguments | {"name": "Second batch"})
+    )
+
+    async def run(app_id, **body):
+        response = await post_flow_action(app_id, {"background": True, **body})
+        run_id = json.loads(response.body)["data"]["run_id"]
+        await plugin._background_tasks[run_id]
+        return run_id, plugin._background_runs[run_id]
+
+    pending = []
+    for app_id in (first.id, second["data"]["app_id"]):
+        run_id, state = await run(app_id, button="run")
+        assert state["status"] == "confirm"
+        pending.append((app_id, run_id, state["result"]["next"]["cursor"]))
+
+    for (app_id, run_id, cursor), confirm in zip(pending, (False, True), strict=True):
+        _, state = await run(app_id, run_id=run_id, cursor=cursor, confirm=confirm)
+        assert state["status"] == "success"
+        assert state["result"]["summary"]["success"] == int(confirm)
+    assert [call[0] for call in first.calls].count("C") == 1
+    assert not plugin._flows().runs
 
 
 async def resave_flow(plugin, flow):

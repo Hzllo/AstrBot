@@ -33,8 +33,8 @@
     >
       {{ authorizationError }}
     </v-alert>
-    <div v-if="!statusOnly && applicationQrUrl" class="feishu-employee-qr-flow mb-4">
-      <div class="feishu-employee-qr-step" :class="{ 'is-complete': employeeQrUrl }">
+    <div v-if="authorizationUrl" class="feishu-employee-qr-flow mb-4">
+      <div v-if="applicationQrUrl" class="feishu-employee-qr-step" :class="{ 'is-complete': employeeQrUrl }">
         <div class="feishu-employee-qr-title">{{ tm("employee.stages.application") }}</div>
         <div class="feishu-employee-qr-frame">
           <QrCodeViewer
@@ -149,26 +149,22 @@ const authorizationUrl = computed(() =>
   props.statusOnly ? "" : safeAuthorizationUrl(authorization.value?.verification_url),
 );
 const applicationAuthorization = ref(null);
-const employeeAuthorization = ref(null);
 const applicationQrUrl = computed(() => safeAuthorizationUrl(applicationAuthorization.value?.verification_url));
-const employeeQrUrl = computed(() => safeAuthorizationUrl(employeeAuthorization.value?.verification_url));
+const employeeQrUrl = computed(() =>
+  authorization.value?.stage === "employee" ? authorizationUrl.value : "",
+);
 let timer;
 let generation = 0;
 
 watch(authorization, (value) => {
-  if (!value) return;
-  if (value.stage === "application") applicationAuthorization.value = value;
-  if (value.stage === "employee") employeeAuthorization.value = value;
-}, { immediate: true });
+  // Keep the completed application step only while the employee QR is active.
+  if (value?.stage !== "employee") applicationAuthorization.value = value;
+});
 
 async function connect(start = false, initial = false, restart = false) {
   if (start && props.statusOnly) return;
   clearTimeout(timer);
   if (busy.value || reconnectPending.value) return;
-  if (start) {
-    applicationAuthorization.value = null;
-    employeeAuthorization.value = null;
-  }
   busy.value = true;
   const current = generation;
   try {

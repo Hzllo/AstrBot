@@ -276,8 +276,41 @@ test('saved workbench refresh targets only the matching resident frame', () => {
   assert.match(page, /lastSavedWorkbenchAppId/);
   assert.match(page, /openedAppIds\.value\.includes\(savedId\)/);
   assert.doesNotMatch(header, /openRename|remove|v-if="currentApp"/);
-  assert.match(page, /v-for="app in apps"[\s\S]*@click\.prevent="openRename\(app\)"/);
-  assert.match(page, /v-for="app in apps"[\s\S]*@click\.prevent="remove\(app\)"/);
+  const actions = page.split('</RouterLink>')[1].split('</footer>')[0];
+  assert.match(actions, /@click="infoApp = app"/);
+  assert.match(actions, /@click="openRename\(app\)"/);
+  assert.match(actions, /@click="remove\(app\)"/);
+});
+
+test('the cockpit shows only the active workbench status and clears it on error or unload', () => {
+  const appId = ref('orders');
+  const messages = JSON.parse(read('../src/i18n/locales/zh-CN/features/custom-workbench.json'));
+  const { binding: page } = vueSetup('views/CustomWorkbenchPage.vue', {
+    defineOptions() {}, useRouter() {}, useConfirmDialog() {},
+    useRoute: () => ({ params: { get appId() { return appId.value; } } }),
+    useCustomWorkbenchApps: () => ({ apps: ref([{ id: 'orders' }, { id: 'sales' }]) }),
+    workbenchSaveCount: ref(0),
+    useModuleI18n: () => ({ tm: (key, params) => messages[key].replace('{label}', params?.label) }),
+  });
+  page.rememberCurrentApp();
+  page.setStatus('orders', { kind: 'running', label: '同步订单' });
+  assert.equal(page.statusText.value, '正在执行：同步订单');
+  appId.value = 'sales';
+  page.rememberCurrentApp();
+  const frameOrder = [...page.residentAppIds.value];
+  assert.equal(page.statusText.value, '');
+  page.setStatus('sales', { kind: 'empty', label: '刷新' });
+  page.setStatus('orders', { kind: 'done', label: '同步订单' });
+  assert.equal(page.statusText.value, '本次没有新数据');
+  appId.value = '';
+  assert.equal(page.statusText.value, '');
+  appId.value = 'orders';
+  page.rememberCurrentApp();
+  assert.deepEqual([...page.residentAppIds.value], frameOrder);
+  assert.equal(page.openedAppIds.value.at(-1), 'orders');
+  assert.equal(page.statusText.value, '同步订单已完成');
+  page.setStatus('orders', null);
+  assert.equal(page.statusText.value, '');
 });
 
 test('panel materials cannot create a containing block around viewport-fixed chat drawers', () => {

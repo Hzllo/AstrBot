@@ -4,6 +4,8 @@ import { pluginExtensionApi } from "@/api/v1";
 export interface CustomWorkbenchApp {
   id: string;
   name: string;
+  description?: string;
+  icon?: { d: string; fill: string }[];
   updated_at: string;
   schedule: { script: string; cron: string } | null;
 }

@@ -23,9 +23,10 @@ const props = defineProps({
   // Saved item this view shows, for views opened once per item.
   instance: { type: String, default: "" },
   workbenchChange: { type: Object, default: null },
+  workbenchHeaderStatus: { type: Boolean, default: false },
   browserNavigation: { type: Object, default: null },
 });
-const emit = defineEmits(["metadata", "browser-navigation-sent"]);
+const emit = defineEmits(["metadata", "browser-navigation-sent", "workbench-status"]);
 const { tm } = useModuleI18n("features/extension");
 const {
   locale,
@@ -396,6 +397,7 @@ const sendIframeContext = () => {
       target: props.target,
       sessionId: props.sessionId || null,
       instance: props.instance || null,
+      ...(props.workbenchHeaderStatus ? { workbenchHeaderStatus: true } : {}),
       ...(props.workbenchChange ? { workbenchChange: toPostMessageData(props.workbenchChange) } : {}),
       ...(navigation ? { browserNavigation: toPostMessageData(navigation) } : {}),
       workbenchLinkToken: workbenchLinks.token,
@@ -578,13 +580,19 @@ const handleWindowMessage = (event) => {
     return;
   }
 
-  if (message.kind === "workbench:saved") {
-    if (!loading.value && !errorMessage.value && iframeRef.value?.isConnected &&
-        props.target === "chat_workbench_with_launcher" &&
-        pluginName.value === "haulbot_workbench" && plugin.value?.name === pluginName.value &&
-        pageName.value === "app" && page.value?.name === pageName.value &&
-        props.instance && message.app_id === props.instance && message.token === workbenchLinks.token)
+  if (message.kind === "workbench:saved" || message.kind === "workbench:status") {
+    if (loading.value || errorMessage.value || !iframeRef.value?.isConnected ||
+        props.target !== "chat_workbench_with_launcher" ||
+        pluginName.value !== "haulbot_workbench" || plugin.value?.name !== pluginName.value ||
+        pageName.value !== "app" || page.value?.name !== pageName.value ||
+        !props.instance || message.app_id !== props.instance || message.token !== workbenchLinks.token) return;
+    if (message.kind === "workbench:saved") {
       notifyWorkbenchSaved(props.instance);
+    } else if (props.workbenchHeaderStatus) {
+      const status = message.status;
+      if (status === null || (["running", "done", "empty"].includes(status?.kind) && typeof status.label === "string"))
+        emit("workbench-status", status);
+    }
     return;
   }
 
@@ -688,6 +696,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  if (props.workbenchHeaderStatus) emit("workbench-status", null);
   window.removeEventListener("message", handleWindowMessage);
   cleanupSSEConnections();
 });

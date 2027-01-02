@@ -339,8 +339,11 @@ test("saved app hosts send instance without view and unwrap API responses only o
   assert.equal(messages[0].context.pageName, "app");
   assert.equal(Object.hasOwn(messages[0].context, "view"), false);
   assert.equal(Object.hasOwn(messages[0].context, "workbenchChange"), false);
+  assert.equal(Object.hasOwn(messages[0].context, "workbenchHeaderStatus"), false);
+  context.props.workbenchHeaderStatus = true;
   context.props.workbenchChange = { app_id: "saved-app", change_id: "edit", current: true };
   vm.runInContext("sendIframeContext()", context);
+  assert.equal(messages[1].context.workbenchHeaderStatus, true);
   assert.deepEqual(messages[1].context.workbenchChange, context.props.workbenchChange);
   assert.equal(Object.hasOwn(messages[1].context, "view"), false);
   for (const action of ["api:get", "api:post"]) {
@@ -387,10 +390,11 @@ test("only the ready resident browser receives and consumes the transient workbe
   assert.equal(messages.at(-1).context.browserNavigation, undefined);
 });
 
-test("saved notifications are scoped to the connected built-in frame, current token and app", async () => {
+test("save and status notifications are scoped to the connected built-in frame, current token and app", async () => {
   const host = await readFile(new URL("../src/components/plugins/PluginViewFrame.vue", import.meta.url), "utf8");
   const frame = { contentWindow: {}, isConnected: true };
   let saves = 0;
+  const events = [];
   const env = vm.createContext({
     BRIDGE_CHANNEL: "astrbot-plugin-page", BRIDGE_TARGET_ORIGIN: "https://host.test",
     iframeMessageOrigin: "null", getIframeWindow: () => frame.contentWindow, iframeRef: { value: frame },
@@ -399,6 +403,7 @@ test("saved notifications are scoped to the connected built-in frame, current to
     pageName: { value: "app" }, page: { value: { name: "app" } },
     props: { target: "chat_workbench_with_launcher", instance: "a" },
     notifyWorkbenchSaved: () => saves++,
+    emit: (...args) => events.push(args),
   });
   const receive = vm.runInContext(host.slice(host.indexOf("const handleWindowMessage ="),
     host.indexOf("const handleIframeLoad =")) + "\nhandleWindowMessage", env);
@@ -422,6 +427,19 @@ test("saved notifications are scoped to the connected built-in frame, current to
   send();
   assert.equal(saves, 0);
   send({ token: "rotated" });
+  assert.equal(saves, 1);
+  const status = { kind: "running", label: "Refresh" };
+  const update = { kind: "workbench:status", token: "rotated", status };
+  send(update);
+  env.props.workbenchHeaderStatus = true;
+  send({ ...update, app_id: "b" });
+  send({ ...update, token: "active" });
+  send({ ...update, status: { kind: "error", label: "Failure" } });
+  send({ ...update, status: { kind: "running", label: 12 } });
+  assert.deepEqual(events, []);
+  send(update);
+  send({ ...update, status: null });
+  assert.deepEqual(events, [["workbench-status", status], ["workbench-status", null]]);
   assert.equal(saves, 1);
 });
 

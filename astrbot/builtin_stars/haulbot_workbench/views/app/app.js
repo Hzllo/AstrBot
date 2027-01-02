@@ -26,7 +26,13 @@ const confirmingRuns = new Map();
 const queuedConfirmations = new Map();
 let translatedNotice = null;
 
-function show(kind, text) {
+function show(kind, text, status = null) {
+  const context = bridge.getContext();
+  if (context.workbenchHeaderStatus && instance) {
+    parent.postMessage({ channel: "astrbot-plugin-page", kind: "workbench:status",
+      token: context.workbenchLinkToken, app_id: instance, status }, "*");
+    if (status) text = "";
+  }
   translatedNotice = typeof text === "function" ? text : null;
   notice.className = text ? kind : "";
   notice.textContent = translatedNotice ? translatedNotice() : text || "";
@@ -610,7 +616,7 @@ async function runButton(message) {
   if (button.write && !(await confirmAction(button.confirm, `${button.label}（${appId} / ${button.id}）`, args, returnFocus))) throw new Error("已取消。");
   document.getElementById("run").replaceChildren();
   document.getElementById("run").hidden = true;
-  show("info", `正在执行：${button.label}`);
+  show("info", `正在执行：${button.label}`, { kind: "running", label: button.label });
   let result;
   try {
     result = parseButtonResult(
@@ -647,10 +653,10 @@ async function runButton(message) {
   if (!result.ok) throw new Error(result.error || "脚本执行失败。");
   if (pageGeneration === generation) {
     if (result.has_new_data === false) {
-      show("info", "本次没有新数据");
+      show("info", "本次没有新数据", { kind: "empty", label: button.label });
     } else {
       reply({ type: "data", data: result.data });
-      show("info", `${button.label}已完成`);
+      show("info", `${button.label}已完成`, { kind: "done", label: button.label });
     }
   }
   return result.output;
@@ -790,9 +796,12 @@ async function load(appId, change = {}, sessionId) {
     app.pageId = payload.page_id;
     app.reporting = Promise.resolve();
     app.draft = payload.draft === true ? draft : null;
-    const status = change.has_new_data === false ? "本次没有新数据" : "运行完成";
-    const ran = change.ok && typeof change.saved !== "boolean";
-    show(change.ok === false ? "error" : "info", change.error || (ran ? status : ""));
+    if (change.ok && !change.error && typeof change.saved !== "boolean") {
+      const empty = change.has_new_data === false;
+      show("info", empty ? "本次没有新数据" : "运行完成", { kind: empty ? "empty" : "done", label: "" });
+    } else {
+      show(change.ok === false ? "error" : "info", change.error || "");
+    }
     render(result.html, result.data, hostTheme());
     await watchBackgroundEvents(appId, sequence);
   } catch (error) {

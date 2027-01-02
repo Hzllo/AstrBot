@@ -1,4 +1,5 @@
 import { markRaw, type Component } from 'vue';
+import type { CustomWorkbenchApp } from '@/composables/useCustomWorkbenchApps';
 import {
   Bell,
   BookSearch,
@@ -19,6 +20,7 @@ export interface menu {
   value?: string;
   title?: string;
   icon?: string | Component;
+  workbenchApp?: CustomWorkbenchApp;
   iconUrl?: string;
   logoUrl?: string | null;
   to?: string;
@@ -47,16 +49,17 @@ export interface menu {
 export const CUSTOM_WORKBENCH_TITLE = 'core.navigation.customWorkbench';
 
 /** The custom workbench entry: a group with one child per saved app. */
-export function customWorkbenchItem(apps: Array<{ id: string; name: string }>): menu {
+export function customWorkbenchItem(apps: CustomWorkbenchApp[]): menu {
   const base = { title: CUSTOM_WORKBENCH_TITLE, icon: markRaw(LayoutDashboard) };
   if (!apps.length) return { ...base, to: '/custom-workbench' };
   return {
     ...base,
     value: 'custom-workbench',
     children: [
-      { title: 'core.navigation.customWorkbenchAll', to: '/custom-workbench', exact: true },
+      { title: 'core.navigation.customWorkbenchAll', icon: 'mdi-apps', to: '/custom-workbench', exact: true },
       ...apps.map((app) => ({
         title: app.name,
+        workbenchApp: app,
         isRawTitle: true,
         to: `/custom-workbench/${app.id}`,
       })),

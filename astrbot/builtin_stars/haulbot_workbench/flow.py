@@ -6,7 +6,6 @@ import hashlib
 import json
 import math
 import secrets
-import time
 
 from jsonschema import Draft202012Validator, SchemaError, ValidationError
 
@@ -287,12 +286,6 @@ class FlowRunner:
         memory_owner = (
             current_memory_owner(self.context) if turn and turn.current() else None
         )
-        now = time.monotonic()
-        self.runs = {
-            key: run for key, run in self.runs.items() if now - run["created"] < RUN_TTL
-        }
-        if len(self.runs) >= 100:
-            raise AppError("运行记录已满，请稍后再执行。")
         app = (
             draft.manifest if draft else await asyncio.to_thread(self.store.get, app_id)
         )

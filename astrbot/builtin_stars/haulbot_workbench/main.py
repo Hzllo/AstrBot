@@ -589,6 +589,8 @@ class Main(star.Star):
         schedule: object,
         workflows: object,
         delete_scripts: object,
+        description: str | None,
+        icon: object,
     ) -> tuple[Draft, Draft | None]:
         previous = (
             await asyncio.to_thread(self.store.current, app_id, scope)
@@ -612,8 +614,15 @@ class Main(star.Star):
             raise AppError(
                 f"工作台文件缺失，请在 scripts 中补充源码：{', '.join(sorted(missing))}。"
             )
+        try:
+            icon = _json_arg(icon, old.get("icon"))
+        except AppError:
+            # An invalid illustration must not prevent saving the app.
+            icon = None
         manifest = await asyncio.to_thread(
             normalize_manifest,
+            description=old.get("description") if description is None else description,
+            icon=icon,
             name=name or old.get("name"),
             scripts=sources,
             buttons=_json_arg(buttons, old.get("buttons", [])),
@@ -728,6 +737,8 @@ class Main(star.Star):
         schedule: dict | str | None = None,
         workflows: dict | str | None = None,
         delete_scripts: list[str] | str | None = None,
+        description: str | None = None,
+        icon: list[dict[str, str]] | str | None = None,
     ) -> ViewResult | CallToolResult:
         """直接更新并展示当前工作台，暂不保存。默认使用 HaulGo Apple 风格，包括圆角半透明、高斯玻璃和卡片化布局，用户明确指定的设计优先。修改、试跑、保存、刷新可独立进行，按用户指定顺序执行。更新已有应用必须沿用 app_id。试跑或刷新用 workbench_run_app_script，保存用 workbench_save_app(app_id=...)，无需再次确认。
 
@@ -742,6 +753,8 @@ class Main(star.Star):
             tools(array[object]): 工具清单，格式同 workbench_save_app，省略保留。
             schedule(object): 定时设置，保存后生效，省略保留。
             workflows(object): Omit to keep existing action references. Follow workbench_save_app for explicit updates.
+            description(string): 新建时用一句话说明工作台用途，更新时省略保留。
+            icon(array[object]): 新建时按用途绘制易辨认的彩色图标，更新时省略保留。在 100×100 画布上依次叠加 {"d":"SVG 路径数据","fill":"#RRGGBB"}，首层颜色为主题色。
             delete_scripts(array[string]): Remove these files and update all affected buttons, schedules and workflows.
         """
         return await self._update(
@@ -756,6 +769,8 @@ class Main(star.Star):
             schedule=schedule,
             workflows=workflows,
             delete_scripts=delete_scripts,
+            description=description,
+            icon=icon,
         )
 
     @filter.llm_tool(name="workbench_save_app")
@@ -771,6 +786,8 @@ class Main(star.Star):
         app_id: str = "",
         workflows: dict | str | None = None,
         delete_scripts: list[str] | str | None = None,
+        description: str | None = None,
+        icon: list[dict[str, str]] | str | None = None,
     ) -> ViewResult | CallToolResult:
         """按用户要求直接保存当前工作台。默认使用 HaulGo Apple 风格，包括圆角半透明、高斯玻璃和卡片化布局，用户明确指定的设计优先。只传 app_id 即可保存当前页面和脚本，也可同时提交修改。无需先预览、试跑或询问确认。改好保存并刷新时先保存再用 workbench_run_app_script 取数，分别说明结果；刷新失败只重试刷新。只有用户要求跑通再保存时才先修改试跑、核对真实结果再保存。仅新建时省略 app_id，修改前可用 workbench_list_apps(app_id=...) 读取现有源码。省略字段保留原值。
 
@@ -793,6 +810,8 @@ class Main(star.Star):
             schedule(object): Omit to keep, send {} to cancel, or set {"script":"collect.py","cron":"0 18 * * *","args":{}}.
             app_id(string): 更新已有应用时填写其 ID。
             workflows(object): Omit for ordinary edits. Send the full map only to create workflows or when the user wants to update references, e.g. {"run":{"steps":[{"alias":"A","app_id":"saved app ID","action_id":"query","prepare_script":"prepare.py","input_mapping":"args.filters -> input.filters","output_schema":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}},"join_key":"id","rules":"exclude invalid rows","receipt_field":"","ai":null}]}}.
+            description(string): 新建时用一句话说明工作台用途，更新时省略保留。
+            icon(array[object]): 新建时按用途绘制易辨认的彩色图标，更新时省略保留。在 100×100 画布上依次叠加 {"d":"SVG 路径数据","fill":"#RRGGBB"}，首层颜色为主题色。
             delete_scripts(array[string]): Remove these files and update all affected references.
         """
         return await self._update(
@@ -807,6 +826,8 @@ class Main(star.Star):
             schedule=schedule,
             workflows=workflows,
             delete_scripts=delete_scripts,
+            description=description,
+            icon=icon,
         )
 
     @filter.llm_tool(name="workbench_run_app_script")
@@ -1039,8 +1060,9 @@ class Main(star.Star):
 
     async def list_apps(self):
         async def action():
+            fields = ("id", "name", "schedule", "updated_at", "description", "icon")
             return [
-                {key: app[key] for key in ("id", "name", "schedule", "updated_at")}
+                {key: app[key] for key in fields if key in app}
                 for app in await asyncio.to_thread(self.store.all)
             ]
 
@@ -1457,6 +1479,8 @@ class Main(star.Star):
         except Exception:
             logger.exception("Workbench background flow failed: run=%s", run_id)
             error = "后台运行失败，请稍后重试。"
+        else:
+            return
         if run_id not in self._background_runs:
             return
         await self._publish_background(
