@@ -105,6 +105,9 @@ pre, code, .markdown pre, .markdown code, .release-notes pre, .release-notes cod
     transition: background-color .2s ease, color .2s ease;
     border-radius: var(--astrbot-radius-control);
 
+    // Keep Vuetify's active overlay inside the shared rounded menu item.
+    > .v-list-item__overlay { border-radius: inherit; }
+
     &:hover, &[aria-haspopup="menu"][aria-expanded=true] {
       background: var(--haulbot-subtle);
     }

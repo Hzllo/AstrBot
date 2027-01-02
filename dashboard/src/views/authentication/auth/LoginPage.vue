@@ -140,7 +140,7 @@ onMounted(async () => {
               :key="mode"
               class="styled-menu-item"
               :class="{ 'styled-menu-item-active': customizer.themeMode === mode }"
-              :active="customizer.themeMode === mode"
+              rounded="md"
               @click="setThemeMode(mode)"
             >
               <template #prepend>

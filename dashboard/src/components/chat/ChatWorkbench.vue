@@ -393,13 +393,20 @@ button:focus-visible {
   outline-offset: -2px;
 }
 .workbench-controls button {
-  width: 30px;
-  height: 30px;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  border: 1px solid var(--haulbot-line);
+  background: var(--haulbot-glass-card);
+  box-shadow: 0 2px 8px #0523540a;
+  color: var(--haulbot-text);
 }
-.workbench-controls button:hover,
-.close-tab:hover {
-  background: rgba(var(--v-theme-on-surface), 0.08);
+.workbench-controls button:hover {
+  background: var(--haulbot-blue-bg);
+  color: var(--haulbot-link);
+  border-color: rgba(var(--v-theme-primary), .32);
 }
+.close-tab:hover { background: rgba(var(--v-theme-on-surface), 0.08); }
 .workbench-tabs {
   display: flex;
   gap: 4px;

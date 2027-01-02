@@ -1078,6 +1078,9 @@ html[data-astrbot-desktop-platform='macos'] .top-header--window-controls-inset .
 #chat-workbench-header {
   min-width: 0;
   flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  height: 100%;
 }
 #chat-workbench-header:has(.workbench-launcher) {
   display: flex;
@@ -1088,6 +1091,7 @@ html[data-astrbot-desktop-platform='macos'] .top-header--window-controls-inset .
   width: calc(var(--astrbot-workbench-width) - var(--workbench-caption-width, 0px));
   border-left: 1px solid rgba(var(--v-theme-on-surface), 0.1);
 }
+#chat-workbench-header .workbench-header { width: 100%; box-sizing: border-box; }
 .top-header:has(#chat-workbench-header .workbench-header) {
   --astrbot-active-workbench-width: var(--astrbot-workbench-width);
 }

@@ -26,10 +26,10 @@ watch(() => props.tab, tab => {
 
 <template>
   <div class="dashboard-page">
-    <v-container fluid class="dashboard-shell attention-page" :class="tab === 'inbox' ? 'inbox' : 'pa-4 pa-md-6'">
-      <div class="dashboard-header">
+    <v-container fluid class="dashboard-shell attention-page" :class="{ inbox: tab === 'inbox' }">
+      <div class="dashboard-header attention-header">
         <h1 class="dashboard-title">{{ t(`core.navigation.${tab}`) }}</h1>
-        <v-btn icon variant="text" size="small" :aria-label="tm('attention.retry')" :disabled="!!status.busy"
+        <v-btn class="attention-refresh-button" icon variant="text" :aria-label="tm('attention.retry')" :disabled="!!status.busy"
           :loading="status.loading" @click="refresh">
           <RefreshCw :size="17" />
           <v-tooltip activator="parent" location="bottom">{{ tm("attention.retry") }}</v-tooltip>
@@ -70,10 +70,19 @@ watch(() => props.tab, tab => {
 
 <style scoped>
 
-.attention-page { max-width: 960px; }
-.dashboard-header { flex-direction: row; align-items: center; gap: 8px; margin-bottom: 16px; }
-.attention-page.inbox { padding: 20px 24px; color: var(--haulbot-text); }
-.inbox .dashboard-header { margin-bottom: 12px; }
+.attention-page { max-width: 960px; padding: 20px 24px; color: var(--haulbot-text); }
+.attention-header { min-height: 40px; flex-direction: row; align-items: center; gap: 16px; margin-bottom: 16px; }
+.attention-refresh-button {
+  flex: 0 0 40px;
+  width: 40px;
+  height: 40px;
+  border: 1px solid var(--haulbot-line);
+  border-radius: var(--astrbot-radius-control);
+  background: var(--haulbot-glass-card);
+  box-shadow: 0 2px 8px #0523540a;
+  color: var(--haulbot-text);
+}
+.attention-refresh-button:hover { color: var(--haulbot-link); background: var(--haulbot-blue-bg); }
 .center-groups {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -88,7 +97,7 @@ watch(() => props.tab, tab => {
 .reminder p { margin-top: 4px; white-space: pre-wrap; color: var(--haulbot-sub); font-size: 14px; }
 .empty-center { min-height: 160px; display: grid; justify-items: center; align-content: center; gap: 12px; color: var(--haulbot-sub); }
 @media (max-width: 520px) {
-  .attention-page.inbox { padding: 16px 8px; }
+  .attention-page { padding: 16px 8px; }
   .center-groups button { padding-inline: 5px; }
 }
 </style>

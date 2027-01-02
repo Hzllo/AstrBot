@@ -103,6 +103,32 @@ test('login keeps the account card focused and attaches cache cleanup without a 
   assert.equal(declaration(cleanup, 'margin-top').value, '0');
 });
 
+test('shared menu and attention refresh controls use one rounded treatment', () => {
+  const login = parse(read('../src/views/authentication/auth/LoginPage.vue')).descriptor.template.content;
+  assert.match(login, /class="styled-menu-item"[\s\S]*?rounded="md"/);
+  assert.doesNotMatch(login, /:active="customizer\.themeMode === mode"/);
+  const attention = parse(read('../src/views/AttentionPage.vue')).descriptor;
+  assert.match(attention.template.content, /class="dashboard-shell attention-page"/);
+  assert.match(attention.template.content, /class="attention-refresh-button"/);
+  const attentionRules = componentRules('../src/views/AttentionPage.vue');
+  const refresh = attentionRules.find(rule => rule.selector === '.attention-refresh-button');
+  assert.equal(declaration(refresh, 'width').value, '40px');
+  assert.equal(declaration(refresh, 'height').value, '40px');
+  assert.equal(declaration(refresh, 'border-radius').value, 'var(--astrbot-radius-control)');
+});
+
+test('chat workbench controls align with the shared header button treatment', () => {
+  const workbenchRules = componentRules('../src/components/chat/ChatWorkbench.vue');
+  const controls = workbenchRules.find(rule => rule.selector === '.workbench-controls button');
+  assert.equal(declaration(controls, 'width').value, '36px');
+  assert.equal(declaration(controls, 'height').value, '36px');
+  assert.equal(declaration(controls, 'border').value, '1px solid var(--haulbot-line)');
+  const header = componentRules('../src/layouts/full/vertical-header/VerticalHeader.vue');
+  const mount = header.find(rule => rule.selector === '#chat-workbench-header');
+  assert.equal(declaration(mount, 'align-items').value, 'center');
+  assert.ok(header.some(rule => rule.selector === '#chat-workbench-header .workbench-header'));
+});
+
 test('sidebar navigation keeps app icons in the rail and uses the new page titles', () => {
   const nav = JSON.parse(read('../src/i18n/locales/zh-CN/core/navigation.json'));
   assert.deepEqual([nav.groups.dailyWork, nav.groups.aiAssistants, nav.groups.companyAssets], ['日常办公', 'AI助理', '公司资产']);
